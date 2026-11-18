@@ -28,17 +28,30 @@ The spec layout names the file `bom/dog1_bom.csv`. The task names it
 ## D2. Companion computer: Raspberry Pi 4 Model B (owner change, 2026-11-18)
 
 **Change.** The owner already has a Raspberry Pi 4 Model B, and it replaces the
-spec's Raspberry Pi Zero 2 W as the camera and companion computer. The RAM
-size is unknown, so everything is designed and tested for the smallest
-variant that fits the job, **2 GB**. Nothing else in the spec changes.
+spec's Raspberry Pi Zero 2 W as the camera and companion computer. Nothing else
+in the spec changes.
+
+**The owned board** (confirmed by the owner):
+
+| Property | Value |
+|---|---|
+| Model | Raspberry Pi 4 Model B, 2019 (board revision 1.1) |
+| RAM | 4 GB |
+| Radios | Wi-Fi and Bluetooth |
+| Storage | 64 GB microSD |
+
+Before the RAM size was known, the design targeted the smallest variant,
+2 GB. That target stays as the streamer's budget: peak resident memory of
+**512 MB or less** (`PI4_STREAMER_RSS_LIMIT_MB`). It fits a 2 GB board and
+leaves wide headroom on the owned 4 GB board.
 
 **BOM.** The Pi 4 is listed at **0.00 with the note `owned`**. The Pi Zero 2 W
 line ($15.00) is removed. To keep the budget check honest, the CSV also carries
-the Pi 4 2 GB replacement price. The check passes only if **both** totals are
-within the $1,500 budget: the as-bought total (Pi 4 at 0.00) and the total with
-the Pi 4 at its replacement price. The parts the swap adds are bought parts, and
-they count at full price: the dedicated 5 V buck, the heatsink and fan, and the
-USB-C power lead.
+the replacement price of the owned board (Pi 4 Model B 4 GB, $55.00 list). The
+check passes only if **both** totals are within the $1,500 budget: the
+as-bought total (Pi 4 at 0.00) and the total with the Pi 4 at its replacement
+price. The parts the swap adds are bought parts, and they count at full price:
+the dedicated 5 V buck, the heatsink and fan, and the USB-C power lead.
 
 **Camera link.** The Camera Module 3 Wide connects to the Pi 4's standard
 15-pin, 1 mm-pitch CSI port. The Pi Zero 2 W needed a 22-pin adapter cable, and
@@ -50,12 +63,18 @@ cable replaces it.
 Camera Module 3, streaming 720p30 through the hardware H.264 encoder.
 
 - **Dedicated 5 V supply.** The Pi 4 gets its own 24 V to 5.1 V buck, rated for
-  **at least 3 A continuous** (a 5 A-class module is used for margin). It feeds
-  the Pi 4 through its USB-C input, so the board's input protection stays in
-  circuit. The spec's single LM2596 is rated 3 A peak but holds only about 2 A
-  continuous without a heatsink, so it cannot carry the Pi 4 as well as the
-  other loads. The LM2596 now feeds only the Teensy 4.1 and, through the
-  Teensy's 3.3 V regulator, the IMU, the ToF sensor and the CAN transceiver.
+  **at least 3 A continuous** (a 5 A-class module is used for margin). The
+  spec's single LM2596 is rated 3 A peak but holds only about 2 A continuous
+  without a heatsink, so it cannot carry the Pi 4 as well as the other loads.
+  The LM2596 now feeds only the Teensy 4.1 and, through the Teensy's 3.3 V
+  regulator, the IMU, the ToF sensor and the CAN transceiver.
+- **Revision 1.1 USB-C fault.** 2019 boards share one CC resistor across both
+  CC pins. An e-marked ("smart") USB-C cable then reads the Pi as an audio
+  accessory and supplies no power. The buck therefore feeds the Pi through a
+  **plain, non-e-marked USB-C lead**. This keeps the board's input protection
+  in circuit. The fallback is 5.1 V into GPIO header pins 2 or 4 (5 V) and
+  pin 6 (GND). That path bypasses the USB-C input protection, so it needs an
+  inline 3 A fuse at the buck output.
 - **Grounds.** Both buck outputs share ground with the Teensy, which the UART
   link needs.
 
@@ -81,9 +100,9 @@ battery, which costs about 1 min more of continuous-trot runtime. The spec
 ignored converter losses, so the table does too.
 
 **Mass.** The Pi 4 weighs 46 g against the Zero 2 W's 16 g. Adding the
-heatsink, the 30 mm fan, the second buck and the USB-C lead gives about
-**+70 g** in the e-box (`MASS_SBC_PACKAGE` in `cad/parameters.py`). The
-simulator uses this mass.
+heatsink, the 30 mm fan, the second buck and the USB-C lead gives 86 g in the
+e-box, **+70 g** over the spec (`MASS_SBC_PACKAGE` in `cad/parameters.py`).
+The simulator uses this mass.
 
 **CAD mount.** The board is 85 x 56 mm, with four M2.5 holes on a 58 x 49 mm
 pattern, 3.5 mm in from the board edges at the end away from the USB and
@@ -102,25 +121,29 @@ encoding.
 
 **Wiring.**
 
-- **UART.** Pi 4 GPIO14 (TXD, pin 8) goes to Teensy Serial1 RX1 (pin 0), and
-  GPIO15 (RXD, pin 10) to TX1 (pin 1), plus a ground. Both sides use 3.3 V
-  logic, so no level shifter is needed.
-- **Pi serial setup.** `dtoverlay=disable-bt` gives GPIO14/15 the PL011 UART
-  for a stable 460.8 kbaud, and the serial console is disabled.
-- **USB fallback.** A USB link (Pi 4 USB-A to the Teensy's micro-USB) is the
-  documented alternative.
+- **UART.** The Pi 4 has spare PL011 UARTs. `dtoverlay=uart3` puts one on
+  GPIO4 (TXD, header pin 7) and GPIO5 (RXD, header pin 29). GPIO4 goes to Teensy
+  Serial1 RX1 (pin 0), GPIO5 to TX1 (pin 1), plus a ground. Both sides use
+  3.3 V logic, so no level shifter is needed. The streamer finds the port by
+  its device-tree alias rather than a fixed `/dev/ttyAMA*` number.
+- **Bluetooth stays on.** The primary PL011 on GPIO14/15 keeps serving
+  Bluetooth, so a Bluetooth gamepad can pair with the Pi. Wi-Fi carries the
+  camera stream and app traffic.
+- **Fallbacks.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8, 10) for the
+  link instead, at the cost of Bluetooth. A USB link (Pi 4 USB-A to the
+  Teensy's micro-USB) also works.
 
 **Camera software target.**
 
-- **OS.** Raspberry Pi OS Bookworm Lite, 64-bit (arm64), on the Pi 4.
+- **OS.** Raspberry Pi OS Bookworm Lite, 64-bit (arm64), on the 64 GB microSD.
 - **Stack.** `picamera2` / libcamera, the Pi 4's hardware H.264 encoder (V4L2
   M2M), 1280x720 at 30 fps, served to the app over WebSocket with an MJPEG
   fallback.
-- **2 GB plan.** The streamer keeps few buffers, does no software encoding at
-  720p, and stays well below 2 GB with the desktop absent.
-- **2 GB test.** A pytest check runs the streamer against a synthetic frame
-  source on the Mac and asserts its peak memory fits that budget. Running on a
-  real Pi 4 cannot be tested here, and the README says so.
+- **Memory plan.** The streamer keeps few buffers and does no software encoding
+  at 720p. It must stay under the 512 MB budget above.
+- **Memory test.** A pytest check runs the streamer against a synthetic frame
+  source on the Mac and asserts its peak memory is within that budget. Running
+  on the real Pi 4 cannot be tested here, and the README says so.
 
 ---
 

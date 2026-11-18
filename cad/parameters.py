@@ -142,10 +142,13 @@ PI4_SOC_FROM_HOLE_END = 29.0   # SoC centre from the hole-end edge (approx., fan
 PI4_SOC_FROM_SIDE = 32.0       # SoC centre from the GPIO-header edge (approx.)
 PI4_HEATSINK_H = 10.0
 
-# RAM size of the owned board is unknown: design and test for the smallest
-# variant, 2 GB (decisions D2). The camera streamer must stay inside this.
-PI4_RAM_GB_DESIGN = 2
-PI4_STREAMER_RSS_LIMIT_MB = 512    # streamer peak RSS budget, leaves >1.4 GB for the OS
+# Owned board (owner, 2026-11-18): 2019 Raspberry Pi 4 Model B (rev 1.1),
+# 4 GB RAM, Wi-Fi + Bluetooth, 64 GB microSD. The streamer keeps the
+# conservative 2 GB-class budget below, so the 4 GB board has ample headroom.
+PI4_RAM_GB = 4
+PI4_STORAGE_GB = 64
+PI4_BOARD_REV = "1.1"             # 2019 boards: USB-C rejects e-marked cables
+PI4_STREAMER_RSS_LIMIT_MB = 512    # streamer peak RSS budget
 
 # Power (decisions D2): its own 24 V -> 5.1 V buck, >= 3 A continuous, into USB-C.
 PI4_POWER_CAMERA_LOAD_W = 6.0      # Pi 4 + Camera Module 3, 720p30 hardware H.264
