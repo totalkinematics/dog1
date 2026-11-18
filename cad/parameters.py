@@ -238,7 +238,8 @@ LINK_PLANE_Y = ABAD_AXIS_Y + LEG_HIP_OFFSET_E
 # carrier hub. The pitch drums start beyond it, so nothing inside it can meet a
 # pitch drum at any ab/ad or pitch angle (decisions D10).
 ABAD_ENVELOPE_R = 16.0
-PITCH_DRUM_INNER_Y = ABAD_AXIS_Y + ABAD_ENVELOPE_R + 2.0   # inboard face of the inner pitch drum
+PITCH_DRUM_MIN_Y = ABAD_AXIS_Y + ABAD_ENVELOPE_R + 2.0   # inner pitch drum may not start inboard of this
+# PITCH_DRUM_INNER_Y is derived from the pitch stack at the end of this file (D11).
 HIP_SWEEP_CLEARANCE_MIN = 10.0            # pitch drum sweep to core side wall
 HIP_SWEEP_MARGIN = 2.0                    # added to the drum radius in the hip block sweep check
 
@@ -401,6 +402,22 @@ ABAD_DRUM_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + ABAD_DRUM_GAP
 ABAD_ROPE_PLANE_X = ABAD_DRUM_X0 + LARGE_DRUM_RIM_THICK / 2
 SMALL_DRUM_HUB_TO_CORE_MID = SMALL_DRUM_HUB_LEN + SMALL_DRUM_FLANGE_T + SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH / 2
 ABAD_MOTOR_FACE_X = ABAD_ROPE_PLANE_X - SMALL_DRUM_HUB_TO_CORE_MID - ABAD_DRUM_GAP - ABAD_MOTOR_PLATE_T
+
+# Pitch stack along Y, left leg (decisions D11). From the inboard face of the
+# front crank: crank A | gap | drum B (front distal link in the same plane,
+# outside the rim) | crank B | gap | rear distal link. The 5-bar stack is
+# centred on LINK_PLANE_Y (spec e); drum A sits just inboard of crank A.
+PITCH_STACK_W = 3 * LINK_THICK + LARGE_DRUM_RIM_THICK + 2 * LINK_PLANE_GAP
+CRANK_A_Y0 = LINK_PLANE_Y - PITCH_STACK_W / 2
+PITCH_DRUM_INNER_Y = CRANK_A_Y0 - LARGE_DRUM_RIM_THICK      # drum A inboard face
+DRUM_B_Y0 = CRANK_A_Y0 + LINK_THICK + LINK_PLANE_GAP
+DISTAL_FRONT_Y0 = DRUM_B_Y0 + (LARGE_DRUM_RIM_THICK - LINK_THICK) / 2
+CRANK_B_Y0 = DRUM_B_Y0 + LARGE_DRUM_RIM_THICK
+DISTAL_REAR_Y0 = CRANK_B_Y0 + LINK_THICK + LINK_PLANE_GAP
+PITCH_STACK_Y1 = DISTAL_REAR_Y0 + LINK_THICK
+KNEE_SPACER_L = DISTAL_REAR_Y0 - (DISTAL_FRONT_Y0 + LINK_THICK)
+FOOT_CENTRE_Y = DISTAL_REAR_Y0 + LINK_THICK / 2 + FOOT_LATERAL_OFFSET
+FOOT_ABAD_OFFSET = FOOT_CENTRE_Y - ABAD_AXIS_Y   # lateral foot offset used by IK and sim
 
 
 def rad(deg):

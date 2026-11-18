@@ -148,7 +148,8 @@ def design_checks(block: cq.Workplane) -> dict[str, bool]:
         "motor shaft reaches through the small drum hub":
             P.MOTOR_SHAFT_LEN >= t + P.ABAD_DRUM_GAP + P.SMALL_DRUM_HUB_LEN,
         "boss inside the ab/ad envelope, drums outside it":
-            P.ABAD_BOSS_R < P.ABAD_ENVELOPE_R < P.PITCH_DRUM_INNER_Y - P.ABAD_AXIS_Y,
+            P.ABAD_BOSS_R < P.ABAD_ENVELOPE_R < P.PITCH_DRUM_INNER_Y - P.ABAD_AXIS_Y
+            and P.PITCH_DRUM_INNER_Y >= P.PITCH_DRUM_MIN_Y,
         "hip block behind the ab/ad drum plane": bb.xmax <= P.ABAD_DRUM_X0 - 0.5,
         "pitch drum sweep to core side >= minimum": core_sweep_clearance() >= P.HIP_SWEEP_CLEARANCE_MIN,
     }

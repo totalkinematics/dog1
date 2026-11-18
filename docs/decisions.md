@@ -364,7 +364,47 @@ rope radii, 76.85 mm. That put the small drum's flanges (radius 10.25 mm)
 (`CAPSTAN_CENTRE_DIST`). The 9.6:1 ratio depends only on the two rope
 diameters and is unchanged.
 
-**Open: link plane.** Between the drum face (y = 108) and the D9 link plane
-(y = 135) there are 27 mm. Two 9 mm drums and two 8 mm cranks need 34 mm. The
-carrier step sets the pitch stack and either moves the link plane outboard or
-changes the stack, and records the choice here.
+**Link plane.** Resolved in D11. The drum face is no longer fixed at y = 108.
+It is derived from the pitch stack, and it must stay at or outboard of
+y = 108 (`PITCH_DRUM_MIN_Y`).
+
+---
+
+## D11. Pitch stack
+
+The 5-bar is centred on the spec link plane, y = 135 mm (e = 45 mm from the
+ab/ad axis). The parts are stacked along the pitch axis like this (left leg,
+mm; the right leg is mirrored):
+
+| y | Part |
+|---|---|
+| 108.5-117.5 | Drum A (inner), drives joint A |
+| 117.5-125.5 | Crank A (front), bolted face to face onto drum A |
+| 126.5-135.5 | Drum B (outer), drives joint B |
+| 127.0-135.0 | Front distal link, in drum B's plane but always outside its rim radius |
+| 135.5-143.5 | Crank B (rear), bolted face to face onto drum B |
+| 144.5-152.5 | Rear distal link, foot spigot on its outboard face |
+
+- **Why this order.** The rear distal link carries the D7 outboard foot, so it
+  must be outermost. Its crank (B) therefore takes the outer drum.
+- **Derived, not typed.** `cad/parameters.py` computes every plane from
+  `LINK_PLANE_Y`. Drum A lands at y = 108.5, 0.5 mm outboard of the D10
+  minimum. `cad/build_hip.py` checks that minimum.
+- **Gaps.** Facing parts on different joints are 1.0-1.5 mm apart.
+- **Knee.** The pin is pressed into the rear distal link and runs in the front
+  distal link's MR106. A 9.5 mm spacer (`KNEE_SPACER_L`) fills the gap
+  between the two links, where crank B's plane passes. Crank B's elbow boss
+  (outer radius 128 mm) never reaches the knee, which stays well beyond it in
+  the gait workspace. The clash check sweeps this.
+- **Front distal link vs drum B.** The two share a plane. The drum is a sector
+  centred on crank B's arm, and the link's closest approach to the pitch axis
+  stays outside the rim except at extreme crank spread on the far side of
+  crank A, where drum B is not. The carrier step's clash sweep checks this.
+
+**Consequence (supersedes D9's track figure).** The foot centre sits at
+y = +/-182.5 mm (`FOOT_CENTRE_Y`), 92.5 mm outboard of the ab/ad axis
+(`FOOT_ABAD_OFFSET`, used by the IK and the simulator). The foot track is
+about 365 mm and the overall width about 405 mm. CARA 2.0 is 353 mm wide. This
+follows from the spec's 180 mm hip width, e = 45 mm and the outboard foot.
+Narrowing it would mean changing spec values (`BODY_WIDTH` or e), so it is
+left for the owner to decide.
