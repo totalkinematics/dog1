@@ -185,6 +185,29 @@ VENT_SLOT_L = 24.0
 VENT_SLOT_PITCH = 6.0
 VENT_SLOT_COUNT = 6
 
+# Top e-box details (Pi 4 at the aft end, Teensy and harness at the fore end).
+EBOX_FLOOR = 3.0
+EBOX_LID_THICK = 3.0
+EBOX_CORNER_POST = 8.0         # square corner posts carry the lid's M3 inserts
+EBOX_MOUNT_X = 80.0            # 4x M3 floor holes into the chassis core top
+EBOX_MOUNT_Y = 38.0
+EBOX_HARNESS_SLOT_X = 50.0     # floor pass-through to the chassis core
+EBOX_HARNESS_SLOT_L = 40.0
+EBOX_HARNESS_SLOT_W = 14.0
+EBOX_SIDE_VENT_Z0 = 4.0        # side and aft vent slot bottom above the floor top
+EBOX_AFT_VENTS_PER_SIDE = 2    # outlet slots each side of the port cutout
+PI4_PORT_CUTOUT_W = 54.0       # aft wall opening for the USB-A / Ethernet stack
+PI4_USBC_FROM_HOLE_END = 11.2  # USB-C centre from the hole-end board edge (-Y edge)
+PI4_USBC_CUTOUT_W = 14.0       # side wall opening the USB-C plug passes through
+PI4_USBC_CUTOUT_H = 9.0
+PI4_USBC_ABOVE_PCB = 1.6       # USB-C receptacle centre above the PCB top
+CSI_SLOT_W = 18.0              # fore wall slot for the 15-pin camera ribbon
+CSI_SLOT_H = 3.0
+CSI_SLOT_Z = 6.0               # slot centre above the floor top
+FAN_OPENING_D = FAN_SIZE - 2.0
+FAN_GRILLE_BARS = 3
+FAN_GRILLE_BAR_W = 2.0
+
 # --------------------------------------------------------------------------
 # Actuator envelope (checked against the BOM motor, decisions D6)
 # --------------------------------------------------------------------------
