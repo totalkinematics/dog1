@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+firmware/.pio/
+firmware/.vscode/
+app/node_modules/
+*.step.tmp
+.DS_Store

@@ -1,0 +1,183 @@
+# dog1 design decisions
+
+The spec (`docs/spec.md`) is the baseline. This file records every choice the
+spec leaves open, every place where the spec contradicts itself, and every
+owner change made after the spec was written. Numbers live in
+`cad/parameters.py`; this file explains them.
+
+---
+
+## D1. Spec BOM arithmetic
+
+The spec's section 4.2 table has two arithmetic errors:
+
+| Item | Spec says | Arithmetic gives |
+|---|---|---|
+| Squash balls, 4 x $5.00 | $19.99 | $20.00 |
+| Table total | $1,478.95 | $1,477.95 (sum of the listed extended prices) |
+
+`bom/bom.csv` does not copy the spec table. It lists real stocked parts with
+their own prices and links, and `bom/total.py` sums the CSV. The acceptance
+check runs on that computed total, never on a number typed by hand.
+
+The spec layout names the file `bom/dog1_bom.csv`. The task names it
+`bom/bom.csv`. The task wins.
+
+---
+
+## D2. Companion computer: Raspberry Pi 4 Model B (owner change, 2026-11-18)
+
+**Change.** The owner already has a Raspberry Pi 4 Model B, and it replaces the
+spec's Raspberry Pi Zero 2 W as the camera and companion computer. The RAM
+size is unknown, so everything is designed and tested for the smallest
+variant that fits the job, **2 GB**. Nothing else in the spec changes.
+
+**BOM.** The Pi 4 is listed at **0.00 with the note `owned`**. The Pi Zero 2 W
+line ($15.00) is removed. To keep the budget check honest, the CSV also carries
+the Pi 4 2 GB replacement price. The check passes only if **both** totals are
+within the $1,500 budget: the as-bought total (Pi 4 at 0.00) and the total with
+the Pi 4 at its replacement price. The parts the swap adds are bought parts, and
+they count at full price: the dedicated 5 V buck, the heatsink and fan, and the
+USB-C power lead.
+
+**Camera link.** The Camera Module 3 Wide connects to the Pi 4's standard
+15-pin, 1 mm-pitch CSI port. The Pi Zero 2 W needed a 22-pin adapter cable, and
+that cable is no longer needed. The camera ships with a standard 15-to-15 pin
+flex cable. If the e-box-to-head routing needs more length, a 300 mm standard
+cable replaces it.
+
+**Power.** The Pi 4 is planned at **6 W under camera load**: the Pi 4 and the
+Camera Module 3, streaming 720p30 through the hardware H.264 encoder.
+
+- **Dedicated 5 V supply.** The Pi 4 gets its own 24 V to 5.1 V buck, rated for
+  **at least 3 A continuous** (a 5 A-class module is used for margin). It feeds
+  the Pi 4 through its USB-C input, so the board's input protection stays in
+  circuit. The spec's single LM2596 is rated 3 A peak but holds only about 2 A
+  continuous without a heatsink, so it cannot carry the Pi 4 as well as the
+  other loads. The LM2596 now feeds only the Teensy 4.1 and, through the
+  Teensy's 3.3 V regulator, the IMU, the ToF sensor and the CAN transceiver.
+- **Grounds.** Both buck outputs share ground with the Teensy, which the UART
+  link needs.
+
+Updated budget (spec section 4.5, same convention: load power, before
+converter losses):
+
+| Item | Spec (Pi Zero 2 W) | dog1 (Pi 4) |
+|---|---|---|
+| Teensy 4.1 | 0.6 W | 0.6 W |
+| SBC + Camera Module 3 | 2.5 W | **6.0 W** |
+| IMU + ToF | 0.2 W | 0.2 W |
+| 12x XDrive logic | 11.5 W | 11.5 W |
+| **Logic total** | 14.8 W | **18.3 W** |
+| 12 motors trotting | 69.6 W | 69.6 W |
+| **Nominal trotting** | 84.4 W | **87.9 W** |
+| Peak burst (<1 s) | 600 W | about 600 W (change is negligible) |
+| Battery energy | 72.0 Wh | 72.0 Wh |
+| **Runtime, continuous trot** | 0.85 h (51 min) | **0.82 h (49 min)** |
+| **Runtime, mixed duty** | about 1.3 h (55.4 W average) | **about 1.22 h** (58.9 W average) |
+
+At about 90% buck efficiency the 5 V loads draw about 0.8 W more from the
+battery, which costs about 1 min more of continuous-trot runtime. The spec
+ignored converter losses, so the table does too.
+
+**Mass.** The Pi 4 weighs 46 g against the Zero 2 W's 16 g. Adding the
+heatsink, the 30 mm fan, the second buck and the USB-C lead gives about
+**+70 g** in the e-box (`MASS_SBC_PACKAGE` in `cad/parameters.py`). The
+simulator uses this mass.
+
+**CAD mount.** The board is 85 x 56 mm, with four M2.5 holes on a 58 x 49 mm
+pattern, 3.5 mm in from the board edges at the end away from the USB and
+Ethernet ports. It lies flat in the top e-box, long axis along X, ports facing
+aft.
+
+- **Under the board.** M2.5 heat-set inserts on 8 mm standoffs leave an air gap
+  under it.
+- **Through-flow.** Intake slots in the e-box floor and side walls feed a 30 mm
+  5 V fan in the lid directly above the SoC, which exhausts upward, plus
+  outlet slots at the aft end beside the port cutout.
+- **Heatsink.** The SoC gets a passive heatsink.
+
+The Pi 4 throttles at 80-85 C, and a closed printed box would reach that while
+encoding.
+
+**Wiring.**
+
+- **UART.** Pi 4 GPIO14 (TXD, pin 8) goes to Teensy Serial1 RX1 (pin 0), and
+  GPIO15 (RXD, pin 10) to TX1 (pin 1), plus a ground. Both sides use 3.3 V
+  logic, so no level shifter is needed.
+- **Pi serial setup.** `dtoverlay=disable-bt` gives GPIO14/15 the PL011 UART
+  for a stable 460.8 kbaud, and the serial console is disabled.
+- **USB fallback.** A USB link (Pi 4 USB-A to the Teensy's micro-USB) is the
+  documented alternative.
+
+**Camera software target.**
+
+- **OS.** Raspberry Pi OS Bookworm Lite, 64-bit (arm64), on the Pi 4.
+- **Stack.** `picamera2` / libcamera, the Pi 4's hardware H.264 encoder (V4L2
+  M2M), 1280x720 at 30 fps, served to the app over WebSocket with an MJPEG
+  fallback.
+- **2 GB plan.** The streamer keeps few buffers, does no software encoding at
+  720p, and stays well below 2 GB with the desktop absent.
+- **2 GB test.** A pytest check runs the streamer against a synthetic frame
+  source on the Mac and asserts its peak memory fits that budget. Running on a
+  real Pi 4 cannot be tested here, and the README says so.
+
+---
+
+## D3. Materials
+
+The spec's section 4.1 choice stands.
+
+- **PETG, or PET-CF where printed, rope-loaded parts:** the capstan small
+  drums, the large drums, the motor mounts and the 5-bar links. These resist
+  creep under rope tension.
+- **PLA+:** the chassis core, the e-box and covers.
+- **TPU 95A:** the FSR pad cups only. The squash balls are the feet.
+
+---
+
+## D4. ToF sensor height
+
+The spec gives `TOF_MOUNT_Z = 30.0` as 'height above ground'. At the nominal
+300 mm standing height, the chassis floor is 245 mm above the ground. A sensor
+30 mm above the ground at X = 200 mm would need a bracket hanging 215 mm
+through the front legs' swing volume. That bracket would clash with the legs,
+and it would see only the ground right in front of it.
+
+dog1 reads the value as **30 mm above the torso reference plane**, the same
+frame as `CAM_MOUNT_Z`, on the front bumper, pitched **20 deg down**. At
+nominal height:
+
+- the beam centre meets the ground about 0.9 m ahead;
+- the lower edge of the 27 deg FOV meets the ground about 0.5 m ahead.
+
+The obstacle stop therefore sees obstacles from shin height upward with time
+to stop.
+
+---
+
+## D5. Leg geometry
+
+- **5-bar layout.** The 5-bar is symmetric and coaxial. Both cranks are length
+  c = 120 mm and both distal links are d = 180 mm. Both cranks turn on the hip
+  pitch axis, driven by joint A (front crank) and joint B (rear crank), each
+  through its own 9.6:1 capstan.
+- **Ab/ad.** Ab/ad turns the whole 5-bar plane about the X axis, offset
+  e = 45 mm laterally from the plane.
+- **Zero pose.** Both cranks sit symmetric about straight down, with the knee
+  pin 245 mm below the hip pitch axis (`LEG_ZERO_REACH`). From there, +/- 60 deg
+  on each crank covers stance height and stride.
+- **Mirroring.** The left legs (FL, BL) and the right legs (FR, BR) are mirror
+  images across the sagittal plane, generated from one script. Front and back
+  on the same side are identical. This removes the CARA 2.0 identical-leg
+  veering bias.
+
+---
+
+## D6. Actuator
+
+The spec allows a Sunnysky V5208 130KV or a FlashHobby D5010 150KV class
+pancake motor at about $24.50. The CAD is built around a 58 mm diameter x
+30 mm envelope with a 4x M3 mount on a 25 mm bolt circle and a 5 mm shaft
+(`MOTOR_*` in `cad/parameters.py`). The exact stocked part and link are fixed
+in the BOM step and recorded here.

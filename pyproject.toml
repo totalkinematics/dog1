@@ -1,0 +1,25 @@
+[project]
+name = "dog1"
+version = "0.1.0"
+description = "dog1 (tkdog): a standalone capstan-driven quadruped robot dog - CAD, STLs, BOM, firmware, simulation and control app"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "cadquery>=2.8",
+    "trimesh>=4",
+    "manifold3d>=3",
+    "mujoco>=3.2",
+    "numpy>=1.26",
+    "pillow>=10",
+    "websockets>=13",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
