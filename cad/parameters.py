@@ -13,7 +13,7 @@ mid-plane of the chassis core (BODY_HEIGHT / 2 above the chassis floor).
 Hip pitch axes run along Y and sit LEG_PIVOT_OFFSET_H below that plane.
 """
 
-from math import acos, atan2, degrees, radians, sqrt
+from math import acos, atan2, cos, degrees, radians, sin, sqrt
 
 # --------------------------------------------------------------------------
 # Leg kinematics (SPEC)
@@ -276,6 +276,7 @@ HIP_BLOCK_TOF_NOTCH_CLEAR = 1.0           # notch around the ToF bracket flange
 ABAD_BOSS_R = ABAD_ENVELOPE_R - 1.0
 ABAD_BOSS_L = 24.0                        # two 6801s, one seated at each end
 HIP_ARM_H = 24.0                          # web from the end plate to each boss
+# D10 value, superseded by ABAD_DRIVE_CLOCK_DEG (D15); removed in the hip block rework.
 ABAD_MOTOR_CLOCK_DEG = 225.0              # around the ab/ad axis, from +Y toward +Z (left leg)
 ABAD_MOTOR_PLATE_T = 4.0
 ABAD_MOTOR_PLATE_D = 44.0
@@ -419,7 +420,8 @@ TORSO_CLEARANCE_NOM = STANDING_HEIGHT_NOM - BODY_HEIGHT / 2   # chassis floor ->
 # Ball centre, outboard of the rear distal link mid-plane (decisions D7).
 FOOT_LATERAL_OFFSET = LINK_THICK / 2 + FOOT_SPIGOT_LEN + FOOT_CUP_THICK + FOOT_BALL_DIAMETER / 2
 
-# Hip block and ab/ad capstan positions along X (decisions D10).
+# Hip block and ab/ad capstan positions along X (decisions D10). The ab/ad
+# values are superseded by abad_drive() (D15) and removed in the hip block rework.
 HIP_BLOCK_X0 = CHASSIS_CORE_LENGTH / 2
 ABAD_DRUM_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + ABAD_DRUM_GAP
 ABAD_ROPE_PLANE_X = ABAD_DRUM_X0 + LARGE_DRUM_RIM_THICK / 2
@@ -505,6 +507,32 @@ def pitch_drum_sector_offset_deg(end, joint):
     crank = half if joint == "A" else -half
     off = (pitch_motor_clock_deg(end, joint) - crank) % 360.0
     return off - 360.0 if off > 180.0 else off
+
+
+# Ab/ad drives (decisions D15). Front-end body-frame x; the rear ends are
+# mirrored fore-aft (x -> -x), including the hip block. side: +1 left, -1 right.
+ABAD_DRIVE_CLOCK_DEG = 197.5                  # ab/ad motor clock, from +Y toward +Z (left leg)
+ABAD_DRIVE_DRUM_X0 = {1: 215.0, -1: 225.0}    # ab/ad large drum aft face, staggered L/R
+ABAD_DRIVE_FACING = {1: -1, -1: 1}            # motor body runs aft (-1) or forward (+1) of its drum
+ABAD_DRIVE_CLEARANCE_MIN = 2.0
+
+
+def abad_drive(side):
+    """Ab/ad drive layout for one side at the front end (D15)."""
+    x0 = ABAD_DRIVE_DRUM_X0[side]
+    rope = x0 + LARGE_DRUM_RIM_THICK / 2
+    s = ABAD_DRIVE_FACING[side]
+    plate_inner = rope + s * (SMALL_DRUM_HUB_TO_CORE_MID + ABAD_DRUM_GAP)
+    a = radians(ABAD_DRIVE_CLOCK_DEG)
+    return {
+        "drum_x0": x0,
+        "rope_x": rope,
+        "facing": s,
+        "plate_inner_x": plate_inner,                       # motor plate face toward the drum
+        "motor_face_x": plate_inner + s * ABAD_MOTOR_PLATE_T,  # body spans face .. face + s * MOTOR_HEIGHT
+        "motor_y": side * (ABAD_AXIS_Y + CAPSTAN_CENTRE_DIST * cos(a)),
+        "motor_z": ABAD_AXIS_Z + CAPSTAN_CENTRE_DIST * sin(a),
+    }
 
 
 def rad(deg):

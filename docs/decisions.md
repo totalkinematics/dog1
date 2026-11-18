@@ -594,3 +594,63 @@ I chose steel because a printed 3 mm stub would be too weak.
 set screw on a 5 mm D-shaft. That is near the limit for an M3 grub in a
 printed hub. Use a brass M3 heat-set insert under the grub and threadlock, and
 watch it in commissioning.
+
+---
+
+## D15. Ab/ad drive layout (supersedes the D10 ab/ad drum plane and motor clock)
+
+**The D10 clash.** D10 kept the ab/ad bearing hub within 16 mm of the axis,
+but the ab/ad large drum's rim sits 61.7-69.7 mm out. With the motor at
+225 deg and the drum in the plane x = 185-194, the 169.3 deg (D13) sector ran
+22 mm into pitch drum B. The rim turns with the carrier, so it has to clear
+the carrier's own parts. Those parts leave it two exclusions: the pitch stack
+outboard of y of about 107, and the arc where pitch motor B crosses the drum
+plane.
+
+**Motor clock 197.5 deg.** Scanning clocks from 150 to 240 deg against every
+pose inside the D12 limits, only 197.5 deg clears the carrier in drum planes
+from x = 170 to 220 mm. 200 deg fails by 6.1 mm against pitch drum A at
+x = 185. The window widens to 197.5-205 deg only ahead of x = 225. The angle is
+set by the CAD, not by print tolerance. The governing gaps are axial and fixed,
+because the rim and the pitch parts turn together:
+
+- the upper end of the rim sector stays at y <= 66.0, about 2.7 mm inboard of
+  the pitch motor bodies (y >= 68.75);
+- the lower end stays at y <= 104.6, 3.9 mm inboard of pitch drum A's face.
+
+**Staggered sides.** At 197.5 deg each ab/ad motor axis sits 12.8 mm from the
+centreline. Left and right motors in the same plane would overlap by 32 mm.
+The two sides are therefore staggered along X (`ABAD_DRIVE_DRUM_X0`,
+`ABAD_DRIVE_FACING`, `abad_drive()`):
+
+| Side | Drum plane x | Motor | Motor body x |
+|---|---|---|---|
+| Left | 215-224 | aft of its drum | 175.25-205.25 |
+| Right | 225-234 | ahead of its drum | 243.75-273.75 |
+
+Clearances from studies 5 and 6 (front and rear ends, ab/ad +/-30 deg):
+
+| Pair | Clearance |
+|---|---|
+| Left motor to hip block end plate (x <= 168) | 7.2 mm |
+| Left and right small drum 693 brackets | 5.1 mm |
+| Ab/ad drives to the swept pitch motors and small drums | 28.8 mm |
+| Ab/ad rims to the core, brackets and e-box | 20 mm or more |
+| Ab/ad rims to the centreline | 20.3 mm or more, so the rims never meet |
+
+The front extent of 273.8 mm stays inside pitch motor A's 285.3 mm, so the
+overall length stays about 571 mm.
+
+**Rear hip block mirrored fore-aft (amends D10).** D10 made the rear hip
+block the front one turned 180 deg about Z. That swap would put the left
+drive's layout on the right side at the rear. The rear block is now the front
+block mirrored fore-aft, matching the D12 rear carriers, so there are two hip
+block parts.
+
+**Ab/ad shaft overhang.** The ab/ad drums sit 31 mm (left) and 41 mm (right)
+ahead of the hip boss end (x = 184). At the 12 Nm peak, rope tension of about
+170 N at that overhang puts roughly 8 Nm of moment through the shaft and the
+two 6801s, which sit 24 mm apart. That is well inside a 6801's rating. The
+carrier hub carries the drum on the shaft. The ab/ad motors and their 693
+supports hang from the hip block, which the rework builds and checks with
+boolean sweeps.
