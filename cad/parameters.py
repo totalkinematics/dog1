@@ -207,10 +207,26 @@ LINK_WIDTH = 16.0              # in the 5-bar plane, perpendicular to the link
 LINK_THICK = 8.0               # along the pitch axis
 LINK_BOSS_D = BEARING_MR106[1] + 6.0
 LINK_PLANE_GAP = 1.0           # axial gap between stacked links
-FOOT_MOUNT_BOSS_D = 16.0
-FOOT_BALL_BOLT = 4.0           # M4 through the ball
-FSR_PAD_D = 18.3               # Interlink FSR402 active area diameter
+LINK_PIN_PRESS_D = LINK_PIN_D - 0.1   # 6 mm pin pressed into a link end
+CRANK_HUB_D = 56.0             # crank hub, bolts to the large drum web
+CRANK_BOLT_CIRCLE_D = 46.0     # 3x M3 into the large drum web
+CRANK_BOLT_COUNT = 3
+CRANK_BORE_D = HIP_SHAFT_D + 2.0   # clears the hip shaft; the drum carries the bearings
+
+# Foot (decisions D7): the squash ball sits outboard of the rear distal link,
+# clamped against a TPU cup on a spigot; the FSR sits in the cup under the ball.
+FOOT_MOUNT_BOSS_D = 32.0       # foot boss and outboard spigot diameter
+FOOT_SPIGOT_LEN = 6.0
+FOOT_BALL_BOLT = 3.0           # 2x M3 through the ball shell, washers inside
+FOOT_BOLT_RADIUS = 12.0        # bolts at +/- this from the boss centre
+FOOT_CUP_OD = FOOT_MOUNT_BOSS_D
+FOOT_CUP_THICK = 4.0
+FSR_PAD_D = 18.3               # Interlink FSR402 overall pad diameter (12.7 active)
 FSR_POCKET_DEPTH = 0.8
+FSR_TAIL_SLOT_W = 8.0          # tail exit slot in the cup face
+FSR_WIRE_GROOVE_W = 3.0        # wire groove on the inboard face of the rear distal link
+FSR_WIRE_GROOVE_DEPTH = 1.5
+FSR_WIRE_GROOVE_Y = -5.5       # groove offset from the link centreline (foot side)
 
 # --------------------------------------------------------------------------
 # Fasteners and print
@@ -263,6 +279,9 @@ FOOT_GROUND_CLEARANCE = (
     STANDING_HEIGHT_NOM - LEG_PIVOT_OFFSET_H - LEG_ZERO_REACH - FOOT_BALL_DIAMETER / 2
 )
 TORSO_CLEARANCE_NOM = STANDING_HEIGHT_NOM - BODY_HEIGHT / 2   # chassis floor -> ground
+
+# Ball centre, outboard of the rear distal link mid-plane (decisions D7).
+FOOT_LATERAL_OFFSET = LINK_THICK / 2 + FOOT_SPIGOT_LEN + FOOT_CUP_THICK + FOOT_BALL_DIAMETER / 2
 
 
 def rad(deg):

@@ -204,3 +204,42 @@ pancake motor at about $24.50. The CAD is built around a 58 mm diameter x
 30 mm envelope with a 4x M3 mount on a 25 mm bolt circle and a 5 mm shaft
 (`MOTOR_*` in `cad/parameters.py`). The exact stocked part and link are fixed
 in the BOM step and recorded here.
+
+---
+
+## D7. Leg parts and foot mount
+
+**Pin plan.** Each crank carries an MR106 (6x10x3) bearing at its elbow, and
+each distal link has a 6 mm pin pressed in at its elbow. At the knee the front
+distal link carries the bearing and the rear distal link takes the pressed pin.
+
+**Crank hub.** The crank hub bolts to the large drum web with 3x M3 on a 46 mm
+circle (`CRANK_BOLT_CIRCLE_D`). The drum carries the 6704 hip bearings, so the
+crank bore only clears the 20 mm hip shaft.
+
+**Foot position.** The spec puts the squash ball centre m = 25 mm from the knee
+pin. The ball's radius is 20 mm, so a ball in the link plane would swallow the
+knee boss (radius 8 mm) and rub the front distal link. dog1 keeps m = 25 mm,
+at phi = 15 deg, in the link plane, and moves the ball outboard:
+
+- **Mount.** The rear distal link has a 32 mm spigot on its outboard face. A
+  TPU cup sits on the spigot, and the ball is clamped against the cup by two
+  M3 bolts through its shell, with washers inside the ball.
+- **Offset.** The ball centre sits `FOOT_LATERAL_OFFSET` = 34 mm outboard of
+  the rear distal link mid-plane. The firmware IK and the simulator use this
+  offset.
+
+**Foot contact sensor.** The FSR402 sits in a central pocket on the cup's ball
+face, under the ball's crown. The bolts pass beside it, so none pierces the
+pad. The bolt clamp preloads the pad. Nylock nuts hold the preload, and the
+calibration records the unloaded reading as zero. The FSR tail leaves through
+a slot in the cup and runs in a groove on the link's inboard face.
+
+**Mirrored parts.** The rear distal link is chiral: its spigot is outboard,
+and its nut traps and wire groove are inboard. The right part is the left part
+mirrored through the link plane by the same script. The crank, the front
+distal link and the cup are symmetric, so one part serves both sides.
+
+**Bed fit.** The rear distal link is about 228 mm long. It fits the
+220 x 220 mm bed laid diagonally. The bed-fit check therefore allows in-plane
+rotation.
