@@ -1,0 +1,266 @@
+"""dog1 master parameters: every CAD dimension lives here.
+
+Units: millimetres and degrees. Values marked SPEC are copied verbatim from
+docs/spec.md section 4.6. Every other value is a dog1 design choice; the
+reasoning is in docs/decisions.md. Builders, the simulator model generator,
+the clash check and the firmware constants generator all import this file.
+
+Frames
+------
+Body frame: origin at the torso reference plane, at the body centre.
++X forward, +Y left, +Z up. The torso reference plane is the horizontal
+mid-plane of the chassis core (BODY_HEIGHT / 2 above the chassis floor).
+Hip pitch axes run along Y and sit LEG_PIVOT_OFFSET_H below that plane.
+"""
+
+from math import atan2, degrees, radians, sqrt
+
+# --------------------------------------------------------------------------
+# Leg kinematics (SPEC)
+# --------------------------------------------------------------------------
+LEG_UPPER_LINK_C = 120.0       # SPEC c: crank (upper link) length, both cranks
+LEG_LOWER_LINK_D = 180.0       # SPEC d: distal (lower link) length, both links
+LEG_HIP_OFFSET_E = 45.0        # SPEC e: ab/ad axis to 5-bar link plane (lateral)
+LEG_PIVOT_OFFSET_H = 35.0      # SPEC h: torso reference plane to hip pitch axis
+FOOT_BALL_OFFSET_M = 25.0      # SPEC m: knee pin (distal junction) to ball centre
+FOOT_ANGLE_PHI = 15.0          # SPEC phi: ball offset angle from rear distal link line
+FOOT_BALL_DIAMETER = 40.0      # SPEC squash ball outer diameter
+
+# Joint ranges, relative to the zero pose (SPEC 4.3)
+ABAD_RANGE_DEG = 30.0          # +/- hip ab/ad
+JOINT_A_RANGE_DEG = 60.0       # +/- front crank
+JOINT_B_RANGE_DEG = 60.0       # +/- rear crank
+
+# Zero pose: cranks symmetric about straight down, foot under the hip at
+# LEG_ZERO_REACH (distance hip pitch axis -> knee pin).
+LEG_ZERO_REACH = 245.0
+
+# --------------------------------------------------------------------------
+# Capstan transmission (SPEC)
+# --------------------------------------------------------------------------
+CAPSTAN_SMALL_DRUM_D_EFF = 14.5   # SPEC rope-centreline diameter, small drum
+CAPSTAN_LARGE_DRUM_D_EFF = 139.2  # SPEC rope-centreline diameter, large drum
+CAPSTAN_RATIO = CAPSTAN_LARGE_DRUM_D_EFF / CAPSTAN_SMALL_DRUM_D_EFF  # = 9.6
+ROPE_DIAMETER = 1.0               # SPEC Dyneema DM20
+
+ROPE_GROOVE_PITCH = 1.3           # helical groove pitch on the small drum
+SMALL_DRUM_WRAPS = 5              # rope turns on the small drum (capstan friction)
+SMALL_DRUM_CORE_D = CAPSTAN_SMALL_DRUM_D_EFF - ROPE_DIAMETER   # groove root
+SMALL_DRUM_FLANGE_D = CAPSTAN_SMALL_DRUM_D_EFF + 6.0
+SMALL_DRUM_LENGTH = SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH + 2 * 2.0 + 4.0
+SMALL_DRUM_BORE_D = 5.0           # motor shaft (5 mm on 50xx pancakes)
+SMALL_DRUM_SET_SCREW = 3.0        # M3 grub screw onto the shaft flat
+
+LARGE_DRUM_RIM_THICK = 9.0        # rim face width (rope runs in its groove)
+LARGE_DRUM_WEB_THICK = 5.0        # spoke web thickness
+LARGE_DRUM_SECTOR_DEG = 150.0     # 120 deg ROM + 2 x 15 deg rope anchor land
+LARGE_DRUM_HUB_D = 36.0
+LARGE_DRUM_GROOVE_DEPTH = 0.6     # half-round groove for the rope centreline
+
+CAPSTAN_CENTRE_DIST = (CAPSTAN_SMALL_DRUM_D_EFF + CAPSTAN_LARGE_DRUM_D_EFF) / 2
+
+# Jackscrew tensioner (SPEC: integrated M3 jackscrews on the large drums)
+TENSIONER_SCREW = 3.0
+TENSIONER_TRAVEL = 8.0
+TENSIONER_BLOCK_W = 10.0
+TENSIONER_BLOCK_H = 8.0
+TENSIONER_BLOCK_L = 14.0
+
+# --------------------------------------------------------------------------
+# Body (SPEC)
+# --------------------------------------------------------------------------
+BODY_LENGTH = 380.0            # SPEC hip-to-hip length
+BODY_WIDTH = 180.0             # SPEC hip-to-hip width
+BODY_HEIGHT = 110.0            # SPEC chassis core height
+STANDING_HEIGHT_NOM = 300.0    # SPEC Z_nom: ground -> torso reference plane
+
+CHASSIS_WALL = 4.0
+CHASSIS_FLOOR = 4.0
+CHASSIS_CORE_LENGTH = BODY_LENGTH - 60.0   # printed core between hip blocks
+CHASSIS_CORE_WIDTH = BODY_WIDTH - 2 * 40.0  # ab/ad drums sit outboard
+CHASSIS_SPLIT_FLANGE = 10.0                # bolted splice at x = 0
+CHASSIS_SPLICE_BOLTS = 6                   # M4 through-bolts across the splice
+
+EBOX_LENGTH = 200.0
+EBOX_WIDTH = CHASSIS_CORE_WIDTH
+EBOX_HEIGHT = 45.0
+EBOX_WALL = 2.4
+
+# --------------------------------------------------------------------------
+# Perception mounts (SPEC values, body frame)
+# --------------------------------------------------------------------------
+CAM_MOUNT_X = 195.0            # SPEC forward offset to camera lens
+CAM_MOUNT_Y = 0.0              # SPEC
+CAM_MOUNT_Z = 65.0             # SPEC above torso reference plane
+CAM_PITCH_DEG = -15.0          # SPEC downward pitch
+CAM_FOV_DIAG_DEG = 120.0       # SPEC Camera Module 3 Wide diagonal FOV
+CAM_IMAGE_W = 1280
+CAM_IMAGE_H = 720
+CAM_BOARD_W = 25.0             # Camera Module 3 PCB 25 x 24 mm
+CAM_BOARD_H = 24.0
+CAM_HOLE_SPACING_X = 21.0      # M2 holes, 21 x 12.5 mm pattern
+CAM_HOLE_SPACING_Y = 12.5
+CAM_HOLE_D = 2.2
+CAM_LENS_CLEAR_D = 12.0
+
+TOF_MOUNT_X = 200.0            # SPEC forward offset (front bumper)
+TOF_MOUNT_Y = 0.0
+TOF_MOUNT_Z = 30.0             # SPEC; read as above torso reference plane (decisions D4)
+TOF_PITCH_DEG = -20.0          # look down-forward at shin-height obstacles
+TOF_FOV_DEG = 27.0             # VL53L1X
+TOF_BOARD_W = 25.4             # SparkFun Qwiic VL53L1X 1.0 x 1.0 in
+TOF_BOARD_H = 25.4
+TOF_HOLE_SPACING = 20.3        # 0.8 in square hole pattern
+TOF_HOLE_D = 3.3
+
+IMU_MOUNT_X = 0.0              # at the body centre: least lever arm to CoM
+IMU_MOUNT_Y = 0.0
+IMU_MOUNT_Z = -BODY_HEIGHT / 2 + CHASSIS_FLOOR + 6.0   # standoffs on chassis floor
+IMU_BOARD_W = 25.4             # SparkFun BNO086 Qwiic 1.0 x 1.0 in
+IMU_BOARD_H = 25.4
+IMU_HOLE_SPACING = 20.3
+IMU_HOLE_D = 3.3
+
+# --------------------------------------------------------------------------
+# Companion computer: Raspberry Pi 4 Model B (owner change, decisions D2)
+# Lies flat in the top e-box, long axis along X, ports facing aft.
+# --------------------------------------------------------------------------
+PI4_BOARD_L = 85.0             # board length (along X)
+PI4_BOARD_W = 56.0             # board width (along Y)
+PI4_BOARD_THICK = 1.6
+PI4_HOLE_SPACING_X = 58.0      # M2.5 hole pattern 58 x 49 mm
+PI4_HOLE_SPACING_Y = 49.0
+PI4_HOLE_EDGE_INSET = 3.5      # hole centres in from the board edges (hole end)
+PI4_HOLE_D = 2.7               # M2.5 clearance
+PI4_INSERT_D = 3.6             # M2.5 heat-set insert pilot
+PI4_INSERT_DEPTH = 4.0
+PI4_STANDOFF_H = 8.0           # air gap under the board
+PI4_STANDOFF_D = 6.5
+PI4_COMPONENT_H = 16.0         # tallest part above the PCB (USB / Ethernet stack)
+PI4_PORT_CUTOUT_H = 18.0       # aft wall opening for USB-A / Ethernet
+PI4_SOC_FROM_HOLE_END = 29.0   # SoC centre from the hole-end edge (approx., fan placement)
+PI4_SOC_FROM_SIDE = 32.0       # SoC centre from the GPIO-header edge (approx.)
+PI4_HEATSINK_H = 10.0
+
+# RAM size of the owned board is unknown: design and test for the smallest
+# variant, 2 GB (decisions D2). The camera streamer must stay inside this.
+PI4_RAM_GB_DESIGN = 2
+PI4_STREAMER_RSS_LIMIT_MB = 512    # streamer peak RSS budget, leaves >1.4 GB for the OS
+
+# Power (decisions D2): its own 24 V -> 5.1 V buck, >= 3 A continuous, into USB-C.
+PI4_POWER_CAMERA_LOAD_W = 6.0      # Pi 4 + Camera Module 3, 720p30 hardware H.264
+PI4_SUPPLY_V = 5.1
+PI4_SUPPLY_MIN_CONT_A = 3.0
+
+# BOM (decisions D2): owned board, listed at 0.00; the budget check also
+# totals the BOM with the board at its 2 GB replacement price.
+PI4_BOM_UNIT_PRICE = 0.00
+PI4_BOM_NOTE = "owned"
+
+# Placement in the top e-box (e-box frame: origin at the e-box floor centre,
+# +X forward). Ports face aft, so the aft board edge sits at the aft wall.
+PI4_EDGE_GAP = 1.0                 # board edge to inner aft wall
+PI4_MOUNT_X = -(EBOX_LENGTH / 2 - EBOX_WALL - PI4_EDGE_GAP - PI4_BOARD_L / 2)
+PI4_MOUNT_Y = 0.0
+
+FAN_SIZE = 30.0                # 30 mm 5 V fan in the e-box lid, exhausting up
+FAN_THICK = 10.0
+FAN_HOLE_SPACING = 24.0
+FAN_HOLE_D = 3.4
+VENT_SLOT_W = 3.0              # intake (floor, side walls) and outlet (aft) slots
+VENT_SLOT_L = 24.0
+VENT_SLOT_PITCH = 6.0
+VENT_SLOT_COUNT = 6
+
+# --------------------------------------------------------------------------
+# Actuator envelope (checked against the BOM motor, decisions D6)
+# --------------------------------------------------------------------------
+MOTOR_DIA = 58.0
+MOTOR_HEIGHT = 30.0
+MOTOR_BOLT_CIRCLE = 25.0       # 4x M3 on the stator mount face
+MOTOR_BOLT_COUNT = 4
+MOTOR_SHAFT_D = 5.0
+MOTOR_SHAFT_LEN = 12.0
+MOTOR_PILOT_D = 12.0           # clearance for the stator boss
+ENCODER_MAGNET_D = 8.0         # SPEC diametric magnet on rotor rear
+
+# --------------------------------------------------------------------------
+# Bearings (standard sizes, see BOM)
+# --------------------------------------------------------------------------
+BEARING_693 = (3.0, 8.0, 4.0)       # idlers, small drum outboard support
+BEARING_MR106 = (6.0, 10.0, 3.0)    # link pins
+BEARING_6801 = (12.0, 21.0, 5.0)    # ab/ad axle
+BEARING_6704 = (20.0, 27.0, 4.0)    # hip pitch coaxial drums
+BEARING_6705 = (25.0, 32.0, 4.0)    # hip pitch shaft in leg core
+
+LINK_PIN_D = BEARING_MR106[0]
+HIP_SHAFT_D = BEARING_6704[0]
+ABAD_SHAFT_D = BEARING_6801[0]
+
+# --------------------------------------------------------------------------
+# Links
+# --------------------------------------------------------------------------
+LINK_WIDTH = 16.0              # in the 5-bar plane, perpendicular to the link
+LINK_THICK = 8.0               # along the pitch axis
+LINK_BOSS_D = BEARING_MR106[1] + 6.0
+LINK_PLANE_GAP = 1.0           # axial gap between stacked links
+FOOT_MOUNT_BOSS_D = 16.0
+FOOT_BALL_BOLT = 4.0           # M4 through the ball
+FSR_PAD_D = 18.3               # Interlink FSR402 active area diameter
+FSR_POCKET_DEPTH = 0.8
+
+# --------------------------------------------------------------------------
+# Fasteners and print
+# --------------------------------------------------------------------------
+M2_CLEAR = 2.4
+M3_CLEAR = 3.4
+M4_CLEAR = 4.5
+M3_INSERT_D = 4.0              # heat-set insert pilot hole
+M3_INSERT_DEPTH = 5.7
+M3_NUT_AF = 5.5
+M3_NUT_THICK = 2.4
+M4_NUT_AF = 7.0
+PRESS_FIT = 0.05               # bearing seat undersize (radial, per side)
+CLEARANCE = 0.3                # sliding fit
+FILLET = 1.0
+
+PRINT_BED_X = 220.0
+PRINT_BED_Y = 220.0
+PRINT_BED_Z = 250.0
+
+# --------------------------------------------------------------------------
+# Mass estimate inputs for the simulator (kg)
+# --------------------------------------------------------------------------
+MASS_TOTAL_TARGET = 8.3        # CARA 2.0 class (spec 2: 8.26 kg)
+MASS_MOTOR = 0.20
+MASS_XDRIVE = 0.03
+MASS_BATTERY = 0.82
+# Pi 4 46 g + heatsink 8 g + fan 7 g + 5 V buck 12 g + USB-C lead 13 g = 86 g,
+# +70 g over the spec's Pi Zero 2 W (16 g). decisions D2.
+MASS_SBC_PACKAGE = 0.086
+
+
+# --------------------------------------------------------------------------
+# Derived values (do not edit; change the inputs above)
+# --------------------------------------------------------------------------
+def hip_positions():
+    """Hip pitch axis centres in the body frame, keyed FL, FR, BL, BR."""
+    x, y, z = BODY_LENGTH / 2, BODY_WIDTH / 2, -LEG_PIVOT_OFFSET_H
+    return {"FL": (x, y, z), "FR": (x, -y, z), "BL": (-x, y, z), "BR": (-x, -y, z)}
+
+
+def zero_pose_crank_half_angle_deg():
+    """Half the angle between the two cranks at LEG_ZERO_REACH."""
+    c, d, r = LEG_UPPER_LINK_C, LEG_LOWER_LINK_D, LEG_ZERO_REACH
+    cos_delta = (c * c + r * r - d * d) / (2 * c * r)
+    return degrees(atan2(sqrt(1 - cos_delta**2), cos_delta))
+
+
+FOOT_GROUND_CLEARANCE = (
+    STANDING_HEIGHT_NOM - LEG_PIVOT_OFFSET_H - LEG_ZERO_REACH - FOOT_BALL_DIAMETER / 2
+)
+TORSO_CLEARANCE_NOM = STANDING_HEIGHT_NOM - BODY_HEIGHT / 2   # chassis floor -> ground
+
+
+def rad(deg):
+    return radians(deg)
