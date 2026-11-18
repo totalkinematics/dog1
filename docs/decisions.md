@@ -408,3 +408,98 @@ about 365 mm and the overall width about 405 mm. CARA 2.0 is 353 mm wide. This
 follows from the spec's 180 mm hip width, e = 45 mm and the outboard foot.
 Narrowing it would mean changing spec values (`BODY_WIDTH` or e), so it is
 left for the owner to decide.
+
+---
+
+## D12. Coupled 5-bar limits and pitch motor placement
+
+**Coupled joint limits.** The spec's +/-60 deg per joint (section 4.3) treats
+joints A and B as independent. On a coaxial 5-bar that range includes poses
+the leg must never take:
+
+- crossed cranks (the front crank behind the rear one);
+- the singular, fully extended leg;
+- the foot above the hip.
+
+Those poses sweep the links through almost every angle around the pitch axis.
+They leave only 172-188 deg (straight up) free, where no pitch motor fits.
+dog1 keeps the spec's per-joint limits and adds two coupled limits. Crank
+angles are measured from straight down, positive forward:
+
+| Limit | Value | Parameter |
+|---|---|---|
+| Per joint | +/-60 deg (spec, unchanged) | `JOINT_A_RANGE_DEG`, `JOINT_B_RANGE_DEG` |
+| Crank spread, front minus rear | 20-140 deg | `JOINT_SPREAD_MIN_DEG`, `JOINT_SPREAD_MAX_DEG` |
+| Leg direction, mean crank angle | +/-45 deg | `LEG_DIRECTION_MAX_DEG` |
+
+Inside these limits the knee reach is 183-297 mm and the foot direction runs
+from -42 to +50 deg. At the nominal standing depth the foot reaches
+x = -185 to +192 mm, which is enough for the gait. The zero pose (spread
+88.8 deg, direction 0) is inside. `joint_pose_allowed()` in
+`cad/parameters.py` is the single definition. The firmware joint-limit code,
+the simulator and the clash check all use these limits, and the clash check
+sweeps this coupled range instead of the full +/-60 deg square.
+
+**Link-free window.** Under these limits no link, boss or foot comes within
+flange radius + 2 mm of the small-drum circle (R = 80.95 mm) between 119 and
+241 deg, the upper half around the pitch axis.
+
+**Rear carriers mirrored fore-aft (amends D5).** The carrier is the part that
+turns about the ab/ad axis and holds both pitch motors. With identical
+carriers, motor angles of 120-175 deg cleared everything at the front but
+swung into the core and hip block at the rear under ab/ad, and 185-240 deg did
+the reverse. So the rear carriers are mirrored front to back: a motor at clock
+psi on a front carrier sits at 360 - psi on a rear one. One script builds all
+four carriers (FL, FR, BL, BR). The links are not affected: front and rear legs
+on one side keep identical links, and the left/right mirroring that fixes the
+veering bias stays as it is.
+
+**Motor clocks.** Each pitch motor's small drum sits `CAPSTAN_CENTRE_DIST` from
+the pitch axis in its drum's rope plane. The motor bodies were swept through
+ab/ad +/-30 deg at both ends and measured against the hip block, core, camera
+and ToF brackets, e-box and ab/ad motors (clearance capped at 20 mm):
+
+| Clock (front / rear) | Links | Front end | Rear end |
+|---|---|---|---|
+| 125 / 235 | +8.3 mm | >= 20 mm | >= 20 mm |
+| 150 / 210 | +37.6 mm | 17.8 mm (ToF bracket) | >= 20 mm |
+| 165 / 195 | +40.7 mm | 4.0 mm (ToF bracket) | 14.0 mm (hip block) |
+| 170 / 190 | +40.7 mm | 2.8 mm (ToF bracket) | 7.1 mm (hip block) |
+| 175 / 185 | +40.7 mm | 0.1 mm (hip block) | 0.1 mm (hip block) |
+
+The two motors need at least 44.3 deg between them to keep a 3 mm gap. The only
+5 deg pair that also clears everything is **joint A at 125 deg and joint B at
+170 deg** (rear carriers: 235 and 190 deg).
+
+- **Worst clearance: 2.8 mm.** It is between front motor B and the ToF bracket
+  at ab/ad +30 deg. The carrier builder enforces at least 2.0 mm
+  (`PITCH_MOTOR_CLEARANCE_MIN`). If a print runs fat, the lever is the ToF
+  bracket flange, which can be narrowed.
+- **Motor gap: 4.0 mm.** Both motors are fixed to the same plate, so this gap
+  never changes.
+
+**Shared motor plate and small drum supports.**
+
+- **Plate.** Both pitch motors bolt to one carrier plate inboard of drum A
+  (plate y = 98.75-102.75 mm; motor bodies y = 68.75-98.75 mm, left leg).
+- **Drum A.** Small drum A sits in rope plane A (y = 113.0).
+- **Drum B.** Small drum B must reach rope plane B (y = 131.0), 18 mm further
+  out, past the planes of drum A and crank A. Its hub is 18 mm longer
+  (`SMALL_DRUM_B_HUB_EXT`). The 50xx shaft is only 12 mm long, so the drum
+  needs support beyond the rope plane.
+- **Outboard supports.** Each small drum carries a 3 mm stub at its outer end
+  that runs in a 693 bearing on a carrier bracket. The brackets sit inside the
+  link-free window, and the carrier builder checks them.
+
+**Large drum sector.** The rope meets each large drum at its motor's clock
+angle, so the drum's sector must face its motor over the joint range rather
+than centre on the crank arm. `cad/build_capstan.py` gets a sector clock
+parameter in the next step.
+
+**D11 caveat closed.** Inside these limits the front distal link's edge stays
+at least 106.1 mm from the pitch axis, so it never reaches drum B's rim at
+69.7 mm.
+
+**Consequence.** Motor A sticks out ahead of the front hip (and behind the
+rear one). The overall length becomes about 571 mm, against CARA 2.0's
+521 mm. The spec sets no overall length.

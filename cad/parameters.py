@@ -31,6 +31,13 @@ ABAD_RANGE_DEG = 30.0          # +/- hip ab/ad
 JOINT_A_RANGE_DEG = 60.0       # +/- front crank
 JOINT_B_RANGE_DEG = 60.0       # +/- rear crank
 
+# Coupled 5-bar limits (decisions D12), on top of the per-joint ranges. Crank
+# angles are measured from straight down, + forward: front crank
+# theta_A = +zero_half + q_A, rear crank theta_B = -zero_half + q_B.
+JOINT_SPREAD_MIN_DEG = 20.0    # theta_A - theta_B: no crossing, no singular extension
+JOINT_SPREAD_MAX_DEG = 140.0
+LEG_DIRECTION_MAX_DEG = 45.0   # |(theta_A + theta_B) / 2|: foot stays below the hip
+
 # Zero pose: cranks symmetric about straight down, foot under the hip at
 # LEG_ZERO_REACH (distance hip pitch axis -> knee pin).
 LEG_ZERO_REACH = 245.0
@@ -418,6 +425,35 @@ PITCH_STACK_Y1 = DISTAL_REAR_Y0 + LINK_THICK
 KNEE_SPACER_L = DISTAL_REAR_Y0 - (DISTAL_FRONT_Y0 + LINK_THICK)
 FOOT_CENTRE_Y = DISTAL_REAR_Y0 + LINK_THICK / 2 + FOOT_LATERAL_OFFSET
 FOOT_ABAD_OFFSET = FOOT_CENTRE_Y - ABAD_AXIS_Y   # lateral foot offset used by IK and sim
+
+# Pitch motors (decisions D12). Clock angle around the pitch axis in the pitch
+# plane: 0 = straight down, +90 = forward. Front carriers use these values;
+# rear carriers are mirrored fore-aft, so a motor at psi sits at 360 - psi.
+PITCH_MOTOR_A_CLOCK_DEG = 125.0
+PITCH_MOTOR_B_CLOCK_DEG = 170.0
+PITCH_MOTOR_CLEARANCE_MIN = 2.0    # swept motor body to any static part
+PITCH_MOTOR_GAP_MIN = 3.0          # between the two pitch motor bodies
+PITCH_LINK_WINDOW_DEG = (119.0, 241.0)   # link-free clock window under the coupled limits
+ROPE_PLANE_A_Y = PITCH_DRUM_INNER_Y + LARGE_DRUM_RIM_THICK / 2
+ROPE_PLANE_B_Y = DRUM_B_Y0 + LARGE_DRUM_RIM_THICK / 2
+PITCH_MOTOR_PLATE_T = ABAD_MOTOR_PLATE_T
+PITCH_MOTOR_PLATE_Y1 = ROPE_PLANE_A_Y - SMALL_DRUM_HUB_TO_CORE_MID - ABAD_DRUM_GAP
+PITCH_MOTOR_FACE_Y = PITCH_MOTOR_PLATE_Y1 - PITCH_MOTOR_PLATE_T   # mount face; bodies run inboard
+SMALL_DRUM_B_HUB_EXT = ROPE_PLANE_B_Y - ROPE_PLANE_A_Y          # extra hub on joint B's small drum
+SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 693 on a carrier bracket
+
+
+def joint_pose_allowed(q_a_deg, q_b_deg):
+    """True if a crank pose is inside the per-joint and coupled limits (D12)."""
+    half = zero_pose_crank_half_angle_deg()
+    spread = 2 * half + q_a_deg - q_b_deg
+    direction = (q_a_deg + q_b_deg) / 2
+    return (
+        abs(q_a_deg) <= JOINT_A_RANGE_DEG
+        and abs(q_b_deg) <= JOINT_B_RANGE_DEG
+        and JOINT_SPREAD_MIN_DEG <= spread <= JOINT_SPREAD_MAX_DEG
+        and abs(direction) <= LEG_DIRECTION_MAX_DEG
+    )
 
 
 def rad(deg):
