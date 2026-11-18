@@ -882,3 +882,57 @@ simulator and the leg workspace checks pass the end. The carrier and hip
 sweeps keep the D12-only superset (`end=None`), which is the stricter test for
 them. `cad/build_battery.py` checks the cradle clearance, the same-side leg
 gap and the standing stride.
+
+---
+
+## D20. Bill of materials
+
+`bom/bom.csv` lists every bought part with quantity, supplier, link and unit
+price. `bom/total.py` checks every row, sums the BOM with exact decimal
+arithmetic and passes only if both totals are at or under $1,500:
+
+- **As bought:** the owned Pi 4 at 0.00.
+- **With replacements:** the Pi 4 at its $55.00 replacement price (D2).
+
+Run `uv run python bom/total.py` for the current figures. Neither this file
+nor the README types a total by hand.
+
+**Changes from the spec's section 4.2 table:**
+
+| Spec line | dog1 | Why |
+|---|---|---|
+| Pi Zero 2 W, $15.00 | Pi 4 Model B 4 GB, 0.00 `owned`, replacement $55.00 | Owner change (D2) |
+| Teensy 4.1, $49.99 | $31.50 | PJRC list price |
+| Wiring lot with Radiolink T8S RC kit, $114.99 | Wiring lot $44.99; no RC kit | The app drives over Wi-Fi with keyboard or joystick, and a Bluetooth gamepad can pair with the Pi (D2). The firmware's command-timeout stop covers a lost link. |
+| Bearing kit, 142 pieces, $132.19 | 16x 6704, 12x MR106, 8x 6801, 12x 693 in 10-packs | Counts from the CAD (D7, D10, D14, D17) |
+| Fasteners lot, $85.00 | Four kits: M3, M4, M3 inserts, M2/M2.5 | Cost |
+| None | Pi 4 5 V 5 A buck, heatsink and fan, plain USB-C cable, 300 mm camera cable | D2 |
+| None | 20 mm and 12 mm shaft stock, 6 mm and 3 mm dowels | D14, D17 |
+| None | TPU filament, battery strap | D3, D18 |
+
+**Prices.** These are the list prices I knew on 2026-11-18. I did not fetch
+them live, so re-check them when ordering. The margin under $1,500 on the
+replacement total is small, so rerun `bom/total.py` after any change.
+
+**Links.** Named products (Raspberry Pi, PJRC, SparkFun, Adafruit, Waveshare)
+link to product pages. Generic parts link to retailer searches, and so do the
+motor and the XDrive, because I don't have a product URL for them that I trust.
+`bom/total.py --check-links` prints each link's HTTP status and page title. A
+404 or 410 fails the check. Amazon and Lowe's often refuse scripted requests,
+so their links show up as unverified rather than passing.
+
+**Motor (open item from D6).** The spec allows a Sunnysky V5208 130 KV or
+FlashHobby D5010 150 KV class motor at about $24.50. I could not confirm a
+specific stocked part in that KV range that also fits the CAD. Before ordering,
+confirm all of these:
+
+- diameter 58 mm or less and height 30 mm or less;
+- 4x M3 on a 25 mm bolt circle;
+- a 5 mm shaft at least 12 mm long;
+- 150 KV or lower.
+
+If only a higher-KV motor is stocked, torque per amp falls in proportion to the
+KV.
+
+**XDrive.** The stock firmware's CAN support is broken (spec section 2). Flash
+the Murshid `dev-get_iq` firmware before installing the boards (spec 4.1).
