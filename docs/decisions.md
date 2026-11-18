@@ -213,9 +213,13 @@ in the BOM step and recorded here.
 each distal link has a 6 mm pin pressed in at its elbow. At the knee the front
 distal link carries the bearing and the rear distal link takes the pressed pin.
 
-**Crank hub.** The crank hub bolts to the large drum web with 3x M3 on a 46 mm
-circle (`CRANK_BOLT_CIRCLE_D`). The drum carries the 6704 hip bearings, so the
-crank bore only clears the 20 mm hip shaft.
+**Crank hub.** The crank hub (56 mm) bolts face to face onto the large drum hub
+(also 56 mm) with 3x M3 into heat-set inserts on a 46 mm circle
+(`CRANK_BOLT_CIRCLE_D`). The bolts sit half a pitch off the crank arm (60, 180
+and 300 deg from it), so none lands under the arm. The drum carries the 6704 hip
+bearings, so the crank bore only clears the 20 mm hip shaft. The rope end
+blocks are as wide as the drum rim (9 mm), so nothing stands proud of the face
+the crank seats on.
 
 **Foot position.** The spec puts the squash ball centre m = 25 mm from the knee
 pin. The ball's radius is 20 mm, so a ball in the link plane would swallow the

@@ -44,25 +44,35 @@ CAPSTAN_RATIO = CAPSTAN_LARGE_DRUM_D_EFF / CAPSTAN_SMALL_DRUM_D_EFF  # = 9.6
 ROPE_DIAMETER = 1.0               # SPEC Dyneema DM20
 
 ROPE_GROOVE_PITCH = 1.3           # helical groove pitch on the small drum
+ROPE_HOLE_D = 1.4                 # rope pass-through and anchor holes
 SMALL_DRUM_WRAPS = 5              # rope turns on the small drum (capstan friction)
 SMALL_DRUM_CORE_D = CAPSTAN_SMALL_DRUM_D_EFF - ROPE_DIAMETER   # groove root
 SMALL_DRUM_FLANGE_D = CAPSTAN_SMALL_DRUM_D_EFF + 6.0
-SMALL_DRUM_LENGTH = SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH + 2 * 2.0 + 4.0
+SMALL_DRUM_FLANGE_T = 2.0
+SMALL_DRUM_HUB_D = 12.0           # set-screw hub
+SMALL_DRUM_HUB_LEN = 4.0
+SMALL_DRUM_LENGTH = (
+    SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH + 2 * SMALL_DRUM_FLANGE_T + SMALL_DRUM_HUB_LEN
+)
 SMALL_DRUM_BORE_D = 5.0           # motor shaft (5 mm on 50xx pancakes)
 SMALL_DRUM_SET_SCREW = 3.0        # M3 grub screw onto the shaft flat
 
 LARGE_DRUM_RIM_THICK = 9.0        # rim face width (rope runs in its groove)
 LARGE_DRUM_WEB_THICK = 5.0        # spoke web thickness
 LARGE_DRUM_SECTOR_DEG = 150.0     # 120 deg ROM + 2 x 15 deg rope anchor land
-LARGE_DRUM_HUB_D = 36.0
+LARGE_DRUM_HUB_D = 56.0           # full-circle hub; carries the crank bolt circle
 LARGE_DRUM_GROOVE_DEPTH = 0.6     # half-round groove for the rope centreline
+LARGE_DRUM_RIM_BAND = 8.0         # radial depth of the rim
+# Crank arm direction in the large drum sketch frame (sector centred at -90 deg).
+# The 3 crank bolts sit at +60, +180, +300 deg from it (decisions D7).
+CRANK_DRUM_CLOCK_DEG = -90.0
 
 CAPSTAN_CENTRE_DIST = (CAPSTAN_SMALL_DRUM_D_EFF + CAPSTAN_LARGE_DRUM_D_EFF) / 2
 
 # Jackscrew tensioner (SPEC: integrated M3 jackscrews on the large drums)
 TENSIONER_SCREW = 3.0
 TENSIONER_TRAVEL = 8.0
-TENSIONER_BLOCK_W = 10.0
+TENSIONER_BLOCK_W = LARGE_DRUM_RIM_THICK   # flush with both drum faces
 TENSIONER_BLOCK_H = 8.0
 TENSIONER_BLOCK_L = 14.0
 
@@ -208,7 +218,7 @@ LINK_THICK = 8.0               # along the pitch axis
 LINK_BOSS_D = BEARING_MR106[1] + 6.0
 LINK_PLANE_GAP = 1.0           # axial gap between stacked links
 LINK_PIN_PRESS_D = LINK_PIN_D - 0.1   # 6 mm pin pressed into a link end
-CRANK_HUB_D = 56.0             # crank hub, bolts to the large drum web
+CRANK_HUB_D = LARGE_DRUM_HUB_D  # crank hub, bolts face to face onto the drum hub
 CRANK_BOLT_CIRCLE_D = 46.0     # 3x M3 into the large drum web
 CRANK_BOLT_COUNT = 3
 CRANK_BORE_D = HIP_SHAFT_D + 2.0   # clears the hip shaft; the drum carries the bearings
@@ -234,6 +244,7 @@ FSR_WIRE_GROOVE_Y = -5.5       # groove offset from the link centreline (foot si
 M2_CLEAR = 2.4
 M3_CLEAR = 3.4
 M4_CLEAR = 4.5
+M3_TAP_D = 2.5                 # M3 tapped (self-threading) hole
 M3_INSERT_D = 4.0              # heat-set insert pilot hole
 M3_INSERT_DEPTH = 5.7
 M3_NUT_AF = 5.5
