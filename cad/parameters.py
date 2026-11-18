@@ -319,6 +319,8 @@ M4_NUT_AF = 7.0
 PRESS_FIT = 0.05               # bearing seat undersize (radial, per side)
 CLEARANCE = 0.3                # sliding fit
 FILLET = 1.0
+STL_LINEAR_TOL = 0.05          # STL chordal deviation (mm)
+STL_ANGULAR_TOL = 0.2          # STL angular deviation (rad)
 
 PRINT_BED_X = 220.0
 PRINT_BED_Y = 220.0

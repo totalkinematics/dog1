@@ -1,0 +1,177 @@
+"""Export every printable part to STL and STEP from the parametric builders.
+
+Usage:
+    uv run python cad/export_all.py [--out stl] [--no-step]
+
+Writes <out>/<part>.stl, <out>/step/<part>.step and <out>/manifest.csv, then
+checks that every STL is a watertight mesh whose volume matches the CAD solid
+and that it fits the print bed (PRINT_BED_* in cad/parameters.py, any axis up,
+in-plane rotation allowed). STL/STEP files in <out> that no builder produces
+any more are deleted. Exits non-zero on any failure or if the run exceeds the
+spec's 180 s budget.
+"""
+
+import argparse
+import csv
+import math
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import cadquery as cq  # noqa: E402
+import trimesh  # noqa: E402
+
+from cad import build_capstan, build_chassis, build_ebox, build_leg  # noqa: E402
+from cad import parameters as P  # noqa: E402
+
+BUILDERS = (build_chassis, build_ebox, build_leg, build_capstan)
+TIME_BUDGET_S = 180.0
+VOLUME_TOL = 0.02
+
+# Print material per part (decisions D3). A part with no entry fails the export.
+MATERIAL = {
+    "chassis_core_front": "PLA+",
+    "chassis_core_rear": "PLA+",
+    "cam_mount": "PLA+",
+    "tof_mount": "PLA+",
+    "ebox": "PLA+",
+    "ebox_lid": "PLA+",
+    "leg_crank": "PETG",
+    "leg_distal_front": "PETG",
+    "leg_distal_rear_left": "PETG",
+    "leg_distal_rear_right": "PETG",
+    "leg_foot_cup": "TPU 95A",
+    "capstan_small_drum": "PET-CF (100% infill)",
+    "capstan_large_drum": "PETG",
+}
+
+
+def collect() -> tuple[dict[str, cq.Workplane], dict[str, int]]:
+    parts: dict[str, cq.Workplane] = {}
+    qty: dict[str, int] = {}
+    for mod in BUILDERS:
+        for name, wp in mod.parts().items():
+            if name in parts:
+                raise SystemExit(f"duplicate part name: {name}")
+            parts[name] = wp
+            qty[name] = mod.PART_QTY[name]
+    return parts, qty
+
+
+def fits_bed(extents) -> tuple[bool, str]:
+    """Try each axis up and in-plane rotations of the bounding rectangle."""
+    e = [float(v) for v in extents]
+    for up in range(3):
+        if e[up] > P.PRINT_BED_Z:
+            continue
+        a, b = (e[i] for i in range(3) if i != up)
+        for deg in range(0, 91):
+            t = math.radians(deg)
+            w = a * math.cos(t) + b * math.sin(t)
+            d = a * math.sin(t) + b * math.cos(t)
+            if w <= P.PRINT_BED_X and d <= P.PRINT_BED_Y:
+                return True, f"{'xyz'[up]}-up rot {deg} deg"
+    return False, "no orientation fits"
+
+
+def remove_stale(out: Path, names: set[str]) -> list[str]:
+    removed = []
+    for pattern, folder in (("*.stl", out), ("*.step", out / "step")):
+        if not folder.is_dir():
+            continue
+        for f in folder.glob(pattern):
+            if f.stem not in names:
+                f.unlink()
+                removed.append(str(f.relative_to(out)))
+    return removed
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", type=Path, default=ROOT / "stl")
+    ap.add_argument("--no-step", action="store_true", help="skip STEP export")
+    args = ap.parse_args(argv)
+
+    t0 = time.monotonic()
+    out: Path = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if not args.no_step:
+        (out / "step").mkdir(exist_ok=True)
+
+    parts, qty = collect()
+    missing = sorted(set(parts) - set(MATERIAL))
+    if missing:
+        print("FAILED: no material assigned for", ", ".join(missing))
+        return 1
+    for f in remove_stale(out, set(parts)):
+        print(f"removed stale {f}")
+
+    failures: list[str] = []
+    rows = []
+    total_cm3 = 0.0
+    for name, wp in parts.items():
+        solid = wp.val()
+        if not solid.isValid():
+            failures.append(f"{name}: invalid solid")
+        stl = out / f"{name}.stl"
+        cq.exporters.export(
+            wp, str(stl), exportType="STL",
+            tolerance=P.STL_LINEAR_TOL, angularTolerance=P.STL_ANGULAR_TOL,
+        )
+        if not args.no_step:
+            cq.exporters.export(wp, str(out / "step" / f"{name}.step"), exportType="STEP")
+
+        mesh = trimesh.load(stl, force="mesh")
+        watertight = bool(mesh.is_watertight)
+        vol = float(mesh.volume)
+        cad_vol = float(solid.Volume())
+        vol_ok = vol > 0 and abs(vol - cad_vol) <= VOLUME_TOL * cad_vol
+        bed_ok, how = fits_bed(mesh.extents)
+        if not watertight:
+            failures.append(f"{name}: not watertight")
+        if not vol_ok:
+            failures.append(f"{name}: mesh volume {vol:.0f} vs CAD {cad_vol:.0f} mm3")
+        if not bed_ok:
+            failures.append(f"{name}: does not fit the bed")
+        total_cm3 += qty[name] * vol / 1000.0
+        ex = mesh.extents
+        rows.append({
+            "part": name,
+            "qty": qty[name],
+            "material": MATERIAL[name],
+            "volume_cm3": round(vol / 1000.0, 2),
+            "extents_mm": f"{ex[0]:.1f} x {ex[1]:.1f} x {ex[2]:.1f}",
+            "watertight": watertight,
+            "bed_orientation": how,
+        })
+        print(
+            f"{name:24s} qty={qty[name]:2d} {MATERIAL[name]:22s} vol={vol / 1000:7.2f} cm3 "
+            f"extents={ex[0]:.1f}x{ex[1]:.1f}x{ex[2]:.1f} watertight={watertight} "
+            f"vol_match={vol_ok} bed={bed_ok} ({how})"
+        )
+
+    with open(out / "manifest.csv", "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    elapsed = time.monotonic() - t0
+    print(f"parts: {len(parts)} unique, {sum(qty.values())} printed; solid volume {total_cm3:.0f} cm3")
+    print(f"elapsed: {elapsed:.1f} s (budget {TIME_BUDGET_S:.0f} s)")
+    if elapsed > TIME_BUDGET_S:
+        failures.append(f"export took {elapsed:.1f} s")
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  " + f)
+        return 1
+    print("OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
