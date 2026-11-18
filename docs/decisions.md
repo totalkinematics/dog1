@@ -941,3 +941,26 @@ the Murshid `dev-get_iq` firmware before installing the boards (spec 4.1).
 Interlink FSR 402 that the spec names and the D7 cup pocket fits. The BOM uses
 SparkFun SEN-09375 (Interlink 402) instead. The link checker's page title
 showed the mismatch. Check titles, not just status codes, after BOM edits.
+
+---
+
+## D21. Firmware conventions
+
+- **One source of numbers.** `firmware/gen_params.py` runs before every
+  PlatformIO build and writes `firmware/include/dog1_params.h` from
+  `cad/parameters.py`. The header is git-ignored, so the firmware can't drift
+  from the CAD.
+- **Frames and units.** Body frame and millimetres as in `cad/parameters.py`.
+  Joint angles are radians at the joint, after the 9.6:1 capstan, relative to
+  the zero pose. Positive ab/ad swings the foot outward on both sides, and
+  positive A and B turn the cranks forward. The foot point is the squash ball
+  centre, 92.5 mm outboard of the ab/ad axis (D11).
+- **Kinematics.** The rear crank tip, knee and foot form a rigid triangle
+  (d, m, phi), so the inverse kinematics solves crank B to the foot first,
+  then the knee, then crank A to the knee, taking the far knee. The forward
+  kinematics uses the same far-knee choice.
+- **Limits.** `jointPoseAllowed()` is the C++ copy of
+  `joint_pose_allowed(..., end)`: the per-joint ranges, D12 and D19. It
+  rejects NaN. The pytest suite compares it with the Python definition.
+- **Warnings.** Our sources build with `-Wall -Wextra -Wdouble-promotion
+  -Werror`, and the acceptance check fails on any warning in the build log.
