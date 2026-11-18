@@ -314,3 +314,57 @@ zero ab/ad, a track of about 338 mm. The overall width is about 378 mm, about
 25 mm wider than CARA 2.0's 353 mm. This follows from the spec's 180 mm hip
 width plus e. A narrower stance would mean changing `BODY_WIDTH` or e in the
 spec. It is not changed here.
+
+---
+
+## D10. Hip block, ab/ad motors and capstan centre distance
+
+**Ab/ad envelope (amends D9).** Everything around the ab/ad axis that does not
+turn with the pitch joints (the bearing bosses, and later the carrier hub)
+stays within 16 mm of the axis (`ABAD_ENVELOPE_R`). The pitch drums start
+18 mm from the axis, so their inner face moves from y = 100 to **y = 108**
+(`PITCH_DRUM_INNER_Y`). Rotating about the ab/ad axis keeps each point's
+distance from it, so no pitch drum can reach the envelope at any ab/ad or
+pitch angle. With D9's y = 100, a 6801 boss reached y = 105 and hit the drum
+hub. Moving the drums outboard also adds clearance to the core, and
+`cad/build_hip.py` reruns the D9 sweep and reports it.
+
+**Hip block.** One printed PETG block per end bolts to the core end wall with
+the D8 4x M4. The rear block is the same part turned 180 deg about Z.
+
+- **Bosses.** Each ab/ad shaft runs in two 6801 bearings, one seated at each
+  end of a 24 mm boss of 15 mm radius.
+- **Arms.** A web joins each boss to the end plate from the inboard side,
+  which the pitch drums never sweep.
+- **ToF notch.** A notch clears the ToF bracket flange. It is unused on the
+  rear block.
+
+The builder checks the block with a boolean sweep. It intersects the block
+with a cylinder that covers everything turning about the pitch axis (rim
+radius + 2 mm, from y = 108 out to the link plane) at 13 ab/ad angles across
++/-30 deg, on both sides. It also checks the block against the core, the ToF
+bracket and the camera bracket.
+
+**Ab/ad motors.** Each ab/ad motor is fixed to the hip block, one capstan
+centre distance from its axis at 225 deg (inboard and down), with its shaft
+along +X.
+
+- **Position.** That puts the motor body below the core floor. The left and
+  right motors sit about 7.5 mm apart.
+- **Drive.** The small drum sits in the ab/ad rope plane, just ahead of the
+  boss at x = 185-194.
+- **Ab/ad large drum.** It turns with the leg carrier and needs a hub that fits
+  the 16 mm envelope and only a 90 deg sector (+/-30 deg ROM plus anchor lands).
+  It is a separate part, built in the carrier step.
+
+**Capstan centre distance (fix).** The centre distance was the sum of the two
+rope radii, 76.85 mm. That put the small drum's flanges (radius 10.25 mm)
+3.1 mm into the large drum rim, which is 9 mm thick, between flanges only
+6.5 mm apart. It is now rim radius + flange radius + 1 mm = **80.95 mm**
+(`CAPSTAN_CENTRE_DIST`). The 9.6:1 ratio depends only on the two rope
+diameters and is unchanged.
+
+**Open: link plane.** Between the drum face (y = 108) and the D9 link plane
+(y = 135) there are 27 mm. Two 9 mm drums and two 8 mm cranks need 34 mm. The
+carrier step sets the pitch stack and either moves the link plane outboard or
+changes the stack, and records the choice here.

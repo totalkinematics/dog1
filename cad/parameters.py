@@ -67,7 +67,11 @@ LARGE_DRUM_RIM_BAND = 8.0         # radial depth of the rim
 # The 3 crank bolts sit at +60, +180, +300 deg from it (decisions D7).
 CRANK_DRUM_CLOCK_DEG = -90.0
 
-CAPSTAN_CENTRE_DIST = (CAPSTAN_SMALL_DRUM_D_EFF + CAPSTAN_LARGE_DRUM_D_EFF) / 2
+LARGE_DRUM_RIM_R = CAPSTAN_LARGE_DRUM_D_EFF / 2 - ROPE_DIAMETER / 2 + LARGE_DRUM_GROOVE_DEPTH
+CAPSTAN_RUNNING_GAP = 1.0         # small drum flange to large drum rim
+# The centre distance clears the small drum flanges past the large drum rim.
+# The ratio depends only on the two rope diameters (decisions D10).
+CAPSTAN_CENTRE_DIST = LARGE_DRUM_RIM_R + SMALL_DRUM_FLANGE_D / 2 + CAPSTAN_RUNNING_GAP
 
 # Jackscrew tensioner (SPEC: integrated M3 jackscrews on the large drums)
 TENSIONER_SCREW = 3.0
@@ -230,8 +234,29 @@ HIP_BLOCK_BOLT_Z = 40.0
 ABAD_AXIS_Y = BODY_WIDTH / 2
 ABAD_AXIS_Z = -LEG_PIVOT_OFFSET_H
 LINK_PLANE_Y = ABAD_AXIS_Y + LEG_HIP_OFFSET_E
-PITCH_DRUM_INNER_Y = ABAD_AXIS_Y + 10.0   # inboard face of the inner pitch drum
+# Radius around the ab/ad axis that holds the ab/ad bearing bosses and the
+# carrier hub. The pitch drums start beyond it, so nothing inside it can meet a
+# pitch drum at any ab/ad or pitch angle (decisions D10).
+ABAD_ENVELOPE_R = 16.0
+PITCH_DRUM_INNER_Y = ABAD_AXIS_Y + ABAD_ENVELOPE_R + 2.0   # inboard face of the inner pitch drum
 HIP_SWEEP_CLEARANCE_MIN = 10.0            # pitch drum sweep to core side wall
+HIP_SWEEP_MARGIN = 2.0                    # added to the drum radius in the hip block sweep check
+
+# Hip block (decisions D10): one per end, bolted to the core end wall. It
+# carries both ab/ad bearing bosses and both ab/ad motors at that end.
+HIP_BLOCK_PLATE_T = 8.0
+HIP_BLOCK_PLATE_HALF_W = 58.0
+HIP_BLOCK_PLATE_Z0 = -BODY_HEIGHT / 2
+HIP_BLOCK_PLATE_Z1 = 50.0
+HIP_BLOCK_TOF_NOTCH_CLEAR = 1.0           # notch around the ToF bracket flange
+ABAD_BOSS_R = ABAD_ENVELOPE_R - 1.0
+ABAD_BOSS_L = 24.0                        # two 6801s, one seated at each end
+HIP_ARM_H = 24.0                          # web from the end plate to each boss
+ABAD_MOTOR_CLOCK_DEG = 225.0              # around the ab/ad axis, from +Y toward +Z (left leg)
+ABAD_MOTOR_PLATE_T = 4.0
+ABAD_MOTOR_PLATE_D = 44.0
+ABAD_MOTOR_WEB_W = 30.0
+ABAD_DRUM_GAP = 1.0                       # motor plate to small drum hub; boss end to ab/ad drum
 
 CAM_BRACKET_X0 = 110.0            # aft end of the bracket base on the core top lips
 CAM_BRACKET_BOLT_X = (120.0, 150.0)
@@ -369,6 +394,13 @@ TORSO_CLEARANCE_NOM = STANDING_HEIGHT_NOM - BODY_HEIGHT / 2   # chassis floor ->
 
 # Ball centre, outboard of the rear distal link mid-plane (decisions D7).
 FOOT_LATERAL_OFFSET = LINK_THICK / 2 + FOOT_SPIGOT_LEN + FOOT_CUP_THICK + FOOT_BALL_DIAMETER / 2
+
+# Hip block and ab/ad capstan positions along X (decisions D10).
+HIP_BLOCK_X0 = CHASSIS_CORE_LENGTH / 2
+ABAD_DRUM_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + ABAD_DRUM_GAP
+ABAD_ROPE_PLANE_X = ABAD_DRUM_X0 + LARGE_DRUM_RIM_THICK / 2
+SMALL_DRUM_HUB_TO_CORE_MID = SMALL_DRUM_HUB_LEN + SMALL_DRUM_FLANGE_T + SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH / 2
+ABAD_MOTOR_FACE_X = ABAD_ROPE_PLANE_X - SMALL_DRUM_HUB_TO_CORE_MID - ABAD_DRUM_GAP - ABAD_MOTOR_PLATE_T
 
 
 def rad(deg):
