@@ -936,3 +936,8 @@ KV.
 
 **XDrive.** The stock firmware's CAN support is broken (spec section 2). Flash
 the Murshid `dev-get_iq` firmware before installing the boards (spec 4.1).
+
+**Foot FSR.** Adafruit product 166 now ships an Alpha MF01A round FSR, not the
+Interlink FSR 402 that the spec names and the D7 cup pocket fits. The BOM uses
+SparkFun SEN-09375 (Interlink 402) instead. The link checker's page title
+showed the mismatch. Check titles, not just status codes, after BOM edits.
