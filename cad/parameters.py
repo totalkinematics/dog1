@@ -38,6 +38,14 @@ JOINT_SPREAD_MIN_DEG = 20.0    # theta_A - theta_B: no crossing, no singular ext
 JOINT_SPREAD_MAX_DEG = 140.0
 LEG_DIRECTION_MAX_DEG = 45.0   # |(theta_A + theta_B) / 2|: foot stays below the hip
 
+# Toward-centre limit (decisions D19): a front leg may point no further back,
+# and a rear leg no further forward, than this mean crank angle. It keeps the
+# legs clear of the battery cradle and of the other leg on the same side.
+LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG = 20.0
+# Gait foot neutral point: ahead of the front hips, behind the rear hips (D19).
+GAIT_FOOT_NEUTRAL_OFFSET_X = 40.0
+GAIT_STEP_HALF_MAX = 100.0     # +/- foot travel about the neutral point (0.4 m/s at 2 Hz)
+
 # Zero pose: cranks symmetric about straight down, foot under the hip at
 # LEG_ZERO_REACH (distance hip pitch axis -> knee pin).
 LEG_ZERO_REACH = 245.0
@@ -474,17 +482,31 @@ def small_drum_length(hub_ext=0.0):
             + SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH + SMALL_DRUM_BOSS_L)
 
 
-def joint_pose_allowed(q_a_deg, q_b_deg):
-    """True if a crank pose is inside the per-joint and coupled limits (D12)."""
+def joint_pose_allowed(q_a_deg, q_b_deg, end=None):
+    """True if a crank pose is inside the per-joint and coupled limits (D12).
+
+    With end 'front' or 'rear' the toward-centre limit applies too (D19). The
+    firmware, simulator and leg workspace checks pass the end; end=None gives
+    the superset that the carrier and hip sweeps use.
+    """
     half = zero_pose_crank_half_angle_deg()
     spread = 2 * half + q_a_deg - q_b_deg
     direction = (q_a_deg + q_b_deg) / 2
-    return (
+    inside = (
         abs(q_a_deg) <= JOINT_A_RANGE_DEG
         and abs(q_b_deg) <= JOINT_B_RANGE_DEG
         and JOINT_SPREAD_MIN_DEG <= spread <= JOINT_SPREAD_MAX_DEG
         and abs(direction) <= LEG_DIRECTION_MAX_DEG
     )
+    if not inside:
+        return False
+    if end is None:
+        return True
+    if end == "front":
+        return direction >= -LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG
+    if end == "rear":
+        return direction <= LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG
+    raise ValueError(f"end must be 'front', 'rear' or None, not {end!r}")
 
 
 def pitch_motor_clock_deg(end, joint):
@@ -571,6 +593,32 @@ ABAD_STRAND_TRIM = sqrt((LARGE_DRUM_RIM_R + ROPE_STRAND_MARGIN + ROPE_DIAMETER /
                         - (CAPSTAN_LARGE_DRUM_D_EFF / 2) ** 2) + 1.0
 CARRIER_LINK_CLEARANCE_MIN = PITCH_MOTOR_CLEARANCE_MIN
 CARRIER_PART_MARGIN = 1.0
+
+# Battery cradle under the core floor (decisions D18). Kobalt 24V 3Ah pack lying
+# on its side, sliding along Y into the Power Wheels adapter at the +X end.
+# The envelope values are approximate: measure the pack and adapter before printing.
+BATTERY_ENVELOPE_X = 115.0        # pack height ~80 + adapter ~35
+BATTERY_ENVELOPE_Y = 130.0        # pack length, the slide direction
+BATTERY_ENVELOPE_Z = 85.0         # pack width, vertical
+BATTERY_FIT_CLEAR = 1.0
+CRADLE_WALL = 3.0
+CRADLE_FLOOR = 3.0
+CRADLE_TOP_T = 4.0                # top plate and bolt flanges against the core floor
+CRADLE_FLANGE_EXT = 12.0          # flange beyond each X wall, carries the M4 bolts
+CRADLE_BOLT_X = BATTERY_ENVELOPE_X / 2 + BATTERY_FIT_CLEAR + CRADLE_WALL + CRADLE_FLANGE_EXT / 2
+CRADLE_BOLT_Y = 35.0
+CRADLE_EAR_L = 8.0                # strap ears beyond the open -Y end
+CRADLE_STRAP_W = 22.0             # 20 mm hook-and-loop strap
+CRADLE_STRAP_SLOT = 3.0
+CRADLE_ADAPTER_SLOT_Y = 25.0      # 2x vertical M3 slots in the +X wall for the adapter
+CRADLE_ADAPTER_SLOT_L = 20.0
+BATTERY_CABLE_HOLE_X = 50.0       # through the cradle top and the front core half floor
+BATTERY_CABLE_HOLE_D = 14.0
+MASS_BATTERY_ADAPTER = 0.12       # approx.
+TORSO_GROUND_CLEARANCE_MIN = 150.0   # spec acceptance check 6
+CRADLE_LEG_CLEARANCE_MIN = 2.0
+CRADLE_Z_BOTTOM = (-BODY_HEIGHT / 2 - CRADLE_TOP_T - BATTERY_ENVELOPE_Z - BATTERY_FIT_CLEAR
+                   - CRADLE_FLOOR)
 
 
 def rad(deg):

@@ -25,10 +25,12 @@ if str(ROOT) not in sys.path:
 import cadquery as cq  # noqa: E402
 import trimesh  # noqa: E402
 
-from cad import build_capstan, build_carrier, build_chassis, build_ebox, build_hip, build_leg  # noqa: E402
+from cad import (  # noqa: E402
+    build_battery, build_capstan, build_carrier, build_chassis, build_ebox, build_hip, build_leg,
+)
 from cad import parameters as P  # noqa: E402
 
-BUILDERS = (build_chassis, build_ebox, build_hip, build_carrier, build_leg, build_capstan)
+BUILDERS = (build_chassis, build_ebox, build_battery, build_hip, build_carrier, build_leg, build_capstan)
 TIME_BUDGET_S = 180.0
 VOLUME_TOL = 0.02
 
@@ -40,6 +42,7 @@ MATERIAL = {
     "tof_mount": "PLA+",
     "ebox": "PLA+",
     "ebox_lid": "PLA+",
+    "battery_cradle": "PETG",
     "hip_block_front": "PETG",
     "hip_block_rear": "PETG",
     "carrier_fl": "PETG",

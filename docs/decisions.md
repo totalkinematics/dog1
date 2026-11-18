@@ -796,3 +796,89 @@ a 3 mm wall.
 
 **Printing.** Print each carrier standing on its pitch motor plate, with
 supports under the ab/ad drum and the housings.
+
+---
+
+## D18. Battery cradle under the core floor
+
+**Where.** The spec puts the battery at the centre of the body. dog1 hangs it
+in a cradle under the core floor, centred on the body. It can't go inside the
+core: the opening between the top lips is 68 mm wide and the splice opening is
+60 x 60 mm, so a pack wouldn't go in or come out. The 45 mm deep e-box is too
+shallow. Under the floor the pack sits low, which helps stability, and it
+slides out sideways between the front and rear legs, where nothing is in the
+way.
+
+**How it holds the pack.**
+
+- **Pack.** The Kobalt 24 V 3 Ah pack lies on its side and slides along +Y
+  into the Power Wheels adapter, which screws to the cradle's +X wall through
+  two vertical M3 slots.
+- **Retention.** A 20 mm hook-and-loop strap through the two ears across the
+  open -Y end holds the pack in.
+- **Mounting.** A 4 mm top plate with flanges beyond both X walls takes 4x M4
+  through the core floor at x = +/-67.5, y = +/-35, with nuts inside the core.
+- **Lead.** The adapter lead rises through a 14 mm hole in the top plate and
+  the front core half floor (x = 50).
+- **Material.** PETG.
+
+**Envelope (measure before printing).** I estimated the pack plus adapter at
+115 x 130 x 85 mm (`BATTERY_ENVELOPE_*`), with 1 mm fit clearance. I did not
+measure them. The cradle bottom then sits at z = -148, which leaves **152 mm**
+to the ground at the 300 mm nominal standing height. The spec's acceptance
+check 6 needs more than 150 mm, so a pack more than 2 mm taller than estimated
+fails it. The builder checks this. The fix is a slightly taller stance or a
+thinner floor.
+
+**Checks** (`cad/build_battery.py`):
+
+- ground clearance;
+- bolt heads, nuts, the lead hole and the IMU standoffs clear of each other;
+- no overlap with the core halves, the hip blocks or the ab/ad motors;
+- every leg pose inside the D12 limits, with ab/ad +/-30 deg, at both ends and
+  both sides: the links and the foot ball must clear the cradle's bounding box
+  by at least 2 mm. A folded leg tilted inward swings its foot under the body,
+  so this check matters. Since D19 the poses are the ones allowed at each end.
+
+---
+
+## D19. Toward-centre leg limit
+
+**Problem.** Under the D12 limits alone, the cradle check failed by 10.1 mm:
+the rear-right front distal link at 30 deg inward ab/ad, with the foot pointing
+43 deg toward the body centre. The same study found a problem with no battery
+involved: a front foot could reach back to x = -9 and a rear foot forward to
+x = +29, so the front and rear legs on one side overlapped by 78 mm in x and
+could collide under the body. The core itself was always at least 43 mm clear.
+
+**Limit.** A front leg may point no further back, and a rear leg no further
+forward, than a mean crank angle of D_c (`LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG`).
+Ab/ad turns about X and leaves x unchanged, so separating the legs along X
+holds at every ab/ad angle.
+
+| D_c | Legs to cradle | Legs to core | Same-side leg x gap | Foot x at standing depth, front / rear |
+|---|---|---|---|---|
+| 45 (D12 only) | -10.1 | +43.4 | -77.7 | -185..+192 / -185..+192 |
+| 30 | -9.8 | +47.2 | +23.5 | -124..+192 / -185..+160 |
+| 25 | -1.6 | +47.2 | +70.6 | -96..+192 / -185..+133 |
+| **20** | **+5.5** | **+47.2** | **+112.9** | **-72..+192 / -185..+108** |
+| 15 | +9.4 | +47.2 | +123.3 | -48..+192 / -185..+85 |
+
+(mm, every allowed pose, ab/ad +/-30 deg, both ends and sides.)
+
+**Choice: D_c = 20 deg**, the loosest value that clears both problems.
+
+**Gait consequence.** At 20 deg the front feet reach only 72 mm behind their
+hips, so a stride centred under the hip can't be +/-100 mm. The gait centres
+each foot 40 mm away from the body centre (`GAIT_FOOT_NEUTRAL_OFFSET_X`): ahead
+of the front hips and behind the rear ones, so the neutral feet sit at
+x = +/-230 mm. Front feet then travel -60..+140 mm and rear feet -140..+60 mm
+about their hips, at least 12 mm inside the reachable range. +/-100 mm at 2 Hz
+is the spec's 0.4 m/s trot. The longer support base adds pitch stability.
+
+**Where it applies.** `joint_pose_allowed(q_a, q_b, end)` in
+`cad/parameters.py` is the single definition. The firmware joint limits, the
+simulator and the leg workspace checks pass the end. The carrier and hip
+sweeps keep the D12-only superset (`end=None`), which is the stricter test for
+them. `cad/build_battery.py` checks the cradle clearance, the same-side leg
+gap and the standing stride.

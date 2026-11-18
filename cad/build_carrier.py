@@ -286,12 +286,13 @@ def _rot90(v):
     return np.stack([-v[..., 1], v[..., 0]], axis=-1)
 
 
-def link_poses():
+def link_poses(end=None):
+    """Link points for every allowed pose; end applies the D19 toward-centre limit."""
     c, d, m = P.LEG_UPPER_LINK_C, P.LEG_LOWER_LINK_D, P.FOOT_BALL_OFFSET_M
     d0 = P.zero_pose_crank_half_angle_deg()
     qs = np.arange(-P.JOINT_A_RANGE_DEG, P.JOINT_A_RANGE_DEG + 1e-6, 2.5)
     qa_g, qb_g = np.meshgrid(qs, qs, indexing="ij")
-    ok = np.vectorize(P.joint_pose_allowed)(qa_g, qb_g)
+    ok = np.vectorize(lambda a, b: P.joint_pose_allowed(a, b, end))(qa_g, qb_g)
     qa, qb = qa_g[ok], qb_g[ok]
     ea, eb = _pol(c, d0 + qa), _pol(c, -d0 + qb)
     half = np.linalg.norm(eb - ea, axis=-1, keepdims=True) / 2
