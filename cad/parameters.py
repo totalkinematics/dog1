@@ -225,6 +225,14 @@ CHASSIS_SPLICE_OPENING_H = 60.0
 HIP_BLOCK_BOLT_Y = 38.0           # 4x M4 through each end wall into its hip block
 HIP_BLOCK_BOLT_Z = 40.0
 
+# Hip layout (decisions D9): the ab/ad axis runs along X at the spec hip-to-hip
+# half-width; the 5-bar plane sits e outboard of it; the pitch drums sit between.
+ABAD_AXIS_Y = BODY_WIDTH / 2
+ABAD_AXIS_Z = -LEG_PIVOT_OFFSET_H
+LINK_PLANE_Y = ABAD_AXIS_Y + LEG_HIP_OFFSET_E
+PITCH_DRUM_INNER_Y = ABAD_AXIS_Y + 10.0   # inboard face of the inner pitch drum
+HIP_SWEEP_CLEARANCE_MIN = 10.0            # pitch drum sweep to core side wall
+
 CAM_BRACKET_X0 = 110.0            # aft end of the bracket base on the core top lips
 CAM_BRACKET_BOLT_X = (120.0, 150.0)
 CAM_BRACKET_BOLT_Y = 38.0

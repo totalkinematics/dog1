@@ -282,3 +282,35 @@ pitched 20 deg down with the sensor board on its front face, at the D4 position
 0.9 m ahead, FOV lower edge about 0.5 m ahead.
 
 **Battery.** The battery cradle is placed in the hip block step.
+
+---
+
+## D9. Hip layout
+
+The spec gives e = 45 mm as "hip offset to link plane", but it doesn't say
+where the ab/ad axis sits. The hip pitch axis is at x = +/-190 mm, and the large
+pitch drum (rim radius 69.7 mm) reaches back to x = 120 mm, 40 mm over the
+chassis core, which ends at x = 160 mm. Two readings were swept through ab/ad
++/-30 deg:
+
+| Layout | Ab/ad axis | Pitch drum inner face | Result |
+|---|---|---|---|
+| A | y = 45 (e from the centreline) | y = 50 | Drum enters the core over x = 120-160 |
+| B | y = 90 (spec hip-to-hip half-width) | y = 100 | Drum's closest point over the core is y = 68.5, 18.5 mm clear of the side wall (y = 50) |
+
+**Choice: layout B.**
+
+- **Ab/ad axis.** It runs along X at y = +/-90 mm (`ABAD_AXIS_Y`), which matches
+  `BODY_WIDTH`, and z = -35 mm. It turns in 6801 bearings in a hip block bolted
+  to the core end wall.
+- **Link plane.** The 5-bar plane sits e = 45 mm outboard, at y = +/-135 mm
+  (`LINK_PLANE_Y`).
+- **Pitch drums.** The coaxial pitch drums sit between y = 100 and the link plane.
+- **Clearance check.** The clash check keeps at least 10 mm between the pitch
+  drum sweep and the core (`HIP_SWEEP_CLEARANCE_MIN`).
+
+**Consequence.** With the D7 outboard foot, the feet sit about y = +/-169 mm at
+zero ab/ad, a track of about 338 mm. The overall width is about 378 mm, about
+25 mm wider than CARA 2.0's 353 mm. This follows from the spec's 180 mm hip
+width plus e. A narrower stance would mean changing `BODY_WIDTH` or e in the
+spec. It is not changed here.
