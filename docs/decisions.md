@@ -654,3 +654,56 @@ two 6801s, which sit 24 mm apart. That is well inside a 6801's rating. The
 carrier hub carries the drum on the shaft. The ab/ad motors and their 693
 supports hang from the hip block, which the rework builds and checks with
 boolean sweeps.
+
+---
+
+## D16. Hip block ab/ad drive frame
+
+The D15 stations put both ab/ad motors near the centreline, ahead of the core,
+so the hip block grows a frame to carry them. `cad/build_hip.py` builds it. The
+D10 ab/ad motor plates, webs and parameters are removed.
+
+| Element | Geometry | Why there |
+|---|---|---|
+| Spine | abs(y) <= 14, z -26 to -6, from the end plate (x = 160) to the right motor plate (x = 243.75) | No ab/ad rim comes within 20.3 mm of the centreline. The left motor passes about 4.3 mm below it, and the ToF field of view passes above it. |
+| Motor plates | 44 mm discs, 4 mm thick, at the D15 stations, each joined to the spine by a 20 mm web | They carry the motor and the outboard strut |
+| Outboard struts | Parallel to X, 8 mm wide, 14.5-20.5 mm from the small drum axis at clock 260 deg (left; right mirrored), from the motor plate to the 693 housing | See below |
+| 693 housings | Seat open toward the drum, 2 mm shoulder wall with a 5.5 mm hole | The shoulder holds the outer ring and passes the dowel |
+
+**Strut clock.** The rope strands leave each small drum at +/-39.6 deg either
+side of the direction away from the ab/ad axis (clock 197.5 deg) and run toward
+the large drum. Clock 260 deg is 62.5 deg off that direction. At lower clocks
+the strut runs into the other side's drive, only 25.6 mm away. At higher
+clocks it closes on the lower strand. Moving the strut further out opens the
+gap to the strand. Hand estimates: about 4 mm to the lower strand's surface,
+about 13 mm to the other side's small drum, about 14 mm to the ab/ad rim. The
+builder prints the measured gaps and enforces them with booleans: strands with a
+1 mm margin, small drum flanges with 1.5 mm, rims with 2 mm, swept through
+ab/ad +/-30 deg.
+
+**Motor bolts.** The M3 heads sit on the drum side of the plate, on the 25 mm
+circle at 45, 135, 225 and 315 deg around the motor axis, clear of the strut.
+Each ab/ad motor is clocked to match.
+
+**Assembly order.** The small drum is 17.5 mm long between faces 19 mm apart.
+With its dowel fitted it is 23 mm, so the dowel goes in last:
+
+1. Press the 693 into its housing seat from the drum side.
+2. Place the small drum, without its dowel, between the plate and the housing.
+3. Shim the hub 1 mm off the plate and press the dowel through the shoulder
+   hole and the 693 bore into the boss.
+4. Slide the motor shaft into the bore from the far side of the plate, bolt
+   the motor, and tighten the set screw through the gap at the hub.
+
+**Loads.** At the 12 Nm joint peak each ab/ad small drum takes roughly 250 N of
+net rope load, mostly sideways. It goes through the plate, web and strut into
+the spine, which cantilevers up to 84 mm from the end plate. The 28 x 20 mm PETG
+section sees about 8 MPa in bending. That is inside PETG's strength; creep
+under rope preload is the risk, so commissioning checks the motor plates for
+deflection.
+
+**Parts and printing.** `hip_block_front` and `hip_block_rear` (its fore-aft
+mirror), one of each. The builder checks the front block against every
+envelope and the rear block against the rear core half. Everything else at the
+rear is the mirror image of the front. Print each block standing on its end
+plate, with supports under the motor plates and housings.

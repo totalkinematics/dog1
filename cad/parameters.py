@@ -276,11 +276,8 @@ HIP_BLOCK_TOF_NOTCH_CLEAR = 1.0           # notch around the ToF bracket flange
 ABAD_BOSS_R = ABAD_ENVELOPE_R - 1.0
 ABAD_BOSS_L = 24.0                        # two 6801s, one seated at each end
 HIP_ARM_H = 24.0                          # web from the end plate to each boss
-# D10 value, superseded by ABAD_DRIVE_CLOCK_DEG (D15); removed in the hip block rework.
-ABAD_MOTOR_CLOCK_DEG = 225.0              # around the ab/ad axis, from +Y toward +Z (left leg)
 ABAD_MOTOR_PLATE_T = 4.0
 ABAD_MOTOR_PLATE_D = 44.0
-ABAD_MOTOR_WEB_W = 30.0
 ABAD_DRUM_GAP = 1.0                       # motor plate to small drum hub; boss end to ab/ad drum
 
 CAM_BRACKET_X0 = 110.0            # aft end of the bracket base on the core top lips
@@ -420,13 +417,9 @@ TORSO_CLEARANCE_NOM = STANDING_HEIGHT_NOM - BODY_HEIGHT / 2   # chassis floor ->
 # Ball centre, outboard of the rear distal link mid-plane (decisions D7).
 FOOT_LATERAL_OFFSET = LINK_THICK / 2 + FOOT_SPIGOT_LEN + FOOT_CUP_THICK + FOOT_BALL_DIAMETER / 2
 
-# Hip block and ab/ad capstan positions along X (decisions D10). The ab/ad
-# values are superseded by abad_drive() (D15) and removed in the hip block rework.
+# Hip block station along X (decisions D10). Ab/ad drive stations: abad_drive() (D15).
 HIP_BLOCK_X0 = CHASSIS_CORE_LENGTH / 2
-ABAD_DRUM_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + ABAD_DRUM_GAP
-ABAD_ROPE_PLANE_X = ABAD_DRUM_X0 + LARGE_DRUM_RIM_THICK / 2
 SMALL_DRUM_HUB_TO_CORE_MID = SMALL_DRUM_HUB_LEN + SMALL_DRUM_FLANGE_T + SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH / 2
-ABAD_MOTOR_FACE_X = ABAD_ROPE_PLANE_X - SMALL_DRUM_HUB_TO_CORE_MID - ABAD_DRUM_GAP - ABAD_MOTOR_PLATE_T
 
 # Pitch stack along Y, left leg (decisions D11). From the inboard face of the
 # front crank: crank A | gap | drum B (front distal link in the same plane,
@@ -533,6 +526,26 @@ def abad_drive(side):
         "motor_y": side * (ABAD_AXIS_Y + CAPSTAN_CENTRE_DIST * cos(a)),
         "motor_z": ABAD_AXIS_Z + CAPSTAN_CENTRE_DIST * sin(a),
     }
+
+
+# Hip block ab/ad drive frame (decisions D16). Front-end body frame.
+HIP_SPINE_HALF_W = 14.0           # central spine |y| <= this; no ab/ad rim reaches |y| < 20.3
+HIP_SPINE_Z0 = -26.0              # about 4.3 mm above the left ab/ad motor
+HIP_SPINE_Z1 = -6.0               # below the ToF field of view at the spine's front end
+ABAD_PLATE_WEB_W = 20.0           # web from each ab/ad motor plate up to the spine
+ABAD_PLATE_WEB_Z0 = -45.0         # web bottom, inside the plate disc
+# Outboard 693 support for each ab/ad small drum: a strut parallel to X from the
+# motor plate to a bearing housing past the drum's dowel boss. Clock around the
+# small drum axis, from +Y toward +Z, left side (right side mirrored).
+OUTBOARD_STRUT_CLOCK_DEG = 260.0
+OUTBOARD_STRUT_R0 = SMALL_DRUM_FLANGE_D / 2 + 4.25   # 4.25 mm past the flanges
+OUTBOARD_STRUT_R1 = OUTBOARD_STRUT_R0 + 6.0
+OUTBOARD_STRUT_W = 8.0
+OUTBOARD_HOUSING_R = BEARING_693[1] / 2 + 3.0
+OUTBOARD_HOUSING_WALL = 2.0       # shoulder wall behind the 693
+OUTBOARD_SHOULDER_D = 5.5         # passes the dowel and inner ring, holds the outer ring
+HIP_DRIVE_CLEARANCE_MIN = 1.5     # hip block to the small drum flanges
+ROPE_STRAND_MARGIN = 1.0          # hip block to the ab/ad rope strands
 
 
 def rad(deg):

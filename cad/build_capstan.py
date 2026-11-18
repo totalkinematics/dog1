@@ -73,17 +73,19 @@ def small_drum_checks() -> dict[str, bool]:
     ext_b = P.SMALL_DRUM_B_HUB_EXT
     rope_a = P.PITCH_MOTOR_PLATE_Y1 + gap + small_drum_core_mid(0.0)
     rope_b = P.PITCH_MOTOR_PLATE_Y1 + gap + small_drum_core_mid(ext_b)
-    rope_abad = P.ABAD_MOTOR_FACE_X + P.ABAD_MOTOR_PLATE_T + gap + small_drum_core_mid(0.0)
     checks = {
         "drum A core on rope plane A": abs(rope_a - P.ROPE_PLANE_A_Y) < 1e-6,
         "drum B core on rope plane B": abs(rope_b - P.ROPE_PLANE_B_Y) < 1e-6,
-        "ab/ad drum core on ab/ad rope plane": abs(rope_abad - P.ABAD_ROPE_PLANE_X) < 1e-6,
         "bore takes the full shaft engagement": P.SMALL_DRUM_BORE_DEPTH >= P.SMALL_DRUM_SHAFT_ENGAGE
         and P.SMALL_DRUM_SHAFT_ENGAGE == P.MOTOR_SHAFT_LEN - t - gap,
         "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_SHAFT_ENGAGE
         and P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_HUB_LEN,
         "dowel passes through the 693": P.SMALL_DRUM_DOWEL_PROTRUSION >= P.BEARING_693[2] + P.OUTBOARD_BEARING_GAP,
     }
+    for side, tag in ((1, "left"), (-1, "right")):
+        dv = P.abad_drive(side)
+        core = dv["plate_inner_x"] - dv["facing"] * (gap + small_drum_core_mid(0.0))
+        checks[f"{tag} ab/ad drum core on its rope plane"] = abs(core - dv["rope_x"]) < 1e-6
     for label, ext in (("A", 0.0), ("B", ext_b)):
         total = P.small_drum_length(ext)
         dowel0 = total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
