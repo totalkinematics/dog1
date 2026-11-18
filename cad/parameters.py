@@ -123,13 +123,17 @@ TOF_BOARD_H = 25.4
 TOF_HOLE_SPACING = 20.3        # 0.8 in square hole pattern
 TOF_HOLE_D = 3.3
 
-IMU_MOUNT_X = 0.0              # at the body centre: least lever arm to CoM
-IMU_MOUNT_Y = 0.0
-IMU_MOUNT_Z = -BODY_HEIGHT / 2 + CHASSIS_FLOOR + 6.0   # standoffs on chassis floor
 IMU_BOARD_W = 25.4             # SparkFun BNO086 Qwiic 1.0 x 1.0 in
 IMU_BOARD_H = 25.4
 IMU_HOLE_SPACING = 20.3
 IMU_HOLE_D = 3.3
+IMU_SPLICE_GAP = 5.0           # board edge to the chassis splice wall
+IMU_STANDOFF_H = 6.0           # M3 insert standoffs on the front core half floor
+IMU_STANDOFF_D = 7.0
+# Just forward of the x = 0 splice wall (decisions D8).
+IMU_MOUNT_X = CHASSIS_SPLIT_FLANGE / 2 + IMU_SPLICE_GAP + IMU_BOARD_W / 2
+IMU_MOUNT_Y = 0.0
+IMU_MOUNT_Z = -BODY_HEIGHT / 2 + CHASSIS_FLOOR + IMU_STANDOFF_H   # board underside
 
 # --------------------------------------------------------------------------
 # Companion computer: Raspberry Pi 4 Model B (owner change, decisions D2)
@@ -207,6 +211,45 @@ CSI_SLOT_Z = 6.0               # slot centre above the floor top
 FAN_OPENING_D = FAN_SIZE - 2.0
 FAN_GRILLE_BARS = 3
 FAN_GRILLE_BAR_W = 2.0
+
+# --------------------------------------------------------------------------
+# Chassis core details and perception brackets (decisions D8)
+# --------------------------------------------------------------------------
+CHASSIS_END_WALL = 8.0            # end walls carry the hip block bolts and ToF inserts
+CHASSIS_LIP_W = 12.0              # inward lips along the top of both side walls
+CHASSIS_LIP_THICK = 8.0
+CHASSIS_SPLICE_BOLT_Y = 40.0      # 6x M4 through the splice walls
+CHASSIS_SPLICE_BOLT_Z = (-40.0, 0.0, 40.0)
+CHASSIS_SPLICE_OPENING_W = 60.0   # harness pass-through in both splice walls
+CHASSIS_SPLICE_OPENING_H = 60.0
+HIP_BLOCK_BOLT_Y = 38.0           # 4x M4 through each end wall into its hip block
+HIP_BLOCK_BOLT_Z = 40.0
+
+CAM_BRACKET_X0 = 110.0            # aft end of the bracket base on the core top lips
+CAM_BRACKET_BOLT_X = (120.0, 150.0)
+CAM_BRACKET_BOLT_Y = 38.0
+CAM_BRACKET_BASE_T = 4.0
+CAM_BRACKET_NECK_W = 36.0
+CAM_PLATE_SIZE = 32.0
+CAM_PLATE_T = 3.0
+CAM_STANDOFF_H = 3.0              # M2 standoffs; board on the plate's front face
+CAM_BOARD_THICK = 1.0
+CAM_LENS_DEPTH = 10.0             # PCB front face to lens front (approx.; measure the camera)
+CAM_LENS_OFFSET_Z = 0.0           # lens centre above the hole-pattern centre (approx.; measure)
+CAM_PLATE_SETBACK = CAM_STANDOFF_H + CAM_BOARD_THICK + CAM_LENS_DEPTH
+
+TOF_BRACKET_FLANGE_W = 40.0
+TOF_BRACKET_FLANGE_H = 40.0
+TOF_BRACKET_FLANGE_T = 4.0
+TOF_BRACKET_BOLT_Y = 12.0         # 2x M3 into end wall inserts at z = TOF_MOUNT_Z
+TOF_BRACKET_ARM_W = 12.0
+TOF_BRACKET_ARM_H = 8.0
+TOF_PLATE_SIZE = 30.0
+TOF_PLATE_T = 3.0
+TOF_STANDOFF_H = 3.0              # board on the plate's front face
+TOF_BOARD_THICK = 1.6
+TOF_SENSOR_H = 1.0
+TOF_PLATE_SETBACK = TOF_STANDOFF_H + TOF_BOARD_THICK + TOF_SENSOR_H
 
 # --------------------------------------------------------------------------
 # Actuator envelope (checked against the BOM motor, decisions D6)

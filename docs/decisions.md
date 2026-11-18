@@ -247,3 +247,38 @@ distal link and the cup are symmetric, so one part serves both sides.
 **Bed fit.** The rear distal link is about 228 mm long. It fits the
 220 x 220 mm bed laid diagonally. The bed-fit check therefore allows in-plane
 rotation.
+
+---
+
+## D8. Chassis core and perception brackets
+
+**Split core.** The 320 x 100 x 110 mm core is split at x = 0 into two 160 mm
+halves so each fits the bed. Each half prints standing on its splice face, so
+the floor, walls and top lips print without overhangs. Six M4 bolts pass
+through the two 5 mm splice walls. A 60 x 60 mm opening in the splice walls
+passes the harness.
+
+**Lips and end walls.** Inward lips (12 x 8 mm) along the top of both side
+walls take M3 heat-set inserts for the e-box (x = +/-80 mm) and the camera
+bracket. The 8 mm end walls take 4x M4 for each hip block and, at the front,
+2x M3 inserts for the ToF bracket.
+
+**IMU position.** The spec gives no IMU position. x = 0 would put the board on
+the splice wall, so it sits 22.7 mm forward of centre on the front half floor,
+on 6 mm standoffs with M3 inserts. At 1 rad/s yaw the lever arm adds about
+0.02 m/s^2 of centripetal acceleration, which the firmware ignores.
+
+**Camera bracket.** It screws to the front half's lips between x = 110 and
+160 mm, and a neck carries a plate pitched 15 deg down. The camera board sits on
+the plate's front face on 3 mm M2 standoffs, so the lens lands on the spec
+point (195, 0, 65). Two values are estimates and must be measured on the
+camera before printing: the lens depth above the PCB (`CAM_LENS_DEPTH`) and the
+lens offset from the hole pattern (`CAM_LENS_OFFSET_Z`). An error of 1-2 mm
+moves the image slightly; it does not change the fit.
+
+**ToF bracket.** It bolts to the front end wall, and an arm carries a plate
+pitched 20 deg down with the sensor board on its front face, at the D4 position
+(200, 0, 30). The builder checks the ground hits from D4: beam centre about
+0.9 m ahead, FOV lower edge about 0.5 m ahead.
+
+**Battery.** The battery cradle is placed in the hip block step.
