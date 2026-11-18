@@ -707,3 +707,92 @@ mirror), one of each. The builder checks the front block against every
 envelope and the rear block against the rear core half. Everything else at the
 rear is the mirror image of the front. Print each block standing on its end
 plate, with supports under the motor plates and housings.
+
+---
+
+## D17. Leg carriers and the crossing shafts
+
+**Crossing axes.** The ab/ad axis (along X at y = +/-90, z = -35) and the pitch
+axis (along Y at x = +/-190, z = -35) meet at (+/-190, +/-90, -35). Two shafts
+cannot both pass through that point. The D10 hip boss also ended at x = 184,
+leaving the carrier no room to grip the ab/ad shaft before the 20 mm pitch
+shaft, which occupies x = 180-200.
+
+**Choice: cross-drilled pitch shaft.**
+
+- **Pitch shaft.** A 20 mm rod from y = 78 to 149.5 (71.5 mm,
+  `PITCH_SHAFT_L`). It is pressed into the carrier from y = 78 to 107.5 and
+  has a 12.2 mm cross hole at y = 90. Steel or 6061 rod; the hole is a
+  drill-press job. Outboard it carries both pitch drums' 6704s, and a collar
+  past crank B holds the stack.
+- **Ab/ad shaft.** 12 mm, from x = 158 (retaining clip behind the aft 6801)
+  through both 6801s, the pitch shaft's cross hole and the carrier hub. It
+  ends 3 mm short of the ab/ad drum: 54 mm long on the left, 64 mm on the
+  right. It locks the pitch shaft against turning and sliding.
+- **Hip boss shortened from 24 to 16 mm (`ABAD_BOSS_L`, amends D10).** Two
+  5 mm 6801 seats and a 6 mm shoulder. The carrier hub starts 0.5 mm ahead,
+  at x = 176.5, with 3.5 mm of wall aft of the pitch shaft.
+
+**One printed part per corner** (`carrier_fl`, `carrier_fr`, `carrier_bl`,
+`carrier_br`; PETG). The rear parts are the front parts mirrored fore-aft
+(D12). The left and right parts differ because their ab/ad drum planes are
+staggered (D15).
+
+| Element | Geometry |
+|---|---|
+| Ab/ad hub | Radius 16 about the ab/ad axis, from x = 176.5 to the ab/ad drum's front face |
+| Pitch shaft boss | Radius 17.5 about the pitch axis, y = 76-107.5 (see below) |
+| Ab/ad large drum | D13 169.3 deg sector at the D15 motor clock and drum plane, hub radius 16 |
+| Pitch motor plate | y = 98.75-102.75: two 44 mm discs at the D12 motor clocks, webbed to the pitch boss and to each other |
+| Outboard supports | Strut and 693 housing for each pitch small drum's dowel (D14) |
+
+**Pitch boss radius 17.5, not 16.** The ab/ad hub and the pitch boss are
+cylinders on crossing axes. At equal radii (16 and 16) they meet tangentially,
+and the OCCT union broke into ten fragments with zero total volume. Neither a
+fuzzy boolean tolerance nor moving the shared face at y = 98.75 fixed it.
+A 17.5 mm boss gives one valid solid. `cad/build_carrier.py` checks that the
+two radii differ, and both it and `cad/export_all.py` now fail any part that
+is not exactly one valid solid.
+
+**Ab/ad drum hub and web.** The D13 drum hub (radius 28) can't be used here.
+At x = 215-234 it would reach y = 118, inside pitch drum A's swept disc, so the
+ab/ad drum hub is radius 16. Also, the right drum's web (x = 227-232) would run
+into the right pitch motor A body; studies 5 and 6 sampled only the rim. The
+web is cut back 2 mm around both pitch motor bodies (`ABAD_DRUM_MOTOR_CUT`).
+The rim never enters that region: its inboard edge stays at or below
+y = 66.06, and the cut starts at 66.75.
+
+**Struts.** Each housing hangs on a strut on the side of its small drum away
+from the pitch axis, 14.5-20.5 mm out, 8 mm wide. That side carries no rope:
+the strands leave the small drum 39.6 deg either side of that direction and
+run inward. Housing A sits in crank A's plane. Housing B sits in crank B's
+plane, and its shoulder wall reaches 1.25 mm into the rear distal link's
+plane, where that link never comes near.
+
+**Checks** (`cad/build_carrier.py`):
+
+- **Boolean sweeps.** The carrier and the pitch shaft are swept through ab/ad
+  +/-30 deg against the hip block, core, ToF and camera brackets, both ab/ad
+  motors and both ab/ad small drums (own drum 0.5 mm margin, since the
+  capstan running gap is 1 mm; other drum 1.5 mm).
+- **Ab/ad rope strands.** Both sides, 1 mm margin. The strand length that
+  rides the rim of the carrier's own drum is excluded.
+- **Carrier-frame parts.** The swept pitch drum and crank hub discs, the
+  pitch motors and the pitch small drums.
+- **2D sweep.** Every pose inside the D12 limits, at both ends, checks the
+  links against the struts and housings (at least 2 mm) and the pitch rope
+  strands against them (at least 1 mm).
+- **Mirrors.** The rear parts must be the fore-aft mirrors of the front ones.
+
+**Not checked.** Left carrier against right carrier: their ab/ad drums never
+share an X range (215-224 against 225-234), and their other parts sit more
+than 140 mm apart.
+
+**Load risk.** With the shorter boss, the two 6801s sit 11 mm apart, centre to
+centre. A peak foot load well ahead of the hip can put about 1 kN on them,
+which is near a 6801's static rating (about 1.0 kN). Watch for play in
+commissioning. The upgrade is a 6901 (12x24x6), which fits the same boss with
+a 3 mm wall.
+
+**Printing.** Print each carrier standing on its pitch motor plate, with
+supports under the ab/ad drum and the housings.

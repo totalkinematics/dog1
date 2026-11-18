@@ -1,0 +1,447 @@
+"""Leg carriers: the parts that turn about the ab/ad axes (decisions D12-D17).
+
+Every dimension comes from cad/parameters.py. A carrier is built in the body
+frame at the front end. The rear carriers are the front ones mirrored
+fore-aft (D12); side -1 builds the right carriers with their own ab/ad drum
+plane (D15). One printed part per corner holds:
+
+- the ab/ad hub on the ab/ad shaft and the ab/ad large drum (D13 sector
+  centred on the ab/ad motor, hub at the D10 envelope radius, web cut back
+  around the pitch motors);
+- the seat of the 20 mm pitch shaft, which the ab/ad shaft crosses through a
+  cross hole (D17);
+- the shared pitch motor plate (D12);
+- struts and 693 housings for the outboard dowels of both pitch small drums (D14).
+"""
+
+import math
+import sys
+
+import cadquery as cq
+import numpy as np
+
+from cad import parameters as P
+from cad.build_capstan import _end_block, _sector
+from cad.build_chassis import cam_mount, core_half, tof_mount
+from cad.build_ebox import fits_bed
+from cad.build_hip import (
+    _box, _swept, _xcyl, _ycyl, abad_motor, axis_yz, hip_block_front, side_clock, small_drum_envelope,
+)
+
+CORNERS = {"FL": ("front", 1), "FR": ("front", -1), "BL": ("rear", 1), "BR": ("rear", -1)}
+SIDES = (1, -1)
+JOINTS = ("A", "B")
+TOL_MM3 = 0.01
+SWEEP = np.linspace(-P.ABAD_RANGE_DEG, P.ABAD_RANGE_DEG, 7)
+XH = P.BODY_LENGTH / 2
+ZA = P.ABAD_AXIS_Z
+T = P.LARGE_DRUM_RIM_THICK
+R = P.CAPSTAN_CENTRE_DIST
+
+
+def _wp(shape) -> cq.Workplane:
+    return cq.Workplane("XY").newObject([shape])
+
+
+def _xz_box(cx, cz, ux, uz, along, across, y0, y1) -> cq.Workplane:
+    """Box in the pitch plane: `along` mm in direction (ux, uz), `across` mm normal to it, from y0 to y1."""
+    y0, y1 = sorted((y0, y1))
+    ang = -math.degrees(math.atan2(uz, ux))
+    return (
+        cq.Workplane("XY").box(along, y1 - y0, across)
+        .rotate((0, 0, 0), (0, 1, 0), ang)
+        .translate((cx, (y0 + y1) / 2, cz))
+    )
+
+
+def pitch_xz(r: float, clock: float) -> tuple[float, float]:
+    """Body x, z of a point at radius r and clock (0 down, 90 forward) about the front pitch axis."""
+    t = math.radians(clock)
+    return XH + r * math.sin(t), ZA - r * math.cos(t)
+
+
+def outward(clock: float) -> tuple[float, float]:
+    t = math.radians(clock)
+    return math.sin(t), -math.cos(t)
+
+
+def pitch_stations(joint: str) -> dict:
+    """Small drum, 693 and housing stations along Y (left leg) for a pitch joint."""
+    ext = 0.0 if joint == "A" else P.SMALL_DRUM_B_HUB_EXT
+    y_sd0 = P.PITCH_MOTOR_PLATE_Y1 + P.ABAD_DRUM_GAP
+    boss_end = y_sd0 + P.small_drum_length(ext)
+    brg0 = boss_end + P.OUTBOARD_BEARING_GAP
+    brg1 = brg0 + P.BEARING_693[2]
+    return {
+        "clock": P.pitch_motor_clock_deg("front", joint), "ext": ext, "y_sd0": y_sd0,
+        "boss_end": boss_end, "brg0": brg0, "brg1": brg1, "back": brg1 + P.OUTBOARD_HOUSING_WALL,
+    }
+
+
+def abad_shaft_x1(side: int) -> float:
+    return P.abad_drive(side)["drum_x0"] - P.ABAD_SHAFT_END_GAP
+
+
+def pitch_motor_envelope(side: int, joint: str, margin: float = 0.0):
+    cx, cz = pitch_xz(R, pitch_stations(joint)["clock"])
+    y0 = P.PITCH_MOTOR_FACE_Y - P.MOTOR_HEIGHT - margin
+    return _ycyl(side * y0, side * P.PITCH_MOTOR_FACE_Y, cx, cz, P.MOTOR_DIA / 2 + margin)
+
+
+def abad_drum(side: int):
+    """Ab/ad large drum in the body frame (front end)."""
+    centre = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
+    r_eff = P.CAPSTAN_LARGE_DRUM_D_EFF / 2
+    r_rim = P.LARGE_DRUM_RIM_R
+    r_in = r_rim - P.LARGE_DRUM_RIM_BAND
+    half = P.ABAD_DRUM_SECTOR_DEG / 2
+    tw = P.LARGE_DRUM_WEB_THICK
+    rim = _sector(r_rim, half, T, 0.0, centre).cut(_sector(r_in, half + 1.0, T, 0.0, centre))
+    web = _sector(r_in + 0.5, half, tw, (T - tw) / 2, centre)
+    hub = cq.Workplane("XY").circle(P.CARRIER_HUB_R).extrude(T)
+    drum = rim.union(web).union(hub)
+    r_hc = (P.CARRIER_HUB_R + r_in) / 2
+    hole_d = 0.55 * (r_in - P.CARRIER_HUB_R)
+    for k in (-1, 0, 1):
+        a = math.radians(centre + k * half / 2)
+        drum = drum.cut(
+            cq.Workplane("XY").center(r_hc * math.cos(a), r_hc * math.sin(a)).circle(hole_d / 2).extrude(T)
+        )
+    drum = drum.cut(cq.Solid.makeTorus(r_eff, P.ROPE_DIAMETER / 2 + 0.1).translate(cq.Vector(0, 0, T / 2)))
+    r_blk = r_in - P.TENSIONER_BLOCK_H / 2 + 0.5
+    for ang in (centre - (half - 10.0), centre + (half - 10.0)):
+        drum = drum.union(_end_block(ang, r_blk, T / 2))
+        a = math.radians(ang)
+        drum = drum.cut(cq.Solid.makeCylinder(
+            P.ROPE_HOLE_D / 2, P.LARGE_DRUM_RIM_BAND + 2.0,
+            cq.Vector(r_blk * math.cos(a), r_blk * math.sin(a), T / 2), cq.Vector(math.cos(a), math.sin(a), 0),
+        ))
+    ya, za = axis_yz(side)
+    plane = cq.Plane(origin=(P.abad_drive(side)["drum_x0"], ya, za), xDir=(0, 1, 0), normal=(1, 0, 0))
+    shape = drum.val().transformShape(plane.rG)
+    for j in JOINTS:
+        shape = shape.cut(pitch_motor_envelope(side, j, P.ABAD_DRUM_MOTOR_CUT))
+    return shape
+
+
+def carrier_front(side: int) -> cq.Workplane:
+    ya, za = axis_yz(side)
+    s = side
+    x0 = P.CARRIER_X0
+    dv = P.abad_drive(side)
+    body = _wp(_xcyl(x0, dv["drum_x0"] + T, ya, za, P.CARRIER_HUB_R))
+    body = body.union(_ycyl(s * P.CARRIER_PITCH_BOSS_Y0, s * P.CARRIER_PITCH_BOSS_Y1, XH, za, P.CARRIER_PITCH_BOSS_R))
+    body = body.union(abad_drum(side))
+
+    py0, py1 = P.PITCH_MOTOR_FACE_Y, P.PITCH_MOTOR_PLATE_Y1
+    centres = {}
+    for j in JOINTS:
+        st = pitch_stations(j)
+        cx, cz = pitch_xz(R, st["clock"])
+        centres[j] = (cx, cz)
+        ux, uz = outward(st["clock"])
+        body = body.union(_ycyl(s * py0, s * py1, cx, cz, P.PITCH_MOTOR_PLATE_DISC_D / 2))
+        dx, dz = cx - XH, cz - za
+        ln = math.hypot(dx, dz)
+        body = body.union(_xz_box((XH + cx) / 2, (za + cz) / 2, dx / ln, dz / ln, ln, P.CARRIER_WEB_W, s * py0, s * py1))
+        r0, r1 = P.OUTBOARD_STRUT_R0, P.OUTBOARD_STRUT_R1
+        rm = (r0 + r1) / 2
+        body = body.union(_xz_box(cx + ux * rm, cz + uz * rm, ux, uz, r1 - r0, P.OUTBOARD_STRUT_W,
+                                  s * (py0 + py1) / 2, s * st["back"]))
+        body = body.union(_ycyl(s * st["brg0"], s * st["back"], cx, cz, P.OUTBOARD_HOUSING_R))
+        body = body.union(_xz_box(cx + ux * r1 / 2, cz + uz * r1 / 2, ux, uz, r1, P.OUTBOARD_STRUT_W,
+                                  s * st["brg0"], s * st["back"]))
+    (ax, az), (bx, bz) = centres["A"], centres["B"]
+    ln = math.hypot(bx - ax, bz - az)
+    body = body.union(_xz_box((ax + bx) / 2, (az + bz) / 2, (bx - ax) / ln, (bz - az) / ln, ln,
+                              P.CARRIER_WEB_W, s * py0, s * py1))
+
+    # Nothing aft of the hub face: the hip boss is there.
+    body = body.cut(_box(x0 - 100.0, x0, -400.0, 400.0, -400.0, 400.0))
+
+    # Pitch shaft seat (press fit, open outboard) and the ab/ad shaft bore that crosses it.
+    body = body.cut(_ycyl(s * P.PITCH_SHAFT_Y0, s * (P.CARRIER_PITCH_BOSS_Y1 + 1.0), XH, za,
+                          P.HIP_SHAFT_D / 2 - P.PRESS_FIT))
+    body = body.cut(_xcyl(x0 - 1.0, abad_shaft_x1(side), ya, za, P.ABAD_SHAFT_D / 2 - P.PRESS_FIT))
+
+    seat693 = P.BEARING_693[1] - 2 * P.PRESS_FIT
+    for j in JOINTS:
+        st = pitch_stations(j)
+        cx, cz = centres[j]
+        ux, uz = outward(st["clock"])
+        body = body.cut(_ycyl(s * (py0 - 1.0), s * (py1 + 1.0), cx, cz, P.MOTOR_PILOT_D / 2))
+        r = P.MOTOR_BOLT_CIRCLE / 2
+        for a_deg in (45.0, 135.0, 225.0, 315.0):
+            a = math.radians(a_deg)
+            bx_, bz_ = cx + r * (math.cos(a) * ux - math.sin(a) * uz), cz + r * (math.cos(a) * uz + math.sin(a) * ux)
+            body = body.cut(_ycyl(s * (py0 - 1.0), s * (py1 + 1.0), bx_, bz_, P.M3_CLEAR / 2))
+        body = body.cut(_ycyl(s * (st["brg0"] - 1.0), s * st["brg1"], cx, cz, seat693 / 2))
+        body = body.cut(_ycyl(s * st["brg1"], s * (st["back"] + 1.0), cx, cz, P.OUTBOARD_SHOULDER_D / 2))
+    return body
+
+
+PART_QTY = {f"carrier_{c.lower()}": 1 for c in CORNERS}
+
+
+def parts(fronts=None) -> dict[str, cq.Workplane]:
+    fronts = fronts or {side: carrier_front(side) for side in SIDES}
+    return {
+        f"carrier_{c.lower()}": (fronts[side] if end == "front" else fronts[side].mirror("YZ"))
+        for c, (end, side) in CORNERS.items()
+    }
+
+
+# --------------------------------------------------------------------------
+# Checks
+# --------------------------------------------------------------------------
+def pitch_drum_bands(side: int) -> list:
+    """Swept pitch drum discs and crank hub discs about the pitch axis, carrier frame."""
+    out = []
+    r = P.LARGE_DRUM_RIM_R + P.CARRIER_PART_MARGIN
+    for y0 in (P.PITCH_DRUM_INNER_Y, P.DRUM_B_Y0):
+        out.append(_ycyl(side * (y0 - 0.5), side * (y0 + T + 0.5), XH, ZA, r))
+    rc = P.CRANK_HUB_D / 2 + P.CARRIER_PART_MARGIN
+    for y0 in (P.CRANK_A_Y0, P.CRANK_B_Y0):
+        out.append(_ycyl(side * (y0 - 0.5), side * (y0 + P.LINK_THICK + 0.5), XH, ZA, rc))
+    return out
+
+
+def pitch_drive_solids(side: int) -> list:
+    out = []
+    for j in JOINTS:
+        st = pitch_stations(j)
+        cx, cz = pitch_xz(R, st["clock"])
+        out.append((f"pitch motor {j}", pitch_motor_envelope(side, j)))
+        out.append((f"pitch small drum {j}", _ycyl(side * st["y_sd0"], side * st["boss_end"], cx, cz,
+                                                  P.SMALL_DRUM_FLANGE_D / 2 + 0.5)))
+    return out
+
+
+def abad_strands(side: int, trim: float) -> list:
+    """Ab/ad rope strands (body-fixed, front end), with the first `trim` mm off the large drum end."""
+    v = P.abad_drive(side)
+    ya, za = axis_yz(side)
+    c = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
+    rl, rs = P.CAPSTAN_LARGE_DRUM_D_EFF / 2, P.CAPSTAN_SMALL_DRUM_D_EFF / 2
+    r = P.ROPE_DIAMETER / 2 + P.ROPE_STRAND_MARGIN
+    half_core = P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH / 2
+    out = []
+    for sgn in (-1, 1):
+        a = math.radians(c + sgn * P.CAPSTAN_TANGENT_DEG)
+        pl = cq.Vector(v["rope_x"], ya + rl * math.cos(a), za + rl * math.sin(a))
+        for dx in (-half_core, 0.0, half_core):
+            ps = cq.Vector(v["rope_x"] + dx, v["motor_y"] + rs * math.cos(a), v["motor_z"] + rs * math.sin(a))
+            d = ps - pl
+            u = d.normalized()
+            out.append(cq.Solid.makeCylinder(r, d.Length - trim, pl + u * trim, u))
+    return out
+
+
+def pitch_shaft(side: int):
+    return _ycyl(side * P.PITCH_SHAFT_Y0, side * P.PITCH_SHAFT_Y1, XH, ZA, P.HIP_SHAFT_D / 2)
+
+
+def _bb_overlap(a, b) -> bool:
+    p, q = a.BoundingBox(), b.BoundingBox()
+    return not (p.xmax < q.xmin or q.xmax < p.xmin or p.ymax < q.ymin or q.ymax < p.ymin
+                or p.zmax < q.zmin or q.zmax < p.zmin)
+
+
+def _hits(a, b) -> bool:
+    return _bb_overlap(a, b) and a.intersect(b).Volume() >= TOL_MM3
+
+
+def design_checks(side: int, wp: cq.Workplane, hip) -> dict[str, bool]:
+    s = wp.val()
+    statics = [("hip block", hip), ("front core half", core_half(front=True).val()),
+               ("ToF bracket", tof_mount().val()), ("camera bracket", cam_mount().val())]
+    drives = [("left ab/ad motor", abad_motor(1)), ("right ab/ad motor", abad_motor(-1)),
+              ("own ab/ad small drum (0.5 mm)", small_drum_envelope(side, 0.5)),
+              ("other ab/ad small drum (1.5 mm)", small_drum_envelope(-side))]
+    strands = abad_strands(side, P.ABAD_STRAND_TRIM) + abad_strands(-side, 0.0)
+    shaft = pitch_shaft(side)
+    hit = set()
+    for a in SWEEP:
+        sw = _swept(s, side, float(a))
+        sh = _swept(shaft, side, float(a))
+        for name, o in statics + drives:
+            if name not in hit and (_hits(sw, o) or _hits(sh, o)):
+                hit.add(name)
+        if "strands" not in hit and any(_hits(sw, x) for x in strands):
+            hit.add("strands")
+    checks = {f"carrier and pitch shaft clear of the {n} at every ab/ad angle": n not in hit for n, _ in statics + drives}
+    checks["carrier clear of the ab/ad rope strands at every ab/ad angle"] = "strands" not in hit
+    checks["carrier clear of the pitch drum and crank hub sweeps"] = not any(_hits(s, b) for b in pitch_drum_bands(side))
+    checks["carrier clear of the pitch motors and small drums"] = not any(_hits(s, o) for _n, o in pitch_drive_solids(side))
+    return checks
+
+
+# 2D sweep of the links and pitch rope strands against the struts and housings.
+def _pol(r, th):
+    t = np.radians(th)
+    return np.stack([r * np.sin(t), -r * np.cos(t)], axis=-1)
+
+
+def _rot90(v):
+    return np.stack([-v[..., 1], v[..., 0]], axis=-1)
+
+
+def link_poses():
+    c, d, m = P.LEG_UPPER_LINK_C, P.LEG_LOWER_LINK_D, P.FOOT_BALL_OFFSET_M
+    d0 = P.zero_pose_crank_half_angle_deg()
+    qs = np.arange(-P.JOINT_A_RANGE_DEG, P.JOINT_A_RANGE_DEG + 1e-6, 2.5)
+    qa_g, qb_g = np.meshgrid(qs, qs, indexing="ij")
+    ok = np.vectorize(P.joint_pose_allowed)(qa_g, qb_g)
+    qa, qb = qa_g[ok], qb_g[ok]
+    ea, eb = _pol(c, d0 + qa), _pol(c, -d0 + qb)
+    half = np.linalg.norm(eb - ea, axis=-1, keepdims=True) / 2
+    ex = (eb - ea) / (2 * half)
+    hgt = np.sqrt(d * d - half ** 2)
+    mid = (ea + eb) / 2
+    k1, k2 = mid + hgt * _rot90(ex), mid - hgt * _rot90(ex)
+    far = np.linalg.norm(k1, axis=-1) > np.linalg.norm(k2, axis=-1)
+    k = np.where(far[..., None], k1, k2)
+    el = (k - eb) / d
+    phi = math.radians(P.FOOT_ANGLE_PHI)
+    f = k + m * math.cos(phi) * el + m * math.sin(phi) * _rot90(el)
+    return ea, eb, k, f
+
+
+def _seg(q, a, b):
+    qe, a, ab = q[:, None, :], a[None], (b - a)[None]
+    t = np.clip(((qe - a) * ab).sum(-1) / (ab * ab).sum(-1), 0.0, 1.0)
+    return np.linalg.norm(qe - (a + t[..., None] * ab), axis=-1)
+
+
+def _disc(q, cc):
+    return np.linalg.norm(q[:, None, :] - cc[None], axis=-1)
+
+
+def _seg1(q, a, b):
+    ab = b - a
+    t = np.clip(((q - a) @ ab) / (ab @ ab), 0.0, 1.0)
+    return np.linalg.norm(q - (a + t[:, None] * ab), axis=1)
+
+
+def link_bodies() -> list:
+    ea, eb, k, f = link_poses()
+    o = np.zeros_like(ea)
+    hw, boss, hub, fb = P.LINK_WIDTH / 2, P.LINK_BOSS_D / 2, P.CRANK_HUB_D / 2, P.FOOT_MOUNT_BOSS_D / 2
+    lt = P.LINK_THICK
+
+    def mn(*xs):
+        return np.minimum.reduce(xs)
+
+    return [
+        ("crank A", P.CRANK_A_Y0, P.CRANK_A_Y0 + lt,
+         lambda q: mn(_disc(q, o) - hub, _seg(q, o, ea) - hw, _disc(q, ea) - boss)),
+        ("front distal link", P.DISTAL_FRONT_Y0, P.DISTAL_FRONT_Y0 + lt,
+         lambda q: mn(_seg(q, ea, k) - hw, _disc(q, ea) - boss, _disc(q, k) - boss)),
+        ("crank B", P.CRANK_B_Y0, P.CRANK_B_Y0 + lt,
+         lambda q: mn(_disc(q, o) - hub, _seg(q, o, eb) - hw, _disc(q, eb) - boss)),
+        ("rear distal link", P.DISTAL_REAR_Y0, P.PITCH_STACK_Y1,
+         lambda q: mn(_seg(q, eb, k) - hw, _seg(q, k, f) - hw, _disc(q, eb) - boss, _disc(q, k) - boss,
+                      _disc(q, f) - fb)),
+        ("foot spigot and cup", P.PITCH_STACK_Y1, P.PITCH_STACK_Y1 + P.FOOT_SPIGOT_LEN + P.FOOT_CUP_THICK,
+         lambda q: _disc(q, f) - fb),
+    ]
+
+
+def rope_strand_segments(end: str) -> list:
+    rl, rs = P.CAPSTAN_LARGE_DRUM_D_EFF / 2, P.CAPSTAN_SMALL_DRUM_D_EFF / 2
+    w = P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH / 2 + P.ROPE_DIAMETER / 2
+    out = []
+    for j, yp in (("A", P.ROPE_PLANE_A_Y), ("B", P.ROPE_PLANE_B_Y)):
+        psi = P.pitch_motor_clock_deg(end, j)
+        cs = _pol(R, psi)
+        for sgn in (-1, 1):
+            n = _pol(1.0, psi + sgn * P.CAPSTAN_TANGENT_DEG)
+            out.append((f"rope {j}", yp - w, yp + w, rl * n, cs + rs * n))
+    return out
+
+
+def plane_samples(clock: float):
+    c = _pol(R, clock)
+    u = _pol(1.0, clock)
+    v = np.array([-u[1], u[0]])
+    a = np.radians(np.arange(0.0, 360.0, 5.0))
+    w = P.OUTBOARD_STRUT_W
+    r0, r1 = P.OUTBOARD_STRUT_R0, P.OUTBOARD_STRUT_R1
+    housing = [c + P.OUTBOARD_HOUSING_R * np.array([math.cos(t), math.sin(t)]) for t in a] + [c]
+    housing += [c + u * r + v * q for r in np.linspace(0.0, r1, 9) for q in (-w / 2, w / 2)]
+    strut = [c + u * r + v * q for r in np.linspace(r0, r1, 7) for q in (-w / 2, w / 2)]
+    strut += [c + u * r + v * q for r in (r0, r1) for q in np.linspace(-w / 2, w / 2, 5)]
+    return np.array(housing), np.array(strut)
+
+
+def plane_clearances(end: str, links: list):
+    worst_link, worst_rope = (99.0, "none"), (99.0, "none")
+    strands = rope_strand_segments(end)
+    for j in JOINTS:
+        st = pitch_stations(j)
+        housing, strut = plane_samples(P.pitch_motor_clock_deg(end, j))
+        for cname, y0, y1, q in ((f"693 housing {j}", st["brg0"], st["back"], housing),
+                                 (f"strut {j}", P.PITCH_MOTOR_PLATE_Y1, st["back"], strut)):
+            for lname, ly0, ly1, fn in links:
+                if y0 < ly1 and y1 > ly0:
+                    val = float(fn(q).min())
+                    if val < worst_link[0]:
+                        worst_link = (val, f"{cname} vs {lname}")
+            for sname, sy0, sy1, a, b in strands:
+                if y0 < sy1 and y1 > sy0:
+                    val = float(_seg1(q, a, b).min()) - P.ROPE_DIAMETER / 2
+                    if val < worst_rope[0]:
+                        worst_rope = (val, f"{cname} vs {sname}")
+    return worst_link, worst_rope
+
+
+if __name__ == "__main__":
+    failures = []
+    fronts = {side: carrier_front(side) for side in SIDES}
+    built = parts(fronts)
+    for name, wp in built.items():
+        s = wp.val()
+        bb = s.BoundingBox()
+        if not (s.isValid() and len(s.Solids()) == 1 and s.Volume() > 0 and fits_bed(bb)):
+            failures.append(f"{name} (solids={len(s.Solids())})")
+        print(f"{name}: valid={s.isValid()} vol={s.Volume():.0f} mm3 bbox={bb.xlen:.1f}x{bb.ylen:.1f}x{bb.zlen:.1f} "
+              f"x=[{bb.xmin:.1f},{bb.xmax:.1f}] y=[{bb.ymin:.1f},{bb.ymax:.1f}] z=[{bb.zmin:.1f},{bb.zmax:.1f}] "
+              f"bed={fits_bed(bb)} qty={PART_QTY[name]}")
+    for c_front, c_rear in (("fl", "bl"), ("fr", "br")):
+        f, r = built[f"carrier_{c_front}"].val(), built[f"carrier_{c_rear}"].val()
+        if not (abs(f.Volume() - r.Volume()) <= 1e-6 * f.Volume()
+                and abs(f.BoundingBox().xmin + r.BoundingBox().xmax) < 1e-6):
+            failures.append(f"carrier_{c_rear} is not the fore-aft mirror of carrier_{c_front}")
+    print(f"pitch shaft y {P.PITCH_SHAFT_Y0:.1f}-{P.PITCH_SHAFT_Y1:.1f} ({P.PITCH_SHAFT_L:.1f} mm), "
+          f"ab/ad shafts x {P.ABAD_SHAFT_X0:.1f}-{abad_shaft_x1(1):.1f} (left) / -{abad_shaft_x1(-1):.1f} (right), "
+          f"strand trim {P.ABAD_STRAND_TRIM:.1f} mm")
+    geom = {
+        "pitch boss radius differs from the ab/ad hub radius": abs(P.CARRIER_PITCH_BOSS_R - P.CARRIER_HUB_R) >= 0.5,
+        "pitch shaft wall beyond the cross hole >= 4 mm":
+            P.ABAD_AXIS_Y - P.ABAD_SHAFT_CROSS_HOLE_D / 2 - P.PITCH_SHAFT_Y0 >= 4.0,
+        "carrier wall aft of the pitch shaft >= 3 mm": XH - P.HIP_SHAFT_D / 2 - P.CARRIER_X0 >= 3.0,
+        "6801 seats and shoulder fit the shortened boss": P.ABAD_BOSS_L >= 2 * P.BEARING_6801[2] + 4.0,
+    }
+    hip = hip_block_front().val()
+    for side in SIDES:
+        tag = "left " if side > 0 else "right"
+        d_motor = min(abad_drum(side).distance(pitch_motor_envelope(side, j)) for j in JOINTS)
+        print(f"{tag} carrier: ab/ad drum plane x {P.abad_drive(side)['drum_x0']:.1f}, ab/ad drum to pitch motors {d_motor:.2f} mm")
+        geom[f"{tag} ab/ad drum clears the pitch motors by >= 1.5 mm"] = d_motor >= P.ABAD_DRUM_MOTOR_CUT - 0.5
+        for check, ok in design_checks(side, fronts[side], hip).items():
+            print(f"check {tag} {check}: {ok}")
+            if not ok:
+                failures.append(f"{tag} {check}")
+    links = link_bodies()
+    for end in ("front", "rear"):
+        (lv, lw), (rv, rw) = plane_clearances(end, links)
+        print(f"{end} links vs struts/housings: {lv:+.1f} mm ({lw}); pitch rope strands: {rv:+.1f} mm ({rw})")
+        geom[f"{end}: links clear struts and housings by >= {P.CARRIER_LINK_CLEARANCE_MIN} mm"] = lv >= P.CARRIER_LINK_CLEARANCE_MIN
+        geom[f"{end}: pitch rope strands clear by >= {P.ROPE_STRAND_MARGIN} mm"] = rv >= P.ROPE_STRAND_MARGIN
+    for check, ok in geom.items():
+        print(f"check {check}: {ok}")
+        if not ok:
+            failures.append(check)
+    if failures:
+        print("FAILED:", ", ".join(failures))
+        sys.exit(1)

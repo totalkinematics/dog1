@@ -274,7 +274,7 @@ HIP_BLOCK_PLATE_Z0 = -BODY_HEIGHT / 2
 HIP_BLOCK_PLATE_Z1 = 50.0
 HIP_BLOCK_TOF_NOTCH_CLEAR = 1.0           # notch around the ToF bracket flange
 ABAD_BOSS_R = ABAD_ENVELOPE_R - 1.0
-ABAD_BOSS_L = 24.0                        # two 6801s, one seated at each end
+ABAD_BOSS_L = 16.0                        # two 6801s, one seated at each end
 HIP_ARM_H = 24.0                          # web from the end plate to each boss
 ABAD_MOTOR_PLATE_T = 4.0
 ABAD_MOTOR_PLATE_D = 44.0
@@ -546,6 +546,31 @@ OUTBOARD_HOUSING_WALL = 2.0       # shoulder wall behind the 693
 OUTBOARD_SHOULDER_D = 5.5         # passes the dowel and inner ring, holds the outer ring
 HIP_DRIVE_CLEARANCE_MIN = 1.5     # hip block to the small drum flanges
 ROPE_STRAND_MARGIN = 1.0          # hip block to the ab/ad rope strands
+
+# Leg carriers (decisions D17). Front end, left leg; side -1 builds the right
+# carriers, and the rear carriers are the front ones mirrored fore-aft.
+CARRIER_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + 0.5     # hub aft face, 0.5 mm ahead of the hip boss
+CARRIER_HUB_R = ABAD_ENVELOPE_R                   # ab/ad hub and ab/ad drum hub radius
+# Boss around the pitch shaft seat. Must differ from CARRIER_HUB_R: two equal
+# cylinders on crossing axes meet tangentially and break the boolean (D17).
+CARRIER_PITCH_BOSS_R = 17.5
+CARRIER_PITCH_BOSS_Y0 = ABAD_AXIS_Y - 14.0
+CARRIER_PITCH_BOSS_Y1 = PITCH_DRUM_INNER_Y - 1.0
+CARRIER_WEB_W = 20.0                              # webs in the pitch motor plate
+PITCH_MOTOR_PLATE_DISC_D = ABAD_MOTOR_PLATE_D
+PITCH_SHAFT_Y0 = CARRIER_PITCH_BOSS_Y0 + 2.0      # 20 mm pitch shaft, inboard end
+PITCH_COLLAR_L = 6.0                              # shaft collar outboard of crank B
+PITCH_SHAFT_Y1 = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_L
+PITCH_SHAFT_L = PITCH_SHAFT_Y1 - PITCH_SHAFT_Y0
+ABAD_SHAFT_CROSS_HOLE_D = ABAD_SHAFT_D + 0.2      # through the pitch shaft at the axis crossing
+ABAD_SHAFT_X0 = HIP_BLOCK_X0 - 2.0                # retaining clip behind the aft 6801
+ABAD_SHAFT_END_GAP = 3.0                          # shaft end to the ab/ad drum face
+ABAD_DRUM_MOTOR_CUT = 2.0                         # ab/ad drum web cut back around the pitch motors
+# Length of an ab/ad strand that still rides within margin of its own drum rim.
+ABAD_STRAND_TRIM = sqrt((LARGE_DRUM_RIM_R + ROPE_STRAND_MARGIN + ROPE_DIAMETER / 2) ** 2
+                        - (CAPSTAN_LARGE_DRUM_D_EFF / 2) ** 2) + 1.0
+CARRIER_LINK_CLEARANCE_MIN = PITCH_MOTOR_CLEARANCE_MIN
+CARRIER_PART_MARGIN = 1.0
 
 
 def rad(deg):

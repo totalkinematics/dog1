@@ -25,10 +25,10 @@ if str(ROOT) not in sys.path:
 import cadquery as cq  # noqa: E402
 import trimesh  # noqa: E402
 
-from cad import build_capstan, build_chassis, build_ebox, build_hip, build_leg  # noqa: E402
+from cad import build_capstan, build_carrier, build_chassis, build_ebox, build_hip, build_leg  # noqa: E402
 from cad import parameters as P  # noqa: E402
 
-BUILDERS = (build_chassis, build_ebox, build_hip, build_leg, build_capstan)
+BUILDERS = (build_chassis, build_ebox, build_hip, build_carrier, build_leg, build_capstan)
 TIME_BUDGET_S = 180.0
 VOLUME_TOL = 0.02
 
@@ -42,6 +42,10 @@ MATERIAL = {
     "ebox_lid": "PLA+",
     "hip_block_front": "PETG",
     "hip_block_rear": "PETG",
+    "carrier_fl": "PETG",
+    "carrier_fr": "PETG",
+    "carrier_bl": "PETG",
+    "carrier_br": "PETG",
     "leg_crank": "PETG",
     "leg_distal_front": "PETG",
     "leg_distal_rear_left": "PETG",
@@ -121,6 +125,9 @@ def main(argv=None) -> int:
         solid = wp.val()
         if not solid.isValid():
             failures.append(f"{name}: invalid solid")
+        n_solids = len(solid.Solids())
+        if n_solids != 1:
+            failures.append(f"{name}: {n_solids} solids, expected exactly 1 (broken boolean?)")
         stl = out / f"{name}.stl"
         cq.exporters.export(
             wp, str(stl), exportType="STL",
