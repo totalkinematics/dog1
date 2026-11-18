@@ -13,7 +13,7 @@ mid-plane of the chassis core (BODY_HEIGHT / 2 above the chassis floor).
 Hip pitch axes run along Y and sit LEG_PIVOT_OFFSET_H below that plane.
 """
 
-from math import atan2, degrees, radians, sqrt
+from math import acos, atan2, degrees, radians, sqrt
 
 # --------------------------------------------------------------------------
 # Leg kinematics (SPEC)
@@ -66,7 +66,7 @@ SMALL_DRUM_SET_SCREW = 3.0        # M3 grub screw onto the shaft flat
 
 LARGE_DRUM_RIM_THICK = 9.0        # rim face width (rope runs in its groove)
 LARGE_DRUM_WEB_THICK = 5.0        # spoke web thickness
-LARGE_DRUM_SECTOR_DEG = 150.0     # 120 deg ROM + 2 x 15 deg rope anchor land
+LARGE_DRUM_ANCHOR_LAND_DEG = 15.0 # rope anchor land at each sector end (decisions D13)
 LARGE_DRUM_HUB_D = 56.0           # full-circle hub; carries the crank bolt circle
 LARGE_DRUM_GROOVE_DEPTH = 0.6     # half-round groove for the rope centreline
 LARGE_DRUM_RIM_BAND = 8.0         # radial depth of the rim
@@ -79,6 +79,22 @@ CAPSTAN_RUNNING_GAP = 1.0         # small drum flange to large drum rim
 # The centre distance clears the small drum flanges past the large drum rim.
 # The ratio depends only on the two rope diameters (decisions D10).
 CAPSTAN_CENTRE_DIST = LARGE_DRUM_RIM_R + SMALL_DRUM_FLANGE_D / 2 + CAPSTAN_RUNNING_GAP
+
+# Rope tangent geometry (decisions D13): each strand leaves the large drum where
+# the common external tangent of the two rope circles touches it, at +/- this
+# angle from the line to the small drum centre.
+CAPSTAN_TANGENT_DEG = degrees(
+    acos((CAPSTAN_LARGE_DRUM_D_EFF - CAPSTAN_SMALL_DRUM_D_EFF) / 2 / CAPSTAN_CENTRE_DIST)
+)
+
+
+def large_drum_sector_deg(rom_deg):
+    """Rim sector that keeps the rope on the rim from anchor to tangent point over the ROM."""
+    return rom_deg + 2 * CAPSTAN_TANGENT_DEG + 2 * LARGE_DRUM_ANCHOR_LAND_DEG
+
+
+PITCH_DRUM_SECTOR_DEG = large_drum_sector_deg(2 * max(JOINT_A_RANGE_DEG, JOINT_B_RANGE_DEG))
+ABAD_DRUM_SECTOR_DEG = large_drum_sector_deg(2 * ABAD_RANGE_DEG)
 
 # Jackscrew tensioner (SPEC: integrated M3 jackscrews on the large drums)
 TENSIONER_SCREW = 3.0
@@ -454,6 +470,21 @@ def joint_pose_allowed(q_a_deg, q_b_deg):
         and JOINT_SPREAD_MIN_DEG <= spread <= JOINT_SPREAD_MAX_DEG
         and abs(direction) <= LEG_DIRECTION_MAX_DEG
     )
+
+
+def pitch_motor_clock_deg(end, joint):
+    """Body-frame clock of a pitch motor (D12). end: 'front'/'rear'; joint: 'A'/'B'."""
+    psi = PITCH_MOTOR_A_CLOCK_DEG if joint == "A" else PITCH_MOTOR_B_CLOCK_DEG
+    return psi if end == "front" else 360.0 - psi
+
+
+def pitch_drum_sector_offset_deg(end, joint):
+    """Motor direction relative to the crank arm at the zero pose, clock sense,
+    wrapped to (-180, 180]. The large drum sector is centred on it (D13)."""
+    half = zero_pose_crank_half_angle_deg()
+    crank = half if joint == "A" else -half
+    off = (pitch_motor_clock_deg(end, joint) - crank) % 360.0
+    return off - 360.0 if off > 180.0 else off
 
 
 def rad(deg):

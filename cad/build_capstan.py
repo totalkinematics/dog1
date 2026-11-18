@@ -1,14 +1,19 @@
-"""Capstan transmission parts: the small (motor) drum and the large (output) drum.
+"""Capstan transmission parts: the small (motor) drum and the pitch large drums.
 
 Every dimension comes from cad/parameters.py. The small drum is a smooth core
-whose radius puts the rope centreline on CAPSTAN_SMALL_DRUM_D_EFF; the large
-drum is a 150 deg sector whose rim groove puts the rope centreline on
+whose radius puts the rope centreline on CAPSTAN_SMALL_DRUM_D_EFF. A large
+drum is a sector whose rim groove puts the rope centreline on
 CAPSTAN_LARGE_DRUM_D_EFF. Both rope ends terminate on the large drum: one in a
 fixed anchor block, the other in an M3 jackscrew tensioner block.
 
-The crank (cad/build_leg.py) bolts face to face onto the large drum hub's
-outboard face (z = LARGE_DRUM_RIM_THICK) with 3x M3 into heat-set inserts on
-CRANK_BOLT_CIRCLE_D, clocked from CRANK_DRUM_CLOCK_DEG (decisions D7).
+The crank (cad/build_leg.py) bolts face to face onto the large drum hub's +Z
+face with 3x M3 into heat-set inserts on CRANK_BOLT_CIRCLE_D, clocked from
+CRANK_DRUM_CLOCK_DEG (decisions D7). The sector is centred on the motor
+direction, not the crank arm, and spans the joint ROM plus both rope tangent
+angles plus the anchor lands (decisions D13). The inserts make the drum
+chiral, so each corner and joint gets its own part: left drums are built from
+their sector offset, right drums are the left ones mirrored through the drum
+plane (sketch +Z is outboard on the left legs).
 """
 
 import math
@@ -17,6 +22,9 @@ import sys
 import cadquery as cq
 
 from cad import parameters as P
+
+CORNERS = ("FL", "FR", "BL", "BR")
+JOINTS = ("A", "B")
 
 
 def small_drum() -> cq.Workplane:
@@ -45,7 +53,7 @@ def small_drum() -> cq.Workplane:
     return drum.cut(set_screw).cut(rope_anchor)
 
 
-def _sector(r: float, half_deg: float, t: float, z0: float, centre_deg: float = -90.0) -> cq.Workplane:
+def _sector(r: float, half_deg: float, t: float, z0: float, centre_deg: float) -> cq.Workplane:
     a0 = math.radians(centre_deg - half_deg)
     am = math.radians(centre_deg)
     a1 = math.radians(centre_deg + half_deg)
@@ -78,26 +86,28 @@ def crank_bolt_angles_deg() -> list[float]:
     return [P.CRANK_DRUM_CLOCK_DEG + 360.0 * (i + 0.5) / n for i in range(n)]
 
 
-def large_drum() -> cq.Workplane:
-    """Output drum sector: hub on the joint axis, web, grooved rim, end blocks."""
+def large_drum(centre_deg: float, sector_deg: float) -> cq.Workplane:
+    """Output drum: full hub on the joint axis, web and grooved rim over the sector."""
     r_eff = P.CAPSTAN_LARGE_DRUM_D_EFF / 2
-    r_rim = r_eff - P.ROPE_DIAMETER / 2 + P.LARGE_DRUM_GROOVE_DEPTH
+    r_rim = P.LARGE_DRUM_RIM_R
     r_rim_in = r_rim - P.LARGE_DRUM_RIM_BAND
-    half = P.LARGE_DRUM_SECTOR_DEG / 2
+    half = sector_deg / 2
     t_rim = P.LARGE_DRUM_RIM_THICK
     t_web = P.LARGE_DRUM_WEB_THICK
     z_mid = t_rim / 2
 
-    rim = _sector(r_rim, half, t_rim, 0.0).cut(_sector(r_rim_in, half + 1.0, t_rim, 0.0))
-    web = _sector(r_rim_in + 0.5, half, t_web, (t_rim - t_web) / 2)
+    rim = _sector(r_rim, half, t_rim, 0.0, centre_deg).cut(
+        _sector(r_rim_in, half + 1.0, t_rim, 0.0, centre_deg)
+    )
+    web = _sector(r_rim_in + 0.5, half, t_web, (t_rim - t_web) / 2, centre_deg)
     hub = cq.Workplane("XY").circle(P.LARGE_DRUM_HUB_D / 2).extrude(t_rim)
     drum = rim.union(web).union(hub)
 
     # Lightening holes on the web's mid radius.
     r_hole_c = (P.LARGE_DRUM_HUB_D / 2 + r_rim_in) / 2
     hole_d = 0.55 * (r_rim_in - P.LARGE_DRUM_HUB_D / 2)
-    for ang in (-90.0 - half / 2, -90.0, -90.0 + half / 2):
-        a = math.radians(ang)
+    for k in (-1, 0, 1):
+        a = math.radians(centre_deg + k * half / 2)
         drum = drum.cut(
             cq.Workplane("XY").center(r_hole_c * math.cos(a), r_hole_c * math.sin(a))
             .circle(hole_d / 2).extrude(t_rim)
@@ -114,7 +124,7 @@ def large_drum() -> cq.Workplane:
     drum = drum.cut(cq.Workplane("XY").circle(seat_d / 2).extrude(seat_h))
     drum = drum.cut(cq.Workplane("XY").workplane(offset=t_rim - seat_h).circle(seat_d / 2).extrude(seat_h))
 
-    # Crank bolt heat-set insert holes, from the outboard hub face.
+    # Crank bolt heat-set insert holes, from the +Z (crank) face.
     r_bolt = P.CRANK_BOLT_CIRCLE_D / 2
     for ang in crank_bolt_angles_deg():
         a = math.radians(ang)
@@ -127,7 +137,7 @@ def large_drum() -> cq.Workplane:
     # Anchor block (one rope end) and jackscrew block (other end), inside the rim.
     r_blk = r_rim_in - P.TENSIONER_BLOCK_H / 2 + 0.5
     a_end = half - 10.0
-    for ang in (-90.0 - a_end, -90.0 + a_end):
+    for ang in (centre_deg - a_end, centre_deg + a_end):
         drum = drum.union(_end_block(ang, r_blk, z_mid))
         a = math.radians(ang)
         rope_pass = cq.Solid.makeCylinder(
@@ -139,17 +149,55 @@ def large_drum() -> cq.Workplane:
     return drum
 
 
-# Printed quantity per robot: one small and one large drum per joint, 12 joints.
-PART_QTY = {"capstan_small_drum": 12, "capstan_large_drum": 12}
+def pitch_drum_centre_deg(corner: str, joint: str) -> float:
+    """Sector centre in the drum sketch frame. Viewed from the crank face the
+    clock sense is negative, so the motor sits at the crank arm minus the offset."""
+    end = "front" if corner[0] == "F" else "rear"
+    return P.CRANK_DRUM_CLOCK_DEG - P.pitch_drum_sector_offset_deg(end, joint)
+
+
+def pitch_drum(corner: str, joint: str) -> cq.Workplane:
+    wp = large_drum(pitch_drum_centre_deg(corner, joint), P.PITCH_DRUM_SECTOR_DEG)
+    return wp if corner[1] == "L" else wp.mirror("XY")
+
+
+def pitch_drum_name(corner: str, joint: str) -> str:
+    return f"capstan_drum_{corner.lower()}_{joint.lower()}"
+
+
+# Printed quantity per robot. Small drums: 8 pitch + 4 ab/ad. Pitch large drums:
+# one per corner and joint. The 4 ab/ad large drums are built with the carrier.
+PART_QTY = {"capstan_small_drum": 12}
+PART_QTY.update({pitch_drum_name(c, j): 1 for c in CORNERS for j in JOINTS})
 
 
 def parts() -> dict[str, cq.Workplane]:
-    return {"capstan_small_drum": small_drum(), "capstan_large_drum": large_drum()}
+    out = {"capstan_small_drum": small_drum()}
+    for c in CORNERS:
+        for j in JOINTS:
+            out[pitch_drum_name(c, j)] = pitch_drum(c, j)
+    return out
+
+
+def rope_on_rim(solid, corner: str, joint: str, samples: int = 25) -> bool:
+    """Rim material exists at both rope tangent points over the whole joint range."""
+    centre = pitch_drum_centre_deg(corner, joint)
+    rng = P.JOINT_A_RANGE_DEG if joint == "A" else P.JOINT_B_RANGE_DEG
+    z = P.LARGE_DRUM_RIM_THICK / 2 * (1 if corner[1] == "L" else -1)
+    r = P.LARGE_DRUM_RIM_R - 2.0
+    for i in range(samples):
+        q = -rng + 2 * rng * i / (samples - 1)
+        for s in (-1, 1):
+            a = math.radians(centre + q + s * P.CAPSTAN_TANGENT_DEG)
+            if not solid.isInside(cq.Vector(r * math.cos(a), r * math.sin(a), z)):
+                return False
+    return True
 
 
 if __name__ == "__main__":
     failures = []
     built = parts()
+    t_rim = P.LARGE_DRUM_RIM_THICK
     for name, wp in built.items():
         s = wp.val()
         bb = s.BoundingBox()
@@ -159,16 +207,37 @@ if __name__ == "__main__":
             f"{name}: valid={s.isValid()} vol={s.Volume():.0f} mm3 "
             f"bbox={bb.xlen:.1f}x{bb.ylen:.1f}x{bb.zlen:.1f} z=[{bb.zmin:.2f},{bb.zmax:.2f}] qty={PART_QTY[name]}"
         )
-    bb = built["capstan_large_drum"].val().BoundingBox()
-    flush = bb.zmin >= -1e-6 and bb.zmax <= P.LARGE_DRUM_RIM_THICK + 1e-6
+    print(f"rope tangent angle {P.CAPSTAN_TANGENT_DEG:.2f} deg; pitch sector {P.PITCH_DRUM_SECTOR_DEG:.1f} deg; "
+          f"ab/ad sector {P.ABAD_DRUM_SECTOR_DEG:.1f} deg")
+    margin = P.PITCH_DRUM_SECTOR_DEG / 2 - P.LARGE_DRUM_ANCHOR_LAND_DEG - (
+        max(P.JOINT_A_RANGE_DEG, P.JOINT_B_RANGE_DEG) + P.CAPSTAN_TANGENT_DEG)
+    if margin < -1e-9:
+        failures.append("sector smaller than ROM + tangents + lands")
+    for c in CORNERS:
+        for j in JOINTS:
+            name = pitch_drum_name(c, j)
+            s = built[name].val()
+            bb = s.BoundingBox()
+            side_ok = bb.zmin >= -1e-6 if c[1] == "L" else bb.zmax <= 1e-6
+            flush = bb.zlen <= t_rim + 1e-6 and side_ok
+            on_rim = rope_on_rim(s, c, j)
+            end = "front" if c[0] == "F" else "rear"
+            print(f"{name}: offset {P.pitch_drum_sector_offset_deg(end, j):+7.2f} deg, "
+                  f"sketch centre {pitch_drum_centre_deg(c, j):+7.2f} deg, flush={flush}, rope on rim={on_rim}")
+            if not flush:
+                failures.append(f"{name} not flush")
+            if not on_rim:
+                failures.append(f"{name} rope leaves the rim")
+    for c_left, c_right in (("FL", "FR"), ("BL", "BR")):
+        for j in JOINTS:
+            vl = built[pitch_drum_name(c_left, j)].val().Volume()
+            vr = built[pitch_drum_name(c_right, j)].val().Volume()
+            if abs(vl - vr) > 1e-6 * vl:
+                failures.append(f"{c_left}/{c_right} {j} mirror volume mismatch")
     r_bolt = P.CRANK_BOLT_CIRCLE_D / 2
     clear_seat = r_bolt - P.M3_INSERT_D / 2 - P.BEARING_6704[1] / 2
     clear_edge = P.LARGE_DRUM_HUB_D / 2 - (r_bolt + P.M3_INSERT_D / 2)
-    print(f"large drum flush with faces: {flush}")
     print(f"insert wall to bearing seat: {clear_seat:.1f} mm, to hub edge: {clear_edge:.1f} mm")
-    print(f"crank bolt clock (deg): {crank_bolt_angles_deg()}")
-    if not flush:
-        failures.append("large drum not flush")
     if clear_seat < 1.5 or clear_edge < 1.5:
         failures.append("insert wall too thin")
     if failures:

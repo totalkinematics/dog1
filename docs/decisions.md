@@ -503,3 +503,52 @@ at least 106.1 mm from the pitch axis, so it never reaches drum B's rim at
 **Consequence.** Motor A sticks out ahead of the front hip (and behind the
 rear one). The overall length becomes about 571 mm, against CARA 2.0's
 521 mm. The spec sets no overall length.
+
+---
+
+## D13. Large drum sectors face their motors
+
+**Rope tangent geometry.** Each rope strand leaves the large drum where the
+common external tangent of the two rope circles touches it:
+
+theta = acos((r_large - r_small) / C) = acos((69.6 - 7.25) / 80.95) = **39.6 deg**
+
+either side of the line to the small drum centre (`CAPSTAN_TANGENT_DEG`). The
+rope must stay on the rim from each anchor to its tangent point over the whole
+joint range, so a large drum's sector is ROM + 2 theta + 2 x 15 deg anchor land
+(`large_drum_sector_deg()`):
+
+| Drum | ROM | Sector |
+|---|---|---|
+| Pitch (joints A, B) | 120 deg | **229.3 deg** (`PITCH_DRUM_SECTOR_DEG`) |
+| Ab/ad | 60 deg | **169.3 deg** (`ABAD_DRUM_SECTOR_DEG`) |
+
+The earlier 150 deg sector was too small: near the joint limits a tangent
+point would have run off the rim end. This also replaces D10's "90 deg sector"
+for the ab/ad drum. The hip and core sweeps already used the full rim circle,
+so their results stand.
+
+**Sector centre.** The sector is centred on the motor direction relative to
+the crank arm at the zero pose (`pitch_drum_sector_offset_deg()`, clock sense,
+from the D12 motor clocks and the 44.38 deg zero crank angle):
+
+| End | Joint A | Joint B |
+|---|---|---|
+| Front | +80.6 deg | -145.6 deg |
+| Rear (carrier mirrored fore-aft) | -169.4 deg | -125.6 deg |
+
+**Eight pitch drums.** The crank bolts into heat-set inserts on one face, so a
+drum and its mirror image are different parts, and no two of the offsets above
+match or mirror each other. `cad/build_capstan.py` therefore builds one drum
+per corner and joint, `capstan_drum_<corner>_<joint>`, one of each. The left
+drums come from their offsets, and each right drum is its left drum mirrored
+through the drum plane.
+
+The builder checks every variant:
+
+- **Rope on rim.** Rim material must exist at both rope tangent points at 25
+  joint angles across +/-60 deg.
+- **Flush.** The drum must sit flush within its 9 mm rim thickness.
+- **Mirrors.** Each left/right pair must have equal volume.
+
+The four ab/ad large drums are built in the carrier step.
