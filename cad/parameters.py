@@ -458,6 +458,26 @@ PITCH_MOTOR_FACE_Y = PITCH_MOTOR_PLATE_Y1 - PITCH_MOTOR_PLATE_T   # mount face; 
 SMALL_DRUM_B_HUB_EXT = ROPE_PLANE_B_Y - ROPE_PLANE_A_Y          # extra hub on joint B's small drum
 SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 693 on a carrier bracket
 
+# Small drum shaft fit and outboard support (decisions D14). Built from the
+# motor end: hub (+ SMALL_DRUM_B_HUB_EXT on joint B), flange, core, flange, boss.
+SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
+SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # blind 5 mm bore
+SMALL_DRUM_SET_SCREW_Z = SMALL_DRUM_HUB_LEN / 2                  # from the motor end
+SMALL_DRUM_BOSS_D = 8.0                                          # outboard dowel boss
+SMALL_DRUM_BOSS_L = 3.0
+SMALL_DRUM_DOWEL_D = SMALL_DRUM_OUTBOARD_PIN_D                   # 3 mm hardened steel dowel
+SMALL_DRUM_DOWEL_L = 12.0
+SMALL_DRUM_DOWEL_HOLE_D = SMALL_DRUM_DOWEL_D - 0.1               # press fit in the print
+SMALL_DRUM_DOWEL_PRESS_DEPTH = 6.5
+SMALL_DRUM_DOWEL_PROTRUSION = SMALL_DRUM_DOWEL_L - SMALL_DRUM_DOWEL_PRESS_DEPTH
+OUTBOARD_BEARING_GAP = 0.5                                       # boss end to the 693 face
+
+
+def small_drum_length(hub_ext=0.0):
+    """Overall small drum length, motor end to boss end (D14)."""
+    return (SMALL_DRUM_HUB_LEN + hub_ext + 2 * SMALL_DRUM_FLANGE_T
+            + SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH + SMALL_DRUM_BOSS_L)
+
 
 def joint_pose_allowed(q_a_deg, q_b_deg):
     """True if a crank pose is inside the per-joint and coupled limits (D12)."""

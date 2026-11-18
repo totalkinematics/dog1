@@ -27,30 +27,73 @@ CORNERS = ("FL", "FR", "BL", "BR")
 JOINTS = ("A", "B")
 
 
-def small_drum() -> cq.Workplane:
-    """Motor drum: flange, rope core, flange, set-screw hub, 5 mm bore."""
-    flange_t = P.SMALL_DRUM_FLANGE_T
-    hub_len = P.SMALL_DRUM_HUB_LEN
-    hub_d = P.SMALL_DRUM_HUB_D
-    core_len = P.SMALL_DRUM_LENGTH - 2 * flange_t - hub_len
+def small_drum_core_mid(hub_ext: float = 0.0) -> float:
+    """Rope core mid-plane, measured from the motor end of the drum."""
+    return P.SMALL_DRUM_HUB_LEN + hub_ext + P.SMALL_DRUM_FLANGE_T + P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH / 2
+
+
+def small_drum(hub_ext: float = 0.0) -> cq.Workplane:
+    """Motor drum, built from the motor end (z = 0) outboard: set-screw hub
+    (extended by hub_ext on joint B), flange, rope core, flange, dowel boss.
+    A blind 5 mm bore takes the motor shaft; a 3 mm steel dowel pressed into
+    the boss runs in a 693 bearing on a bracket (decisions D14)."""
+    ft = P.SMALL_DRUM_FLANGE_T
+    hub_len = P.SMALL_DRUM_HUB_LEN + hub_ext
+    core_len = P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH
+    total = P.small_drum_length(hub_ext)
     drum = (
         cq.Workplane("XY")
-        .circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(flange_t)
+        .circle(P.SMALL_DRUM_HUB_D / 2).extrude(hub_len)
+        .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
         .faces(">Z").workplane().circle(P.SMALL_DRUM_CORE_D / 2).extrude(core_len)
-        .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(flange_t)
-        .faces(">Z").workplane().circle(hub_d / 2).extrude(hub_len)
-        .faces(">Z").workplane().hole(P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT)
+        .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
+        .faces(">Z").workplane().circle(P.SMALL_DRUM_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
     )
-    hub_mid = P.SMALL_DRUM_LENGTH - hub_len / 2
+    bore = cq.Solid.makeCylinder(
+        (P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT) / 2, P.SMALL_DRUM_BORE_DEPTH,
+        cq.Vector(0, 0, 0), cq.Vector(0, 0, 1),
+    )
     set_screw = cq.Solid.makeCylinder(
-        P.M3_TAP_D / 2, hub_d, cq.Vector(0, 0, hub_mid), cq.Vector(1, 0, 0)
+        P.M3_TAP_D / 2, P.SMALL_DRUM_HUB_D, cq.Vector(0, 0, P.SMALL_DRUM_SET_SCREW_Z), cq.Vector(1, 0, 0)
     )
-    core_mid = flange_t + core_len / 2
     rope_anchor = cq.Solid.makeCylinder(
         P.ROPE_HOLE_D / 2, P.SMALL_DRUM_FLANGE_D,
-        cq.Vector(0, -P.SMALL_DRUM_FLANGE_D / 2, core_mid), cq.Vector(0, 1, 0),
+        cq.Vector(0, -P.SMALL_DRUM_FLANGE_D / 2, small_drum_core_mid(hub_ext)), cq.Vector(0, 1, 0),
     )
-    return drum.cut(set_screw).cut(rope_anchor)
+    dowel = cq.Solid.makeCylinder(
+        P.SMALL_DRUM_DOWEL_HOLE_D / 2, P.SMALL_DRUM_DOWEL_PRESS_DEPTH,
+        cq.Vector(0, 0, total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH), cq.Vector(0, 0, 1),
+    )
+    return drum.cut(bore).cut(set_screw).cut(rope_anchor).cut(dowel)
+
+
+def small_drum_checks() -> dict[str, bool]:
+    """Fit checks for both small drum variants; every value must be True."""
+    gap, t = P.ABAD_DRUM_GAP, P.PITCH_MOTOR_PLATE_T
+    ext_b = P.SMALL_DRUM_B_HUB_EXT
+    rope_a = P.PITCH_MOTOR_PLATE_Y1 + gap + small_drum_core_mid(0.0)
+    rope_b = P.PITCH_MOTOR_PLATE_Y1 + gap + small_drum_core_mid(ext_b)
+    rope_abad = P.ABAD_MOTOR_FACE_X + P.ABAD_MOTOR_PLATE_T + gap + small_drum_core_mid(0.0)
+    checks = {
+        "drum A core on rope plane A": abs(rope_a - P.ROPE_PLANE_A_Y) < 1e-6,
+        "drum B core on rope plane B": abs(rope_b - P.ROPE_PLANE_B_Y) < 1e-6,
+        "ab/ad drum core on ab/ad rope plane": abs(rope_abad - P.ABAD_ROPE_PLANE_X) < 1e-6,
+        "bore takes the full shaft engagement": P.SMALL_DRUM_BORE_DEPTH >= P.SMALL_DRUM_SHAFT_ENGAGE
+        and P.SMALL_DRUM_SHAFT_ENGAGE == P.MOTOR_SHAFT_LEN - t - gap,
+        "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_SHAFT_ENGAGE
+        and P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_HUB_LEN,
+        "dowel passes through the 693": P.SMALL_DRUM_DOWEL_PROTRUSION >= P.BEARING_693[2] + P.OUTBOARD_BEARING_GAP,
+    }
+    for label, ext in (("A", 0.0), ("B", ext_b)):
+        total = P.small_drum_length(ext)
+        dowel0 = total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
+        anchor = small_drum_core_mid(ext)
+        checks[f"drum {label}: wall between bore and dowel >= 2 mm"] = dowel0 - P.SMALL_DRUM_BORE_DEPTH >= 2.0
+        checks[f"drum {label}: anchor hole clear of bore and dowel"] = (
+            anchor - P.ROPE_HOLE_D / 2 - P.SMALL_DRUM_BORE_DEPTH >= 0.5
+            and dowel0 - (anchor + P.ROPE_HOLE_D / 2) >= 0.5
+        )
+    return checks
 
 
 def _sector(r: float, half_deg: float, t: float, z0: float, centre_deg: float) -> cq.Workplane:
@@ -165,14 +208,18 @@ def pitch_drum_name(corner: str, joint: str) -> str:
     return f"capstan_drum_{corner.lower()}_{joint.lower()}"
 
 
-# Printed quantity per robot. Small drums: 8 pitch + 4 ab/ad. Pitch large drums:
-# one per corner and joint. The 4 ab/ad large drums are built with the carrier.
-PART_QTY = {"capstan_small_drum": 12}
+# Printed quantity per robot. Small drum A: 4 pitch joint A + 4 ab/ad; small
+# drum B (long hub): 4 pitch joint B (D14). Pitch large drums: one per corner
+# and joint. The 4 ab/ad large drums are built with the carrier.
+PART_QTY = {"capstan_small_drum_a": 8, "capstan_small_drum_b": 4}
 PART_QTY.update({pitch_drum_name(c, j): 1 for c in CORNERS for j in JOINTS})
 
 
 def parts() -> dict[str, cq.Workplane]:
-    out = {"capstan_small_drum": small_drum()}
+    out = {
+        "capstan_small_drum_a": small_drum(),
+        "capstan_small_drum_b": small_drum(P.SMALL_DRUM_B_HUB_EXT),
+    }
     for c in CORNERS:
         for j in JOINTS:
             out[pitch_drum_name(c, j)] = pitch_drum(c, j)
@@ -240,6 +287,12 @@ if __name__ == "__main__":
     print(f"insert wall to bearing seat: {clear_seat:.1f} mm, to hub edge: {clear_edge:.1f} mm")
     if clear_seat < 1.5 or clear_edge < 1.5:
         failures.append("insert wall too thin")
+    print(f"small drums: A {P.small_drum_length():.1f} mm, B {P.small_drum_length(P.SMALL_DRUM_B_HUB_EXT):.1f} mm; "
+          f"shaft engagement {P.SMALL_DRUM_SHAFT_ENGAGE:.1f} mm, dowel protrusion {P.SMALL_DRUM_DOWEL_PROTRUSION:.1f} mm")
+    for check, ok in small_drum_checks().items():
+        print(f"check {check}: {ok}")
+        if not ok:
+            failures.append(check)
     if failures:
         print("FAILED:", ", ".join(failures))
         sys.exit(1)

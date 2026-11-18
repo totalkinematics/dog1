@@ -46,7 +46,8 @@ MATERIAL = {
     "leg_distal_rear_left": "PETG",
     "leg_distal_rear_right": "PETG",
     "leg_foot_cup": "TPU 95A",
-    "capstan_small_drum": "PET-CF (100% infill)",
+    "capstan_small_drum_a": "PET-CF (100% infill)",
+    "capstan_small_drum_b": "PET-CF (100% infill)",
 }
 # Pitch large drums: one part per corner and joint (decisions D13).
 MATERIAL.update({f"capstan_drum_{c}_{j}": "PETG" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")})

@@ -552,3 +552,45 @@ The builder checks every variant:
 - **Mirrors.** Each left/right pair must have equal volume.
 
 The four ab/ad large drums are built in the carrier step.
+
+---
+
+## D14. Small drums: shaft fit and outboard support
+
+**Two parts.** `capstan_small_drum_a` (8 per robot: 4 for pitch joint A and 4
+for ab/ad) and `capstan_small_drum_b` (4 per robot). Drum B's hub is 18 mm
+longer (`SMALL_DRUM_B_HUB_EXT`), which puts its rope core on rope plane B
+(y = 131.0) with the motor on the shared D12 plate. Each drum is built from the
+motor end outward: set-screw hub, flange, rope core, flange, dowel boss.
+
+**Shaft fit.** The 50xx shaft is 12 mm long. Past the 4 mm motor plate and the
+1 mm gap, 7 mm of it engages the drum. The 5 mm bore is blind, 7.5 mm deep,
+and the M3 set screw sits 2 mm from the motor end, where it bears on the shaft
+flat.
+
+**Outboard support.** The motor shaft alone can't carry rope tension on an
+overhanging drum, least of all drum B's 35.5 mm length. Each drum's outer end
+has an 8 x 3 mm boss. A 3 x 12 mm hardened steel dowel is pressed 6.5 mm into
+the boss, and its 5.5 mm protrusion runs in a 693 (3x8x4) bearing on a bracket.
+I chose steel because a printed 3 mm stub would be too weak.
+
+- **Pitch drums.** The brackets belong to the carrier. The 693s sit in the
+  crank A and crank B planes at the motor clocks, inside the D12 link-free
+  window. The keep-out there is flange radius + 2 mm, which leaves room for a
+  bearing housing up to about 20 mm in radius at clock 125 deg.
+- **Ab/ad drums.** The bracket is a hip block addition, ahead of the drum at
+  x of about 198-202 mm.
+- **BOM.** 12x 693 bearings and 12x 3 x 12 mm dowels.
+
+**Checks.** `cad/build_capstan.py` checks:
+
+- each rope core lies on its rope plane (A, B and ab/ad);
+- the bore takes the full shaft engagement and the set screw bears on the shaft;
+- the wall between the bore and the dowel is at least 2 mm;
+- the rope anchor hole clears the bore and the dowel by at least 0.5 mm;
+- the dowel protrudes through the 693 plus a 0.5 mm gap.
+
+**Torque note.** Peak joint torque of 12 Nm at 9.6:1 means 1.25 Nm through the
+set screw on a 5 mm D-shaft. That is near the limit for an M3 grub in a
+printed hub. Use a brass M3 heat-set insert under the grub and threadlock, and
+watch it in commissioning.
