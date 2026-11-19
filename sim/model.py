@@ -177,7 +177,7 @@ def mjcf() -> str:
     tp = math.radians(P.TOF_PITCH_DEG)
     batt_hx = P.BATTERY_ENVELOPE_X / 2 + P.BATTERY_FIT_CLEAR + P.CRADLE_WALL
     batt_hy = P.BATTERY_ENVELOPE_Y / 2 + P.BATTERY_FIT_CLEAR + P.CRADLE_WALL
-    batt_hz = (-hz - P.CRADLE_Z_BOTTOM) / 2
+    batt_hz = (P.CRADLE_Z_TOP - P.CRADLE_Z_BOTTOM) / 2
     left, right = P.abad_drive(1), P.abad_drive(-1)
     hip_x0, hip_x1 = P.HIP_BLOCK_X0, max(left["motor_face_x"], right["motor_face_x"])
     hip_z0, hip_z1 = left["motor_z"] - P.MOTOR_DIA / 2, P.HIP_BLOCK_PLATE_Z1
@@ -241,7 +241,7 @@ def mjcf() -> str:
             mass="{ms['core']:.6g}" material="printed"/>
       <geom name="ebox" class="hull" type="box" pos="{_v(0, 0, (hz + P.EBOX_HEIGHT / 2) * MM)}"
             size="{_v(P.EBOX_LENGTH / 2 * MM, P.EBOX_WIDTH / 2 * MM, P.EBOX_HEIGHT / 2 * MM)}" mass="{ms['ebox']:.6g}" material="electronics"/>
-      <geom name="battery" class="hull" type="box" pos="{_v(0, 0, (P.CRADLE_Z_BOTTOM - hz) / 2 * MM)}"
+      <geom name="battery" class="hull" type="box" pos="{_v(0, 0, (P.CRADLE_Z_BOTTOM + P.CRADLE_Z_TOP) / 2 * MM)}"
             size="{_v(batt_hx * MM, batt_hy * MM, batt_hz * MM)}" mass="{ms['battery']:.6g}" material="printed"/>
 {hips}
       <site name="imu" pos="{_v(P.IMU_MOUNT_X * MM, P.IMU_MOUNT_Y * MM, P.IMU_MOUNT_Z * MM)}" size="0.005"/>

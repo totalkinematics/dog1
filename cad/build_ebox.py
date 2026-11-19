@@ -140,6 +140,7 @@ def lid() -> cq.Workplane:
     plate = cq.Workplane("XY").box(L, W, t, centered=(True, True, False))
     for x, y in corner_post_positions():
         plate = plate.cut(_cyl(x, y, P.M3_CLEAR, t))
+    plate = plate.cut(_cyl(P.BATTERY_CABLE_HOLE_X, 0.0, P.BATTERY_CABLE_HOLE_D, t))  # battery lead (D29)
     fx, fy = soc_position()
     opening = _cyl(fx, fy, P.FAN_OPENING_D, t)
     plate = plate.cut(opening)

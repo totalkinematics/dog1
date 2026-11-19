@@ -1,11 +1,13 @@
-"""Battery cradle under the chassis core floor (decisions D18).
+"""Battery cradle on top of the e-box (decisions D18, D29).
 
 Every dimension comes from cad/parameters.py. Body frame. The cradle is a
 sleeve open at -Y: the Kobalt pack lies on its side and slides along +Y into
-the Power Wheels adapter, which screws to the +X wall. A top plate with bolt
-flanges beyond both X walls takes 4x M4 through the core floor (nuts inside the
-core). A strap through the ears at the open end retains the pack. The adapter
-lead rises through a hole in the top plate and the front core half floor.
+the Power Wheels adapter, which screws to the +X wall. The sleeve stands on two
+rails along X that hold it CRADLE_RAIL_H above the e-box lid, so the Pi 4 fan
+in the lid exhausts sideways through the gap. M3 screws through the rail ends
+and the lid go into the e-box corner-post inserts, in place of the lid screws.
+A strap through the ears at the open end retains the pack. The adapter lead
+drops through a hole in the sleeve floor and the e-box lid.
 """
 
 import math
@@ -16,21 +18,26 @@ import numpy as np
 
 from cad import parameters as P
 from cad.build_carrier import link_poses
-from cad.build_chassis import core_half
-from cad.build_ebox import fits_bed
+from cad.build_chassis import cam_mount, core_half
+from cad.build_ebox import corner_post_positions, ebox, fits_bed, lid, soc_position
 from cad.build_hip import _box, abad_motor, hip_block_front, hip_block_rear
 
 TOL_MM3 = 0.01
-Z_TOP = -P.BODY_HEIGHT / 2
+Z_LID_TOP = P.BODY_HEIGHT / 2 + P.EBOX_HEIGHT + P.EBOX_LID_THICK
+Z_BOT = P.CRADLE_Z_BOTTOM
+Z_CAV0 = Z_BOT + P.CRADLE_FLOOR
+Z_CEIL = Z_CAV0 + P.BATTERY_ENVELOPE_Z + P.BATTERY_FIT_CLEAR
+Z_TOP = Z_CEIL + P.CRADLE_TOP_T
+Z_MID = (Z_CAV0 + Z_CEIL) / 2
 CX = P.BATTERY_ENVELOPE_X / 2 + P.BATTERY_FIT_CLEAR
 Y0 = -(P.BATTERY_ENVELOPE_Y / 2 + P.BATTERY_FIT_CLEAR)
 Y1 = -Y0
-Z_CEIL = Z_TOP - P.CRADLE_TOP_T
-Z_CAV0 = Z_CEIL - P.BATTERY_ENVELOPE_Z - P.BATTERY_FIT_CLEAR
-Z_BOT = Z_CAV0 - P.CRADLE_FLOOR
 W = P.CRADLE_WALL
-FX = CX + W + P.CRADLE_FLANGE_EXT
-Z_MID = (Z_CAV0 + Z_CEIL) / 2
+POSTS = corner_post_positions()
+RAIL_Y = abs(POSTS[0][1])
+RAIL_X = max(abs(x) for x, _y in POSTS) + P.EBOX_CORNER_POST / 2
+RAIL_HW = P.CRADLE_RAIL_W / 2
+RAIL_Z1 = Z_BOT + P.CRADLE_FLOOR / 2   # rails run into the sleeve floor: no coplanar faces
 
 
 def _zrod(x, y, z0, z1, d) -> cq.Solid:
@@ -39,7 +46,8 @@ def _zrod(x, y, z0, z1, d) -> cq.Solid:
 
 def battery_cradle() -> cq.Workplane:
     body = _box(-CX - W, CX + W, Y0, Y1 + W, Z_BOT, Z_TOP)
-    body = body.union(_box(-FX, FX, Y0, Y1 + W, Z_CEIL, Z_TOP))
+    for sy in (-1, 1):
+        body = body.union(_box(-RAIL_X, RAIL_X, sy * RAIL_Y - RAIL_HW, sy * RAIL_Y + RAIL_HW, Z_LID_TOP, RAIL_Z1))
     for s in (-1, 1):
         body = body.union(_box(s * CX, s * (CX + W), Y0 - P.CRADLE_EAR_L, Y0, Z_CAV0, Z_CEIL))
     body = body.cut(_box(-CX, CX, Y0 - P.CRADLE_EAR_L - 1, Y1, Z_CAV0, Z_CEIL))
@@ -55,11 +63,10 @@ def battery_cradle() -> cq.Workplane:
         y = sy * P.CRADLE_ADAPTER_SLOT_Y
         body = body.cut(_box(CX - 1, CX + W + 1, y - P.M3_CLEAR / 2, y + P.M3_CLEAR / 2,
                              Z_MID - P.CRADLE_ADAPTER_SLOT_L / 2, Z_MID + P.CRADLE_ADAPTER_SLOT_L / 2))
-    # M4 flange bolts and the battery lead hole.
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            body = body.cut(_zrod(sx * P.CRADLE_BOLT_X, sy * P.CRADLE_BOLT_Y, Z_CEIL - 1, Z_TOP + 1, P.M4_CLEAR))
-    body = body.cut(_zrod(P.BATTERY_CABLE_HOLE_X, 0.0, Z_CEIL - 1, Z_TOP + 1, P.BATTERY_CABLE_HOLE_D))
+    # M3 through the rail ends into the e-box corner posts; battery lead hole.
+    for x, y in POSTS:
+        body = body.cut(_zrod(x, y, Z_LID_TOP - 1, RAIL_Z1 + 1, P.M3_CLEAR))
+    body = body.cut(_zrod(P.BATTERY_CABLE_HOLE_X, 0.0, Z_BOT - 1, Z_CAV0 + 1, P.BATTERY_CABLE_HOLE_D))
     return body
 
 
@@ -76,6 +83,13 @@ def box_dist(pts, lo, hi):
     inside = np.all((pts >= lo) & (pts <= hi), axis=1)
     pen = np.minimum(pts - lo, hi - pts).min(axis=1)
     return np.where(inside, -pen, d)
+
+
+def cradle_box() -> tuple[np.ndarray, np.ndarray]:
+    hx = max(RAIL_X, CX + W)
+    lo = np.array([-hx, min(Y0 - P.CRADLE_EAR_L, -RAIL_Y - RAIL_HW), Z_LID_TOP])
+    hi = np.array([hx, max(Y1 + W, RAIL_Y + RAIL_HW), Z_TOP])
+    return lo, hi
 
 
 def _leg_groups(end: str) -> list:
@@ -99,8 +113,7 @@ def _leg_groups(end: str) -> list:
 def leg_clearance() -> tuple[float, str]:
     """Closest approach of links and feet to the cradle bounding box, every pose
     allowed at each end (D12 + D19) x ab/ad +/-30 deg, both ends, both sides."""
-    lo = np.array([-FX, Y0 - P.CRADLE_EAR_L, Z_BOT])
-    hi = np.array([FX, Y1 + W, Z_TOP])
+    lo, hi = cradle_box()
     za = P.ABAD_AXIS_Z
     best = (99.0, "none")
     for end, xh in (("front", P.BODY_LENGTH / 2), ("rear", -P.BODY_LENGTH / 2)):
@@ -115,8 +128,7 @@ def leg_clearance() -> tuple[float, str]:
                     dz = uw[:, 1]
                     y2 = ya + dy * ca - dz * sa
                     z2 = za + dy * sa + dz * ca
-                    d = box_dist(np.stack([x, y2, z2], axis=1), lo, hi) - r
-                    v = float(d.min())
+                    v = float((box_dist(np.stack([x, y2, z2], axis=1), lo, hi) - r).min())
                     if v < best[0]:
                         best = (v, f"{end} {'left' if side > 0 else 'right'} {name} @ abad {a:+.0f}")
     return best
@@ -145,31 +157,44 @@ def standing_stride() -> dict[str, tuple[float, float, bool]]:
     return out
 
 
+def torso_lowest_z() -> float:
+    """Lowest point of the parts fixed to the torso (body frame, mm)."""
+    solids = [core_half(front=True).val(), core_half(front=False).val(), hip_block_front().val(),
+              hip_block_rear().val(), abad_motor(1), abad_motor(-1)]
+    return min(s.BoundingBox().zmin for s in solids)
+
+
 def design_checks(cradle: cq.Workplane) -> dict[str, bool]:
     s = cradle.val()
-    nut_r = P.M4_NUT_AF / 2 / math.cos(math.pi / 6)
-    inner_y = P.CHASSIS_CORE_WIDTH / 2 - P.CHASSIS_WALL
-    imu_x1 = P.IMU_MOUNT_X + P.IMU_HOLE_SPACING / 2 + P.IMU_STANDOFF_D / 2
-    rear_motor = abad_motor(1).mirror("YZ")
+    bb = s.BoundingBox()
+    fx, fy = soc_position()
+    hole_r = P.BATTERY_CABLE_HOLE_D / 2
     checks = {
-        f"ground clearance at nominal height >= {P.TORSO_GROUND_CLEARANCE_MIN:.0f} mm":
-            P.STANDING_HEIGHT_NOM + Z_BOT >= P.TORSO_GROUND_CLEARANCE_MIN,
-        "bottom matches CRADLE_Z_BOTTOM": abs(Z_BOT - P.CRADLE_Z_BOTTOM) < 1e-9,
-        "bolt heads clear the X walls and stay on the flange":
-            P.CRADLE_BOLT_X - nut_r >= CX + W and P.CRADLE_BOLT_X + nut_r <= FX,
-        "nuts inside the core clear side walls and splice wall":
-            P.CRADLE_BOLT_Y + nut_r <= inner_y - 1.0
-            and P.CRADLE_BOLT_X - nut_r >= P.CHASSIS_SPLIT_FLANGE / 2 + 1.0,
-        "battery lead hole over the cavity": P.BATTERY_CABLE_HOLE_X + P.BATTERY_CABLE_HOLE_D / 2 <= CX,
-        "battery lead hole clear of the IMU standoffs (>= 2 mm)":
-            P.BATTERY_CABLE_HOLE_X - P.BATTERY_CABLE_HOLE_D / 2 - imu_x1 >= 2.0,
+        "rails stand on the e-box lid": abs(Z_BOT - P.CRADLE_RAIL_H - Z_LID_TOP) < 1e-9
+        and abs(bb.zmin - Z_LID_TOP) < 1e-6,
+        "top matches CRADLE_Z_TOP": abs(Z_TOP - P.CRADLE_Z_TOP) < 1e-9,
+        "air gap over the lid >= 10 mm": P.CRADLE_RAIL_H >= 10.0,
+        "Pi 4 fan between the rails": abs(fy) + P.FAN_SIZE / 2 <= RAIL_Y - RAIL_HW,
+        "rails within the e-box footprint": RAIL_X <= P.EBOX_LENGTH / 2 and RAIL_Y + RAIL_HW <= P.EBOX_WIDTH / 2,
+        "rail screws over the corner posts": all(abs(x) + P.M3_CLEAR / 2 <= RAIL_X for x, _y in POSTS),
+        "battery lead hole over the cavity and between the rails":
+            P.BATTERY_CABLE_HOLE_X + hole_r <= CX and hole_r <= RAIL_Y - RAIL_HW,
+        "battery lead hole clear of the fan opening (>= 3 mm)":
+            math.hypot(P.BATTERY_CABLE_HOLE_X - fx, fy) - hole_r - P.FAN_OPENING_D / 2 >= 3.0,
         "adapter slots inside the +X wall": P.CRADLE_ADAPTER_SLOT_Y + P.M3_CLEAR / 2 <= Y1 - 2.0
             and Z_MID - P.CRADLE_ADAPTER_SLOT_L / 2 >= Z_CAV0 + 2.0,
+        "cradle behind the camera lens (>= 20 mm)": bb.xmax <= P.CAM_MOUNT_X - 20.0,
+        f"lowest torso part at nominal height >= {P.TORSO_GROUND_CLEARANCE_MIN:.0f} mm":
+            P.STANDING_HEIGHT_NOM + torso_lowest_z() >= P.TORSO_GROUND_CLEARANCE_MIN,
     }
+    ebox_z = cq.Vector(0, 0, P.BODY_HEIGHT / 2)
+    lid_z = cq.Vector(0, 0, P.BODY_HEIGHT / 2 + P.EBOX_HEIGHT)
     for name, other in (("front core half", core_half(front=True).val()), ("rear core half", core_half(front=False).val()),
+                        ("e-box", ebox().val().translate(ebox_z)), ("e-box lid", lid().val().translate(lid_z)),
+                        ("camera bracket", cam_mount().val()),
                         ("front hip block", hip_block_front().val()), ("rear hip block", hip_block_rear().val()),
                         ("front left ab/ad motor", abad_motor(1)), ("front right ab/ad motor", abad_motor(-1)),
-                        ("rear left ab/ad motor", rear_motor)):
+                        ("rear left ab/ad motor", abad_motor(1).mirror("YZ"))):
         checks[f"clear of the {name}"] = s.intersect(other).Volume() < TOL_MM3
     clear, _who = leg_clearance()
     checks[f"legs and feet clear by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm over the workspace"] = (
@@ -194,8 +219,8 @@ if __name__ == "__main__":
           f"bbox={bb.xlen:.1f}x{bb.ylen:.1f}x{bb.zlen:.1f} x=[{bb.xmin:.1f},{bb.xmax:.1f}] "
           f"y=[{bb.ymin:.1f},{bb.ymax:.1f}] z=[{bb.zmin:.1f},{bb.zmax:.1f}] bed={fits_bed(bb)} qty=1")
     clear, who = leg_clearance()
-    print(f"ground clearance at nominal height: {P.STANDING_HEIGHT_NOM + Z_BOT:.1f} mm "
-          f"(min {P.TORSO_GROUND_CLEARANCE_MIN:.0f}); leg workspace clearance: {clear:+.1f} mm ({who})")
+    print(f"lowest torso part at nominal height: {P.STANDING_HEIGHT_NOM + torso_lowest_z():.1f} mm "
+          f"(min {P.TORSO_GROUND_CLEARANCE_MIN:.0f}); leg workspace clearance to the cradle: {clear:+.1f} mm ({who})")
     print(f"same-side front/rear leg x gap: {same_side_leg_gap():+.1f} mm")
     for end, (lo, hi, _fits) in standing_stride().items():
         c = (1 if end == "front" else -1) * P.GAIT_FOOT_NEUTRAL_OFFSET_X

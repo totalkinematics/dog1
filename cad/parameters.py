@@ -651,7 +651,7 @@ ABAD_STRAND_TRIM = sqrt((LARGE_DRUM_RIM_R + ROPE_STRAND_MARGIN + ROPE_DIAMETER /
 CARRIER_LINK_CLEARANCE_MIN = PITCH_MOTOR_CLEARANCE_MIN
 CARRIER_PART_MARGIN = 1.0
 
-# Battery cradle under the core floor (decisions D18). Kobalt 24V 3Ah pack lying
+# Battery cradle on top of the e-box (decisions D18, D29). Kobalt 24V 3Ah pack lying
 # on its side, sliding along Y into the Power Wheels adapter at the +X end.
 # The envelope values are approximate: measure the pack and adapter before printing.
 BATTERY_ENVELOPE_X = 115.0        # pack height ~80 + adapter ~35
@@ -660,22 +660,21 @@ BATTERY_ENVELOPE_Z = 85.0         # pack width, vertical
 BATTERY_FIT_CLEAR = 1.0
 CRADLE_WALL = 3.0
 CRADLE_FLOOR = 3.0
-CRADLE_TOP_T = 4.0                # top plate and bolt flanges against the core floor
-CRADLE_FLANGE_EXT = 12.0          # flange beyond each X wall, carries the M4 bolts
-CRADLE_BOLT_X = BATTERY_ENVELOPE_X / 2 + BATTERY_FIT_CLEAR + CRADLE_WALL + CRADLE_FLANGE_EXT / 2
-CRADLE_BOLT_Y = 35.0
+CRADLE_TOP_T = 4.0                # sleeve roof
+CRADLE_RAIL_H = 15.0              # air gap over the e-box lid for the Pi 4 fan exhaust (D29)
+CRADLE_RAIL_W = 12.0              # two rails along X over the e-box corner posts (D29)
 CRADLE_EAR_L = 8.0                # strap ears beyond the open -Y end
 CRADLE_STRAP_W = 22.0             # 20 mm hook-and-loop strap
 CRADLE_STRAP_SLOT = 3.0
 CRADLE_ADAPTER_SLOT_Y = 25.0      # 2x vertical M3 slots in the +X wall for the adapter
 CRADLE_ADAPTER_SLOT_L = 20.0
-BATTERY_CABLE_HOLE_X = 50.0       # through the cradle top and the front core half floor
+BATTERY_CABLE_HOLE_X = 50.0       # through the cradle floor and the e-box lid (D29)
 BATTERY_CABLE_HOLE_D = 14.0
 MASS_BATTERY_ADAPTER = 0.12       # approx.
 TORSO_GROUND_CLEARANCE_MIN = 150.0   # spec acceptance check 6
 CRADLE_LEG_CLEARANCE_MIN = 2.0
-CRADLE_Z_BOTTOM = (-BODY_HEIGHT / 2 - CRADLE_TOP_T - BATTERY_ENVELOPE_Z - BATTERY_FIT_CLEAR
-                   - CRADLE_FLOOR)
+CRADLE_Z_BOTTOM = BODY_HEIGHT / 2 + EBOX_HEIGHT + EBOX_LID_THICK + CRADLE_RAIL_H   # sleeve underside (D29)
+CRADLE_Z_TOP = CRADLE_Z_BOTTOM + CRADLE_FLOOR + BATTERY_ENVELOPE_Z + BATTERY_FIT_CLEAR + CRADLE_TOP_T
 
 
 def rad(deg):

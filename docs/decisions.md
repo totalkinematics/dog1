@@ -801,6 +801,10 @@ supports under the ab/ad drum and the housings.
 
 ## D18. Battery cradle under the core floor
 
+**Superseded by D29:** the battery now sits on top of the e-box. The pack,
+adapter, strap and envelope below still apply; the mounting and the ground
+clearance figures do not.
+
 **Where.** The spec puts the battery at the centre of the body. dog1 hangs it
 in a cradle under the core floor, centred on the body. It can't go inside the
 core: the opening between the top lips is 68 mm wide and the splice opening is
@@ -1227,3 +1231,83 @@ target; for 1200 random allowed poses the model's foot matches the firmware FK
 within 0.1 mm and the knees close; 2 s standing on the firmware's neutral
 stance holds the torso at 300 +/- 15 mm, within 2 deg, drifting under 10 mm,
 with all four feet down and the joints under 80% of their torque limit.
+
+---
+
+## D28. Simulated walking run
+
+`uv run python sim/dog1_sim.py --headless` runs the Teensy control loop on the
+D27 model every 1 ms: IMU -> CoM shift and range sensor -> obstacle stop
+(firmware sensing code), firmware trot gait -> firmware IK -> firmware joint
+guard -> position actuators. The robot first settles standing for 0.5 s.
+
+**Steps (amends spec check 6).** The spec runs `--steps 5000` and asks for at
+least 5.0 m at 0.4 m/s or more. At the 1 ms timestep, which matches the 1 kHz
+control loop, 5000 steps are 5 s, and 5 m in 5 s needs 1.0 m/s: above the gait's
+600 mm/s command limit and CARA 2.0's 0.55 m/s. dog1 keeps every criterion and
+walks 15000 steps (15 s) by default. `--steps 5000` still runs and reports the
+distance shortfall rather than passing.
+
+**Operator.** A forward command of 500 mm/s plus a heading hold,
+wz = -1.0 x yaw error, stands in for the person steering; the firmware has no
+heading controller of its own.
+
+**Measured.** Forward distance along the starting heading; average speed =
+distance / walking time; peak |pitch| and |roll|; torso clearance = the lowest
+point of any torso hull box (since D29 the hip block and ab/ad motor box) above the floor, the strictest
+reading; guard rejections. A fall is a hull box touching the floor, the torso
+below 150 mm or a tilt over 45 deg. The script exits non-zero unless every
+spec criterion passes.
+
+---
+
+## D29. Battery on top of the e-box (supersedes the D18 mounting)
+
+**Why.** The first D28 run walked 6.45 m at 0.43 m/s without a fall, but the
+under-floor cradle came down to 134.3 mm above the floor; the spec wants more
+than 150 mm. D18 left the cradle only 2 mm clear at exactly 300 mm, and the
+joints give a little under load: the torso stands at 293.5 mm and sinks about
+11 mm more on two feet during the trot. Stiffer actuators would at best win
+back a few millimetres, too thin a margin while the battery size is an
+estimate. The spec's own baseline (section 2, CARA 2.0) is a "top e-box with
+center battery", so the battery moves on top.
+
+**Study (the model with only the battery box moved):**
+
+| | Under the floor | On top |
+|---|---|---|
+| Walk, 15 s | 6.45 m, 0.430 m/s | 6.52 m, 0.435 m/s |
+| Max tilt | 2.2 deg | 2.0 deg |
+| Lowest torso point while walking | 134.3 mm (fail) | 188.8 mm |
+| CoM above the floor at the nominal stance | 279.3 mm | 309.2 mm |
+
+The 30 mm higher centre of mass made no measurable difference to tilt in the
+trot. The lowest torso point is now the box around the hip blocks and the
+ab/ad motors.
+
+**Layout** (`cad/build_battery.py`):
+
+- **Rails.** The same sleeve (open at -Y, adapter on the +X wall, strap
+  through the ears) stands on two 12 mm rails along X at y = +/-43.6, over the
+  e-box corner posts. They hold the sleeve 15 mm above the e-box lid
+  (`CRADLE_RAIL_H`): sleeve z = 118-211 mm.
+- **Fixing.** M3 x 25 screws through the rail ends and the lid go into the
+  corner-post inserts, replacing the four lid screws.
+- **Air.** The Pi 4 fan sits between the rails and exhausts into the 15 mm
+  gap, out fore and aft (D2).
+- **Lead.** The adapter lead drops through a 14 mm hole in the sleeve floor
+  and a matching hole in the e-box lid at x = 50, next to the fuse and switch
+  in the e-box.
+- **Removed.** The D18 M4 holes and cable hole in the core floor.
+- **Camera.** The cradle ends at x = 97.6, behind the lens at x = 195, so it
+  stays out of the camera's view.
+
+**Checks:** the rails stand on the lid; the fan lies between the rails; the
+screws land on the corner posts; the lead hole clears the fan opening; the
+cradle clears the core, e-box, lid, camera bracket, hip blocks and ab/ad
+motors; the lowest fixed torso part is at least 150 mm up at the nominal
+height (211.7 mm, the ab/ad motors); and the legs clear the cradle over the
+workspace. The D28 walking run measures the dynamic clearance.
+
+**D19 stays.** Its other reason, keeping the front and rear legs on one side
+apart, does not depend on the battery.

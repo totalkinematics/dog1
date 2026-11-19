@@ -54,10 +54,6 @@ def core_half(front: bool) -> cq.Workplane:
             body = body.cut(_rod(CAVITY_X1 - 1, sy * P.HIP_BLOCK_BOLT_Y, sz * P.HIP_BLOCK_BOLT_Z,
                                  P.M4_CLEAR, P.CHASSIS_END_WALL + 2, (1, 0, 0)))
 
-    # Battery cradle M4 bolts through the floor, nuts inside (D18).
-    for sy in (-1, 1):
-        body = body.cut(_rod(P.CRADLE_BOLT_X, sy * P.CRADLE_BOLT_Y, Z_BOT - 1, P.M4_CLEAR,
-                             P.CHASSIS_FLOOR + 2, (0, 0, 1)))
 
     # Lip inserts for the e-box.
     for sy in (-1, 1):
@@ -65,9 +61,6 @@ def core_half(front: bool) -> cq.Workplane:
                              P.M3_INSERT_D, P.M3_INSERT_DEPTH + 1, (0, 0, 1)))
 
     if front:
-        # Battery lead pass-through (D18).
-        body = body.cut(_rod(P.BATTERY_CABLE_HOLE_X, 0, Z_BOT - 1, P.BATTERY_CABLE_HOLE_D,
-                             P.CHASSIS_FLOOR + 2, (0, 0, 1)))
         # Lip inserts for the camera bracket.
         for bx in P.CAM_BRACKET_BOLT_X:
             for sy in (-1, 1):
