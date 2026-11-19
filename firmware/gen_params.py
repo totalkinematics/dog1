@@ -48,6 +48,14 @@ def entries(P):
         ("IQ_POLL_RATE_HZ", P.IQ_POLL_RATE_HZ, "Get_Iq request rate per driver (Hz, D22)"),
         ("COMMAND_TIMEOUT_MS", P.COMMAND_TIMEOUT_MS, "command watchdog (ms, D22)"),
         ("DRIVER_FEEDBACK_TIMEOUT_MS", P.DRIVER_FEEDBACK_TIMEOUT_MS, "driver heartbeat/encoder timeout (ms, D22)"),
+        ("GAIT_PERIOD_S", P.GAIT_PERIOD_S, "trot period (s, D23)"),
+        ("GAIT_DUTY", P.GAIT_DUTY, "stance fraction (D23)"),
+        ("GAIT_STEP_HEIGHT", P.GAIT_STEP_HEIGHT, "swing foot lift (mm, D23)"),
+        ("GAIT_SPEED_MAX_MM_S", P.GAIT_SPEED_MAX_MM_S, "speed command limit (mm/s, D23)"),
+        ("GAIT_YAW_RATE_MAX_RAD_S", P.GAIT_YAW_RATE_MAX_RAD_S, "yaw rate command limit (rad/s, D23)"),
+        ("GAIT_SPEED_FILTER_S", P.GAIT_SPEED_FILTER_S, "speed command filter time constant (s, D23)"),
+        ("LINK_BAUD", P.LINK_BAUD, "Pi 4 link baud rate (D23)"),
+        ("TELEMETRY_RATE_HZ", P.TELEMETRY_RATE_HZ, "telemetry rate (Hz, D23)"),
     ]
 
 

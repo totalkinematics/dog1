@@ -56,6 +56,16 @@ COMMAND_TIMEOUT_MS = 300       # no command for this long: stop and hold stance
 DRIVER_FEEDBACK_TIMEOUT_MS = 200   # missing heartbeat or encoder data: fault
 JOINT_SPEED_MAX_RAD_S = 15.0   # joint target slew limit
 
+# Gait and command link (decisions D23).
+GAIT_PERIOD_S = 0.5            # 2 Hz trot
+GAIT_DUTY = 0.5                # stance fraction of the cycle
+GAIT_STEP_HEIGHT = 40.0        # swing foot lift (mm)
+GAIT_SPEED_MAX_MM_S = 600.0    # forward and lateral speed command limit
+GAIT_YAW_RATE_MAX_RAD_S = 1.0
+GAIT_SPEED_FILTER_S = 0.25     # first-order filter on the speed command
+LINK_BAUD = 460800             # Pi 4 UART3 <-> Teensy Serial1 (spec 4.3, D2)
+TELEMETRY_RATE_HZ = 50
+
 # Zero pose: cranks symmetric about straight down, foot under the hip at
 # LEG_ZERO_REACH (distance hip pitch axis -> knee pin).
 LEG_ZERO_REACH = 245.0

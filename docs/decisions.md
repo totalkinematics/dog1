@@ -1020,3 +1020,46 @@ intermediate target between two allowed poses is allowed too.
 The codec, joint map, guard and supervisor have no Arduino dependency. The
 pytest suite compiles them for the Mac and tests them. The FlexCAN_T4 adapter
 lives in `firmware/lib/can_hw`, outside the `-Werror` sources.
+
+---
+
+## D23. Command link and trot gait
+
+**Link.** Pi 4 UART3 to Teensy Serial1 at 460.8 kbaud (D2, spec 4.3). Packets
+are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
+`firmware/include/link.h`.
+
+- **Command, Pi to Teensy:** enable and clear-fault bits, gait mode (stand,
+  trot, joint), vx and vy in mm/s, yaw rate in mrad/s, and 12 joint targets
+  in mrad (joint mode only).
+- **Telemetry, Teensy to Pi, 50 Hz:** mode, fault and fault node, gait, status
+  bits (obstacle stop, four foot contacts, self-test), roll, pitch, range, and
+  12 joint positions.
+
+Every valid command feeds the D22 watchdog, so a dropped Wi-Fi link or a dead
+app ends in Holding within 300 ms. The app, the Pi bridge and the simulator
+use the same layout, and the pytest suite checks the Python side against the
+C++ side.
+
+**Gait** (`firmware/src/gait.cpp`):
+
+| Item | Value |
+|---|---|
+| Pattern | Trot: FL+BR and FR+BL alternate |
+| Period, duty | 0.5 s (2 Hz), 0.5 |
+| Foot neutral point | x = +/-230 mm (40 mm beyond the hip, D19), y = +/-182.5 mm, ball centre 280 mm below the torso reference plane |
+| Stance | foot moves linearly from +s to -s |
+| Swing | cycloid from -s to +s, lifted 40 mm |
+| s | (v + w x r) x stance time / 2, clamped to 100 mm |
+| Command limits | 600 mm/s, 1.0 rad/s, filtered with a 0.25 s time constant |
+| Stop | on a stand request it keeps stepping until the speed has decayed, then stops at the next half-cycle boundary, where all four feet are down |
+
+The yaw term w x r moves each foot along the tangent to the turn centre, which
+is the spec's 45 deg tangent stepping (section 2) written for any turn rate.
+At 0.4 m/s, s is 50 mm, half the D19 room. Every gait foot target goes
+through the IK and the D22 guard, so a pose outside the limits is rejected and
+the leg holds its last target. The firmware counts rejections and reports
+them on USB serial.
+
+**Joint mode** sends the 12 joint targets from the app straight to the guard,
+so per-joint control obeys exactly the same limits.
