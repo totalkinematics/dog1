@@ -46,6 +46,16 @@ LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG = 20.0
 GAIT_FOOT_NEUTRAL_OFFSET_X = 40.0
 GAIT_STEP_HALF_MAX = 100.0     # +/- foot travel about the neutral point (0.4 m/s at 2 Hz)
 
+# Control loop and links (decisions D22). Shared by the firmware, simulator and app.
+CONTROL_RATE_HZ = 1000         # firmware control loop (IK, gait, safety)
+CAN_BAUD = 1000000
+CAN_COMMAND_RATE_HZ = 200      # Set_Input_Pos per driver; bus load budget in D22
+ENCODER_FEEDBACK_RATE_HZ = 100 # cyclic encoder estimates configured on each driver
+IQ_POLL_RATE_HZ = 25           # Get_Iq requests per driver (foot contact backup)
+COMMAND_TIMEOUT_MS = 300       # no command for this long: stop and hold stance
+DRIVER_FEEDBACK_TIMEOUT_MS = 200   # missing heartbeat or encoder data: fault
+JOINT_SPEED_MAX_RAD_S = 15.0   # joint target slew limit
+
 # Zero pose: cranks symmetric about straight down, foot under the hip at
 # LEG_ZERO_REACH (distance hip pitch axis -> knee pin).
 LEG_ZERO_REACH = 245.0

@@ -1,0 +1,60 @@
+// Safety supervisor: command watchdog and driver health (decisions D22).
+// Pure code with no Arduino dependency; times are millisecond counters that
+// may wrap.
+//
+// Modes:
+//   Idle     drivers idle (no torque).
+//   Active   closed loop, following commands.
+//   Holding  closed loop, holding the last targets: commands stopped arriving
+//            for COMMAND_TIMEOUT_MS. Leaving it needs a fresh enable edge.
+//   Fault    a driver stopped reporting or reported an error: e-stop all,
+//            latched until a clear request with every driver healthy.
+#pragma once
+
+#include <stdint.h>
+
+#include "joints.h"
+
+namespace dog1 {
+
+enum class Mode : uint8_t { Idle = 0, Active = 1, Holding = 2, Fault = 3 };
+enum class FaultCode : uint8_t { None = 0, DriverSilent = 1, DriverError = 2 };
+
+class Supervisor {
+ public:
+  Supervisor(uint32_t command_timeout_ms, uint32_t feedback_timeout_ms);
+
+  // Every valid command from the link. enable is the operator's enable bit.
+  void onCommand(uint32_t now_ms, bool enable);
+  void onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error);
+  void onEncoder(uint8_t node, uint32_t now_ms);
+  void requestClearFault(uint32_t now_ms);
+
+  Mode update(uint32_t now_ms);
+
+  Mode mode() const { return mode_; }
+  FaultCode fault() const { return fault_; }
+  uint8_t faultNode() const { return fault_node_; }
+  bool commandsFresh(uint32_t now_ms) const;
+  FaultCode checkDrivers(uint32_t now_ms, uint8_t& node) const;
+
+ private:
+  void enterFault(FaultCode code, uint8_t node);
+
+  uint32_t command_timeout_ms_;
+  uint32_t feedback_timeout_ms_;
+  Mode mode_ = Mode::Idle;
+  FaultCode fault_ = FaultCode::None;
+  uint8_t fault_node_ = 0;
+  uint32_t last_command_ms_ = 0;
+  bool command_seen_ = false;
+  bool enable_ = false;
+  bool arm_request_ = false;
+  uint32_t heartbeat_ms_[kNodeCount] = {};
+  uint32_t encoder_ms_[kNodeCount] = {};
+  uint32_t axis_error_[kNodeCount] = {};
+  bool heartbeat_seen_[kNodeCount] = {};
+  bool encoder_seen_[kNodeCount] = {};
+};
+
+}  // namespace dog1

@@ -964,3 +964,59 @@ showed the mismatch. Check titles, not just status codes, after BOM edits.
   rejects NaN. The pytest suite compares it with the Python definition.
 - **Warnings.** Our sources build with `-Wall -Wextra -Wdouble-promotion
   -Werror`, and the acceptance check fails on any warning in the build log.
+
+---
+
+## D22. CAN rates, joint guard and the command watchdog
+
+**Rates (amends spec 4.1, "1 kHz motor CAN loops").** Twelve drivers on one
+1 Mbit/s bus can't each take a position command every millisecond. A standard
+8-byte frame is about 130 bits with worst-case stuffing, so 12 x 1000 commands
+alone would need 1.56 Mbit/s. dog1 runs the control loop (IK, gait, safety) at
+1 kHz and sends each driver:
+
+| Traffic | Rate per driver | Frames/s | Bits/s |
+|---|---|---|---|
+| Set_Input_Pos | 200 Hz | 2400 | 312 k |
+| Encoder estimates (cyclic) | 100 Hz | 1200 | 156 k |
+| Heartbeat | 10 Hz | 120 | 16 k |
+| Get_Iq request and reply | 25 Hz | 300 + 300 | 54 k |
+| **Total** | | | **about 538 kbit/s, 54% load** |
+
+The drivers' own position loops run at 8 kHz between commands. The encoder and
+heartbeat rates are set on each driver at commissioning (docs/calibration.md).
+All rates live in `cad/parameters.py`.
+
+**Joint map.** CAN node ids follow spec 4.3 (FL 1-3, FR 4-6, BL 7-9,
+BR 10-12; ab/ad, A, B). Motor turns = zero + direction x joint angle x 9.6 / 2 pi.
+The direction and zero of each joint come from calibration, and default to +1
+and 0 until then.
+
+**Target guard.** A requested leg pose is rejected unless `jointPoseAllowed`
+passes (per-joint, D12, D19). An accepted pose is approached along the straight
+line in joint space at no more than 15 rad/s on any joint. The allowed set is
+convex (a box in ab/ad times linear constraints in A and B), so every
+intermediate target between two allowed poses is allowed too.
+
+**Supervisor** (`firmware/src/safety.cpp`):
+
+| Mode | Drivers | Entered when |
+|---|---|---|
+| Idle | idle, no torque | boot; enable bit cleared; fault cleared |
+| Active | closed loop, following commands | an enable rising edge with fresh commands and all 12 drivers healthy |
+| Holding | closed loop, holding the last targets, no gait motion | no command for 300 ms |
+| Fault | e-stop, repeated every 100 ms | a driver silent for 200 ms (heartbeat or encoder), or an axis error |
+
+- **Holding needs a re-arm.** A link that comes back does not restart motion
+  by itself, so a stuck key or stale joystick input can't drive the robot off.
+  The operator must send a fresh enable edge (disable, then enable). The app
+  does this with its arm button.
+- **Holding lasts.** It keeps standing until the operator acts or the power
+  key is pulled. Sitting down without a link would itself be motion nobody
+  commanded.
+- **Fault latches** until a clear request arrives while every driver is
+  healthy. Then the errors are cleared and the drivers go idle.
+
+The codec, joint map, guard and supervisor have no Arduino dependency. The
+pytest suite compiles them for the Mac and tests them. The FlexCAN_T4 adapter
+lives in `firmware/lib/can_hw`, outside the `-Werror` sources.
