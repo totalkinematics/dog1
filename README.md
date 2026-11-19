@@ -9,7 +9,7 @@ work; no files from the reference designs were used.
 
 The design brief is `docs/spec.md`. Every choice the spec left open, every
 place it contradicted itself and every owner change is recorded in
-`docs/decisions.md` (D1-D33). Read that file before changing anything
+`docs/decisions.md` (D1-D34). Read that file before changing anything
 structural.
 
 ---
@@ -26,7 +26,7 @@ structural.
 | Trot (simulated) | 2 Hz, 0.43 m/s at a 500 mm/s command |
 | BOM, as bought (owned Pi 4 at 0.00) | $1,425.28 |
 | BOM, with the Pi 4 at replacement price | $1,480.28 |
-| Budget | $1,500.00 |
+| Budget | $2,200.00 (D34; the spec said $1,500) |
 
 Recompute the BOM with `uv run python bom/total.py`; do not trust a typed
 figure, including the ones above.
@@ -111,7 +111,7 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
 |---|---|
 | 1. CAD exports | `cad/export_all.py` into a temporary folder, under 180 s |
 | 2. STLs watertight, positive volume, fit 220 x 220 x 250 | trimesh on every STL in `stl/` |
-| 3. BOM within $1,500 | `bom/total.py`: both the as-bought and the replacement total |
+| 3. BOM within $2,200 (D34) | `bom/total.py`: both the as-bought and the replacement total |
 | 4. Firmware compiles, 0 warnings, flash under 60% | `pio run -d firmware` |
 | 5. App drives the simulated dog and shows a camera frame | Node tests against `sim/sim_server.py`, and headless Chrome loading the app page |
 | 6. Trots >= 5 m at >= 0.4 m/s, tilt within 10 deg, clearance > 150 mm | `sim/dog1_sim.py` (15000 steps; see below) |

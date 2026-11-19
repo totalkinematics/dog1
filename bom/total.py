@@ -8,7 +8,7 @@ replacement_unit_price_usd. A row whose note is "owned" is something the owner
 already has (decisions D2): it costs 0.00 as bought and must carry a
 replacement price. The check passes only if both the as-bought total and the
 total with every owned part at its replacement price are within the budget
-(spec section 4.2, acceptance check 3).
+(spec acceptance check 3; $2,200 since decisions D34).
 
 --check-links fetches every link and prints the HTTP status and page title. A
 404 or 410 fails the run. Hosts that refuse scripted requests (401, 403, 405,
@@ -29,7 +29,7 @@ import urllib.request
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-BUDGET_USD = Decimal("1500.00")
+BUDGET_USD = Decimal("2200.00")   # owner raised it from the spec's 1500.00 (decisions D34)
 COLUMNS = ["part", "qty", "supplier", "link", "unit_price_usd", "note", "replacement_unit_price_usd"]
 OWNED = "owned"
 DEFAULT_CSV = Path(__file__).resolve().parent / "bom.csv"

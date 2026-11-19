@@ -48,7 +48,7 @@ leaves wide headroom on the owned 4 GB board.
 **BOM.** The Pi 4 is listed at **0.00 with the note `owned`**. The Pi Zero 2 W
 line ($15.00) is removed. To keep the budget check honest, the CSV also carries
 the replacement price of the owned board (Pi 4 Model B 4 GB, $55.00 list). The
-check passes only if **both** totals are within the $1,500 budget: the
+check passes only if **both** totals are within the budget ($1,500 in the spec, $2,200 since D34): the
 as-bought total (Pi 4 at 0.00) and the total with the Pi 4 at its replacement
 price. The parts the swap adds are bought parts, and they count at full price:
 the dedicated 5 V buck, the heatsink and fan, and the USB-C power lead.
@@ -894,7 +894,8 @@ gap and the standing stride.
 
 `bom/bom.csv` lists every bought part with quantity, supplier, link and unit
 price. `bom/total.py` checks every row, sums the BOM with exact decimal
-arithmetic and passes only if both totals are at or under $1,500:
+arithmetic and passes only if both totals are at or under the budget, $2,200
+since D34 (the spec's $1,500 before):
 
 - **As bought:** the owned Pi 4 at 0.00.
 - **With replacements:** the Pi 4 at its $55.00 replacement price (D2).
@@ -916,8 +917,8 @@ nor the README types a total by hand.
 | None | TPU filament, battery strap | D3, D18 |
 
 **Prices.** These are the list prices I knew on 2026-11-18. I did not fetch
-them live, so re-check them when ordering. The margin under $1,500 on the
-replacement total is small, so rerun `bom/total.py` after any change.
+them live, so re-check them when ordering. Rerun `bom/total.py` after any
+change; it checks both totals against the $2,200 budget (D34).
 
 **Links.** Named products (Raspberry Pi, PJRC, SparkFun, Adafruit, Waveshare)
 link to product pages. Generic parts link to retailer searches, and so do the
@@ -1500,3 +1501,17 @@ Measure the sample motors: a bell taller than about 26.7 mm from the mount face 
 
 **Buy.** 12 plus 2 spares; order 2 first and check them before buying the rest (shaft, resistance, torque at 30 A,
 temperature after repeated 1 s peaks).
+
+---
+
+## D34. Budget raised to $2,200 (owner decision, 2026-11-18)
+
+**Change.** The owner raised the BOM budget from the spec's $1,500 to **$2,200**.
+
+**Why.** The D33 motors list at about $76 each against the spec's $24.50. Fourteen of them (12 plus 2 spares)
+cost about $1,064, against $294 for the spec's twelve, so about $770 more, and the $1,500 budget cannot hold that.
+
+**What changes.** `BUDGET_USD` in `bom/total.py` is 2200.00, and `tests/test_bom.py` asserts it. Nothing else
+about acceptance check 3 changes: both the as-bought total and the total with the owned Pi 4 at its replacement
+price (D2) must be at or under the budget. The spec's section 4.2 table stays as the original estimate, with a note
+pointing here.

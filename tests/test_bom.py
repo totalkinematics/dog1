@@ -1,4 +1,4 @@
-"""Spec acceptance check 3: BOM within the $1,500 budget with valid supplier URLs."""
+"""Spec acceptance check 3: BOM within the $2,200 budget (decisions D34) with valid supplier URLs."""
 
 import importlib.util
 import os
@@ -22,7 +22,7 @@ def test_check3_both_totals_within_budget():
     bought, replaced = T.totals(ROWS)
     assert bought <= T.BUDGET_USD, bought
     assert replaced <= T.BUDGET_USD, replaced
-    assert T.BUDGET_USD == Decimal("1500.00")
+    assert T.BUDGET_USD == Decimal("2200.00")
 
 
 def test_owned_pi4_listed_at_zero():

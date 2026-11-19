@@ -104,6 +104,8 @@ dog1 uses CARA 2.0 kinematics/dimensions as baseline, restores v1 creep-resistan
 | **Wiring & RC**| 16/24 AWG Wire, XT60, T8S RC Kit | 1 lot| $114.99 | $114.99 | RadioLink / Amazon |
 | **TOTAL** | **All-Inclusive dog1 System Cost**| | | **$1,478.95**| *Justified < $1,500* |
 
+**Owner change, 2026-11-18:** the budget is now $2,200 (decisions D34). The table above is the original estimate.
+
 ### 4.3 Joint, Actuator, and Sensor Map
 
 | Node / Device | Bus / Port | Protocol | Role / Function | Range / Specs |
@@ -185,7 +187,7 @@ TOF_MOUNT_Z = 30.0             # Range sensor height above ground (mm)
 
 1. **CAD Parametric Generation:** `python cad/export_all.py` compiles cleanly, outputting STEP/STL files to `stl/` in < 180s.
 2. **STL Watertight & Volume:** Python mesh validator (`trimesh`) confirms every STL is watertight (`is_watertight == True`), has positive volume, and fits a 220x220x250 mm bed.
-3. **BOM Budget Compliance:** Script parsing `bom/dog1_bom.csv` verifies total cost <= $1,500.00 and confirms valid supplier URLs.
+3. **BOM Budget Compliance:** Script parsing `bom/dog1_bom.csv` verifies total cost <= $2,200.00 (raised from $1,500.00 by the owner, 2026-11-18; decisions D34) and confirms valid supplier URLs.
 4. **Firmware Compilation:** `pio run -d firmware/` compiles Teensy 4.1 codebase with 0 errors/warnings and flash usage < 60%.
 5. **App Control & Video Loopback:** Headless app test validates socket connection, joint command dispatch, telemetry receipt, and synthetic camera stream display.
 6. **Simulated Forward Locomotion:** `python sim/dog1_sim.py --steps 5000 --headless` trots forward >= 5.0m at >= 0.4 m/s with pitch/roll in +/- 10° and torso clearance > 150mm without falling.
