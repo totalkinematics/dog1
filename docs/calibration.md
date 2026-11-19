@@ -21,7 +21,11 @@ legs free to swing. Read `docs/safety.md` first. Wiring is in
 
 ## 1. Drivers (each XDrive on the bench, before installing it)
 
-Flash the Murshid `dev-get_iq` CAN firmware first (spec 4.1, D20). Then, with
+Keep the firmware the board ships with: ODrive CANSimple, an ODrive 0.5.1 fork. The spec's Murshid
+`dev-get_iq` firmware could not be found (D20, D35). **Do not run the `odrivetool` firmware upgrade.** It bricks
+the board, and recovering it needs an ST-Link. Set the unused `axis1.config.can.node_id` to 63 so axis1 never
+answers on the bus. Then check that the board replies to a `Get_Iq` (0x014) remote frame and to `Set_Input_Pos`.
+If it doesn't, the CAN fix that CARA 2 used is needed (spec section 2), and dog1 has no source for it. Then, with
 `odrivetool` over USB (setting names as in ODrive 0.5.x; check them against
 your firmware build):
 

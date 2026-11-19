@@ -14,7 +14,7 @@ reasons are in `docs/decisions.md` (D2, D19, D22-D25, D29, D31).
 | Pinch and crush | Capstan drums (rope running onto a drum), the 5-bar cranks and distal links closing, the knee | Keep fingers out of the leg and drum area whenever the drivers are enabled. Work on the legs only with the main switch off. |
 | Sudden motion | Any joint, up to 12 Nm and 15 rad/s at the joint | Arm only with the robot on its stand or with clear space around it. |
 | Falling robot | Power loss or Idle: the drivers go limp and the legs fold | Test on the stand. Cutting power to a standing robot drops it. |
-| Battery | Kobalt 24 V 3 Ah Li-ion pack | See section 4. |
+| Battery | Kobalt 24 V 4 Ah Li-ion pack (KB 424-03, D35) | See section 4. |
 | Rope failure | 1 mm Dyneema under tension; a snapped rope lets a leg go slack | Wear eye protection when tensioning; inspect ropes before each session (`docs/rope_routing.md`). |
 | Heat | Pi 4 under camera load; motors and XDrives after long trots | Keep the fan gap under the battery cradle clear; let motors cool before handling. |
 

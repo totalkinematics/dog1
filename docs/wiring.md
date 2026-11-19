@@ -10,7 +10,7 @@ Read `docs/safety.md` before connecting the battery.
 ## 1. Power tree
 
 ```
-Kobalt 24 V 3 Ah pack (on top of the e-box, D29)
+Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
   -> Power Wheels adapter (screwed to the cradle's +X wall)
   -> lead down through the cradle floor and the e-box lid hole (x = 50 mm)
   -> 40 A blade fuse

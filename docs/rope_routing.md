@@ -1,7 +1,8 @@
 # dog1 rope routing and tensioning
 
 Every joint of dog1 is driven by a 9.6:1 capstan: a small drum on the motor
-shaft and a large sector drum on the joint, joined by 1 mm Dyneema DM20 cord.
+shaft and a large sector drum on the joint, joined by 1.0 mm Dyneema cord
+(Robline SK78 in the BOM; the spec names DM20, which is out of stock at 1 mm, D35).
 This guide covers roping all 12 drives, tensioning them and keeping them in
 shape. Main switch off and eye protection on for all of it
 (`docs/safety.md`). Geometry and reasons: `docs/decisions.md` D7, D10,
@@ -46,7 +47,8 @@ joint in the file name against the leg before roping.
 
 ## 3. Pre-stretch
 
-Dyneema creeps a little when new. Before cutting, hang about 10 m of the cord
+Dyneema creeps when new, and SK78 creeps more than the spec's DM20 (D35), so
+do not skip this step. Before cutting, hang about 10 m of the cord
 under **20 kg** for **24 hours** (spec 4.1): loop it over a smooth bar, hang
 the weight, keep people clear. Then cut 12 lengths of 700 mm, and heat-seal
 each end briefly with a lighter so it does not fray.

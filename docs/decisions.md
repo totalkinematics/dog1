@@ -816,7 +816,7 @@ way.
 
 **How it holds the pack.**
 
-- **Pack.** The Kobalt 24 V 3 Ah pack lies on its side and slides along +Y
+- **Pack.** The Kobalt 24 V 4 Ah pack (KB 424-03; the 3 Ah is not sold alone, D35) lies on its side and slides along +Y
   into the Power Wheels adapter, which screws to the cradle's +X wall through
   two vertical M3 slots.
 - **Retention.** A 20 mm hook-and-loop strap through the two ears across the
@@ -921,8 +921,8 @@ them live, so re-check them when ordering. Rerun `bom/total.py` after any
 change; it checks both totals against the $2,200 budget (D34).
 
 **Links.** Named products (Raspberry Pi, PJRC, SparkFun, Adafruit, Waveshare)
-link to product pages. Generic parts link to retailer searches, and so do the
-motor and the XDrive, because I don't have a product URL for them that I trust.
+link to product pages. Generic parts link to retailer searches, and so does the
+XDrive, because I don't have a product URL for it that I trust. The motor links to MAD's product page (D33).
 `bom/total.py --check-links` prints each link's HTTP status and page title. A
 404 or 410 fails the check. Amazon and Lowe's often refuse scripted requests,
 so their links show up as unverified rather than passing.
@@ -938,8 +938,11 @@ current to spare and KV alone says nothing about torque per watt. A replacement 
 - 4x M3 on a 25 mm bolt circle;
 - a 5 mm shaft out of the mount face by at least 12 mm (none of the candidates has one; see D33).
 
-**XDrive.** The stock firmware's CAN support is broken (spec section 2). Flash
-the Murshid `dev-get_iq` firmware before installing the boards (spec 4.1).
+**XDrive (reworded in D35).** The spec says to flash Murshid `dev-get_iq` firmware. No such firmware could be
+found. The boards ship with ODrive CANSimple (an ODrive 0.5.1 fork), and dog1 uses only standard CANSimple
+messages, including `Get_Iq` (0x014) sent as a remote frame. CARA 2 reported broken CAN on stock firmware
+(spec section 2), so check on the bench that each board answers before installing it (`docs/calibration.md`
+section 1).
 
 **Foot FSR.** Adafruit product 166 now ships an Alpha MF01A round FSR, not the
 Interlink FSR 402 that the spec names and the D7 cup pocket fits. The BOM uses
@@ -1515,3 +1518,37 @@ cost about $1,064, against $294 for the spec's twelve, so about $770 more, and t
 about acceptance check 3 changes: both the as-bought total and the total with the owned Pi 4 at its replacement
 price (D2) must be at or under the budget. The spec's section 4.2 table stays as the original estimate, with a note
 pointing here.
+
+---
+
+## D35. BOM line fixes after the sourcing check (2026-11-18)
+
+Source: `sourcing-dog1.md` and `dog1-motor-options.md` (2026-11-18). Prices were read then and are not live.
+
+| Line | Was | Now | Why |
+|---|---|---|---|
+| Motor | 12x pancake 130-150 KV, $24.50, Amazon search | 12x MAD 5008 EEE V2.0 170 KV, $76.00, MAD product page | D33. $76 is the "as low as" list price; the 170 KV price and stock were not shown |
+| Camera Module 3 Wide | Raspberry Pi reseller, $35.00 | DigiKey, $35.00 | Out of stock at Adafruit and PiShop; Amazon has it only at reseller prices ($63). Confirm DigiKey's SC1224 is the standard Wide, not NoIR |
+| Encoder magnets | none | 12x Radial Magnets 9050, 8 x 2.5 mm diametric, $8.86 for 12, DigiKey | The XDrive Mini packing list has no magnet |
+| Battery | Kobalt 24 V 3 Ah + charger, $59.65 | Kobalt 24 V 4 Ah KB 424-03, $48.08, plus charger KRC 2445-03, $34.99 | No genuine 3 Ah pack is sold alone |
+| Rope | Dyneema DM20 1 mm (Mastrant-M) 31 m, $19.00 | Robline Dyneema SK78 1.0 mm x 50 m, $20.54 | Mastrant-M "31 m" is 1.3 mm with a cover, which doesn't fit `ROPE_DIAMETER` 1.0 or the 1.2 mm groove. Bare 1 mm DM20 is out of stock. SK78 creeps more than DM20, so pre-stretch it (`docs/rope_routing.md` section 3) |
+| XDrive firmware wording | "Murshid `dev-get_iq`" | stock ODrive CANSimple, checked on the bench | See D20 and `docs/calibration.md` section 1 |
+
+**Totals** (`bom/total.py`): $2,077.10 as bought and $2,132.10 with the Pi 4 at replacement price. Both are under
+$2,200, leaving $67.90 of headroom on the replacement total.
+
+**Not in the totals. Each of these can push the real spend over $2,200:**
+
+- **The 2 spare motors D33 recommends**, $152. With them the totals are $2,229.10 and $2,284.10, over budget. They
+  are left off the BOM so the check stays honest, and D33's "buy 2 samples first" still holds: the samples become
+  2 of the 12.
+- **XDrive landed cost.** The line stays at $40.99 (Makerbase's store price). The sourcing check found it only
+  on AliExpress at $467-485 for 12 before import charges, about $467-679 with 0-40%. The upper end is $187 more
+  than the BOM line. Amazon is $900.72.
+- **Shipping:** DigiKey $6.99 once, Fisheries Supply about $9, MAD Components shipping not seen.
+
+**Battery fit is not checked.** Neither report gives the KB 424-03's dimensions or mass, only "larger and heavier"
+than the 3 Ah pack. `BATTERY_ENVELOPE_X/Y/Z` (115 x 130 x 85 mm) and `MASS_BATTERY` (0.82 kg) are unchanged
+estimates. Measure the pack and adapter, update both, and rerun `cad/build_battery.py` and the simulator before
+printing the cradle. Kobalt launched a Gen 3 24 V line in February 2026, so also check that the dock adapter fits
+the pack you get.

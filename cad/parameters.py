@@ -665,7 +665,7 @@ ABAD_STRAND_TRIM = sqrt((LARGE_DRUM_RIM_R + ROPE_STRAND_MARGIN + ROPE_DIAMETER /
 CARRIER_LINK_CLEARANCE_MIN = PITCH_MOTOR_CLEARANCE_MIN
 CARRIER_PART_MARGIN = 1.0
 
-# Battery cradle on top of the e-box (decisions D18, D29). Kobalt 24V 3Ah pack lying
+# Battery cradle on top of the e-box (decisions D18, D29). Kobalt 24V 4Ah KB 424-03 pack (D35) lying
 # on its side, sliding along Y into the Power Wheels adapter at the +X end.
 # The envelope values are approximate: measure the pack and adapter before printing.
 BATTERY_ENVELOPE_X = 115.0        # pack height ~80 + adapter ~35

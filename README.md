@@ -9,7 +9,7 @@ work; no files from the reference designs were used.
 
 The design brief is `docs/spec.md`. Every choice the spec left open, every
 place it contradicted itself and every owner change is recorded in
-`docs/decisions.md` (D1-D34). Read that file before changing anything
+`docs/decisions.md` (D1-D35). Read that file before changing anything
 structural.
 
 ---
@@ -24,8 +24,8 @@ structural.
 | Standing height | 300 mm (torso reference plane) |
 | Joint torque | 12 Nm peak, 9.6:1 capstan, 1 mm Dyneema |
 | Trot (simulated) | 2 Hz, 0.43 m/s at a 500 mm/s command |
-| BOM, as bought (owned Pi 4 at 0.00) | $1,425.28 |
-| BOM, with the Pi 4 at replacement price | $1,480.28 |
+| BOM, as bought (owned Pi 4 at 0.00) | $2,077.10 (excludes spare motors and shipping, D35) |
+| BOM, with the Pi 4 at replacement price | $2,132.10 |
 | Budget | $2,200.00 (D34; the spec said $1,500) |
 
 Recompute the BOM with `uv run python bom/total.py`; do not trust a typed
