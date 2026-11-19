@@ -10,10 +10,13 @@ FL, FR, BL, BR (front/back, left/right).
 
 ## 0. Open items (read first)
 
-- **XDrive mounts are not designed.** Each MKS XDrive Mini reads its motor's
-  rotor magnet with its on-board AS5047P, so the board must sit on the back of
-  its motor. The CAD has no mount for it, and the clash sweeps do not include
-  the board's envelope. Design and check these mounts before the final build.
+- **XDrive mounts are not designed, and the obvious place doesn't fit.** Each
+  MKS XDrive Mini reads its motor's rotor magnet with its on-board AS5047P, so
+  the board must sit on the back of its motor. Modelled there, 10 of the 12
+  boards clash (D36). Settle a placement before the final build.
+- **Motor shaft.** The MAD 5008 EEE has no output shaft on the mount side.
+  Swap in a longer 5 mm shaft (D36, path (a)) after trying it on the 2 sample
+  motors.
 - **Small hardware not in the BOM or STLs:** the 9.5 mm knee spacer (one per
   leg), the collar outboard of crank B on each pitch shaft, and the retaining
   clip behind each ab/ad shaft. Use M6 washers or a cut 6 mm spacer for the

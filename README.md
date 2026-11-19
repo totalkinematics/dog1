@@ -9,7 +9,7 @@ work; no files from the reference designs were used.
 
 The design brief is `docs/spec.md`. Every choice the spec left open, every
 place it contradicted itself and every owner change is recorded in
-`docs/decisions.md` (D1-D35). Read that file before changing anything
+`docs/decisions.md` (D1-D36). Read that file before changing anything
 structural.
 
 ---
@@ -150,8 +150,12 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
   and directions and FSR zeros (`docs/calibration.md` section 0). Do not walk
   the robot on the floor until they are loaded.
 - **No homing routine** (spec's stall homing).
-- **XDrive mounts** on the motor backs are not designed or clash-checked;
-  the knee spacer, pitch shaft collar and ab/ad shaft clips are not in the
+- **Motor shaft.** The MAD 5008 EEE has no output shaft on the mount side.
+  The plan is a longer 5 mm shaft, tried on 2 sample motors first (D36).
+- **XDrive placement.** Each board straight behind its motor clashes for 10
+  of the 12 (every pitch board, both left ab/ad boards; D36). No mount is
+  designed.
+- The knee spacer, pitch shaft collar and ab/ad shaft clips are not in the
   BOM or STLs (`docs/assembly.md` section 0).
 - **Estimates to measure:** camera lens, battery envelope, motor, Pi 4 SoC
   position (`docs/calibration.md` section 7).

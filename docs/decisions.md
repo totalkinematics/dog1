@@ -936,7 +936,7 @@ current to spare and KV alone says nothing about torque per watt. A replacement 
   (`joint_torque_current_a()` in `cad/parameters.py`);
 - it passes `cad/check_motor_clearance.py` (diameter, height and magnet against D12 and D15);
 - 4x M3 on a 25 mm bolt circle;
-- a 5 mm shaft out of the mount face by at least 12 mm (none of the candidates has one; see D33).
+- a 5 mm shaft out of the mount face by at least 12 mm (none of the candidates has one; see D36).
 
 **XDrive (reworded in D35).** The spec says to flash Murshid `dev-get_iq` firmware. No such firmware could be
 found. The boards ship with ODrive CANSimple (an ODrive 0.5.1 fork), and dog1 uses only standard CANSimple
@@ -1552,3 +1552,48 @@ than the 3 Ah pack. `BATTERY_ENVELOPE_X/Y/Z` (115 x 130 x 85 mm) and `MASS_BATTE
 estimates. Measure the pack and adapter, update both, and rerun `cad/build_battery.py` and the simulator before
 printing the cradle. Kobalt launched a Gen 3 24 V line in February 2026, so also check that the dock adapter fits
 the pack you get.
+
+---
+
+## D36. Motor shaft and XDrive placement: open, flagged (2026-11-18)
+
+Flag only; no geometry changed. Two things stand between D33 and a joint that can be built.
+
+### 1. The motor has no output shaft on the mount side
+
+dog1 passes a 5 mm shaft out of the stator mount face, through the 4 mm plate and a 1 mm gap, 7 mm into the
+small drum's blind bore (D14, `MOTOR_SHAFT_LEN` 12). The MAD 5008 EEE has a 5 mm internal shaft on
+685ZZ/695ZZ bearings and only a 4 mm stub, 3.5 mm long, on the bell side. Every drone motor checked is built
+the same way (`dog1-motor-options.md` section 1).
+
+| Path | What changes | Cost and risk |
+|---|---|---|
+| **(a) Longer through-shaft (preferred)** | Replace the internal shaft with a hardened 5 mm shaft that reaches 12 mm or more past the mount face. The bell end keeps the encoder magnet, as modelled. The CAD stays as it is | About 6 h for 12 swaps and about $10 of shaft stock (est.; not in the BOM yet). MAD does not say whether the shaft is held by a circlip and grub screw or pressed in. Try the swap on the 2 sample motors (D33, D35) before buying the other 10 |
+| (b) Drum on the bell | Bolt the small drum to the bell's M3 holes (12 mm and 18 mm circles). The motor body moves to the drum side of its plate and the magnet to the stator end | Carrier and hip-block redesign: the D12 and D15 sweeps and `cad/check_motor_clearance.py` all have to be rerun, and section 2 below changes completely. Use only if (a) fails on the samples |
+
+### 2. The XDrive Mini does not fit coaxially behind its motor
+
+The board is 63 x 58 x 27.8 mm (CARA 2's figure). Its AS5047P has to sit on the motor axis within a few mm of
+the magnet. I modelled each board centred on its motor axis, 1 mm past the 8 x 2.5 mm magnet, in both
+orthogonal orientations, against the CAD. This was a read-only study, not committed.
+
+| Boards | Result | Clashes |
+|---|---|---|
+| Pitch A and B, inboard of the pitch motors (\|y\| 36.75-64.55) | **Fail** on all 4 carriers, both orientations | A and B overlap each other (7.4 cm3 with 63 mm along X, 4.7 cm3 with 58 mm). The motor axes are only 61.96 mm apart, on a diagonal. Board B cuts its own carrier on every corner (1.5-2.1 cm3), board A on the right carriers (4.9-5.9 cm3). Swept through ab/ad +/-30 deg: ToF bracket 3.3 cm3 (front B), right ab/ad motor 0.5-0.7 cm3, hip block 0.1-0.3 cm3 |
+| Left ab/ad (motor aft of its plate) | **Fail**, both orientations | x 143.2-171.1 runs through the hip end plate (face at x 168.0) into the core: core 14.5 cm3, hip block 12.3-12.5 cm3 |
+| Right ab/ad (motor ahead of its plate) | Clear of everything checked | 34.2 mm to the hip block; no carrier within 40 mm over ab/ad +/-30 deg. It reaches x 305.8, past the 571 mm overall length (x +/-285.5). Not checked against the legs, the links or the ToF field of view |
+
+The ab/ad boards were run at the front end only. The rear is the fore-aft mirror (D15), so 10 of the 12 boards
+clash: all 8 pitch boards and both left ab/ad boards.
+
+**Options, not chosen:**
+
+- **Turn the pitch boards** so their 58 mm side lies along the line between the two motors. That would leave
+  about 4 mm between A and B (not modelled). The carrier, ToF bracket and hip block clashes still need checking.
+- **Off-board encoder:** put a small AS5047P board behind each motor and mount the XDrive elsewhere (carrier or
+  e-box), wired over SPI. It is not confirmed that the XDrive Mini accepts an external SPI encoder in place of
+  its on-board AS5047P. Long SPI leads next to the motor phase wires would need shielding.
+- **Shaft path (b)** moves every magnet, so settle section 1 first.
+
+The simulator counts all 12 boards in the e-box mass (`MASS_EBOX_ELECTRONICS`). Wherever they go, move that
+mass. Once a placement is chosen, add the board envelope to `cad/check_motor_clearance.py`.
