@@ -1111,3 +1111,51 @@ reaches 2.0 Nm (Kt = 8.27/KV, through 9.6:1). It releases below 200 counts
 and 1.0 Nm. The KV is the D20 upper bound until the bought motor is known. The
 four contacts go to the app in telemetry. The gait does not use them for step
 timing yet; that is a tuning task for after commissioning.
+
+---
+
+## D25. Camera computer software (Pi 4)
+
+`firmware/pi/dog1_pi` runs on the Pi 4 as the `dog1-pi` systemd service
+(`firmware/pi/setup_pi.sh` installs it). It has two jobs on one WebSocket
+server, port 8765:
+
+- **`/video`.** The Camera Module 3 Wide on the 15-pin CSI port runs in the
+  IMX708's 2304 x 1296 binned mode, which keeps the full 120 deg field of view,
+  scaled to 1280 x 720 at 30 fps. The Pi 4's hardware encoder (picamera2
+  `MJPEGEncoder`, V4L2 M2M) turns each frame into a JPEG, sent as one binary
+  message. Continuous autofocus is on.
+- **`/control`.** JSON from the app becomes D23 link commands on UART3, and
+  telemetry from the Teensy becomes JSON for every connected client. The
+  format is in `dog1_pi/protocol.py`.
+
+**Stream format (amends spec 4.1 "720p30 H.264/WebRTC" and D2).** JPEG frames
+over WebSocket instead of H.264 over WebRTC. A browser shows each frame
+directly, so neither the 2019 Pi nor the app needs a WebRTC signalling and ICE
+stack, and the simulator feeds the same pipeline. The cost is bandwidth: about
+2-4 MB/s at 720p30 against about 0.5 MB/s for H.264. That is fine on 5 GHz
+Wi-Fi; on 2.4 GHz run `--fps 15`. The H.264 block on the same chip remains
+an option later.
+
+**Who drives.** The first `/control` client drives; later clients only receive
+telemetry until it disconnects. The bridge never makes commands of its own, so
+if the app or the Wi-Fi drops, commands stop and the Teensy holds within
+300 ms (D22). A malformed or non-finite command is dropped and counted.
+
+**UART.** The bridge finds the tty that `dtoverlay=uart3` created from the
+device-tree alias, so the `/dev/ttyAMA` number doesn't matter; `--serial`
+overrides it. Bluetooth keeps the primary UART (D2).
+
+**Memory.** Only the newest frame is kept, so a slow client skips frames
+instead of queueing them, and the camera uses four buffers. The service unit
+sets `MemoryMax=512M`, the `PI4_STREAMER_RSS_LIMIT_MB` budget. The pytest
+suite measures peak RSS with the synthetic source.
+
+**Shared values.** The Pi receives only `firmware/pi`, so `dog1_pi/config.py`
+repeats the frame size, link baud and watchdog from `cad/parameters.py`. The
+pytest suite checks that they match, and checks the Python link codec against
+the C++ one byte for byte.
+
+**Not testable on the Mac:** the picamera2 path, the hardware encoder's
+throughput, the real UART3 and the Pi's temperature under load. The synthetic
+source and a pseudo-terminal stand in for the camera and the serial port.

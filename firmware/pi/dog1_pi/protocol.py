@@ -1,0 +1,47 @@
+"""App <-> robot JSON protocol (decisions D25). The Pi bridge and the simulator
+both speak it, so the app cannot tell them apart.
+
+Client -> robot, on /control:
+    {"type": "command", "enable": bool, "clear_fault": bool,
+     "gait": "stand" | "trot" | "joint", "vx": mm/s, "vy": mm/s, "wz": rad/s,
+     "joints": [12 joint targets in rad, CAN node order FL ab A B, FR, BL, BR]}
+Robot -> client: {"type": "hello", "robot": "dog1", "source": ..., "driver": bool}
+then Telemetry.to_json() messages. Missing fields take their defaults.
+"""
+
+from __future__ import annotations
+
+import math
+
+from .link import FLAG_CLEAR_FAULT, FLAG_ENABLE, JOINT_COUNT, Command, GaitMode, i16
+
+GAITS = {"stand": GaitMode.STAND, "trot": GaitMode.TROT, "joint": GaitMode.JOINT}
+
+
+def _number(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"not a finite number: {value!r}")
+    return float(value)
+
+
+def command_from_json(msg: object, seq: int) -> Command:
+    """Convert a client message to a link Command. Raises ValueError if malformed."""
+    if not isinstance(msg, dict) or msg.get("type") != "command":
+        raise ValueError("not a command message")
+    gait_name = msg.get("gait", "stand")
+    if gait_name not in GAITS:
+        raise ValueError(f"unknown gait {gait_name!r}")
+    joints = msg.get("joints", [0.0] * JOINT_COUNT)
+    if not isinstance(joints, list) or len(joints) != JOINT_COUNT:
+        raise ValueError("joints must be a list of 12 numbers")
+    flags = (FLAG_ENABLE if msg.get("enable") is True else 0) | (
+        FLAG_CLEAR_FAULT if msg.get("clear_fault") is True else 0)
+    return Command(
+        seq=seq & 0xFF,
+        flags=flags,
+        gait=GAITS[gait_name],
+        vx_mm_s=i16(_number(msg.get("vx", 0.0))),
+        vy_mm_s=i16(_number(msg.get("vy", 0.0))),
+        wz_mrad_s=i16(1000.0 * _number(msg.get("wz", 0.0))),
+        joint_mrad=tuple(i16(1000.0 * _number(j)) for j in joints),
+    )

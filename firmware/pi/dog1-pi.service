@@ -1,0 +1,19 @@
+# dog1 camera streamer and Teensy bridge (decisions D25).
+# Installed by setup_pi.sh, which replaces @USER@.
+[Unit]
+Description=dog1 camera streamer and Teensy bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+SupplementaryGroups=dialout video
+WorkingDirectory=/opt/dog1
+ExecStart=/opt/dog1/venv/bin/python -m dog1_pi --source pi --serial auto
+Restart=on-failure
+RestartSec=2
+# Streamer memory budget (cad/parameters.py PI4_STREAMER_RSS_LIMIT_MB, D2).
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

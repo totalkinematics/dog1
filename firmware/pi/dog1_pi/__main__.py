@@ -1,0 +1,62 @@
+"""python -m dog1_pi [--source pi|synthetic] [--serial auto|PATH|none] [--port N]"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+
+from . import config
+from .camera import LatestFrame, PiCameraSource, SyntheticSource
+from .serial_port import find_uart3, open_serial
+from .server import Bridge, start_server
+
+log = logging.getLogger("dog1_pi")
+
+
+def parse(argv=None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog="dog1_pi", description="dog1 camera streamer and Teensy bridge")
+    ap.add_argument("--source", choices=("pi", "synthetic"), default="pi")
+    ap.add_argument("--serial", default="auto", help="auto (UART3), a tty path, or none")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=config.STREAM_PORT)
+    ap.add_argument("--width", type=int, default=config.FRAME_WIDTH)
+    ap.add_argument("--height", type=int, default=config.FRAME_HEIGHT)
+    ap.add_argument("--fps", type=float, default=config.FRAME_RATE)
+    return ap.parse_args(argv)
+
+
+async def amain(args: argparse.Namespace) -> None:
+    loop = asyncio.get_running_loop()
+    frames = LatestFrame(loop)
+    cls = PiCameraSource if args.source == "pi" else SyntheticSource
+    source = cls(frames.publish, args.width, args.height, args.fps)
+    fd = None
+    if args.serial != "none":
+        path = find_uart3() if args.serial == "auto" else args.serial
+        fd = open_serial(path, config.LINK_BAUD)
+        log.info("Teensy link on %s at %d baud", path, config.LINK_BAUD)
+    bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source})
+    source.start()
+    server = await start_server(bridge, args.host, args.port)
+    log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
+             args.host, args.port, args.width, args.height, args.fps)
+    try:
+        await asyncio.Future()
+    finally:
+        server.close()
+        await server.wait_closed()
+        bridge.detach(loop)
+        source.stop()
+
+
+def main(argv=None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        asyncio.run(amain(parse(argv)))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
