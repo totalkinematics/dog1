@@ -80,10 +80,22 @@ class Bridge:
             pass
 
     async def _video(self, ws: ServerConnection) -> None:
+        # Wait for the next frame or the client going away, whichever comes first.
+        # Waiting on frames alone leaves the handler stuck forever once frames stop,
+        # and that blocks server shutdown (found by the D30 camera test).
+        closed = asyncio.ensure_future(ws.wait_closed())
         seq = 0
-        while True:
-            seq, frame = await self.frames.next(seq)
-            await ws.send(frame)
+        try:
+            while True:
+                nxt = asyncio.ensure_future(self.frames.next(seq))
+                done, _ = await asyncio.wait({nxt, closed}, return_when=asyncio.FIRST_COMPLETED)
+                if nxt not in done:
+                    nxt.cancel()
+                    return
+                seq, frame = nxt.result()
+                await ws.send(frame)
+        finally:
+            closed.cancel()
 
     async def _control(self, ws: ServerConnection) -> None:
         if self.driver is None:

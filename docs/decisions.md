@@ -1151,7 +1151,9 @@ device-tree alias, so the `/dev/ttyAMA` number doesn't matter; `--serial`
 overrides it. Bluetooth keeps the primary UART (D2).
 
 **Memory.** Only the newest frame is kept, so a slow client skips frames
-instead of queueing them, and the camera uses four buffers. The service unit
+instead of queueing them, and the camera uses four buffers. A `/video` handler
+also ends as soon as its client disconnects, even when no new frame arrives
+(fixed in D30). The service unit
 sets `MemoryMax=512M`, the `PI4_STREAMER_RSS_LIMIT_MB` budget. The pytest
 suite measures peak RSS with the synthetic source.
 
@@ -1311,3 +1313,41 @@ workspace. The D28 walking run measures the dynamic clearance.
 
 **D19 stays.** Its other reason, keeping the front and rear legs on one side
 apart, does not depend on the battery.
+
+---
+
+## D30. Simulated camera
+
+`sim/virtual_camera.py` renders the model's front camera (D27: spec mount,
+15 deg down, 120 deg diagonal FOV) offscreen at 1280 x 720 and encodes JPEG
+frames the way the Pi 4 streamer does (D25). The simulator server and the app
+use the same frames.
+
+**`--test` (spec check 8):**
+
+- **Frame.** 1280 x 720 RGB; diagonal FOV within 0.5 deg of 120.
+- **Pose.** The lens at (195, 0, 65) mm in the body frame, pitched 15 deg down,
+  pointing straight ahead.
+- **Content.** Sky at the top of the frame and floor in the lower centre.
+- **Live.** Frames taken 0.3 s apart while the robot trots must differ.
+- **Pipeline.** The frames go through the Pi software's own frame slot and
+  `/video` WebSocket (`firmware/pi/dog1_pi`), arrive byte for byte, decode back
+  to 720p and stay within 28 dB PSNR of the render.
+
+**Model hull change (amends D27).** The hip block contact box in the model
+reached z = +50 mm along its full length (x = 160-244), so it sat in front of
+the lens. On the real part only the 8 mm end plate, behind the lens and beside
+the core, rises that high; everything ahead of it is at or below the spine top
+(z = -6). The model box now tops out at the spine top. The lowest torso point
+and the walking results are unaffected (rerun in the same commit).
+
+**Pipeline fix (amends D25).** The first `--test` run hung. `Bridge._video()`
+only noticed a disconnected client when it next tried to send, so with no new
+frame the handler waited forever and `server.wait_closed()` never returned. On
+the Pi the camera never stops publishing, which hid the bug, but a dropped
+client could still leave a stuck handler behind. The handler now waits for the
+next frame or the client closing, whichever comes first. The camera test caps
+the pipeline stage at 30 s, so a regression fails instead of hanging.
+
+**Not modelled:** the lens's barrel distortion, autofocus, exposure, motion
+blur and sensor noise.

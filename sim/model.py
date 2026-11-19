@@ -180,7 +180,9 @@ def mjcf() -> str:
     batt_hz = (P.CRADLE_Z_TOP - P.CRADLE_Z_BOTTOM) / 2
     left, right = P.abad_drive(1), P.abad_drive(-1)
     hip_x0, hip_x1 = P.HIP_BLOCK_X0, max(left["motor_face_x"], right["motor_face_x"])
-    hip_z0, hip_z1 = left["motor_z"] - P.MOTOR_DIA / 2, P.HIP_BLOCK_PLATE_Z1
+    # Top at the spine top: only the 8 mm end plate (behind the camera, beside the
+    # core box) rises higher, and a taller box would block the camera view (D30).
+    hip_z0, hip_z1 = left["motor_z"] - P.MOTOR_DIA / 2, P.HIP_SPINE_Z1
     hip_hy = P.ABAD_AXIS_Y + P.ABAD_BOSS_R
     hips = "\n".join(
         f'    <geom name="hip_{tag}" class="hull" type="box" '
