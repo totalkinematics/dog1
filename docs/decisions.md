@@ -202,8 +202,9 @@ to stop.
 The spec allows a Sunnysky V5208 130KV or a FlashHobby D5010 150KV class
 pancake motor at about $24.50. The CAD is built around a 58 mm diameter x
 30 mm envelope with a 4x M3 mount on a 25 mm bolt circle and a 5 mm shaft
-(`MOTOR_*` in `cad/parameters.py`). The exact stocked part and link are fixed
-in the BOM step and recorded here.
+(`MOTOR_*` in `cad/parameters.py`). The exact stocked part and link are fixed in the BOM step and recorded here.
+
+**Superseded by D33.** Neither named motor exists as specified; dog1 uses the MAD 5008 EEE V2.0 at 170 KV.
 
 ---
 
@@ -925,18 +926,16 @@ motor and the XDrive, because I don't have a product URL for them that I trust.
 404 or 410 fails the check. Amazon and Lowe's often refuse scripted requests,
 so their links show up as unverified rather than passing.
 
-**Motor (open item from D6).** The spec allows a Sunnysky V5208 130 KV or
-FlashHobby D5010 150 KV class motor at about $24.50. I could not confirm a
-specific stocked part in that KV range that also fits the CAD. Before ordering,
-confirm all of these:
+**Motor rule (reworded in D33).** The motor is the MAD 5008 EEE V2.0, 170 KV (D33). The spec's KV ceiling
+("150 KV or lower") is replaced by the current that 12 Nm at the joint needs, because the XDrive has
+current to spare and KV alone says nothing about torque per watt. A replacement motor qualifies when:
 
-- diameter 58 mm or less and height 30 mm or less;
+- the current for 12 Nm at the joint, I12 = 12 / (9.6 x 0.9 x Kt), stays within the XDrive's practical
+  40 A burst, with Kt taken from a vendor torque test where one exists rather than 8.27 / KV
+  (`joint_torque_current_a()` in `cad/parameters.py`);
+- it passes `cad/check_motor_clearance.py` (diameter, height and magnet against D12 and D15);
 - 4x M3 on a 25 mm bolt circle;
-- a 5 mm shaft at least 12 mm long;
-- 150 KV or lower.
-
-If only a higher-KV motor is stocked, torque per amp falls in proportion to the
-KV.
+- a 5 mm shaft out of the mount face by at least 12 mm (none of the candidates has one; see D33).
 
 **XDrive.** The stock firmware's CAN support is broken (spec section 2). Flash
 the Murshid `dev-get_iq` firmware before installing the boards (spec 4.1).
@@ -1112,7 +1111,7 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
 reaches 2.0 Nm (Kt = 8.27/KV, through 9.6:1). It releases below 200 counts
-and 1.0 Nm. The KV is the D20 upper bound until the bought motor is known. The
+and 1.0 Nm. Kt follows `MOTOR_KV` through the generated header (170 KV since D33). The
 four contacts go to the app in telemetry. The gait does not use them for step
 timing yet; that is a tuning task for after commissioning.
 
@@ -1215,9 +1214,9 @@ box hull for the torso, e-box, battery cradle and hip blocks collide, with the
 floor and with obstacles. Part-to-part clashes are checked on the real CAD
 solids (`cad/build_*.py`), not in the simulator.
 
-**Mass.** 8.37 kg: the spec's 8.3 kg CARA 2.0 target plus the D2 Pi 4
+**Mass.** 8.37 kg as first built, 7.53 kg since D33 (twelve 130 g motors instead of 200 g): the spec's 8.3 kg CARA 2.0 target plus the D2 Pi 4
 increase. Each corner gets its carrier structure, two pitch motors, four links
-and a foot (0.835 kg); the torso gets the battery and adapter under the floor,
+and a foot (0.835 kg as first built, 0.695 kg since D33); the torso gets the battery and adapter under the floor,
 the e-box electronics, the hip blocks with the ab/ad motors, and the remainder
 in the core. The inputs are in `cad/parameters.py`.
 
@@ -1443,3 +1442,61 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   receives video frames, arms and moves a joint.
 - A browser-level test, that the page itself draws a simulated frame, is part
   of the pytest suite.
+
+---
+
+## D33. Motor: MAD 5008 EEE V2.0, 170 KV (owner decision, 2026-11-18)
+
+**Why.** A sourcing check found that neither spec motor exists as written. The SunnySky V5208 is sold only at
+340 KV with a 4 mm shaft, and there is no FlashHobby D5010 (its MT5010 is 300 KV with six mount holes). No stocked
+motor at 130-150 KV fits the 58 x 30 mm, 4x M3 on 25 mm, 5 mm shaft envelope. The owner chose the MAD 5008 EEE V2.0
+at 170 KV over rewinding TYI 5008s (CARA 2's route, about 45-50 h of hand winding) and over a 340 KV motor at the
+same 9.6:1 (12 Nm only at the driver's 57-60 A ceiling). Sources: `dog1-motor-options.md` and `sourcing-dog1.md`
+(2026-11-18).
+
+**Specs** (MAD Components USA product page, read 2026-11-18,
+https://www.madcomponentsusa.com/mad-5008-eee-uav-drone-motor-170kv-240kv-300kv-340kv-400kv.html):
+
+| Item | Value |
+|---|---|
+| Size | 56 mm diameter, 25.9 mm body, 30.7 mm overall |
+| Mount | 4x M3x4 on 25 mm (also 4x M3x4 on 30 mm) |
+| Shaft | 5 mm internal shaft on 685ZZ/695ZZ bearings; 4 mm stub, 3.5 mm long, on the bell side |
+| Mass | 130 g |
+| Resistance | 195 mOhm (line-to-line or per phase not stated) |
+| Tested | 1.09 Nm at 20.6 A |
+| Price | "as low as $76"; the 170 KV variant is listed, but its own price and stock were not shown |
+
+**Torque.**
+
+| Case | Motor | Joint (x 9.6 x 0.9) | Current |
+|---|---|---|---|
+| Vendor-tested maximum | 1.09 Nm | **9.4 Nm** | 20.6 A |
+| Spec peak, 12 Nm at the joint | 1.389 Nm | 12 Nm | **26.2 A** (vendor Kt 0.053) to **28.6 A** (8.27/KV = 0.049) |
+| XDrive practical burst | | about 16.8 Nm, linear | 40 A |
+
+The 12 Nm figure is an **unverified linear extrapolation**, 1.27-1.39x the vendor's tested current; iron
+saturation will make the real torque fall short of the line. It is under half the XDrive's 60 A firmware ceiling.
+Copper loss at 12 Nm is about 119 W per motor if the 195 mOhm is line-to-line, twice that if it is per phase. No
+driver current limit is set in the repo; `docs/calibration.md` gives the figures and says to start at half.
+
+**Parameters.** `MOTOR_DIA` 58 -> 56, `MOTOR_KV` 150 -> 170, `MASS_MOTOR` 0.20 -> 0.13. `MOTOR_HEIGHT` 30 -> 30.7:
+MAD's overall height, modelled as a full 56 mm cylinder from the mount face, with the 8 x 2.5 mm encoder magnet
+(`ENCODER_MAGNET_H`) as a separate 8 mm cylinder beyond it. The bolt circle and the 5 mm shaft are unchanged. The
+firmware's foot contact torque constant (`firmware/src/sensing.cpp`) is `MOTOR_KT_NM_PER_A` = 8.27 / `MOTOR_KV`
+through the generated header, so it follows the new KV. The model is 0.84 kg lighter: 7.53 kg.
+
+**Clearances (D12, D15),** now a permanent check, `cad/check_motor_clearance.py`, in the pytest suite:
+
+| Envelope | Pitch motor gap (min 3.0) | Rim axial gap to pitch bodies (min 2.0) | Drum trim reaches rim | Worst swept pitch motor (min 2.0) | Left ab/ad motor to hip plate |
+|---|---|---|---|---|---|
+| Old 58 x 30.0 | 3.96 | 2.73 | no | 2.76 (ToF bracket) | 7.25 |
+| **56 x 30.7 + magnet (chosen)** | **5.96** | **2.03** (magnet never near the rim) | **no** | **2.42** (ToF bracket) | **4.05** |
+| 56 x 32.0, full diameter | 5.96 | 0.73 (fail) | yes (fail) | 1.21 (fail) | 5.25 |
+
+The chosen envelope passes, but the rim gap clears the 2.0 mm rule by only 0.03 mm. That is against a conservative
+envelope: the last 3.5 mm of the 30.7 is the 4 mm stub, not the 56 mm bell, so the real gap is about 3.5 mm more.
+Measure the sample motors: a bell taller than about 26.7 mm from the mount face at full diameter would fail.
+
+**Buy.** 12 plus 2 spares; order 2 first and check them before buying the rest (shaft, resistance, torque at 30 A,
+temperature after repeated 1 s peaks).

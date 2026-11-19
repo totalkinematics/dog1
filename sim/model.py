@@ -89,7 +89,9 @@ def passive_angles(qa: float, qb: float) -> tuple[float, float]:
 # --------------------------------------------------------------------------
 def masses() -> dict[str, float]:
     corner = P.MASS_CARRIER_STRUCTURE + 2 * P.MASS_MOTOR + 4 * P.MASS_LEG_LINK + P.MASS_FOOT
-    total = P.MASS_TOTAL_TARGET + P.MASS_SBC_PACKAGE - P.MASS_PI_ZERO_PACKAGE
+    # The 8.3 kg target assumed 0.20 kg motors; the D33 motors are lighter.
+    total = (P.MASS_TOTAL_TARGET + P.MASS_SBC_PACKAGE - P.MASS_PI_ZERO_PACKAGE
+             - 12 * (P.MASS_MOTOR_BASELINE - P.MASS_MOTOR))
     battery = P.MASS_BATTERY + P.MASS_BATTERY_ADAPTER
     ebox = P.MASS_EBOX_ELECTRONICS + P.MASS_SBC_PACKAGE
     hip = P.MASS_HIP_BLOCK + 2 * P.MASS_MOTOR

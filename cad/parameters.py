@@ -69,8 +69,18 @@ STREAM_PORT = 8765             # Pi 4 and simulator WebSocket port (D25, D31)
 APP_COMMAND_PERIOD_MS = 50     # app command rate, 6 per COMMAND_TIMEOUT_MS (D32)
 
 # Sensing (decisions D24).
-MOTOR_KV = 150.0               # D20 upper bound; set to the bought motor
-MOTOR_KT_NM_PER_A = 8.27 / MOTOR_KV   # approximate torque constant
+MOTOR_KV = 170.0               # MAD 5008 EEE V2.0, 170 KV (decisions D33)
+MOTOR_KT_NM_PER_A = 8.27 / MOTOR_KV   # approximate torque constant; the firmware follows it
+MOTOR_TESTED_TORQUE_NM = 1.09  # vendor test at MOTOR_TESTED_CURRENT_A (D33)
+MOTOR_TESTED_CURRENT_A = 20.6
+CAPSTAN_EFFICIENCY = 0.9       # rope drive efficiency used for current sizing (D33)
+
+
+def joint_torque_current_a(joint_torque_nm, kt_nm_per_a):
+    """Phase current for a joint torque through the capstan, linear (no saturation)."""
+    return joint_torque_nm / (CAPSTAN_RATIO * CAPSTAN_EFFICIENCY * kt_nm_per_a)
+
+
 IMU_RATE_HZ = 400              # spec 4.3, BNO086 game rotation vector
 IMU_REPORT_INTERVAL_MS = max(1, 1000 // IMU_RATE_HZ)   # whole ms; the sensor caps at its own maximum
 IMU_STALE_MS = 50
@@ -362,14 +372,15 @@ TOF_PLATE_SETBACK = TOF_STANDOFF_H + TOF_BOARD_THICK + TOF_SENSOR_H
 # --------------------------------------------------------------------------
 # Actuator envelope (checked against the BOM motor, decisions D6)
 # --------------------------------------------------------------------------
-MOTOR_DIA = 58.0
-MOTOR_HEIGHT = 30.0
+MOTOR_DIA = 56.0               # MAD 5008 EEE V2.0 (D33)
+MOTOR_HEIGHT = 30.7            # mount face to bell stub end, modelled at full diameter (conservative, D33)
 MOTOR_BOLT_CIRCLE = 25.0       # 4x M3 on the stator mount face
 MOTOR_BOLT_COUNT = 4
 MOTOR_SHAFT_D = 5.0
 MOTOR_SHAFT_LEN = 12.0
 MOTOR_PILOT_D = 12.0           # clearance for the stator boss
 ENCODER_MAGNET_D = 8.0         # SPEC diametric magnet on rotor rear
+ENCODER_MAGNET_H = 2.5         # 8 x 2.5 mm magnet on the bell stub, beyond MOTOR_HEIGHT (D33)
 
 # --------------------------------------------------------------------------
 # Bearings (standard sizes, see BOM)
@@ -438,7 +449,8 @@ PRINT_BED_Z = 250.0
 # Mass estimate inputs for the simulator (kg)
 # --------------------------------------------------------------------------
 MASS_TOTAL_TARGET = 8.3        # CARA 2.0 class (spec 2: 8.26 kg)
-MASS_MOTOR = 0.20
+MASS_MOTOR = 0.13              # MAD 5008 EEE V2.0, 130 g (D33)
+MASS_MOTOR_BASELINE = 0.20     # motor mass assumed in MASS_TOTAL_TARGET (D33)
 MASS_XDRIVE = 0.03
 MASS_BATTERY = 0.82
 # Pi 4 46 g + heatsink 8 g + fan 7 g + 5 V buck 12 g + USB-C lead 13 g = 86 g,

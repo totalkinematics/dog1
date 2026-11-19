@@ -9,7 +9,7 @@ work; no files from the reference designs were used.
 
 The design brief is `docs/spec.md`. Every choice the spec left open, every
 place it contradicted itself and every owner change is recorded in
-`docs/decisions.md` (D1-D32). Read that file before changing anything
+`docs/decisions.md` (D1-D33). Read that file before changing anything
 structural.
 
 ---
@@ -19,7 +19,7 @@ structural.
 | Item | Value |
 |---|---|
 | Actuated joints | 12 (3 per leg) |
-| Mass (model) | 8.37 kg |
+| Mass (model) | 7.53 kg |
 | Hip-to-hip | 380 x 180 mm; overall about 571 x 405 mm |
 | Standing height | 300 mm (torso reference plane) |
 | Joint torque | 12 Nm peak, 9.6:1 capstan, 1 mm Dyneema |

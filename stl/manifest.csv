@@ -8,10 +8,10 @@ ebox_lid,1,PLA+,57.93,200.0 x 100.0 x 3.0,True,x-up rot 0 deg
 battery_cradle,1,PETG,291.22,195.2 x 143.0 x 108.0,True,x-up rot 0 deg
 hip_block_front,1,PETG,170.23,83.8 x 210.0 x 131.3,True,x-up rot 0 deg
 hip_block_rear,1,PETG,170.23,83.8 x 210.0 x 131.3,True,x-up rot 0 deg
-carrier_fl,1,PETG,90.85,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
-carrier_fr,1,PETG,97.16,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
-carrier_bl,1,PETG,90.85,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
-carrier_br,1,PETG,97.16,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
+carrier_fl,1,PETG,90.84,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
+carrier_fr,1,PETG,97.19,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
+carrier_bl,1,PETG,90.84,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
+carrier_br,1,PETG,97.19,101.8 x 125.4 x 171.4,True,x-up rot 0 deg
 leg_crank,8,PETG,28.49,156.0 x 56.0 x 8.0,True,x-up rot 0 deg
 leg_distal_front,4,PETG,23.87,196.0 x 16.0 x 8.0,True,x-up rot 0 deg
 leg_distal_rear_left,2,PETG,34.79,228.1 x 32.0 x 14.0,True,x-up rot 0 deg

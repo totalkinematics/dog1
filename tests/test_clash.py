@@ -10,7 +10,7 @@ import pytest
 from conftest import PY, run, tail
 
 BUILDERS = ["build_chassis", "build_ebox", "build_battery", "build_hip", "build_carrier", "build_leg",
-            "build_capstan"]
+            "build_capstan", "check_motor_clearance"]
 
 
 @pytest.mark.parametrize("module", BUILDERS)

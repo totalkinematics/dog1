@@ -38,19 +38,20 @@ your firmware build):
 Run the motor and encoder calibration on each driver with its motor
 unloaded (before the rope goes on), save, and label the board with its node id.
 
-**Current limit for 12 Nm at the joint.** Joint torque = motor torque x 9.6,
-and motor torque = Kt x current, with Kt about 8.27 / KV Nm/A. For 12 Nm at
-the joint the motor needs 1.25 Nm:
+**Current limit for 12 Nm at the joint.** Joint torque = motor torque x 9.6 x 0.9 (rope efficiency), and motor
+torque = Kt x current. For 12 Nm at the joint the motor needs 1.389 Nm. For the MAD 5008 EEE V2.0 at 170 KV (D33):
 
-| Motor KV | Kt (Nm/A) | Current for 12 Nm at the joint |
+| Kt source | Kt (Nm/A) | Current for 12 Nm at the joint |
 |---|---|---|
-| 130 | 0.064 | 19.6 A |
-| 150 | 0.055 | 22.7 A |
+| Vendor test, 1.09 Nm at 20.6 A | 0.053 | 26.2 A |
+| 8.27 / KV | 0.049 | 28.6 A |
+
+The vendor tested only to 20.6 A (9.4 Nm at the joint); both figures above it are linear extrapolations,
+not verified. Measure torque against current on a sample motor (D33).
 
 Set `current_lim` to that value or lower, never above the driver's own
-continuous rating. Start commissioning at **half** of it. Then set
-`MOTOR_KV` in `cad/parameters.py` to the bought motor's KV, so the foot
-contact torque estimate (D24) is right.
+continuous rating. Start commissioning at **half** of it. `MOTOR_KV` in `cad/parameters.py` is 170; change it only if a different motor is bought (D33), so the foot
+contact torque estimate (D24) stays right.
 
 ---
 
