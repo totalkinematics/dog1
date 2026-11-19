@@ -1,0 +1,171 @@
+# dog1 wiring
+
+This guide covers every electrical connection in dog1. The pin map in
+`firmware/include/board_pins.h` is the source of truth for the Teensy pins,
+and the reasons behind the layout are in `docs/decisions.md` (D2, D22-D25, D29).
+Read `docs/safety.md` before connecting the battery.
+
+---
+
+## 1. Power tree
+
+```
+Kobalt 24 V 3 Ah pack (on top of the e-box, D29)
+  -> Power Wheels adapter (screwed to the cradle's +X wall)
+  -> lead down through the cradle floor and the e-box lid hole (x = 50 mm)
+  -> 40 A blade fuse
+  -> toggle switch (main power)
+  -> 24 V star bus in the e-box
+       -> 12x XDrive Mini, 16 AWG drop each (motor and logic power)
+       -> LM2596 buck, set to 5.0 V  -> Teensy 4.1 VIN
+       -> 24 V to 5.1 V 5 A buck     -> plain USB-C lead -> Pi 4 USB-C input
+```
+
+| Rail | Source | Loads | Notes |
+|---|---|---|---|
+| 24 V (18-25 V on the pack) | battery through the fuse and switch | 12 XDrives | 16 AWG drops, XT60 on the main lead |
+| 5.0 V | LM2596 | Teensy 4.1 (VIN) | Set the output with a meter **before** connecting the Teensy |
+| 3.3 V | Teensy's own regulator | BNO086, VL53L1X, SN65HVD230 | Under 250 mA in total |
+| 5.1 V | dedicated 5 A buck | Pi 4, Camera Module 3, 30 mm fan | At least 3 A continuous (D2) |
+
+**Grounds.** All grounds are common: battery negative, both buck outputs, the
+Teensy, the Pi 4 and the CAN transceiver. The serial link needs it.
+
+**Pi 4 power (2019 board, revision 1.1).** Use a **plain, non-e-marked**
+USB-C cable from the 5.1 V buck. An e-marked cable makes a revision 1.1
+board read as an audio accessory, and it gets no power. The fallback is 5.1 V
+into header pin 2 or 4 and ground on pin 6. That path bypasses the board's
+input protection, so put a 3 A inline fuse at the buck output if you use it.
+
+**Budget.** Logic 18.3 W, about 88 W trotting, about 49 min of continuous
+trot on 72 Wh (D2).
+
+---
+
+## 2. CAN bus
+
+| From | To |
+|---|---|
+| Teensy pin 30 (CRX3) | SN65HVD230 RX |
+| Teensy pin 31 (CTX3) | SN65HVD230 TX |
+| Teensy 3.3 V, GND | SN65HVD230 3V3, GND |
+| SN65HVD230 CANH, CANL | twisted pair, daisy-chained through all 12 XDrives |
+
+- **Bit rate:** 1 Mbit/s (D22).
+- **Terminators:** 120 ohm at each end of the chain, and nowhere else. With
+  power off, CANH to CANL measures about **60 ohm**. 120 ohm means one is
+  missing; 40 ohm means one too many.
+- **Node ids** (spec 4.3, set on each XDrive before installing it):
+
+| Leg | Ab/ad | Joint A | Joint B |
+|---|---|---|---|
+| FL | 1 | 2 | 3 |
+| FR | 4 | 5 | 6 |
+| BL | 7 | 8 | 9 |
+| BR | 10 | 11 | 12 |
+
+- **Route** the pair along the chassis core and keep it away from the motor
+  phase leads. Label each XDrive with its node id.
+
+---
+
+## 3. Raspberry Pi 4 to Teensy (serial link)
+
+| Pi 4 header | Signal | Teensy |
+|---|---|---|
+| pin 7 (GPIO4, UART3 TXD) | Pi transmits | pin 0 (RX1) |
+| pin 29 (GPIO5, UART3 RXD) | Pi receives | pin 1 (TX1) |
+| pin 9 (GND) | ground | GND |
+
+- **Levels.** Both boards use 3.3 V logic: no level shifter.
+- **Speed.** 460.8 kbaud, SLIP framed with a CRC (D23).
+- **Pi setup.** `firmware/pi/setup_pi.sh` adds `dtoverlay=uart3` and turns off
+  the serial console. Bluetooth keeps the primary UART, so a Bluetooth gamepad
+  can still pair with the Pi.
+- **Fallbacks.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8 and 10)
+  instead, at the cost of Bluetooth; or a USB cable from a Pi USB-A port to
+  the Teensy's micro-USB.
+
+---
+
+## 4. Camera
+
+Camera Module 3 Wide to the Pi 4's 15-pin CSI port with a 300 mm 15-to-15 pin
+flex cable. The cable leaves the e-box through the slot in the fore wall and
+runs along the core top to the camera bracket. Contacts face the board on both
+ends; check the camera connector's latch before pulling on the cable.
+
+---
+
+## 5. Sensors on the Teensy
+
+**BNO086 IMU (SparkFun VR IMU, SPI0 at 3 MHz):**
+
+| BNO086 | Teensy |
+|---|---|
+| SDA/MOSI (DI) | pin 11 (MOSI) |
+| SDO/MISO | pin 12 (MISO) |
+| SCL/SCK | pin 13 (SCK) |
+| CS | pin 10 |
+| INT | pin 9 |
+| RST | pin 8 |
+| 3V3, GND | 3.3 V, GND |
+
+Set the board's PS0 and PS1 jumpers for SPI as SparkFun's hookup guide
+describes; the board ships set for I2C. Mount it flat, x forward, on the
+standoffs in the front core half (D8). `docs/calibration.md` checks the axis
+signs.
+
+**VL53L1X range sensor (SparkFun Qwiic, I2C0 at 400 kHz):**
+
+| VL53L1X | Teensy |
+|---|---|
+| SDA | pin 18 (SDA0) |
+| SCL | pin 19 (SCL0) |
+| 3V3, GND | 3.3 V, GND |
+
+It sits on the ToF bracket on the front end wall. Use a Qwiic-to-pin cable
+and route it inside the core.
+
+**FSR402 foot sensors (one per foot):**
+
+```
+3.3 V --- FSR402 ---+--- Teensy analog pin
+                    |
+                  10 kohm
+                    |
+                   GND
+```
+
+| Foot | Teensy pin |
+|---|---|
+| FL | 14 (A0) |
+| FR | 15 (A1) |
+| BL | 16 (A2) |
+| BR | 17 (A3) |
+
+The Teensy's analog inputs take **3.3 V at most**; never feed a divider from
+5 V. Each FSR tail leaves its foot cup through the slot, runs in the groove on
+the rear distal link's inboard face, and up the leg to the core, with a loose
+service loop at every joint so ab/ad and pitch never pull on it. Put the
+10 kohm resistors at the Teensy end.
+
+---
+
+## 6. Fan
+
+The 30 mm 5 V fan in the e-box lid takes 5 V from Pi header pin 4 and ground
+from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
+
+---
+
+## 7. Before first power
+
+1. With the battery out, check for no short between 24 V and ground at the
+   star bus.
+2. CANH to CANL: about 60 ohm.
+3. Power the bucks alone from a current-limited bench supply at 24 V (1 A
+   limit): LM2596 reads 5.0 V, Pi buck reads 5.1 V. Only then connect the
+   Teensy and the Pi.
+4. First battery power with the robot on its stand and the motors idle
+   (`docs/safety.md`).
