@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dog1 control</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <header>
+    <h1>dog1</h1>
+    <input id="robot-url" type="text" size="28" aria-label="Robot URL">
+    <button id="connect">Connect</button>
+    <span id="link-status" class="pill">disconnected</span>
+  </header>
+  <main>
+    <section class="video-pane">
+      <canvas id="video" width="1280" height="720"></canvas>
+      <div id="video-status" class="muted">no video</div>
+    </section>
+    <section class="controls">
+      <div class="row">
+        <button id="arm" class="arm">Arm</button>
+        <button id="disarm">Disarm</button>
+        <button id="clear-fault">Clear fault</button>
+      </div>
+      <div class="row">
+        <label>Gait
+          <select id="gait">
+            <option value="stand">Stand</option>
+            <option value="trot">Trot</option>
+            <option value="joint">Joint</option>
+          </select>
+        </label>
+        <label>Speed <input id="speed" type="range" min="0.1" max="1" step="0.05" value="0.6"> <span id="speed-value"></span></label>
+      </div>
+      <div class="row muted" id="drive-readout"></div>
+      <div id="telemetry" class="telemetry"></div>
+      <div id="joints" class="joints"></div>
+      <p class="help">Keys: W/S forward and back, A/D sideways, Q/E turn, T trot, Space stand, Enter arm, Esc disarm.
+        Gamepad: left stick drives, right stick turns, A arm, B disarm, Y trot, X stand.</p>
+    </section>
+  </main>
+</body>
+</html>

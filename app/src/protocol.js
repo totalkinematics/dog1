@@ -1,0 +1,109 @@
+// dog1 app protocol helpers (decisions D25, D32). Pure functions: no DOM, no sockets.
+export const LEGS = ["FL", "FR", "BL", "BR"];
+export const JOINTS = ["abad", "a", "b"];
+export const JOINT_COUNT = 12;
+export const GAITS = ["stand", "trot", "joint"];
+export const DEG_PER_RAD = 180 / Math.PI;
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const finite = (v) => (Number.isFinite(v) ? v : 0);
+
+// Leg index 0..3 = FL, FR, BL, BR.
+export function legEnd(leg) {
+  return leg < 2 ? "front" : "rear";
+}
+
+// The JavaScript copy of joint_pose_allowed(q_a, q_b, end) in cad/parameters.py:
+// per-joint ranges, the coupled 5-bar limits (D12) and the toward-centre limit
+// (D19). q = [abad, a, b] in radians. The firmware guard stays the authority.
+export function jointPoseAllowed(limits, end, q) {
+  const [ab, qa, qb] = q.map((r) => r * DEG_PER_RAD);
+  if (![ab, qa, qb].every(Number.isFinite)) return false;
+  if (Math.abs(ab) > limits.abad_range_deg) return false;
+  if (Math.abs(qa) > limits.joint_a_range_deg || Math.abs(qb) > limits.joint_b_range_deg) return false;
+  const spread = 2 * limits.zero_half_deg + qa - qb;
+  const direction = (qa + qb) / 2;
+  if (spread < limits.spread_min_deg || spread > limits.spread_max_deg) return false;
+  if (Math.abs(direction) > limits.direction_max_deg) return false;
+  return end === "front" ? direction >= -limits.toward_centre_max_deg : direction <= limits.toward_centre_max_deg;
+}
+
+// A /control command message (D25), clamped to the gait limits.
+export function buildCommand(limits, c) {
+  const vmax = limits.speed_max_mm_s;
+  const wmax = limits.yaw_rate_max_rad_s;
+  const joints =
+    Array.isArray(c.joints) && c.joints.length === JOINT_COUNT ? c.joints.map(finite) : new Array(JOINT_COUNT).fill(0);
+  return {
+    type: "command",
+    enable: c.enable === true,
+    clear_fault: c.clearFault === true,
+    gait: GAITS.includes(c.gait) ? c.gait : "stand",
+    vx: clamp(finite(c.vx), -vmax, vmax),
+    vy: clamp(finite(c.vy), -vmax, vmax),
+    wz: clamp(finite(c.wz), -wmax, wmax),
+    joints,
+  };
+}
+
+export function parseMessage(text) {
+  if (typeof text !== "string") return null;
+  try {
+    const m = JSON.parse(text);
+    return m && typeof m === "object" && typeof m.type === "string" ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+// Keys (lower case): w/s forward and back, a/d left and right, q/e turn left and right.
+export function driveFromKeys(keys, limits, frac) {
+  const v = limits.speed_max_mm_s * frac;
+  const w = limits.yaw_rate_max_rad_s * frac;
+  const k = (name) => (keys.has(name) ? 1 : 0);
+  return { vx: v * (k("w") - k("s")), vy: v * (k("a") - k("d")), wz: w * (k("q") - k("e")) };
+}
+
+function deadzone(x, dead) {
+  x = finite(x);
+  return Math.abs(x) < dead ? 0 : (x - Math.sign(x) * dead) / (1 - dead);
+}
+
+// Standard gamepad mapping: axes[0], axes[1] left stick (down is +), axes[2] right stick x.
+export function driveFromGamepad(axes, limits, frac, dead = 0.12) {
+  const v = limits.speed_max_mm_s * frac;
+  const w = limits.yaw_rate_max_rad_s * frac;
+  return { vx: -v * deadzone(axes[1], dead), vy: -v * deadzone(axes[0], dead), wz: -w * deadzone(axes[2], dead) };
+}
+
+export function gamepadActive(axes, dead = 0.12) {
+  return Array.from(axes).slice(0, 3).some((a) => Math.abs(finite(a)) >= dead);
+}
+
+// Arming sends `lowCycles` disabled commands, then enabled ones: the rising
+// enable edge the firmware supervisor needs to leave Idle or Holding (D22).
+export class ArmSequencer {
+  constructor(lowCycles = 2) {
+    this.low = lowCycles;
+    this.state = "off";
+    this.count = 0;
+  }
+  arm() {
+    this.state = "arming";
+    this.count = this.low;
+  }
+  disarm() {
+    this.state = "off";
+  }
+  get armed() {
+    return this.state !== "off";
+  }
+  next() {
+    if (this.state === "arming") {
+      this.count -= 1;
+      if (this.count <= 0) this.state = "on";
+      return false;
+    }
+    return this.state === "on";
+  }
+}

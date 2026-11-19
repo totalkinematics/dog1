@@ -1,0 +1,14 @@
+{
+  "name": "dog1-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "dog1 control app: joint control, gait picker, keyboard and gamepad driving, live camera. Same API for the robot and the simulator.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

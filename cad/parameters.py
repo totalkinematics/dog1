@@ -65,6 +65,8 @@ GAIT_YAW_RATE_MAX_RAD_S = 1.0
 GAIT_SPEED_FILTER_S = 0.25     # first-order filter on the speed command
 LINK_BAUD = 460800             # Pi 4 UART3 <-> Teensy Serial1 (spec 4.3, D2)
 TELEMETRY_RATE_HZ = 50
+STREAM_PORT = 8765             # Pi 4 and simulator WebSocket port (D25, D31)
+APP_COMMAND_PERIOD_MS = 50     # app command rate, 6 per COMMAND_TIMEOUT_MS (D32)
 
 # Sensing (decisions D24).
 MOTOR_KV = 150.0               # D20 upper bound; set to the bought motor

@@ -1,0 +1,24 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; }
+header { display: flex; gap: .5rem; align-items: center; padding: .5rem 1rem; border-bottom: 1px solid #8884; }
+header h1 { font-size: 1.1rem; margin: 0 1rem 0 0; }
+main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr); gap: 1rem; padding: 1rem; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+canvas#video { width: 100%; aspect-ratio: 16 / 9; background: #111; display: block; }
+.pill { padding: .1rem .5rem; border-radius: 1rem; background: #8883; font-size: .85rem; }
+.pill.ok { background: #2a7a3a; color: #fff; }
+.pill.warn { background: #d68910; color: #fff; }
+.row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-bottom: .75rem; }
+button.arm { font-weight: 600; }
+.muted, .help { color: #888; font-size: .85rem; }
+.telemetry dl { display: grid; grid-template-columns: auto 1fr; gap: .2rem .75rem; margin: 0 0 .75rem; }
+.telemetry dt { color: #888; }
+.contact span { padding: 0 .3rem; border-radius: .3rem; }
+.contact .on { background: #2a7a3a; color: #fff; }
+.joints fieldset { margin: 0 0 .5rem; }
+.joints fieldset:disabled { opacity: .5; }
+.joints label { display: grid; grid-template-columns: 3rem 1fr 4rem; align-items: center; }
+.warn-text { color: #c0392b; font-size: .85rem; }
+[data-mode="fault"] { color: #c0392b; font-weight: 600; }
+[data-mode="holding"] { color: #d68910; font-weight: 600; }
+[data-mode="active"] { color: #2a7a3a; font-weight: 600; }

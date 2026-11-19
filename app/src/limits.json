@@ -1,0 +1,27 @@
+{
+  "generated_from": "cad/parameters.py by app/gen_limits.py; do not edit",
+  "legs": [
+    "FL",
+    "FR",
+    "BL",
+    "BR"
+  ],
+  "joints": [
+    "abad",
+    "a",
+    "b"
+  ],
+  "abad_range_deg": 30.0,
+  "joint_a_range_deg": 60.0,
+  "joint_b_range_deg": 60.0,
+  "zero_half_deg": 44.38049,
+  "spread_min_deg": 20.0,
+  "spread_max_deg": 140.0,
+  "direction_max_deg": 45.0,
+  "toward_centre_max_deg": 20.0,
+  "speed_max_mm_s": 600.0,
+  "yaw_rate_max_rad_s": 1.0,
+  "command_period_ms": 50,
+  "command_timeout_ms": 300,
+  "stream_port": 8765
+}

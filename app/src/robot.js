@@ -1,0 +1,103 @@
+// Connection to the robot's Pi 4 or to sim/sim_server.py (decisions D25, D31, D32).
+// Uses only the WebSocket, EventTarget and CustomEvent globals, so it runs in
+// browsers and in Node 22+.
+//
+// Events: "hello" (detail: hello message), "telemetry" (telemetry message),
+// "frame" (ArrayBuffer holding one JPEG), "status" ({control, video, driver}).
+import { parseMessage } from "./protocol.js";
+
+export class RobotLink extends EventTarget {
+  // commandSource() returns the next command message; it is called every periodMs
+  // while this client is the driver.
+  constructor(baseUrl, commandSource, periodMs) {
+    super();
+    this.base = baseUrl.replace(/\/+$/, "");
+    this.commandSource = commandSource;
+    this.periodMs = periodMs;
+    this.control = null;
+    this.video = null;
+    this.timer = null;
+    this.driver = false;
+    this.sent = 0;
+  }
+
+  connect() {
+    this.close();
+    const c = new WebSocket(`${this.base}/control`);
+    const v = new WebSocket(`${this.base}/video`);
+    v.binaryType = "arraybuffer";
+    this.control = c;
+    this.video = v;
+    for (const ws of [c, v]) {
+      ws.addEventListener("open", () => this.#status());
+      ws.addEventListener("error", () => this.#status());
+    }
+    c.addEventListener("close", () => {
+      this.#stopSending();
+      this.driver = false;
+      this.#status();
+    });
+    v.addEventListener("close", () => this.#status());
+    c.addEventListener("message", (e) => {
+      const m = parseMessage(e.data);
+      if (!m) return;
+      if (m.type === "hello") {
+        this.driver = m.driver === true;
+        this.#emit("hello", m);
+        this.#status();
+        if (this.driver) this.#startSending();
+      } else if (m.type === "telemetry") {
+        this.#emit("telemetry", m);
+      }
+    });
+    v.addEventListener("message", (e) => {
+      if (e.data instanceof ArrayBuffer) this.#emit("frame", e.data);
+    });
+  }
+
+  get connected() {
+    return this.control !== null && this.control.readyState === WebSocket.OPEN;
+  }
+
+  get videoConnected() {
+    return this.video !== null && this.video.readyState === WebSocket.OPEN;
+  }
+
+  sendNow() {
+    if (!this.connected || !this.driver) return;
+    const cmd = this.commandSource();
+    if (!cmd) return;
+    this.control.send(JSON.stringify(cmd));
+    this.sent += 1;
+  }
+
+  close() {
+    this.#stopSending();
+    for (const ws of [this.control, this.video]) {
+      if (ws && ws.readyState <= WebSocket.OPEN) ws.close();
+    }
+    this.control = null;
+    this.video = null;
+    this.driver = false;
+  }
+
+  #startSending() {
+    this.#stopSending();
+    this.timer = setInterval(() => this.sendNow(), this.periodMs);
+  }
+
+  #stopSending() {
+    if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  #emit(type, detail) {
+    this.dispatchEvent(new CustomEvent(type, { detail }));
+  }
+
+  #status() {
+    this.#emit("status", { control: this.connected, video: this.videoConnected, driver: this.driver });
+  }
+}

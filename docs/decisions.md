@@ -1382,3 +1382,64 @@ The check for this step drives the server in real time with a box 1.5 m
 ahead: a 720p frame arrives; arming and trotting moves the dog; the obstacle
 stop holds it short of the box; when commands stop it holds within 0.6 s;
 enable without a fresh edge does not restart it; a re-arm lets it back away.
+
+---
+
+## D32. Control app
+
+**Stack.** Plain browser ES modules in `app/src`, with no build step and no npm
+dependencies. `app/serve.mjs` (Node 22+) serves them: run `npm start` in
+`app/` or `node app/serve.mjs`, then open `http://127.0.0.1:8080/`. Add
+`?robot=ws://HOST:8765` to point at the robot's Pi 4; the default is port 8765
+on the page's host, which is where `sim/sim_server.py` listens. The app speaks
+the D25 protocol, so it can't tell the robot from the simulator.
+
+**Commands.** While it is the driver, the app sends a command every 50 ms
+(`APP_COMMAND_PERIOD_MS`), six per 300 ms watchdog period. Closing the tab or
+losing the link stops the commands, so the robot holds (D22).
+
+- **Arm** sends two disabled commands, then enabled ones: the rising enable
+  edge the supervisor needs to leave Idle or Holding. Pressing Arm again is how
+  the operator resumes from Holding.
+- **Disarm** sends enable off, and the robot goes Idle. A dropped connection
+  also disarms the app, so reconnecting never re-enables by itself.
+- **Clear fault** sets the clear bit for five commands.
+
+**Driving.**
+
+- **Gait picker:** stand, trot and joint.
+- **Keyboard:** W/S, A/D and Q/E drive, T trots, Space stands, Enter arms and
+  Esc disarms.
+- **Gamepad** (Gamepad API, standard mapping): left stick drives, right stick
+  turns, and A/B/X/Y arm, disarm, stand and trot. The gamepad overrides the
+  keys while a stick is outside the 12% deadzone.
+- **Speed slider:** scales both inputs to a fraction of the gait limits.
+
+**Per-joint control.** In joint mode, 12 sliders start from the telemetry
+joint readings. The app checks each leg against the same per-joint, D12 and
+D19 limits as the firmware. A leg outside them keeps sending its last allowed
+pose, with a warning, instead of sending a pose the firmware guard would
+reject. The guard stays the authority.
+
+- **Where the limits come from.** `app/src/limits.json` is generated from
+  `cad/parameters.py` by `app/gen_limits.py`. Because the app has no build
+  step, the file is committed, and `gen_limits.py --check` fails when it is
+  stale.
+
+**Video.** The app draws each JPEG from `/video` on a canvas with
+`createImageBitmap`. It keeps only the newest frame, so a slow decode skips
+frames instead of queueing them. The spec's "live WebRTC camera view" became
+JPEG over WebSocket in D25.
+
+**Telemetry panel.** Mode (with the Holding hint), fault and node, obstacle
+stop, the four foot contacts, roll and pitch, range and self-test.
+
+**Tests.**
+
+- `app/test/protocol.test.mjs` covers the limits, command clamping, the arm
+  edge and the input mapping.
+- `app/test/sim_link.test.mjs` drives `sim/sim_server.py` with the app's own
+  connection code when `DOG1_ROBOT_URL` is set: it connects as driver,
+  receives video frames, arms and moves a joint.
+- A browser-level test, that the page itself draws a simulated frame, is part
+  of the pytest suite.

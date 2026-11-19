@@ -1,0 +1,306 @@
+// dog1 control app (decisions D32): connection, arming, gait picker, keyboard
+// and gamepad driving, per-joint sliders, live camera and telemetry.
+import {
+  ArmSequencer, DEG_PER_RAD, JOINTS, LEGS, buildCommand, driveFromGamepad, driveFromKeys,
+  gamepadActive, jointPoseAllowed, legEnd,
+} from "./protocol.js";
+import { RobotLink } from "./robot.js";
+
+const $ = (id) => document.getElementById(id);
+const DRIVE_KEYS = new Set(["w", "a", "s", "d", "q", "e"]);
+const CLEAR_FAULT_CYCLES = 5;
+
+const arm = new ArmSequencer();
+const state = {
+  limits: null,
+  link: null,
+  hello: null,
+  telemetry: null,
+  telemetryCount: 0,
+  frames: 0,
+  frameErrors: 0,
+  frameSize: [0, 0],
+  fps: 0,
+  gait: "stand",
+  speedFrac: 0.6,
+  keys: new Set(),
+  pad: { vx: 0, vy: 0, wz: 0, active: false },
+  padPrev: [],
+  joints: new Array(12).fill(0),
+  sentJoints: new Array(12).fill(0),
+  blocked: [false, false, false, false],
+  clearFault: 0,
+  lastCommand: null,
+  decoding: false,
+  pendingFrame: null,
+};
+// Test hook: the browser-level test reads this (pytest, D32).
+window.dog1 = { state, arm };
+
+function currentCommand() {
+  const drive = state.pad.active ? state.pad : driveFromKeys(state.keys, state.limits, state.speedFrac);
+  const cmd = buildCommand(state.limits, {
+    enable: arm.next(),
+    clearFault: state.clearFault > 0,
+    gait: state.gait,
+    vx: drive.vx,
+    vy: drive.vy,
+    wz: drive.wz,
+    joints: state.sentJoints,
+  });
+  if (state.clearFault > 0) state.clearFault -= 1;
+  state.lastCommand = cmd;
+  return cmd;
+}
+
+// ---- connection -------------------------------------------------------------
+function connect() {
+  if (state.link) state.link.close();
+  arm.disarm();
+  const link = new RobotLink($("robot-url").value.trim(), currentCommand, state.limits.command_period_ms);
+  link.addEventListener("hello", (e) => { state.hello = e.detail; });
+  link.addEventListener("telemetry", (e) => {
+    state.telemetry = e.detail;
+    state.telemetryCount += 1;
+  });
+  link.addEventListener("frame", (e) => onFrame(e.detail));
+  link.addEventListener("status", (e) => {
+    if (!e.detail.control) arm.disarm();  // a dropped link never re-enables on its own
+    renderStatus(e.detail);
+  });
+  state.link = link;
+  link.connect();
+}
+
+function renderStatus(s) {
+  const pill = $("link-status");
+  if (!s.control) {
+    pill.textContent = "disconnected";
+    pill.className = "pill";
+  } else if (!s.driver) {
+    pill.textContent = "read-only: another client is driving";
+    pill.className = "pill warn";
+  } else {
+    const src = state.hello?.source ?? "robot";
+    pill.textContent = `driving (${src})${s.video ? "" : ", no video"}`;
+    pill.className = "pill ok";
+  }
+}
+
+// ---- video ------------------------------------------------------------------
+function onFrame(buf) {
+  state.pendingFrame = buf;  // newest frame only: a slow decode skips frames
+  if (!state.decoding) drawNext();
+}
+
+async function drawNext() {
+  const buf = state.pendingFrame;
+  if (!buf) return;
+  state.pendingFrame = null;
+  state.decoding = true;
+  try {
+    const bmp = await createImageBitmap(new Blob([buf], { type: "image/jpeg" }));
+    const canvas = $("video");
+    canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    state.frameSize = [bmp.width, bmp.height];
+    bmp.close();
+    state.frames += 1;
+  } catch {
+    state.frameErrors += 1;
+  } finally {
+    state.decoding = false;
+    if (state.pendingFrame) drawNext();
+  }
+}
+
+// ---- telemetry ----------------------------------------------------------------
+function row(dl, label, value, attrs = {}) {
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  if (value instanceof Node) dd.append(value);
+  else dd.textContent = String(value);
+  for (const [k, v] of Object.entries(attrs)) dd.setAttribute(k, v);
+  dl.append(dt, dd);
+}
+
+function renderTelemetry() {
+  const t = state.telemetry;
+  if (!t) return;
+  const deg = (r) => (r * DEG_PER_RAD).toFixed(1);
+  const dl = document.createElement("dl");
+  row(dl, "Mode", t.mode === "holding" ? "holding (press Arm to resume)" : t.mode, { "data-mode": t.mode });
+  row(dl, "Fault", t.fault === "none" ? "none" : `${t.fault}, node ${t.fault_node}`);
+  row(dl, "Obstacle stop", t.obstacle_stop ? "yes: forward blocked" : "no");
+  const contact = document.createElement("span");
+  contact.className = "contact";
+  for (const leg of LEGS) {
+    const s = document.createElement("span");
+    s.className = t.contact?.[leg] ? "on" : "off";
+    s.textContent = leg;
+    contact.append(s, " ");
+  }
+  row(dl, "Foot contact", contact);
+  row(dl, "Roll / pitch", `${deg(t.roll)}° / ${deg(t.pitch)}°`);
+  row(dl, "Range", `${t.range_mm} mm`);
+  row(dl, "Self-test", t.self_test_ok ? "ok" : "FAILED");
+  $("telemetry").replaceChildren(dl);
+}
+
+// ---- joints -----------------------------------------------------------------
+function buildJointSliders() {
+  const L = state.limits;
+  const ranges = [L.abad_range_deg, L.joint_a_range_deg, L.joint_b_range_deg];
+  LEGS.forEach((leg, l) => {
+    const fs = document.createElement("fieldset");
+    fs.id = `leg-${leg}`;
+    const legend = document.createElement("legend");
+    legend.textContent = leg;
+    fs.append(legend);
+    JOINTS.forEach((joint, k) => {
+      const i = 3 * l + k;
+      const label = document.createElement("label");
+      const input = Object.assign(document.createElement("input"), {
+        type: "range", min: -ranges[k], max: ranges[k], step: 0.5, value: 0, id: `j${i}`,
+      });
+      const out = document.createElement("output");
+      out.id = `j${i}-value`;
+      out.textContent = "0.0°";
+      input.addEventListener("input", () => setJoint(i, Number(input.value) / DEG_PER_RAD));
+      label.append(joint, input, out);
+      fs.append(label);
+    });
+    const warn = document.createElement("div");
+    warn.className = "warn-text";
+    warn.id = `leg-${leg}-warn`;
+    fs.append(warn);
+    $("joints").append(fs);
+  });
+  setJointsEnabled(false);
+}
+
+function setJointsEnabled(on) {
+  for (const leg of LEGS) $(`leg-${leg}`).disabled = !on;
+}
+
+function showJoint(i) {
+  const d = state.joints[i] * DEG_PER_RAD;
+  $(`j${i}`).value = d.toFixed(1);
+  $(`j${i}-value`).textContent = `${d.toFixed(1)}°`;
+}
+
+function setJoint(i, rad) {
+  state.joints[i] = rad;
+  $(`j${i}-value`).textContent = `${(rad * DEG_PER_RAD).toFixed(1)}°`;
+  checkLeg(Math.floor(i / 3));
+}
+
+// A leg outside the limits keeps sending its last allowed pose (D32).
+function checkLeg(l) {
+  const q = state.joints.slice(3 * l, 3 * l + 3);
+  const ok = jointPoseAllowed(state.limits, legEnd(l), q);
+  if (ok) for (let k = 0; k < 3; k++) state.sentJoints[3 * l + k] = q[k];
+  state.blocked[l] = !ok;
+  $(`leg-${LEGS[l]}-warn`).textContent = ok ? "" : "outside the joint limits: holding the last allowed pose";
+}
+
+function loadJointsFromTelemetry() {
+  const t = state.telemetry;
+  if (!t || !Array.isArray(t.joints)) return;
+  t.joints.forEach((rad, i) => {
+    state.joints[i] = rad;
+    state.sentJoints[i] = rad;
+    showJoint(i);
+  });
+  for (let l = 0; l < LEGS.length; l++) checkLeg(l);
+}
+
+function setGait(g) {
+  state.gait = g;
+  $("gait").value = g;
+  if (g === "joint") loadJointsFromTelemetry();
+  setJointsEnabled(g === "joint");
+}
+
+// ---- input ------------------------------------------------------------------
+function typingIn(target) {
+  return (target.tagName === "INPUT" && target.type !== "range") || target.tagName === "SELECT";
+}
+
+function wireInput() {
+  window.addEventListener("keydown", (e) => {
+    if (typingIn(e.target)) return;
+    const k = e.key.toLowerCase();
+    if (DRIVE_KEYS.has(k)) state.keys.add(k);
+    else if (k === " ") setGait("stand");
+    else if (k === "t") setGait("trot");
+    else if (k === "enter") arm.arm();
+    else if (k === "escape") arm.disarm();
+    else return;
+    e.preventDefault();
+  });
+  window.addEventListener("keyup", (e) => state.keys.delete(e.key.toLowerCase()));
+  window.addEventListener("blur", () => state.keys.clear());
+  $("connect").addEventListener("click", connect);
+  $("arm").addEventListener("click", () => arm.arm());
+  $("disarm").addEventListener("click", () => arm.disarm());
+  $("clear-fault").addEventListener("click", () => { state.clearFault = CLEAR_FAULT_CYCLES; });
+  $("gait").addEventListener("change", (e) => setGait(e.target.value));
+  $("speed").addEventListener("input", (e) => {
+    state.speedFrac = Number(e.target.value);
+    $("speed-value").textContent = `${Math.round(state.speedFrac * 100)}%`;
+  });
+  $("speed-value").textContent = `${Math.round(state.speedFrac * 100)}%`;
+}
+
+function pollGamepad() {
+  const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+  const gp = pads.find((p) => p && p.connected);
+  if (gp) {
+    state.pad = { ...driveFromGamepad(gp.axes, state.limits, state.speedFrac), active: gamepadActive(gp.axes) };
+    const pressed = gp.buttons.map((b) => b.pressed);
+    const edge = (i) => pressed[i] && !state.padPrev[i];
+    if (edge(0)) arm.arm();
+    if (edge(1)) arm.disarm();
+    if (edge(2)) setGait("stand");
+    if (edge(3)) setGait("trot");
+    state.padPrev = pressed;
+  } else {
+    state.pad = { vx: 0, vy: 0, wz: 0, active: false };
+  }
+  requestAnimationFrame(pollGamepad);
+}
+
+// ---- periodic UI ------------------------------------------------------------
+let framesAtLastTick = 0;
+function everySecond() {
+  state.fps = state.frames - framesAtLastTick;
+  framesAtLastTick = state.frames;
+  $("video-status").textContent = state.frames
+    ? `${state.frameSize[0]}x${state.frameSize[1]}, ${state.fps} fps, ${state.frames} frames`
+    : "no video";
+}
+
+function everyTenth() {
+  renderTelemetry();
+  const c = state.lastCommand;
+  const armText = arm.state === "off" ? "disarmed" : arm.state;
+  $("drive-readout").textContent = c
+    ? `${armText}, ${c.gait}, vx ${c.vx.toFixed(0)} mm/s, vy ${c.vy.toFixed(0)} mm/s, wz ${c.wz.toFixed(2)} rad/s` +
+      (state.pad.active ? " (gamepad)" : "")
+    : armText;
+}
+
+async function init() {
+  state.limits = await (await fetch("./limits.json")).json();
+  buildJointSliders();
+  const params = new URLSearchParams(location.search);
+  $("robot-url").value = params.get("robot") ?? `ws://${location.hostname || "127.0.0.1"}:${state.limits.stream_port}`;
+  wireInput();
+  connect();
+  requestAnimationFrame(pollGamepad);
+  setInterval(everySecond, 1000);
+  setInterval(everyTenth, 100);
+}
+
+init();
