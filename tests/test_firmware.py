@@ -1,0 +1,154 @@
+"""Spec acceptance check 4 (firmware compiles with 0 warnings, flash under 60%) and
+the firmware's own C++ logic, compiled for the host (D26)."""
+
+import os
+import re
+import shutil
+import subprocess
+
+import numpy as np
+import pytest
+
+from conftest import ROOT, run, tail
+from cad import parameters as P
+from sim import firmware_lib as fw
+
+PIO = shutil.which("pio")
+
+
+@pytest.mark.skipif(PIO is None, reason="PlatformIO not installed (uv tool install platformio)")
+def test_check4_firmware_compiles_clean(tmp_path):
+    build = tmp_path / "build"
+    env = dict(os.environ, PLATFORMIO_BUILD_DIR=str(build))
+    r = run([PIO, "run", "-d", "firmware"], timeout=1200, env=env)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, tail(r)
+    assert build.exists(), "PlatformIO did not use the fresh build folder"
+    assert "Compiling" in out, "nothing was compiled"
+    warnings = [ln for ln in out.splitlines() if "warning:" in ln]
+    assert not warnings, "\n".join(warnings[:20])
+    m = re.search(r"FLASH: code:(\d+), data:(\d+), headers:(\d+)\s+free for files:(\d+)", out)
+    assert m, tail(r)
+    code, data, headers, free = map(int, m.groups())
+    used = code + data + headers
+    assert used / (used + free) < 0.60, f"flash {used} of {used + free} bytes"
+
+
+def test_joint_limits_match_python():
+    qs = np.arange(-62.13, 62.2, 2.5)
+    for leg, end in ((0, "front"), (1, "front"), (2, "rear"), (3, "rear")):
+        for a in qs:
+            for b in qs:
+                assert P.joint_pose_allowed(a, b, end) == fw.allowed(leg, np.radians([0.0, a, b])), (leg, a, b)
+    assert fw.allowed(0, np.radians([29.0, 0, 0])) and not fw.allowed(0, np.radians([31.0, 0, 0]))
+    assert not fw.allowed(0, [float("nan"), 0.0, 0.0])
+
+
+def test_kinematics_round_trip():
+    rng = np.random.default_rng(3)
+    done = 0
+    while done < 1000:
+        leg = int(rng.integers(4))
+        q = np.radians(rng.uniform([-30, -60, -60], [30, 60, 60]))
+        if not fw.allowed(leg, q):
+            continue
+        q2 = fw.ik(leg, fw.fk(leg, q))
+        assert q2 is not None and np.abs(q2 - q).max() < 1e-3, (leg, q, q2)
+        done += 1
+
+
+def test_gait_trots_inside_the_limits():
+    g = fw.Gait()
+    zs = []
+    for _ in range(3000):
+        feet = g.step(0.001, 400.0, 0.0, 0.0, True)
+        zs.append(feet[:, 2])
+        for leg in range(4):
+            q = fw.ik(leg, feet[leg])
+            assert q is not None and fw.allowed(leg, q)
+    assert abs(np.ptp(np.array(zs)) - P.GAIT_STEP_HEIGHT) < 0.5
+    for _ in range(3000):
+        g.step(0.001, 0.0, 0.0, 0.0, False)
+    assert not g.moving
+
+
+def test_supervisor_watchdog_rearm_and_faults():
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+
+    def healthy(t, err_node=None):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 1 if n == err_node else 0)
+            s.encoder(n, t)
+
+    healthy(0)
+    s.command(0, False)
+    assert s.update(0) == 0
+    s.command(10, True)
+    healthy(10)
+    assert s.update(10) == 1          # enable edge with healthy drivers: active
+    healthy(300)
+    assert s.update(300) == 1         # 290 ms since the last command
+    healthy(320)
+    assert s.update(320) == 2         # 310 ms: holding
+    s.command(330, True)
+    healthy(330)
+    assert s.update(330) == 2         # enable without a new edge does not restart
+    s.command(340, False)
+    assert s.update(340) == 0
+    s.command(350, True)
+    assert s.update(350) == 1         # re-armed
+    assert s.update(560) == 3         # drivers silent for 230 ms: fault
+    assert s.fault() == 1 and s.fault_node() == 1
+    s.clear_fault(560)
+    assert s.update(560) == 3         # cannot clear while still silent
+    healthy(570)
+    s.clear_fault(570)
+    assert s.update(570) == 0
+    s.command(580, False)
+    s.command(590, True)
+    healthy(590)
+    assert s.update(590) == 1
+    healthy(600, err_node=5)
+    assert s.update(600) == 3 and s.fault() == 2 and s.fault_node() == 5
+
+
+LINK_CPP = r"""
+#include <cstdio>
+#include "link.h"
+using namespace dog1::link;
+static void hex(const uint8_t* b, size_t n) { for (size_t i = 0; i < n; ++i) std::printf("%02x", b[i]); std::printf("\n"); }
+int main() {
+  Command c{};
+  c.seq = 7; c.flags = 3; c.gait = GaitMode::Trot; c.vx_mm_s = -300; c.vy_mm_s = 120; c.wz_mrad_s = -450;
+  for (int i = 0; i < 12; ++i) c.joint_mrad[i] = static_cast<int16_t>(i * 100 - 600);
+  c.joint_mrad[3] = 0xC0; c.joint_mrad[4] = 0xDB;
+  Telemetry t{};
+  t.seq = 200; t.mode = 2; t.fault = 1; t.fault_node = 11; t.gait = 1; t.status = 0x2B;
+  t.roll_mrad = -123; t.pitch_mrad = 456; t.range_mm = 0xC0DB;
+  for (int i = 0; i < 12; ++i) t.joint_mrad[i] = static_cast<int16_t>(-50 * i);
+  uint8_t buf[128];
+  hex(buf, encodeCommand(c, buf, sizeof buf));
+  hex(buf, encodeTelemetry(t, buf, sizeof buf));
+  return 0;
+}
+"""
+
+
+def test_link_codec_matches_cpp(tmp_path):
+    from dog1_pi.link import Command, GaitMode, SlipDecoder, Telemetry, crc16
+
+    assert crc16(b"123456789") == 0x29B1
+    src, exe = tmp_path / "x.cpp", tmp_path / "x"
+    src.write_text(LINK_CPP)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    f"-I{ROOT / 'firmware' / 'include'}", str(src), str(ROOT / "firmware" / "src" / "link.cpp"),
+                    "-o", str(exe)], check=True)
+    out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
+    j = [i * 100 - 600 for i in range(12)]
+    j[3], j[4] = 0xC0, 0xDB
+    cmd = Command(7, 3, GaitMode.TROT, -300, 120, -450, tuple(j))
+    tel = Telemetry(200, 2, 1, 11, 1, 0x2B, -123, 456, 0xC0DB, tuple(-50 * i for i in range(12)))
+    assert cmd.encode().hex() == out[0]
+    assert tel.encode().hex() == out[1]
+    pk = SlipDecoder().feed(bytes.fromhex(out[0]) + bytes.fromhex(out[1]))
+    assert Command.decode(pk[0]) == cmd and Telemetry.decode(pk[1]) == tel

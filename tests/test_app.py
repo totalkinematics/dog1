@@ -1,0 +1,177 @@
+"""Spec acceptance check 5: the app connects to the simulated dog, dispatches
+joint commands, receives telemetry and displays a simulated camera frame.
+
+Two layers: the app's own connection code under Node, and the real app page in
+headless Chrome driven over the DevTools protocol.
+"""
+
+import glob
+import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from conftest import PY, ROOT, free_port, run, stop, tail, wait_port
+
+NODE = shutil.which("node")
+
+
+def _chrome() -> str | None:
+    cands = [os.environ.get("DOG1_CHROME", ""),
+             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+             "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+    cands += [shutil.which(n) or "" for n in ("google-chrome", "chromium", "chromium-browser")]
+    cands += sorted(glob.glob(os.path.expanduser("~/Library/Caches/ms-playwright/chromium-*/chrome-mac*/*.app/Contents/MacOS/*")))
+    return next((c for c in cands if c and os.access(c, os.X_OK)), None)
+
+
+CHROME = _chrome()
+
+
+@pytest.fixture(scope="module")
+def sim_url(tmp_path_factory):
+    port = free_port()
+    log = tmp_path_factory.mktemp("sim") / "sim.log"
+    with open(log, "w") as fh:
+        proc = subprocess.Popen([PY, "sim/sim_server.py", "--port", str(port), "--fps", "15"],
+                                cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT)
+    try:
+        wait_port(port, proc, 180)
+        yield f"ws://127.0.0.1:{port}"
+    finally:
+        stop(proc)
+
+
+@pytest.fixture(scope="module")
+def app_url():
+    if NODE is None:
+        pytest.skip("Node 22+ not installed")
+    port = free_port()
+    proc = subprocess.Popen([NODE, "app/serve.mjs", "--port", str(port)], cwd=ROOT,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait_port(port, proc, 20)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        stop(proc)
+
+
+def test_app_limits_current():
+    r = run([PY, "app/gen_limits.py", "--check"], timeout=60)
+    assert r.returncode == 0, tail(r)
+
+
+@pytest.mark.skipif(NODE is None, reason="Node 22+ not installed")
+def test_check5_app_code_drives_the_sim(sim_url):
+    env = dict(os.environ, DOG1_ROBOT_URL=sim_url)
+    r = run([NODE, "--test", "--test-reporter=tap", *sorted((ROOT / "app" / "test").glob("*.test.mjs"))],
+            timeout=180, env=env)
+    assert r.returncode == 0, tail(r)
+    assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
+    assert "# pass 6" in r.stdout, tail(r)
+
+
+class CDP:
+    def __init__(self, ws_url: str):
+        from websockets.sync.client import connect
+
+        self.ws = connect(ws_url, max_size=None)
+        self.n = 0
+
+    def call(self, method: str, **params):
+        self.n += 1
+        self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
+        while True:
+            m = json.loads(self.ws.recv(timeout=30))
+            if m.get("id") == self.n:
+                if "error" in m:
+                    raise RuntimeError(m["error"])
+                return m["result"]
+
+    def eval(self, expr: str):
+        r = self.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in r:
+            raise RuntimeError(r["exceptionDetails"])
+        return r["result"].get("value")
+
+    def until(self, expr: str, timeout: float, what: str):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            v = self.eval(expr)
+            if v:
+                return v
+            time.sleep(0.1)
+        raise AssertionError(f"timed out waiting for {what}: {expr}")
+
+    def close(self):
+        self.ws.close()
+
+
+CANVAS_STD = """(() => {
+  const c = document.getElementById('video');
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let s = 0, s2 = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4 * 997) { const v = d[i] + d[i + 1] + d[i + 2]; s += v; s2 += v * v; n++; }
+  const m = s / n; return Math.sqrt(Math.max(0, s2 / n - m * m));
+})()"""
+
+MOVE_SLIDER = """(() => {
+  const g = document.getElementById('gait');
+  g.value = 'joint'; g.dispatchEvent(new Event('change'));
+  const s = document.getElementById('j1');
+  const base = Number(s.value);
+  s.value = String(base + 6); s.dispatchEvent(new Event('input'));
+  return {base, now: Number(s.value), disabled: document.getElementById('leg-FL').disabled};
+})()"""
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_check5_app_page_in_headless_chrome(sim_url, app_url, tmp_path):
+    profile = tmp_path / "chrome"
+    proc = subprocess.Popen([CHROME, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
+                             "--remote-allow-origins=*", "--no-first-run", "--no-default-browser-check",
+                             "--disable-extensions", "about:blank"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    cdp = None
+    try:
+        port_file = Path(profile) / "DevToolsActivePort"
+        end = time.monotonic() + 30
+        while not (port_file.exists() and port_file.read_text().strip()):
+            assert time.monotonic() < end and proc.poll() is None, "Chrome did not start"
+            time.sleep(0.1)
+        port = int(port_file.read_text().split()[0])
+        targets = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10).read())
+        page = next(t for t in targets if t["type"] == "page")
+        cdp = CDP(page["webSocketDebuggerUrl"])
+        cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
+        cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+        cdp.until("window.dog1.state.frames >= 3", 30, "3 camera frames drawn")
+        assert cdp.eval("window.dog1.state.frameSize") == [1280, 720]
+        assert cdp.eval("window.dog1.state.frameErrors") == 0
+        assert cdp.eval(CANVAS_STD) > 10.0, "canvas looks blank"
+        assert cdp.eval("window.dog1.state.hello.driver") is True
+        cdp.until("window.dog1.state.telemetryCount > 5", 10, "telemetry")
+        assert cdp.eval("document.getElementById('leg-FL').disabled") is True
+
+        cdp.eval("window.dog1.arm.arm()")
+        cdp.until("window.dog1.state.telemetry.mode === 'active'", 10, "active after arming")
+        assert cdp.eval("window.dog1.state.lastCommand.enable") is True
+        time.sleep(1.0)  # let the stand pose settle
+        start = cdp.eval("window.dog1.state.telemetry.joints[1]")
+        moved = cdp.eval(MOVE_SLIDER)
+        assert moved["disabled"] is False and abs(moved["now"] - moved["base"] - 6) < 0.6, moved
+        assert cdp.eval("window.dog1.state.blocked[0]") is False
+        cdp.until("window.dog1.state.lastCommand.gait === 'joint'", 2, "joint command sent")
+        sent = cdp.eval("window.dog1.state.lastCommand.joints[1]")
+        assert abs(sent - moved["now"] * 3.141592653589793 / 180) < 1e-6
+        cdp.until(f"window.dog1.state.telemetry.joints[1] - ({start}) > 0.07", 5, "FL joint A to follow the slider")
+        assert cdp.eval("window.dog1.state.telemetry.mode") == "active"
+    finally:
+        if cdp is not None:
+            cdp.close()
+        stop(proc)
