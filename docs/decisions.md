@@ -1180,3 +1180,50 @@ obstacle rule are the Teensy's code, line for line.
   12 Nm limit stand in for the drivers; MuJoCo sensors stand in for the IMU,
   the range sensor and the foot contacts.
 - **Needs a C++ compiler** on the host (Xcode command line tools on macOS).
+
+---
+
+## D27. MuJoCo model
+
+`sim/model.py` writes the MJCF from `cad/parameters.py` each time the
+simulator starts, so the model can't drift from the CAD. The generated file is
+not committed. The spec layout lists `sim/dog1.urdf`, but URDF can't describe
+the closed 5-bar, so dog1 uses MJCF; `python -m sim.model --write PATH` writes
+it out for inspection.
+
+**Legs.** Each leg is an ab/ad hinge along X at the D9 axis, carrying the
+carrier and both pitch motors at their D12 clocks (rear carriers mirrored
+fore-aft). Two coaxial crank hinges sit on the pitch axis, a passive hinge at
+each crank tip carries the distal links, and a MuJoCo `connect` equality closes
+the knee. The foot sphere sits at the D11 lateral offset. Joint ranges are the
+spec's per-joint ranges; the coupled D12/D19 limits are applied by the
+firmware guard, as on the robot.
+
+**Actuators.** Position actuators at the joints: kp 80 Nm/rad, kv 1 Nm s/rad,
+force limited to the spec's 12 Nm peak, with 0.003 kg m^2 of armature for the
+rotor inertia through the 9.6:1 capstan. They stand in for the XDrive position
+loops. Timestep 1 ms, implicit-fast integration.
+
+**Contacts.** Only the feet (squash balls, friction 1.0, slightly soft) and a
+box hull for the torso, e-box, battery cradle and hip blocks collide, with the
+floor and with obstacles. Part-to-part clashes are checked on the real CAD
+solids (`cad/build_*.py`), not in the simulator.
+
+**Mass.** 8.37 kg: the spec's 8.3 kg CARA 2.0 target plus the D2 Pi 4
+increase. Each corner gets its carrier structure, two pitch motors, four links
+and a foot (0.835 kg); the torso gets the battery and adapter under the floor,
+the e-box electronics, the hip blocks with the ab/ad motors, and the remainder
+in the core. The inputs are in `cad/parameters.py`.
+
+**Sensors.** IMU quaternion, gyro and accelerometer at the D8 IMU position; a
+rangefinder along the D4 range sensor axis; a touch sensor around each foot;
+the front camera at the spec mount, pitched 15 deg down. The camera's vertical
+FOV, 80.7 deg, comes from the spec's 120 deg diagonal and the 16:9 image as a
+rectilinear lens. The real Camera Module 3 Wide has some barrel distortion,
+which the simulated camera does not model.
+
+**Checks** (`python -m sim.model --check`): 12 actuators; model mass equals the
+target; for 1200 random allowed poses the model's foot matches the firmware FK
+within 0.1 mm and the knees close; 2 s standing on the firmware's neutral
+stance holds the torso at 300 +/- 15 mm, within 2 deg, drifting under 10 mm,
+with all four feet down and the joints under 80% of their torque limit.

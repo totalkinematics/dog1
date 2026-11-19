@@ -442,6 +442,20 @@ MASS_BATTERY = 0.82
 # Pi 4 46 g + heatsink 8 g + fan 7 g + 5 V buck 12 g + USB-C lead 13 g = 86 g,
 # +70 g over the spec's Pi Zero 2 W (16 g). decisions D2.
 MASS_SBC_PACKAGE = 0.086
+MASS_PI_ZERO_PACKAGE = 0.016      # the spec's SBC that the Pi 4 replaced (D2)
+MASS_HIP_BLOCK = 0.12             # printed hip block, without its two ab/ad motors
+MASS_EBOX_ELECTRONICS = 0.42      # 12 XDrives, Teensy, bucks, CAN board, wiring
+MASS_CARRIER_STRUCTURE = 0.25     # carrier, pitch drums, small drums, shafts, bearings
+MASS_LEG_LINK = 0.035             # each crank and distal link
+MASS_FOOT = 0.045                 # squash ball, TPU cup, bolts
+
+# Simulator (decisions D27).
+JOINT_TORQUE_MAX = 12.0           # spec 2: 12 Nm peak at the joint
+SIM_TIMESTEP = 0.001              # matches CONTROL_RATE_HZ
+SIM_JOINT_KP = 80.0               # position actuator stiffness (Nm/rad at the joint)
+SIM_JOINT_KV = 1.0                # position actuator damping (Nm s/rad)
+SIM_JOINT_ARMATURE = 0.003        # reflected rotor inertia, about 3e-5 kg m2 x 9.6^2
+SIM_FOOT_FRICTION = 1.0           # squash ball on a hard floor
 
 
 # --------------------------------------------------------------------------

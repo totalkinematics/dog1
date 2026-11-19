@@ -8,3 +8,4 @@ app/node_modules/
 *.step.tmp
 .DS_Store
 sim/.build/
+sim/dog1.xml
