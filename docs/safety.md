@@ -1,0 +1,135 @@
+# dog1 safety
+
+dog1 is an 8.4 kg robot with twelve 12 Nm joints, a 24 V lithium-ion pack
+that can deliver 600 W bursts, and rope drives that pinch. Read this guide
+before the first power-up, and again before the first walk. The design
+reasons are in `docs/decisions.md` (D2, D19, D22-D25, D29, D31).
+
+---
+
+## 1. Hazards
+
+| Hazard | Where | What to do |
+|---|---|---|
+| Pinch and crush | Capstan drums (rope running onto a drum), the 5-bar cranks and distal links closing, the knee | Keep fingers out of the leg and drum area whenever the drivers are enabled. Work on the legs only with the main switch off. |
+| Sudden motion | Any joint, up to 12 Nm and 15 rad/s at the joint | Arm only with the robot on its stand or with clear space around it. |
+| Falling robot | Power loss or Idle: the drivers go limp and the legs fold | Test on the stand. Cutting power to a standing robot drops it. |
+| Battery | Kobalt 24 V 3 Ah Li-ion pack | See section 4. |
+| Rope failure | 1 mm Dyneema under tension; a snapped rope lets a leg go slack | Wear eye protection when tensioning; inspect ropes before each session (`docs/rope_routing.md`). |
+| Heat | Pi 4 under camera load; motors and XDrives after long trots | Keep the fan gap under the battery cradle clear; let motors cool before handling. |
+
+---
+
+## 2. Ways to stop the robot
+
+In order of preference:
+
+1. **Disarm in the app** (Disarm button, Esc key or gamepad B). The firmware
+   goes to Idle and the drivers go limp. The robot sits or falls, so do this
+   on the stand or when it is standing low.
+2. **Stop sending commands** (close the app, lose Wi-Fi, pull the Pi's
+   power). After **300 ms** without a valid command the firmware goes to
+   **Holding**: the drivers stay in closed loop and hold the last targets, and
+   the gait stops. A returning link does **not** restart motion; the operator
+   must disarm and arm again (a fresh enable edge, D22).
+3. **Main switch** (the toggle after the 40 A fuse). Removes all power. This
+   is the hard stop, and the only one that does not depend on the Teensy
+   firmware.
+4. **Pull the battery** off its adapter if the switch can't be reached.
+
+The firmware also e-stops every driver on its own when a driver stops
+reporting for **200 ms** or reports an axis error (Fault). The e-stop repeats
+every 100 ms and stays latched until an operator presses Clear fault with all
+12 drivers healthy.
+
+**There is no wireless hardware e-stop.** The RC kit in the spec was dropped
+(D20); every remote stop goes through the Pi and the Teensy. Keep the main
+switch within reach during every test.
+
+---
+
+## 3. What the firmware limits, and what it does not
+
+**It limits:**
+
+- **Joint poses.** Every target, from the gait or from the joint sliders,
+  passes the joint guard: the per-joint ranges, the coupled 5-bar limits (D12)
+  and the toward-centre limit (D19). A pose outside them is rejected and the
+  leg holds its last allowed target.
+- **Joint speed.** Targets move at no more than **15 rad/s** at the joint.
+- **Torque.** The XDrive current limits set the joint torque; configure them
+  for no more than **12 Nm** at the joint (`docs/calibration.md`).
+- **Forward motion near obstacles.** The range sensor blocks forward walking
+  while something is closer than the flat-ground return minus 100 mm, and for
+  **500 ms** after it clears. It also blocks forward walking if the sensor is
+  missing or its data is older than 200 ms.
+
+**It does not:**
+
+- **See everything.** The obstacle stop sees only a narrow cone ahead
+  (about +/-6.75 deg, D24). It does not see sideways, backward, low
+  objects close to the feet, glass, or thin legs of furniture, and backing and
+  turning are never blocked. It is a convenience, not a safety system.
+- **Detect people.** Nothing on the robot detects a hand in a leg.
+- **Survive bad calibration.** The limits are only as good as the joint zeros.
+  An uncalibrated joint can be commanded into a hard stop.
+- **Protect against firmware faults.** If the Teensy hangs with the drivers in
+  closed loop, they keep their last position target. Use the main switch.
+
+**The simulator differs.** In `sim/sim_server.py`, Idle and Fault hold the
+last pose instead of going limp (D31). Do not take the simulator's behaviour
+as what the robot does when disarmed.
+
+---
+
+## 4. Battery
+
+- Charge only with the Kobalt charger, off the robot, on a non-flammable
+  surface, and never unattended.
+- Do not use a pack that is swollen, dented, wet, hot or that was dropped
+  hard. Recycle it.
+- The 40 A blade fuse sits right after the adapter. Replace it with the same
+  rating only; never bridge it.
+- Remove the pack for storage and transport. Store it part-charged, cool and
+  dry.
+- Keep the adapter lead strain-relieved where it drops through the e-box lid
+  (D29), so the robot falling cannot pull it out of the fuse holder.
+
+---
+
+## 5. Working on the robot
+
+- **Main switch off** before touching ropes, drums, links or wiring.
+- **Tensioning ropes** (`docs/rope_routing.md`): motors unpowered, eye
+  protection on, hands clear of the line the rope would whip along.
+- **Calibration** (`docs/calibration.md`): robot on its stand, legs free to
+  swing, nothing within leg reach.
+- **Flashing the Teensy** resets it; the drivers keep their last state for up
+  to 200 ms, then fault. Flash with the robot on its stand.
+- **Bench supply:** current-limit it (1 A) for first power of the bucks and
+  the logic.
+
+---
+
+## 6. Test order
+
+Do not skip a step. Each one has its own checks in `docs/calibration.md`.
+
+1. Logic only: bucks on a current-limited bench supply, Teensy and Pi powered,
+   motors disconnected. Check the self-test line on USB serial and telemetry
+   in the app.
+2. Each driver alone on the bench: node id, encoder, direction.
+3. All drivers on CAN, robot **on its stand**, legs free: arm, check that
+   commands stop within 300 ms of closing the app (mode Holding), disarm.
+4. Joint mode on the stand: move one joint at a time with the sliders.
+5. Stand mode on the stand, then on the floor with someone holding the
+   handle.
+6. Trot on the floor at 20% speed in a clear area, main switch in reach.
+7. Raise the speed in steps only after the previous step was boring.
+
+---
+
+## 7. Children and pets
+
+Keep them out of the test area whenever the battery is connected. The legs
+can trap a finger or a paw faster than anyone can react.
