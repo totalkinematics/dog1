@@ -1,2 +1,166 @@
-# dog1
-tkdog: a standalone quadruped robot dog: CAD, STLs, BOM, firmware and control app
+# dog1 (tkdog)
+
+A standalone quadruped robot dog: 4 legs, **12 actuated joints** (ab/ad, front
+crank, rear crank per leg), coaxial 5-bar legs driven by 9.6:1 rope capstans,
+low-KV pancake motors on MKS XDrive Mini FOC drivers, a Teensy 4.1 main
+controller, and a Raspberry Pi 4 that streams the front camera to a browser
+app. Everything here (CAD, drawings, firmware, simulator, app) is original
+work; no files from the reference designs were used.
+
+The design brief is `docs/spec.md`. Every choice the spec left open, every
+place it contradicted itself and every owner change is recorded in
+`docs/decisions.md` (D1-D32). Read that file before changing anything
+structural.
+
+---
+
+## Key numbers
+
+| Item | Value |
+|---|---|
+| Actuated joints | 12 (3 per leg) |
+| Mass (model) | 8.37 kg |
+| Hip-to-hip | 380 x 180 mm; overall about 571 x 405 mm |
+| Standing height | 300 mm (torso reference plane) |
+| Joint torque | 12 Nm peak, 9.6:1 capstan, 1 mm Dyneema |
+| Trot (simulated) | 2 Hz, 0.43 m/s at a 500 mm/s command |
+| BOM, as bought (owned Pi 4 at 0.00) | $1,425.28 |
+| BOM, with the Pi 4 at replacement price | $1,480.28 |
+| Budget | $1,500.00 |
+
+Recompute the BOM with `uv run python bom/total.py`; do not trust a typed
+figure, including the ones above.
+
+---
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `cad/` | CadQuery source. `parameters.py` holds every dimension, mount and limit; `build_*.py` build and self-check each part group; `export_all.py` writes `stl/` |
+| `stl/` | Generated STL and STEP for every printable part, plus `manifest.csv` (quantity, material, bed orientation) |
+| `bom/` | `bom.csv` (part, qty, supplier, link, unit price) and `total.py` (totals, budget check, `--check-links`) |
+| `firmware/` | Teensy 4.1 PlatformIO project: CAN drivers, kinematics, joint guard, gait, IMU balance, range sensor stop, foot contact, command watchdog |
+| `firmware/pi/` | Raspberry Pi 4 camera streamer and Teensy bridge (`dog1_pi`), systemd unit, `setup_pi.sh` |
+| `firmware/host/` | C wrapper that lets the simulator run the firmware's own code |
+| `sim/` | MuJoCo model generated from the parameters, walking run, simulated camera, simulator server |
+| `app/` | Browser control app (no build step, no npm dependencies) and its Node tests |
+| `docs/` | `spec.md`, `decisions.md`, `assembly.md`, `rope_routing.md`, `wiring.md`, `calibration.md`, `safety.md`, `perception.md` |
+| `tests/` | pytest acceptance suite |
+
+---
+
+## Set up (macOS or Linux)
+
+Needs `uv`, a C++ compiler (Xcode command line tools on macOS), Node 22+ for
+the app, and Chrome or Chromium for the browser-level app test.
+
+```sh
+uv sync                              # Python 3.12, CadQuery, MuJoCo, trimesh, websockets
+uv tool install platformio           # firmware builds (pio)
+```
+
+---
+
+## Build it
+
+1. **Parts.** Measure the parts listed in `docs/calibration.md` section 7,
+   update `cad/parameters.py`, then `uv run python cad/export_all.py`. Print
+   from `stl/` using `stl/manifest.csv`.
+2. **Order.** `bom/bom.csv`; confirm the motor (D20) before ordering.
+3. **Assemble.** `docs/assembly.md`, then rope the drives with
+   `docs/rope_routing.md`.
+4. **Wire.** `docs/wiring.md`.
+5. **Firmware.** `pio run -d firmware` builds the Teensy image;
+   `pio run -d firmware -t upload` flashes it.
+6. **Pi 4.** Raspberry Pi OS Bookworm Lite (64-bit) on the microSD, copy
+   `firmware/pi` over and run `firmware/pi/setup_pi.sh`, then reboot.
+7. **Commission.** `docs/calibration.md`, in the order given in
+   `docs/safety.md`. Read `docs/safety.md` before the first power-up.
+
+---
+
+## Run it without hardware
+
+```sh
+uv run python sim/sim_server.py            # simulated robot on ws://127.0.0.1:8765
+node app/serve.mjs                         # app on http://127.0.0.1:8080/
+```
+
+Open the app, press **Arm**, pick **Trot** and drive with W/S/A/D/Q/E or a
+gamepad; **Joint** mode gives per-joint sliders. Add `--obstacle 1500` to the
+simulator to see the range sensor stop the dog. With the real robot, open
+`http://127.0.0.1:8080/?robot=ws://PI_ADDRESS:8765` instead.
+
+Other entry points:
+
+```sh
+uv run python sim/dog1_sim.py --headless   # 15 s trot, spec check 6 criteria
+uv run python sim/virtual_camera.py --test # simulated camera through the /video pipeline
+uv run python -m sim.model --check         # model vs firmware kinematics, standing check
+```
+
+---
+
+## Acceptance checks
+
+`uv run pytest` runs the suite in `tests/`. It covers the spec's eight checks
+(section 6) plus the firmware and app logic. All of it runs without hardware.
+
+| Spec check | How it is run here |
+|---|---|
+| 1. CAD exports | `cad/export_all.py` into a temporary folder, under 180 s |
+| 2. STLs watertight, positive volume, fit 220 x 220 x 250 | trimesh on every STL in `stl/` |
+| 3. BOM within $1,500 | `bom/total.py`: both the as-bought and the replacement total |
+| 4. Firmware compiles, 0 warnings, flash under 60% | `pio run -d firmware` |
+| 5. App drives the simulated dog and shows a camera frame | Node tests against `sim/sim_server.py`, and headless Chrome loading the app page |
+| 6. Trots >= 5 m at >= 0.4 m/s, tilt within 10 deg, clearance > 150 mm | `sim/dog1_sim.py` (15000 steps; see below) |
+| 7. No clashes over the joint ranges | the `cad/build_*.py` boolean and swept clash checks |
+| 8. Simulated 720p, 120 deg camera feeds the app pipeline | `sim/virtual_camera.py --test` |
+
+**Differences from the spec's wording, all recorded in decisions:**
+
+- **Check 6 steps.** `--steps 5000` at the 1 ms timestep is 5 s, and 5 m in
+  5 s needs 1.0 m/s, above the gait limit. The run uses 15000 steps; every
+  criterion is unchanged (D28).
+- **Check 7 range.** The clash sweeps cover the poses the firmware allows: the
+  per-joint +/-30/60/60 deg ranges cut down by the coupled 5-bar limits (D12)
+  and the toward-centre limit (D19). The full independent +/-60 deg square
+  contains crossed and inverted leg poses that no build could clear.
+- **Check 5/8 video.** JPEG frames over WebSocket, not H.264 over WebRTC (D25).
+
+### What cannot be checked on this Mac
+
+- **Real hardware of any kind:** the motors, XDrives and CAN bus, the Teensy
+  running on the robot, the IMU, range sensor and FSRs, the rope drives,
+  printed part strength and creep, and walking on the real robot.
+- **Pi 4 specifics:** the picamera2 and hardware encoder path, the real UART3,
+  Pi temperature under load. The suite uses a synthetic camera and a
+  pseudo-terminal in their place, and measures the streamer's memory on the
+  Mac, not on the Pi.
+- **BOM links** are only fetched with `bom/total.py --check-links` (network);
+  Amazon and Lowe's often refuse scripted requests, so those links show as
+  unverified. Prices were not fetched live.
+
+---
+
+## Open gaps
+
+- **Calibration is not stored.** The firmware boots with default joint zeros
+  and directions and FSR zeros (`docs/calibration.md` section 0). Do not walk
+  the robot on the floor until they are loaded.
+- **No homing routine** (spec's stall homing).
+- **XDrive mounts** on the motor backs are not designed or clash-checked;
+  the knee spacer, pitch shaft collar and ab/ad shaft clips are not in the
+  BOM or STLs (`docs/assembly.md` section 0).
+- **Estimates to measure:** camera lens, battery envelope, motor, Pi 4 SoC
+  position (`docs/calibration.md` section 7).
+- **Foot contacts** are reported but not used for gait timing.
+- **No wireless hardware e-stop** (`docs/safety.md` section 2).
+
+---
+
+## Licence
+
+No licence has been chosen yet; all rights reserved by the owner until one is
+added.
