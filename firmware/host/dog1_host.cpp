@@ -9,6 +9,7 @@
 #include "gait.h"
 #include "joints.h"
 #include "kinematics.h"
+#include "safety.h"
 #include "sensing.h"
 
 namespace {
@@ -96,5 +97,29 @@ void dog1_obstacle_reading(void* o, unsigned int now_ms, int valid, float range_
 int dog1_obstacle_blocked(void* o, unsigned int now_ms) {
   return static_cast<dog1::ObstacleStop*>(o)->blocked(now_ms) ? 1 : 0;
 }
+
+void* dog1_sup_new(unsigned int command_timeout_ms, unsigned int feedback_timeout_ms) {
+  return new (std::nothrow) dog1::Supervisor(command_timeout_ms, feedback_timeout_ms);
+}
+void dog1_sup_free(void* s) { delete static_cast<dog1::Supervisor*>(s); }
+void dog1_sup_command(void* s, unsigned int now_ms, int enable) {
+  static_cast<dog1::Supervisor*>(s)->onCommand(now_ms, enable != 0);
+}
+void dog1_sup_heartbeat(void* s, int node, unsigned int now_ms, unsigned int axis_error) {
+  if (node < 0 || node > 255) return;
+  static_cast<dog1::Supervisor*>(s)->onHeartbeat(static_cast<uint8_t>(node), now_ms, axis_error);
+}
+void dog1_sup_encoder(void* s, int node, unsigned int now_ms) {
+  if (node < 0 || node > 255) return;
+  static_cast<dog1::Supervisor*>(s)->onEncoder(static_cast<uint8_t>(node), now_ms);
+}
+void dog1_sup_clear_fault(void* s, unsigned int now_ms) {
+  static_cast<dog1::Supervisor*>(s)->requestClearFault(now_ms);
+}
+int dog1_sup_update(void* s, unsigned int now_ms) {
+  return static_cast<int>(static_cast<dog1::Supervisor*>(s)->update(now_ms));
+}
+int dog1_sup_fault(void* s) { return static_cast<int>(static_cast<dog1::Supervisor*>(s)->fault()); }
+int dog1_sup_fault_node(void* s) { return static_cast<dog1::Supervisor*>(s)->faultNode(); }
 
 }  // extern "C"

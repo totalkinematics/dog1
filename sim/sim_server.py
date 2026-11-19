@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""dog1 simulator server: the simulated robot behind the Pi 4's WebSocket API (decisions D31).
+
+Usage:
+    uv run python sim/sim_server.py [--host 127.0.0.1] [--port 8765] [--fps 30] [--obstacle MM]
+
+The app connects to ws://HOST:PORT/video and /control exactly as it does to the
+robot. Those endpoints are the Pi's own Bridge (firmware/pi/dog1_pi/server.py).
+Where the Teensy would be, the simulated robot sits on the other end of a
+socket pair that carries the D23 link bytes. It runs the firmware's supervisor
+(command watchdog, enable edge), gait, IK, joint guard and sensing (D26) on the
+MuJoCo model (D27) in real time, and renders the front camera (D30).
+--obstacle puts a 300 mm tall box that many mm ahead of the start position.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+for _p in (ROOT, ROOT / "firmware" / "pi"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import mujoco  # noqa: E402
+import numpy as np  # noqa: E402
+
+from cad import parameters as P  # noqa: E402
+from dog1_pi.camera import LatestFrame  # noqa: E402
+from dog1_pi.link import (  # noqa: E402
+    FLAG_CLEAR_FAULT, FLAG_ENABLE, STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
+    Command, GaitMode, SlipDecoder, Telemetry, i16,
+)
+from dog1_pi.server import Bridge, start_server  # noqa: E402
+from sim import firmware_lib as fw  # noqa: E402
+from sim import model as M  # noqa: E402
+from sim.dog1_sim import Controller  # noqa: E402
+from sim.virtual_camera import CameraRenderer  # noqa: E402
+
+log = logging.getLogger("dog1_sim_server")
+MODE_IDLE, MODE_ACTIVE, MODE_HOLDING, MODE_FAULT = 0, 1, 2, 3
+DEFAULT_PORT = 8765
+DEFAULT_FPS = 30.0
+MAX_LAG_S = 0.25
+OBSTACLE_SIZE_MM = (100.0, 600.0, 300.0)
+NODES = range(1, 13)
+
+
+def model_xml(obstacle_mm: float | None = None) -> str:
+    """The D27 model, optionally with a box whose near face is obstacle_mm ahead of the start."""
+    xml = M.mjcf()
+    if obstacle_mm is None:
+        return xml
+    hx, hy, hz = (s / 2000.0 for s in OBSTACLE_SIZE_MM)
+    geom = (f'    <geom name="obstacle" type="box" pos="{obstacle_mm / 1000.0 + hx:.4f} 0 {hz:.4f}" '
+            f'size="{hx:.4f} {hy:.4f} {hz:.4f}" rgba="0.8 0.2 0.2 1" contype="1" conaffinity="1"/>\n')
+    marker = "  </worldbody>"
+    if xml.count(marker) != 1:
+        raise RuntimeError("unexpected MJCF layout")
+    return xml.replace(marker, geom + marker)
+
+
+class SimRobot(threading.Thread):
+    """The simulated Teensy and robot. Physics, firmware logic and rendering all run
+    on this thread (the GL context belongs to it)."""
+
+    def __init__(self, link: socket.socket, publish, fps: float = DEFAULT_FPS, obstacle_mm: float | None = None):
+        super().__init__(name="dog1-sim", daemon=True)
+        self.link = link
+        self.publish = publish
+        self.frame_period = 1.0 / fps if fps > 0 else None
+        self.xml = model_xml(obstacle_mm)
+        self.stop_event = threading.Event()
+        self.ready = threading.Event()
+        self.error: str | None = None
+        self.cam: CameraRenderer | None = None
+        self._lock = threading.Lock()
+        self._torso = (0.0, 0.0, 0.0)
+        self.stats = {"sim_time_s": 0.0, "frames": 0, "telemetry": 0, "commands": 0, "dropped_s": 0.0}
+
+    def torso_mm(self) -> tuple[float, float, float]:
+        with self._lock:
+            return self._torso
+
+    def run(self) -> None:
+        try:
+            self._setup()
+            self.ready.set()
+            self._loop()
+        except Exception as e:  # reported to the server and the tests
+            self.error = f"{type(e).__name__}: {e}"
+            log.exception("simulation stopped")
+        finally:
+            self.ready.set()
+            if self.cam is not None:
+                self.cam.close()
+
+    def _setup(self) -> None:
+        self.model = mujoco.MjModel.from_xml_string(self.xml)
+        self.data = mujoco.MjData(self.model)
+        M.reset_stand(self.model, self.data)
+        self.ctl = Controller(self.model, self.data)
+        self.sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+        self.cam = CameraRenderer(self.model) if self.frame_period else None
+        self.dec = SlipDecoder()
+        self.cmd = Command()
+        self.mode = MODE_IDLE
+        self.qadr = [int(self.model.joint(f"{leg}_{j}").qposadr[0]) for leg in M.LEGS for j in M.JOINTS]
+        self.touch = [int(self.model.sensor(f"{leg}_touch").adr[0]) for leg in M.LEGS]
+        self.tel_period_ms = 1000 // int(P.TELEMETRY_RATE_HZ)
+        self.next_tel_ms = 0
+        self.seq = 0
+
+    def _loop(self) -> None:
+        t0 = time.monotonic()
+        next_frame = 0.0
+        while not self.stop_event.is_set():
+            wall = time.monotonic() - t0
+            behind = wall - self.ctl.t_ms * 0.001
+            if behind > MAX_LAG_S:  # host too slow: drop time rather than run ever further behind
+                skip = behind - MAX_LAG_S
+                t0 += skip
+                wall -= skip
+                self.stats["dropped_s"] += skip
+            while self.ctl.t_ms * 0.001 < wall:
+                self._tick()
+            if self.cam is not None and wall >= next_frame:
+                self.publish(self.cam.jpeg(self.data))
+                self.stats["frames"] += 1
+                next_frame = max(next_frame + self.frame_period, wall)
+            with self._lock:
+                self._torso = tuple(float(v) * 1000.0 for v in self.data.qpos[0:3])
+            self.stats["sim_time_s"] = self.ctl.t_ms * 0.001
+            time.sleep(0.0005)
+
+    def _read_link(self, now: int) -> None:
+        try:
+            chunk = self.link.recv(4096)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            return
+        for packet in self.dec.feed(chunk):
+            c = Command.decode(packet)
+            if c is None:
+                continue
+            self.cmd = c
+            self.stats["commands"] += 1
+            self.sup.command(now, bool(c.flags & FLAG_ENABLE))
+            if c.flags & FLAG_CLEAR_FAULT:
+                self.sup.clear_fault(now)
+
+    def _tick(self) -> None:
+        now = self.ctl.t_ms
+        self._read_link(now)
+        if now % 10 == 0:  # simulated drivers: always healthy
+            for node in NODES:
+                self.sup.heartbeat(node, now, 0)
+                self.sup.encoder(node, now)
+        mode = self.sup.update(now)
+        if mode != self.mode:
+            if mode == MODE_ACTIVE:
+                self.ctl.gait.reset()  # as the firmware does on every entry to Active
+            self.mode = mode
+        if mode == MODE_ACTIVE:
+            c = self.cmd
+            if c.gait == GaitMode.JOINT:
+                j = np.asarray(c.joint_mrad, dtype=float) / 1000.0
+                self.ctl.step(joints={leg: j[3 * i:3 * i + 3] for i, leg in enumerate(M.LEGS)})
+            else:
+                self.ctl.step(float(c.vx_mm_s), float(c.vy_mm_s), c.wz_mrad_s / 1000.0, c.gait == GaitMode.TROT)
+        else:
+            self.ctl.hold()
+        if now >= self.next_tel_ms:
+            self.next_tel_ms = now + self.tel_period_ms
+            self._send_telemetry()
+
+    def _send_telemetry(self) -> None:
+        ctl, d = self.ctl, self.data
+        status = STATUS_SELF_TEST_OK
+        if ctl.obstacle_blocked():
+            status |= STATUS_OBSTACLE_STOP
+        for i, adr in enumerate(self.touch):
+            if d.sensordata[adr] > 0:
+                status |= STATUS_CONTACT_FL << i
+        t = Telemetry(self.seq, self.mode, self.sup.fault(), self.sup.fault_node(), int(self.cmd.gait), status,
+                      i16(1000.0 * ctl.roll), i16(1000.0 * ctl.pitch_up),
+                      int(min(65535, max(0, round(ctl.range_mm)))),
+                      tuple(i16(1000.0 * float(d.qpos[a])) for a in self.qadr))
+        self.seq = (self.seq + 1) & 0xFF
+        try:
+            self.link.send(t.encode())
+            self.stats["telemetry"] += 1
+        except OSError:  # bridge not reading yet or gone: drop this frame, as a UART would
+            pass
+
+
+class SimServer:
+    """The simulated robot behind the Pi's WebSocket server, for the CLI, the app and the tests."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0, fps: float = DEFAULT_FPS,
+                 obstacle_mm: float | None = None) -> None:
+        self.host, self.port, self.fps, self.obstacle_mm = host, port, fps, obstacle_mm
+        self.server = None
+        self.robot: SimRobot | None = None
+        self.bridge: Bridge | None = None
+        self._socks: tuple[socket.socket, socket.socket] | None = None
+
+    async def start(self) -> int:
+        loop = asyncio.get_running_loop()
+        frames = LatestFrame(loop)
+        a, b = socket.socketpair()
+        for s in (a, b):
+            s.setblocking(False)
+        self._socks = (a, b)
+        self.robot = SimRobot(b, frames.publish, self.fps, self.obstacle_mm)
+        self.robot.start()
+        await loop.run_in_executor(None, self.robot.ready.wait, 120)
+        if self.robot.error:
+            await self.stop()
+            raise RuntimeError(f"simulation failed to start: {self.robot.error}")
+        self.bridge = Bridge(frames, a.fileno(), {"robot": "dog1", "source": "sim"})
+        self.server = await start_server(self.bridge, self.host, self.port)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self.port
+
+    async def stop(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+            self.bridge.detach(loop)
+            self.server = None
+        if self.robot is not None:
+            self.robot.stop_event.set()
+            await loop.run_in_executor(None, self.robot.join, 10)
+        if self._socks is not None:
+            for s in self._socks:
+                s.close()
+            self._socks = None
+
+
+async def amain(args: argparse.Namespace) -> None:
+    srv = SimServer(args.host, args.port, args.fps, args.obstacle)
+    port = await srv.start()
+    log.info("simulated dog1 at ws://%s:%d/video and /control (%g fps)", args.host, port, args.fps)
+    try:
+        await asyncio.Future()
+    finally:
+        await srv.stop()
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--fps", type=float, default=DEFAULT_FPS, help="camera frames per second (0: none)")
+    ap.add_argument("--obstacle", type=float, help="place a box this many mm ahead of the start")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        asyncio.run(amain(args))
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

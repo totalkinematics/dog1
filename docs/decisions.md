@@ -1351,3 +1351,34 @@ the pipeline stage at 30 s, so a regression fails instead of hanging.
 
 **Not modelled:** the lens's barrel distortion, autofocus, exposure, motion
 blur and sensor noise.
+
+---
+
+## D31. Simulator server
+
+`uv run python sim/sim_server.py` serves the simulated robot on
+`ws://127.0.0.1:8765/video` and `/control`, so the app drives it exactly as it
+drives the robot.
+
+- **Same server code.** The WebSocket endpoints are the Pi's own `Bridge`
+  (D25). Where the Teensy would be, the simulated robot sits on the other end
+  of a socket pair carrying the D23 link bytes, so the JSON protocol, the
+  driver/read-only rule and the link codec are all exercised.
+- **Same firmware logic.** The firmware's supervisor (D22) is added to the
+  host library and runs the command watchdog, the enable-edge arming and the
+  Holding state. Gait, IK, guard, CoM shift and obstacle stop run as in D28.
+  The simulated drivers always report healthy, so the sim never faults.
+- **Real time.** Physics, firmware logic and the camera run on one thread
+  paced to the wall clock. Rendering is skipped when the host is late, and if
+  the host falls more than 250 ms behind, the time is dropped and counted.
+- **Idle differs from the robot.** On the robot, Idle and Fault make the
+  drivers go limp. The simulator holds the last joint targets instead, as if
+  the robot stood on a stand: a limp model collapses into a heap that tells
+  the app nothing. The app shows the mode either way.
+- **`--obstacle MM`** places a 100 x 600 x 300 mm box that far ahead of the
+  start, to show the range sensor stop.
+
+The check for this step drives the server in real time with a box 1.5 m
+ahead: a 720p frame arrives; arming and trotting moves the dog; the obstacle
+stop holds it short of the box; when commands stop it holds within 0.6 s;
+enable without a fresh edge does not restart it; a re-arm lets it back away.

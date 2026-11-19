@@ -102,6 +102,16 @@ class Controller:
         mujoco.mj_step(self.model, self.data)
         self.t_ms += self.dt_ms
 
+    def hold(self) -> None:
+        """One tick holding the current targets (Idle, Holding and Fault in the simulator, D31)."""
+        self.sense()
+        self.balance.update(self.dt, True, self.roll, self.pitch_up)
+        for leg in M.LEGS:
+            for idx, v in zip(self.ctrl[leg], self.targets[leg]):
+                self.data.ctrl[idx] = v
+        mujoco.mj_step(self.model, self.data)
+        self.t_ms += self.dt_ms
+
 
 def hull_clearance_mm(model: mujoco.MjModel, data: mujoco.MjData, ids) -> float:
     """Height of the lowest point of any torso hull box above the floor (mm)."""

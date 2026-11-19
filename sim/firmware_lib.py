@@ -24,7 +24,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 FW = ROOT / "firmware"
-SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "sensing")] + [
+SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "sensing", "safety")] + [
     FW / "host" / "dog1_host.cpp"
 ]
 BUILD = ROOT / "sim" / ".build"
@@ -54,6 +54,15 @@ _SIGNATURES = {
     "dog1_obstacle_free": (None, [_v]),
     "dog1_obstacle_reading": (None, [_v, _u, _i, _f, _f]),
     "dog1_obstacle_blocked": (_i, [_v, _u]),
+    "dog1_sup_new": (_v, [_u, _u]),
+    "dog1_sup_free": (None, [_v]),
+    "dog1_sup_command": (None, [_v, _u, _i]),
+    "dog1_sup_heartbeat": (None, [_v, _i, _u, _u]),
+    "dog1_sup_encoder": (None, [_v, _i, _u]),
+    "dog1_sup_clear_fault": (None, [_v, _u]),
+    "dog1_sup_update": (_i, [_v, _u]),
+    "dog1_sup_fault": (_i, [_v]),
+    "dog1_sup_fault_node": (_i, [_v]),
 }
 
 
@@ -138,9 +147,9 @@ def obstacle_threshold(pitch_up: float) -> float:
 class _Handle:
     _prefix = ""
 
-    def __init__(self) -> None:
+    def __init__(self, *args) -> None:
         self._lib = lib()
-        self._h = getattr(self._lib, f"{self._prefix}_new")()
+        self._h = getattr(self._lib, f"{self._prefix}_new")(*args)
         if not self._h:
             raise MemoryError(self._prefix)
 
@@ -192,3 +201,33 @@ class ObstacleStop(_Handle):
 
     def blocked(self, now_ms: int) -> bool:
         return bool(self._lib.dog1_obstacle_blocked(self._h, now_ms & 0xFFFFFFFF))
+
+
+class Supervisor(_Handle):
+    """The firmware's safety supervisor (D22). update() returns 0 idle, 1 active, 2 holding, 3 fault."""
+
+    _prefix = "dog1_sup"
+
+    def __init__(self, command_timeout_ms: int, feedback_timeout_ms: int) -> None:
+        super().__init__(command_timeout_ms, feedback_timeout_ms)
+
+    def command(self, now_ms: int, enable: bool) -> None:
+        self._lib.dog1_sup_command(self._h, now_ms & 0xFFFFFFFF, int(bool(enable)))
+
+    def heartbeat(self, node: int, now_ms: int, axis_error: int = 0) -> None:
+        self._lib.dog1_sup_heartbeat(self._h, node, now_ms & 0xFFFFFFFF, axis_error & 0xFFFFFFFF)
+
+    def encoder(self, node: int, now_ms: int) -> None:
+        self._lib.dog1_sup_encoder(self._h, node, now_ms & 0xFFFFFFFF)
+
+    def clear_fault(self, now_ms: int) -> None:
+        self._lib.dog1_sup_clear_fault(self._h, now_ms & 0xFFFFFFFF)
+
+    def update(self, now_ms: int) -> int:
+        return int(self._lib.dog1_sup_update(self._h, now_ms & 0xFFFFFFFF))
+
+    def fault(self) -> int:
+        return int(self._lib.dog1_sup_fault(self._h))
+
+    def fault_node(self) -> int:
+        return int(self._lib.dog1_sup_fault_node(self._h))
