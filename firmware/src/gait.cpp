@@ -71,8 +71,10 @@ void Gait::step(float dt_s, const GaitCommand& cmd, float shift_x, float shift_y
     float sx = (vx_ - wz_ * n.y) * half_t;
     float sy = (vy_ + wz_ * n.x) * half_t;
     const float mag = sqrtf(sx * sx + sy * sy);
-    if (mag > param::GAIT_STEP_HALF_MAX) {
-      const float k = param::GAIT_STEP_HALF_MAX / mag;
+    // The CoM shift spends part of the D19 reach, so the stride gives it back (D24).
+    const float lim = fmaxf(0.0f, param::GAIT_STEP_HALF_MAX - fabsf(shift_x));
+    if (mag > lim) {
+      const float k = lim / mag;
       sx *= k;
       sy *= k;
     }

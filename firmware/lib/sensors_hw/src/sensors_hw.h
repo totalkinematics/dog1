@@ -1,0 +1,24 @@
+// Sensor adapters: BNO086 over SPI0 (SparkFun BNO08x library) and VL53L1X over
+// I2C0 (Pololu VL53L1X library). Kept in a library so the vendor headers stay
+// out of the -Werror sources (decisions D24).
+#pragma once
+
+#include <stdint.h>
+
+namespace dog1 {
+namespace imuhw {
+
+bool begin(uint16_t interval_ms);
+// True when a new game rotation vector arrived; Euler angles in the sensor frame.
+bool poll(float& roll_rad, float& pitch_rad);
+
+}  // namespace imuhw
+
+namespace tofhw {
+
+bool begin(uint32_t timing_budget_us, uint32_t period_ms, uint8_t roi_spads);
+// True when a measurement completed; valid is the sensor's range status.
+bool poll(bool& valid, float& range_mm);
+
+}  // namespace tofhw
+}  // namespace dog1

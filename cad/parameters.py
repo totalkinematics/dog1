@@ -66,6 +66,28 @@ GAIT_SPEED_FILTER_S = 0.25     # first-order filter on the speed command
 LINK_BAUD = 460800             # Pi 4 UART3 <-> Teensy Serial1 (spec 4.3, D2)
 TELEMETRY_RATE_HZ = 50
 
+# Sensing (decisions D24).
+MOTOR_KV = 150.0               # D20 upper bound; set to the bought motor
+MOTOR_KT_NM_PER_A = 8.27 / MOTOR_KV   # approximate torque constant
+IMU_RATE_HZ = 400              # spec 4.3, BNO086 game rotation vector
+IMU_REPORT_INTERVAL_MS = max(1, 1000 // IMU_RATE_HZ)   # whole ms; the sensor caps at its own maximum
+IMU_STALE_MS = 50
+BALANCE_SHIFT_MAX = 30.0       # CoM shift clamp (mm)
+BALANCE_FILTER_S = 0.3
+TOF_PERIOD_MS = 20             # 50 Hz (spec 4.3)
+TOF_TIMING_BUDGET_US = 15000
+TOF_ROI_SPADS = 8              # 8x8 of 16x16 SPADs: about half the 27 deg FOV
+# TOF_ROI_HALF_FOV_DEG is defined after TOF_FOV_DEG in the perception section.
+TOF_STALE_MS = 200
+OBSTACLE_GROUND_MARGIN = 100.0 # range this much shorter than the nearest ground return
+OBSTACLE_RANGE_MAX = 1000.0    # never trigger beyond this range (mm)
+OBSTACLE_CLEAR_MS = 500
+FSR_ADC_BITS = 12
+FSR_CONTACT_ON_COUNTS = 400.0
+FSR_CONTACT_OFF_COUNTS = 200.0
+IQ_CONTACT_ON_NM = 2.0         # |tau_A| + |tau_B| at the joints
+IQ_CONTACT_OFF_NM = 1.0
+
 # Zero pose: cranks symmetric about straight down, foot under the hip at
 # LEG_ZERO_REACH (distance hip pitch axis -> knee pin).
 LEG_ZERO_REACH = 245.0
@@ -173,6 +195,7 @@ TOF_MOUNT_Y = 0.0
 TOF_MOUNT_Z = 30.0             # SPEC; read as above torso reference plane (decisions D4)
 TOF_PITCH_DEG = -20.0          # look down-forward at shin-height obstacles
 TOF_FOV_DEG = 27.0             # VL53L1X
+TOF_ROI_HALF_FOV_DEG = TOF_FOV_DEG / 2 * TOF_ROI_SPADS / 16   # 8x8 ROI half angle (D24)
 TOF_BOARD_W = 25.4             # SparkFun Qwiic VL53L1X 1.0 x 1.0 in
 TOF_BOARD_H = 25.4
 TOF_HOLE_SPACING = 20.3        # 0.8 in square hole pattern

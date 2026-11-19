@@ -1063,3 +1063,51 @@ them on USB serial.
 
 **Joint mode** sends the 12 joint targets from the app straight to the guard,
 so per-joint control obeys exactly the same limits.
+
+---
+
+## D24. Sensing: balance, obstacle stop, foot contact
+
+The logic is in `firmware/src/sensing.cpp` (no Arduino, tested on the host).
+The vendor drivers are in `firmware/lib/sensors_hw`: SparkFun BNO08x for the
+IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
+400 kHz. The pin map is in `firmware/include/board_pins.h`.
+
+**IMU and balance.**
+
+- **Report.** The BNO086 game rotation vector (gyro and accelerometer, no
+  magnetometer, so no magnetic disturbance from the motors). Requested at a
+  2 ms interval; the spec's 400 Hz is 2.5 ms, which the library's whole-ms
+  interval can't express, and the sensor caps the rate at its own maximum.
+- **Signs.** The axis signs in `board_pins.h` are set for the board flat with
+  x forward. Calibration checks them.
+- **Shift.** The spec's CoM shift, X = Z_nom tan(pitch) and Y = Z_nom tan(roll)
+  toward the uphill side, is clamped to +/-30 mm and filtered with a 0.3 s time
+  constant. It decays to zero if the IMU is missing or silent for 50 ms.
+- **Stride budget.** The shift moves the feet by up to 30 mm, which eats into
+  the D19 reach, so the gait clamps the half-step to 100 mm minus |shift_x|.
+
+**Obstacle stop.**
+
+- **Why not the beam centre.** The VL53L1X reports the strongest return in its
+  field of view. At the D4 mount the 27 deg cone's lower edge reaches flat
+  ground about 600 mm away, closer than the 965 mm centre ray, so a centre-ray
+  model would stop on flat ground.
+- **ROI.** The sensing area is narrowed to 8 x 8 of the 16 x 16 SPADs, about
+  +/-6.75 deg (the SPAD-to-angle scaling is approximate).
+- **Rule.** A reading is an obstacle when its range is more than 100 mm
+  shorter than the nearest flat-ground return in the ROI, with body pitch
+  included, and never beyond 1 m. On flat ground that triggers at about 630 mm
+  range, about 1 s ahead at 0.6 m/s.
+- **Effect.** Forward speed is forced to zero for 500 ms after the last
+  obstacle reading. Backing up, sidestepping and turning stay free.
+- **Fail-safe.** If the sensor never answers, or its data is older than 200 ms,
+  forward motion is blocked.
+- **Range.** 50 Hz, 15 ms timing budget, long distance mode.
+
+**Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
+above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
+reaches 2.0 Nm (Kt = 8.27/KV, through 9.6:1). It releases below 200 counts
+and 1.0 Nm. The KV is the D20 upper bound until the bought motor is known. The
+four contacts go to the app in telemetry. The gait does not use them for step
+timing yet; that is a tuning task for after commissioning.

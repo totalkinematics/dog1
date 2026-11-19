@@ -1,11 +1,12 @@
 // dog1 main controller (Teensy 4.1).
 //
-// Step F3a: command link from the Pi 4 (SLIP over Serial1) and the trot gait,
-// on top of the CAN drivers, joint guard and safety supervisor. The IMU,
-// range sensor obstacle stop and foot contact are added in the next step.
+// CAN motor drivers, joint guard and safety supervisor (D22), command link
+// from the Pi 4 and trot gait (D23), IMU centre of mass shift, range sensor
+// obstacle stop and foot contact (D24).
 #include <Arduino.h>
 #include <math.h>
 
+#include "board_pins.h"
 #include "can_hw.h"
 #include "dog1_params.h"
 #include "gait.h"
@@ -14,6 +15,8 @@
 #include "link.h"
 #include "odrive_can.h"
 #include "safety.h"
+#include "sensing.h"
+#include "sensors_hw.h"
 
 namespace {
 
@@ -33,6 +36,7 @@ constexpr uint32_t kCmdPeriodUs = 1000000u / pr::CAN_COMMAND_RATE_HZ;
 constexpr uint32_t kIqPeriodUs = 1000000u / pr::IQ_POLL_RATE_HZ;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
+constexpr uint32_t kTofPollMs = 2u;
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 
 dog1::Supervisor gSupervisor(pr::COMMAND_TIMEOUT_MS, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
@@ -47,6 +51,17 @@ Mode gMode = Mode::Idle;
 uint8_t gTxSeq = 0;
 uint32_t gRejected = 0;
 bool gSelfTestOk = false;
+dog1::Balance gBalance;
+dog1::ObstacleStop gObstacle;
+dog1::FootContact gContact[dog1::kLegCount];
+float gFsrZero[dog1::kLegCount];
+float gRoll = 0.0f;
+float gPitchUp = 0.0f;
+float gRangeMm = 0.0f;
+uint32_t gImuMs = 0;
+bool gImuSeen = false;
+bool gImuReady = false;
+bool gTofReady = false;
 
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
 
@@ -135,14 +150,50 @@ void readLink(uint32_t now_ms) {
   }
 }
 
+void pollImu(uint32_t now_ms) {
+  float roll = 0.0f;
+  float pitch = 0.0f;
+  if (gImuReady && dog1::imuhw::poll(roll, pitch)) {
+    gRoll = dog1::pins::kImuRollSign * roll;
+    gPitchUp = dog1::pins::kImuPitchUpSign * pitch;
+    gImuMs = now_ms;
+    gImuSeen = true;
+  }
+}
+
+void pollTof(uint32_t now_ms) {
+  bool valid = false;
+  float range = 0.0f;
+  if (gTofReady && dog1::tofhw::poll(valid, range)) {
+    gRangeMm = valid ? range : 0.0f;
+    gObstacle.onReading(now_ms, valid, range, gPitchUp);
+  }
+}
+
+// Every control tick: CoM shift filter and foot contact.
+void senseTick(uint32_t now_ms) {
+  const bool imu_ok = gImuReady && gImuSeen && (now_ms - gImuMs) < pr::IMU_STALE_MS;
+  gBalance.update(kDt, imu_ok, gRoll, gPitchUp);
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+    const uint8_t ia = indexOf(dog1::canNode(kLegs[l], Joint::A));
+    const uint8_t ib = indexOf(dog1::canNode(kLegs[l], Joint::B));
+    const float torque = dog1::jointTorqueFromIq(gIqMeasured[ia]) + dog1::jointTorqueFromIq(gIqMeasured[ib]);
+    const float fsr = static_cast<float>(analogRead(dog1::pins::kFsr[l])) - gFsrZero[l];
+    gContact[l].update(fsr, torque);
+  }
+}
+
 // One control step in Active mode: gait or joint command, IK, then the guard.
-void controlTick() {
+void controlTick(uint32_t now_ms) {
   const bool joint_mode = gCmd.gait == lk::GaitMode::Joint;
   dog1::Vec3 feet[dog1::kLegCount];
   if (!joint_mode) {
-    const dog1::GaitCommand gc{static_cast<float>(gCmd.vx_mm_s), static_cast<float>(gCmd.vy_mm_s),
-                               0.001f * static_cast<float>(gCmd.wz_mrad_s), gCmd.gait == lk::GaitMode::Trot};
-    gGait.step(kDt, gc, 0.0f, 0.0f, feet);
+    float vx = static_cast<float>(gCmd.vx_mm_s);
+    if (vx > 0.0f && gObstacle.blocked(now_ms)) vx = 0.0f;  // forward only; backing and turning stay free
+    const dog1::GaitCommand gc{vx, static_cast<float>(gCmd.vy_mm_s), 0.001f * static_cast<float>(gCmd.wz_mrad_s),
+                               gCmd.gait == lk::GaitMode::Trot};
+    const dog1::Shift s = gBalance.shift();
+    gGait.step(kDt, gc, s.x, s.y, feet);
   }
   const float max_step = pr::JOINT_SPEED_MAX_RAD_S * kDt;
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
@@ -159,14 +210,22 @@ void controlTick() {
   }
 }
 
-void sendTelemetry() {
+void sendTelemetry(uint32_t now_ms) {
   lk::Telemetry t{};
   t.seq = gTxSeq++;
   t.mode = static_cast<uint8_t>(gMode);
   t.fault = static_cast<uint8_t>(gSupervisor.fault());
   t.fault_node = gSupervisor.faultNode();
   t.gait = static_cast<uint8_t>(gCmd.gait);
-  t.status = gSelfTestOk ? lk::kStatusSelfTestOk : 0;
+  uint8_t status = gSelfTestOk ? lk::kStatusSelfTestOk : 0;
+  if (gObstacle.blocked(now_ms)) status = static_cast<uint8_t>(status | lk::kStatusObstacleStop);
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+    if (gContact[l].inContact()) status = static_cast<uint8_t>(status | (lk::kStatusContactFL << l));
+  }
+  t.status = status;
+  t.roll_mrad = toMrad(gRoll);
+  t.pitch_mrad = toMrad(gPitchUp);
+  t.range_mm = static_cast<uint16_t>(lroundf(fminf(fmaxf(gRangeMm, 0.0f), 65535.0f)));
   for (uint8_t i = 0; i < dog1::kNodeCount; ++i) t.joint_mrad[i] = toMrad(dog1::jointRad(gMotorPos[i], gCal[i]));
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeTelemetry(t, buf, sizeof(buf));
@@ -271,6 +330,10 @@ void setup() {
     gIqMeasured[i] = 0.0f;
   }
   dog1::canhw::begin(pr::CAN_BAUD);
+  analogReadResolution(pr::FSR_ADC_BITS);
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) gFsrZero[l] = 0.0f;
+  gImuReady = dog1::imuhw::begin(static_cast<uint16_t>(pr::IMU_REPORT_INTERVAL_MS));
+  gTofReady = dog1::tofhw::begin(pr::TOF_TIMING_BUDGET_US, pr::TOF_PERIOD_MS, static_cast<uint8_t>(pr::TOF_ROI_SPADS));
   gSelfTestOk = kinematicsSelfTest() && canSelfTest() && linkSelfTest() && gaitSelfTest();
 }
 
@@ -281,6 +344,7 @@ void loop() {
   static uint32_t lastEstop = 0;
   static uint32_t lastTelemetry = 0;
   static uint32_t lastReport = 0;
+  static uint32_t lastTof = 0;
   const uint32_t nowMs = millis();
   const uint32_t nowUs = micros();
 
@@ -295,7 +359,13 @@ void loop() {
       onModeChange(gMode, m);
       gMode = m;
     }
-    if (gMode == Mode::Active) controlTick();
+    pollImu(nowMs);
+    senseTick(nowMs);
+    if (gMode == Mode::Active) controlTick(nowMs);
+  }
+  if (nowMs - lastTof >= kTofPollMs) {
+    lastTof = nowMs;
+    pollTof(nowMs);
   }
   if ((gMode == Mode::Active || gMode == Mode::Holding) && nowUs - lastCmd >= kCmdPeriodUs) {
     lastCmd = nowUs;
@@ -311,7 +381,7 @@ void loop() {
   }
   if (nowMs - lastTelemetry >= kTelemetryPeriodMs) {
     lastTelemetry = nowMs;
-    sendTelemetry();
+    sendTelemetry(nowMs);
   }
   if (nowMs - lastReport >= 1000u) {
     lastReport = nowMs;
@@ -320,6 +390,10 @@ void loop() {
     Serial.print(", mode ");
     Serial.print(modeName(gMode));
     Serial.print(", rejected targets ");
-    Serial.println(gRejected);
+    Serial.print(gRejected);
+    Serial.print(", imu ");
+    Serial.print(gImuReady ? "ok" : "missing");
+    Serial.print(", range sensor ");
+    Serial.println(gTofReady ? "ok" : "missing");
   }
 }

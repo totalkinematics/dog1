@@ -1,0 +1,69 @@
+#include "sensing.h"
+
+#include <math.h>
+
+#include "dog1_params.h"
+
+namespace dog1 {
+namespace {
+
+constexpr float kDeg = 0.017453292519943295f;
+
+float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+}  // namespace
+
+Shift comShiftTarget(float roll_rad, float pitch_up_rad) {
+  if (!(roll_rad == roll_rad) || !(pitch_up_rad == pitch_up_rad)) return {0.0f, 0.0f};
+  const float lim = param::BALANCE_SHIFT_MAX;
+  const float z = param::STANDING_HEIGHT_NOM;
+  return {clampf(z * tanf(clampf(pitch_up_rad, -1.4f, 1.4f)), -lim, lim),
+          clampf(z * tanf(clampf(roll_rad, -1.4f, 1.4f)), -lim, lim)};
+}
+
+Shift Balance::update(float dt_s, bool imu_ok, float roll_rad, float pitch_up_rad) {
+  const Shift t = imu_ok ? comShiftTarget(roll_rad, pitch_up_rad) : Shift{0.0f, 0.0f};
+  const float a = dt_s / (param::BALANCE_FILTER_S + dt_s);
+  s_.x += a * (t.x - s_.x);
+  s_.y += a * (t.y - s_.y);
+  return s_;
+}
+
+float obstacleRangeThreshold(float pitch_up_rad) {
+  const float h = param::STANDING_HEIGHT_NOM + param::TOF_MOUNT_Z;
+  const float dep = (-param::TOF_PITCH_DEG + param::TOF_ROI_HALF_FOV_DEG) * kDeg - pitch_up_rad;
+  float t = param::OBSTACLE_RANGE_MAX;
+  if (dep > 0.01f) t = fminf(t, h / sinf(dep) - param::OBSTACLE_GROUND_MARGIN);
+  return t;
+}
+
+void ObstacleStop::onReading(uint32_t now_ms, bool valid, float range_mm, float pitch_up_rad) {
+  last_reading_ms_ = now_ms;
+  reading_seen_ = true;
+  if (valid && range_mm >= 0.0f && range_mm < obstacleRangeThreshold(pitch_up_rad)) {
+    last_obstacle_ms_ = now_ms;
+    obstacle_seen_ = true;
+  }
+}
+
+bool ObstacleStop::blocked(uint32_t now_ms) const {
+  if (!reading_seen_) return true;
+  if ((now_ms - last_reading_ms_) >= param::TOF_STALE_MS) return true;
+  return obstacle_seen_ && (now_ms - last_obstacle_ms_) < param::OBSTACLE_CLEAR_MS;
+}
+
+float jointTorqueFromIq(float iq_a) {
+  if (!(iq_a == iq_a)) return 0.0f;
+  return fabsf(iq_a) * param::MOTOR_KT_NM_PER_A * param::CAPSTAN_RATIO;
+}
+
+bool FootContact::update(float fsr_counts, float torque_nm) {
+  if (contact_) {
+    contact_ = fsr_counts >= param::FSR_CONTACT_OFF_COUNTS || torque_nm >= param::IQ_CONTACT_OFF_NM;
+  } else {
+    contact_ = fsr_counts >= param::FSR_CONTACT_ON_COUNTS || torque_nm >= param::IQ_CONTACT_ON_NM;
+  }
+  return contact_;
+}
+
+}  // namespace dog1
