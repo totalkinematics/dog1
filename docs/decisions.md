@@ -1159,3 +1159,24 @@ the C++ one byte for byte.
 **Not testable on the Mac:** the picamera2 path, the hardware encoder's
 throughput, the real UART3 and the Pi's temperature under load. The synthetic
 source and a pseudo-terminal stand in for the camera and the serial port.
+
+---
+
+## D26. The simulator runs the firmware's code
+
+The simulator does not reimplement the gait. `sim/firmware_lib.py` compiles
+the firmware's Arduino-free sources (`kinematics`, `joints`, `gait`,
+`sensing`) plus a thin C wrapper, `firmware/host/dog1_host.cpp`, into a host
+shared library with the firmware's warning flags (`-Wall -Wextra
+-Wdouble-promotion -Werror`), and calls it through ctypes. So the gait that
+walks in simulation, the IK, the joint limits and guard, the CoM shift and the
+obstacle rule are the Teensy's code, line for line.
+
+- **Build cache.** `sim/.build/<content hash>/`, git-ignored. The hash covers
+  the sources, the headers (including the generated `dog1_params.h`) and the
+  flags, so a change to `cad/parameters.py` rebuilds it.
+- **What the simulator replaces.** CAN, the Teensy timers, the vendor sensor
+  drivers and the XDrive position loops. MuJoCo position actuators with a
+  12 Nm limit stand in for the drivers; MuJoCo sensors stand in for the IMU,
+  the range sensor and the foot contacts.
+- **Needs a C++ compiler** on the host (Xcode command line tools on macOS).

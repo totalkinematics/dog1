@@ -1,0 +1,194 @@
+"""Build and load the firmware's pure C++ code as a host library (decisions D26).
+
+The simulator calls the same kinematics, joint guard, gait and sensing code
+that runs on the Teensy, through firmware/host/dog1_host.cpp. The library is
+built with the firmware's warning flags into sim/.build/<content hash>/ and
+rebuilt only when a source, a header or cad/parameters.py changes.
+
+Units as in the firmware: mm, rad, s, ms. Legs 0..3 = FL, FR, BL, BR.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+FW = ROOT / "firmware"
+SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "sensing")] + [
+    FW / "host" / "dog1_host.cpp"
+]
+BUILD = ROOT / "sim" / ".build"
+FLAGS = ["-std=c++17", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror"]
+LEGS = ("FL", "FR", "BL", "BR")
+
+_fp = ctypes.POINTER(ctypes.c_float)
+_i, _f, _u, _v = ctypes.c_int, ctypes.c_float, ctypes.c_uint, ctypes.c_void_p
+_SIGNATURES = {
+    "dog1_fk": (_i, [_i, _fp, _fp]),
+    "dog1_ik": (_i, [_i, _fp, _fp]),
+    "dog1_allowed": (_i, [_i, _fp]),
+    "dog1_neutral": (_i, [_i, _fp]),
+    "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
+    "dog1_gait_new": (_v, []),
+    "dog1_gait_free": (None, [_v]),
+    "dog1_gait_reset": (None, [_v]),
+    "dog1_gait_step": (None, [_v, _f, _f, _f, _f, _i, _f, _f, _fp]),
+    "dog1_gait_moving": (_i, [_v]),
+    "dog1_gait_phase": (_f, [_v]),
+    "dog1_gait_in_swing": (_i, [_v, _i]),
+    "dog1_balance_new": (_v, []),
+    "dog1_balance_free": (None, [_v]),
+    "dog1_balance_update": (None, [_v, _f, _i, _f, _f, _fp]),
+    "dog1_obstacle_threshold": (_f, [_f]),
+    "dog1_obstacle_new": (_v, []),
+    "dog1_obstacle_free": (None, [_v]),
+    "dog1_obstacle_reading": (None, [_v, _u, _i, _f, _f]),
+    "dog1_obstacle_blocked": (_i, [_v, _u]),
+}
+
+
+def _generate_header() -> Path:
+    spec = importlib.util.spec_from_file_location("dog1_gen_params", FW / "gen_params.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.generate(FW)
+
+
+def build() -> Path:
+    """Compile the host library if needed and return its path."""
+    _generate_header()
+    h = hashlib.sha256(" ".join(FLAGS).encode())
+    for p in [*sorted((FW / "include").glob("*.h")), *SOURCES]:
+        h.update(p.name.encode())
+        h.update(p.read_bytes())
+    ext = ".dylib" if sys.platform == "darwin" else ".so"
+    out = BUILD / h.hexdigest()[:16] / f"libdog1fw{ext}"
+    if not out.exists():
+        if BUILD.exists():
+            shutil.rmtree(BUILD)
+        out.parent.mkdir(parents=True)
+        cxx = os.environ.get("CXX", "c++")
+        subprocess.run([cxx, *FLAGS, f"-I{FW / 'include'}", *map(str, SOURCES), "-o", str(out)], check=True)
+    return out
+
+
+@lru_cache(maxsize=1)
+def lib() -> ctypes.CDLL:
+    so = ctypes.CDLL(str(build()))
+    for name, (res, args) in _SIGNATURES.items():
+        fn = getattr(so, name)
+        fn.restype = res
+        fn.argtypes = args
+    return so
+
+
+def _arr(x, n: int = 3) -> np.ndarray:
+    a = np.ascontiguousarray(x, dtype=np.float32)
+    if a.shape != (n,):
+        raise ValueError(f"expected {n} values, got shape {a.shape}")
+    return a
+
+
+def _p(a: np.ndarray):
+    return a.ctypes.data_as(_fp)
+
+
+def fk(leg: int, q) -> np.ndarray | None:
+    """Foot (ball centre, body frame, mm) for joints (rad), or None if the linkage can't close."""
+    qa, out = _arr(q), np.zeros(3, np.float32)
+    return out.astype(float) if lib().dog1_fk(leg, _p(qa), _p(out)) else None
+
+
+def ik(leg: int, foot) -> np.ndarray | None:
+    """Joints (rad) for a foot position (mm), or None if unreachable. Limits not applied."""
+    fa, out = _arr(foot), np.zeros(3, np.float32)
+    return out.astype(float) if lib().dog1_ik(leg, _p(fa), _p(out)) else None
+
+
+def allowed(leg: int, q) -> bool:
+    return bool(lib().dog1_allowed(leg, _p(_arr(q))))
+
+
+def neutral(leg: int) -> np.ndarray:
+    out = np.zeros(3, np.float32)
+    lib().dog1_neutral(leg, _p(out))
+    return out.astype(float)
+
+
+def guard(leg: int, current, requested, max_step: float) -> np.ndarray | None:
+    """Next rate-limited target, or None if the requested pose is not allowed."""
+    c, r, out = _arr(current), _arr(requested), np.zeros(3, np.float32)
+    return out.astype(float) if lib().dog1_guard(leg, _p(c), _p(r), max_step, _p(out)) else None
+
+
+def obstacle_threshold(pitch_up: float) -> float:
+    return float(lib().dog1_obstacle_threshold(pitch_up))
+
+
+class _Handle:
+    _prefix = ""
+
+    def __init__(self) -> None:
+        self._lib = lib()
+        self._h = getattr(self._lib, f"{self._prefix}_new")()
+        if not self._h:
+            raise MemoryError(self._prefix)
+
+    def __del__(self) -> None:
+        h = getattr(self, "_h", None)
+        if h:
+            getattr(self._lib, f"{self._prefix}_free")(h)
+            self._h = None
+
+
+class Gait(_Handle):
+    _prefix = "dog1_gait"
+
+    def reset(self) -> None:
+        self._lib.dog1_gait_reset(self._h)
+
+    def step(self, dt: float, vx: float, vy: float, wz: float, trot: bool, shift=(0.0, 0.0)) -> np.ndarray:
+        """Advance and return the four foot targets as a (4, 3) array (mm, body frame)."""
+        out = np.zeros(12, np.float32)
+        self._lib.dog1_gait_step(self._h, dt, vx, vy, wz, int(bool(trot)), shift[0], shift[1], _p(out))
+        return out.reshape(4, 3).astype(float)
+
+    @property
+    def moving(self) -> bool:
+        return bool(self._lib.dog1_gait_moving(self._h))
+
+    @property
+    def phase(self) -> float:
+        return float(self._lib.dog1_gait_phase(self._h))
+
+    def in_swing(self, leg: int) -> bool:
+        return bool(self._lib.dog1_gait_in_swing(self._h, leg))
+
+
+class Balance(_Handle):
+    _prefix = "dog1_balance"
+
+    def update(self, dt: float, imu_ok: bool, roll: float, pitch_up: float) -> np.ndarray:
+        out = np.zeros(2, np.float32)
+        self._lib.dog1_balance_update(self._h, dt, int(bool(imu_ok)), roll, pitch_up, _p(out))
+        return out.astype(float)
+
+
+class ObstacleStop(_Handle):
+    _prefix = "dog1_obstacle"
+
+    def on_reading(self, now_ms: int, valid: bool, range_mm: float, pitch_up: float) -> None:
+        self._lib.dog1_obstacle_reading(self._h, now_ms & 0xFFFFFFFF, int(bool(valid)), range_mm, pitch_up)
+
+    def blocked(self, now_ms: int) -> bool:
+        return bool(self._lib.dog1_obstacle_blocked(self._h, now_ms & 0xFFFFFFFF))
