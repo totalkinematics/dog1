@@ -24,15 +24,31 @@ class LatestFrame:
         self._frame = b""
         self._seq = 0
         self._event = asyncio.Event()
+        # The newest frame from the source thread, and whether a wakeup for it is pending: one slot and at most
+        # one wakeup, so a stalled loop holds one JPEG, not one per frame (Neon review 2026-12-02, minor).
+        self._lock = threading.Lock()
+        self._pending: bytes | None = None
+        self._scheduled = False
 
     def publish(self, jpeg: bytes) -> None:
         """Thread-safe. Dropped silently once the event loop has closed."""
+        with self._lock:
+            self._pending = jpeg
+            if self._scheduled:
+                return
+            self._scheduled = True
         try:
-            self._loop.call_soon_threadsafe(self._set, jpeg)
+            self._loop.call_soon_threadsafe(self._set)
         except RuntimeError:
-            pass
+            with self._lock:
+                self._scheduled = False
 
-    def _set(self, jpeg: bytes) -> None:
+    def _set(self) -> None:
+        with self._lock:
+            jpeg, self._pending = self._pending, None
+            self._scheduled = False
+        if jpeg is None:
+            return
         self._frame = jpeg
         self._seq += 1
         event, self._event = self._event, asyncio.Event()

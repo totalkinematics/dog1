@@ -110,17 +110,19 @@ void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad,
   }
   const bool following = follow_max_rad_ > 0.0f && !(follow_err_rad <= follow_max_rad_);
   const uint32_t slot_ms = follow_window_ms_ >= kFollowSlots ? follow_window_ms_ / kFollowSlots : 1u;
-  const uint32_t slot = now_ms / slot_ms;
   const uint32_t dt = motion_seen_ ? now_ms - motion_ms_ : 0u;
+  if (!motion_seen_) slot_start_ms_ = now_ms;
   motion_ms_ = now_ms;
   motion_seen_ = true;
-  for (uint8_t n = 0; n < kFollowSlots && follow_slot_ != slot; ++n) {
-    ++follow_slot_;
-    follow_over_ms_[follow_slot_ % kFollowSlots] = 0;  // a slot that left the window
+  // Slots advance by elapsed time, so the millis() wrap no longer empties the window (Neon review 2026-12-02).
+  const uint32_t steps = (now_ms - slot_start_ms_) / slot_ms;
+  for (uint32_t n = 0; n < kFollowSlots && n < steps; ++n) {
+    follow_slot_ = (follow_slot_ + 1u) % kFollowSlots;
+    follow_over_ms_[follow_slot_] = 0;  // a slot that left the window
   }
-  follow_slot_ = slot;
+  slot_start_ms_ += steps * slot_ms;
   if (following) {
-    follow_over_ms_[slot % kFollowSlots] += dt < slot_ms ? dt : slot_ms;
+    follow_over_ms_[follow_slot_] += dt < slot_ms ? dt : slot_ms;
     follow_node_ = follow_node;
   }
 }

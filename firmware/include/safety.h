@@ -101,7 +101,8 @@ class Supervisor {
   static constexpr uint8_t kFollowSlots = 10;
   uint32_t follow_window_ms_ = 0;
   uint32_t follow_over_ms_[kFollowSlots] = {};  // time past the limit in each tenth of the window
-  uint32_t follow_slot_ = 0;                    // now / slot length for the newest slot
+  uint32_t follow_slot_ = 0;                    // index of the newest slot
+  uint32_t slot_start_ms_ = 0;                  // when the newest slot began
   uint32_t motion_ms_ = 0;
   bool motion_seen_ = false;
   uint8_t follow_node_ = 0;

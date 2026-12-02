@@ -250,6 +250,29 @@ def test_any_client_can_stop_and_a_web_page_cannot_drive_the_loopback_bridge():
     assert b._readers() == [fast]
 
 
+def test_frames_wait_in_one_slot_not_a_queue():
+    """Neon review 2026-12-02 dog1 minor (camera.py:28-33). Every camera frame scheduled its own wakeup on the event
+    loop, so a stalled loop held one JPEG per frame toward the 512 MB limit. Now the newest frame waits in one slot
+    and at most one wakeup is pending."""
+    class Loop:
+        def __init__(self):
+            self.calls = []
+
+        def call_soon_threadsafe(self, fn, *args):
+            self.calls.append((fn, args))
+
+    loop = Loop()
+    lf = LatestFrame(loop)
+    for i in range(100):
+        lf.publish(bytes([i]))
+    assert len(loop.calls) == 1
+    fn, args = loop.calls.pop()
+    fn(*args)
+    assert lf._frame == bytes([99]) and lf._seq == 1
+    lf.publish(b"x")
+    assert len(loop.calls) == 1
+
+
 def test_bridge_refuses_clients_without_the_token():
     """Anyone who can reach the port could otherwise arm the robot, from any device or web page on the
     network (D41)."""

@@ -1675,7 +1675,10 @@ silent Teensy or a broken bus trips it.
 
 **Idle means idle.** The firmware sends Clear_Errors and Set_Axis_State(IDLE) to every node at boot and every
 100 ms while in Idle. A lost Idle frame can no longer leave a joint powered while the app says idle, and the
-watchdog bit a Teensy reset leaves behind does not block arming.
+watchdog bit a Teensy reset leaves behind does not block arming. The Idle repeat clears only a driver whose last
+heartbeat holds nothing but its own watchdog bit (0x800) and the e-stop's (0x4000): a real fault such as
+over-temperature or a failed encoder stays, refuses the arm with its node, and goes only with Clear fault (Neon
+review 2026-12-02, minor; before, the repeat wiped it every 100 ms).
 
 **Clear fault.** Fault e-stops every driver, and ODrive 0.5.1 latches `ERROR_ESTOP_REQUESTED` in each one's error
 word until a Clear_Errors frame (`can_simple.cpp`). The old clear needed every driver error-free before it sent

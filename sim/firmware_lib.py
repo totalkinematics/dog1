@@ -45,6 +45,7 @@ _SIGNATURES = {
     "dog1_dj_reading": (_i, [_v, _f, _f, _u]),
     "dog1_dj_rate": (_f, [_v]),
     "dog1_dj_may_clear": (_i, [_v, _u]),
+    "dog1_dj_idle_clearable": (_i, [_v, _u]),
     "dog1_dj_heartbeat": (_i, [_v, _u, _u]),
     "dog1_dj_joint": (_f, [_v]),
     "dog1_dj_command": (_f, [_v, _f]),
@@ -234,6 +235,9 @@ class DriverJoint(_Handle):
 
     def may_clear(self, now_ms: int) -> bool:
         return bool(self._lib.dog1_dj_may_clear(self._h, now_ms & 0xFFFFFFFF))
+
+    def idle_clearable(self, now_ms: int) -> bool:
+        return bool(self._lib.dog1_dj_idle_clearable(self._h, now_ms & 0xFFFFFFFF))
 
     def heartbeat(self, axis_error: int, now_ms: int) -> bool:
         return bool(self._lib.dog1_dj_heartbeat(self._h, axis_error, now_ms & 0xFFFFFFFF))

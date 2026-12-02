@@ -72,6 +72,9 @@ float dog1_dj_command(void* d, float joint_rad) { return static_cast<dog1::Drive
 int dog1_dj_may_clear(void* d, unsigned int now_ms) {
   return static_cast<dog1::DriverJoint*>(d)->mayClear(now_ms) ? 1 : 0;
 }
+int dog1_dj_idle_clearable(void* d, unsigned int now_ms) {
+  return static_cast<dog1::DriverJoint*>(d)->idleClearable(now_ms) ? 1 : 0;
+}
 int dog1_dj_lost(void* d) { return static_cast<dog1::DriverJoint*>(d)->turnLost() ? 1 : 0; }
 
 float dog1_follow_error(float target, float measured, float rate) {

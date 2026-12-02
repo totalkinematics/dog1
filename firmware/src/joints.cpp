@@ -9,6 +9,7 @@ namespace {
 
 constexpr float kTwoPi = 6.283185307179586f;
 constexpr uint32_t kWatchdogExpired = 0x800u;  // AXIS_ERROR_WATCHDOG_TIMER_EXPIRED, ODrive 0.5.1
+constexpr uint32_t kEstopRequested = 0x4000u;  // AXIS_ERROR_ESTOP_REQUESTED, ODrive 0.5.1
 
 }  // namespace
 
@@ -87,6 +88,7 @@ bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t n
 
 bool DriverJoint::onHeartbeat(uint32_t axis_error, uint32_t now_ms) {
   heard(now_ms);
+  error_ = axis_error;
   // A restarted 0.5.1 driver sends no heartbeat for 1.5 s, and by then may hold the
   // same watchdog error as one that ran on: a gap this long is a lost turn whatever
   // the heartbeat carries (D51).
@@ -109,6 +111,12 @@ bool DriverJoint::mayClear(uint32_t now_ms) const {
   return seen_ && !doubt_ && !lost_ && beat_seen_ &&
          now_ms - heard_ms_ < param::DRIVER_FEEDBACK_TIMEOUT_MS / 2u &&
          now_ms - beat_ms_ < param::DRIVER_FEEDBACK_TIMEOUT_MS;
+}
+
+bool DriverJoint::idleClearable(uint32_t now_ms) const {
+  // Only what a driver latches by itself; a real fault (over-temperature, encoder) stays until the operator's
+  // Clear fault (Neon review 2026-12-02, minor).
+  return mayClear(now_ms) && (error_ & ~(kWatchdogExpired | kEstopRequested)) == 0u;
 }
 
 float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }

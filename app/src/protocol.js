@@ -88,7 +88,10 @@ export class ArmSequencer {
     this.state = "off";
     this.count = 0;
   }
-  arm() {
+  // mode is the robot's, from telemetry: with it active, pressing Arm again is a no-op, since a new edge
+  // would drop enable for two commands and the walking robot to Idle (Neon review 2026-12-02, minor).
+  arm(mode) {
+    if (mode === "active" && this.state !== "off") return;
     this.state = "arming";
     this.count = this.low;
   }

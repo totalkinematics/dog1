@@ -64,6 +64,9 @@ class DriverJoint {
   // error that heartbeat is judged by (D51); a clear on a lost turn would wipe
   // the error that shows what happened (M24).
   bool mayClear(uint32_t now_ms) const;
+  // The Idle repeat may clear it: mayClear, and its last heartbeat holds no error but
+  // its own watchdog and the e-stop's bit (a real fault is left for the operator).
+  bool idleClearable(uint32_t now_ms) const;
 
  private:
   JointCal cal_;
@@ -78,6 +81,7 @@ class DriverJoint {
   uint32_t beat_ms_ = 0;   // the driver's last heartbeat
   bool beat_seen_ = false;
   bool lost_ = false;
+  uint32_t error_ = 0;     // the axis error of its last heartbeat
 };
 
 // The following error a joint counts toward the D45 fault: |target - measured| for a joint slower than

@@ -671,6 +671,69 @@ def test_no_clear_for_a_lost_or_heartbeat_silent_driver():
         assert dj.lost() and not dj.may_clear(t2 + 1), t2
 
 
+def test_the_idle_repeat_clears_only_watchdog_and_estop():
+    """Neon review 2026-12-02 dog1 minor (main.cpp:86-90, safety-joints #8). In Idle the firmware sent Clear_Errors to
+    every driver every 100 ms, wiping a real fault (over-temperature 0x40000, encoder failed 0x100) before anyone
+    saw it. The repeat now clears only what a driver latches by itself: its watchdog (0x800) and the e-stop (0x4000).
+    A real fault stays, refuses the arm with its node, and goes only with the operator's Clear fault."""
+    driver, dj, motor, t = _started_and_moved(1.0, np.radians(5.0))
+    for err, ok in ((0, True), (WATCHDOG_EXPIRED, True), (0x4000, True), (0x4800, True), (0x40000, False),
+                    (0x100, False), (0x4000 | 0x40000, False)):
+        t += 10
+        dj.heartbeat(err, t)
+        assert dj.may_clear(t + 1)
+        assert dj.idle_clearable(t + 1) is ok, hex(err)
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    idle = main.split("if (gMode == Mode::Idle && nowMs - gLastIdleMs", 1)[1].split("\n  }\n", 1)[0]
+    assert "idleClearAll(nowMs);" in idle and "clearAll(nowMs);" not in idle.replace("idleClearAll(nowMs);", "")
+
+
+def test_receive_loops_are_capped_and_leaving_joint_mode_settles():
+    """Neon review 2026-12-02 dog1 minors. (1) The CAN and serial receive loops drained without limit, so a flood
+    could hold off the supervisor and the e-stop repeat; each pass now reads at most a fixed number. (2) Switching
+    from joint mode to stand or trot while armed slewed at the full 15 rad/s into whatever the gait last held;
+    it now settles at the arming rate from a reset gait, as every entry to Active does."""
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    loop = main.split("void loop()", 1)[1]
+    assert "n < kCanReadsPerPass && dog1::canhw::read(f)" in loop
+    link = main.split("void readLink", 1)[1].split("\n}\n", 1)[0]
+    assert "n < kLinkBytesPerPass" in link
+    tick = main.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
+    assert "gLastGait == lk::GaitMode::Joint && !joint_mode" in tick
+    assert "gSettling = true;" in tick and "gGait.reset();" in tick
+
+
+def test_the_following_window_survives_the_millisecond_counter_wrap():
+    """Neon review 2026-12-02 dog1 minor (safety.cpp:86). The window's slot was now / 100 ms, which jumps from
+    42949672 to 0 when millis() wraps after 49.7 days and emptied every slot: a jam straddling the wrap needed a
+    fresh 100 ms past the limit. Slots now advance by elapsed time."""
+    import math
+
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS),
+             int(P.FOLLOW_ERROR_WINDOW_MS))
+    base = 2 ** 32 - 70
+    for n in range(1, 13):
+        s.heartbeat(n, base)
+        s.encoder(n, base)
+    s.command(base, True)
+    s.motion(base, 0.0)
+    assert s.update(base) == 1
+    mode, k = 1, 0
+    for k in range(1, 170):
+        t = (base + k) & 0xFFFFFFFF
+        if k % 10 == 0:
+            for n in range(1, 13):
+                s.heartbeat(n, t)
+                s.encoder(n, t)
+            s.command(t, True)
+        s.motion(t, 0.0, 0.3 if k <= 130 else 0.0, 4)   # past the limit for 130 ms across the wrap
+        mode = s.update(t)
+        if mode == 3:
+            break
+    assert mode == 3 and (s.fault(), s.fault_node()) == (5, 4) and k <= 105, (mode, k)
+
+
 def test_first_reading_takes_the_turn_nearest_zero():
     """The AS5047P is absolute over one motor turn, 37.5 deg at the joint (D43). A driver that starts
     reports its angle within that turn, so the firmware takes the turn nearest the calibrated zero.

@@ -43,6 +43,10 @@ constexpr uint32_t kIdleRepeatMs = 100u;
 // After a mode change the polls wait this long: FlexCAN_T4 as begun holds 40 frames (8 transmit mailboxes and
 // can_hw's 32-frame queue), and the change's own 12 or 24 take about 3 ms to leave at 1 Mbit/s (M24).
 constexpr uint32_t kChangeQuietUs = 5000u;
+// A flood on either link cannot hold off the supervisor and the e-stop repeat: each pass reads at most this many
+// (Neon review 2026-12-02, minor). Normal traffic is about 3 CAN frames and 50 link bytes a millisecond.
+constexpr uint16_t kCanReadsPerPass = 64;
+constexpr uint16_t kLinkBytesPerPass = 256;
 constexpr uint32_t kTofPollMs = 2u;
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 
@@ -92,6 +96,13 @@ void clearAll(uint32_t now_ms) {
   }
 }
 
+// The Idle repeat: only what a driver latches by itself; a real fault waits for Clear fault (minor).
+void idleClearAll(uint32_t now_ms) {
+  for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) {
+    if (gJoint[indexOf(node)].idleClearable(now_ms)) send(od::clearErrors(node));
+  }
+}
+
 int16_t toMrad(float rad) {
   const float v = rad * 1000.0f;
   if (!(v == v)) return 0;
@@ -103,6 +114,7 @@ int16_t toMrad(float rad) {
 // From arming until every leg has reached its first request: slow, and the
 // gait waits (D44).
 bool gSettling = false;
+lk::GaitMode gLastGait = lk::GaitMode::Stand;  // the gait of the last control tick
 
 dog1::LegJoints measuredLeg(uint8_t l) {
   dog1::LegJoints q{};
@@ -179,7 +191,7 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
 }
 
 void readLink(uint32_t now_ms) {
-  while (Serial1.available() > 0) {
+  for (uint16_t n = 0; n < kLinkBytesPerPass && Serial1.available() > 0; ++n) {
     const int b = Serial1.read();
     if (b < 0) break;
     lk::Command c{};
@@ -257,6 +269,12 @@ void senseTick(uint32_t now_ms) {
 // One control step in Active mode: gait or joint command, IK, then the guard.
 void controlTick(uint32_t now_ms) {
   const bool joint_mode = gCmd.gait == lk::GaitMode::Joint;
+  // Out of joint mode the gait restarts from wherever the sliders left the legs: settle as on arming (minor).
+  if (gLastGait == lk::GaitMode::Joint && !joint_mode) {
+    gSettling = true;
+    gGait.reset();
+  }
+  gLastGait = gCmd.gait;
   dog1::Vec3 feet[dog1::kLegCount];
   if (!joint_mode && gSettling) {
     for (uint8_t l = 0; l < dog1::kLegCount; ++l) feet[l] = dog1::neutralFoot(kLegs[l]);
@@ -444,7 +462,7 @@ void loop() {
   const uint32_t nowUs = micros();
 
   od::Frame f{};
-  while (dog1::canhw::read(f)) handleFrame(f, nowMs);
+  for (uint16_t n = 0; n < kCanReadsPerPass && dog1::canhw::read(f); ++n) handleFrame(f, nowMs);
   readLink(nowMs);
 
   if (nowUs - lastCtrl >= kCtrlPeriodUs) {
@@ -487,7 +505,7 @@ void loop() {
     gLastIdleMs = nowMs;
     idleClear = !idleClear;
     if (idleClear) {
-      clearAll(nowMs);
+      idleClearAll(nowMs);
     } else {
       setAllAxes(od::kIdle);
     }

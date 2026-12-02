@@ -100,6 +100,18 @@ test("a replaced link's old sockets cannot stop or disconnect the new one", () =
   }
 });
 
+test("pressing Arm while walking does not drop enable; from Holding it re-arms", () => {
+  // Neon review 2026-12-02 dog1 minor (protocol.js:91-94): arm() while on sent two disabled commands, dropping
+  // a walking robot to Idle. With the robot active it is now a no-op; from Holding it still makes a new edge.
+  const a = new ArmSequencer();
+  a.arm();
+  assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
+  a.arm("active");
+  assert.deepEqual([a.next(), a.next()], [true, true]);
+  a.arm("holding");
+  assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
+});
+
 test("messages", () => {
   assert.equal(parseMessage("not json"), null);
   assert.equal(parseMessage("[1, 2]"), null);

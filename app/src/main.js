@@ -302,7 +302,7 @@ function nothingFocused(target) {
 // No arming with a drive key held or a stick off centre: the robot would walk off at once (M25).
 function armIfNeutral() {
   readPad();
-  if (state.keys.size === 0 && !state.pad.active) arm.arm();
+  if (state.keys.size === 0 && !state.pad.active) arm.arm(state.telemetry?.mode);
 }
 
 function dropDrive() {
