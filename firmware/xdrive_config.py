@@ -82,7 +82,10 @@ def _line(name: str, value: object, why: str) -> str:
 
 def _check(name: str, value: object) -> str:
     if isinstance(value, float):
-        return f"abs({name} - ({value})) < 1e-3"  # float32 on the board
+        # float32 on the board holds a value to about 6e-8 of itself; 1e-4 of it (at least 1e-5) passes that
+        # and fails a 1% gain error, which an absolute 1e-3 (1.3% of vel_gain) let through (Neon review 2026-12-02, C29)
+        tol = max(1e-5, abs(value) * 1e-4)
+        return f"abs({name} - ({value})) <= {tol:.3g}"
     return f"{name} == {value}"
 
 

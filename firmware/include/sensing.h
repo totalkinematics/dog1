@@ -35,10 +35,11 @@ float obstacleRangeThreshold(float pitch_up_rad);
 
 class ObstacleStop {
  public:
-  // Every completed measurement; valid is the sensor's range status.
+  // Every completed measurement; valid is the sensor's range status. Only a valid,
+  // finite reading counts as data (C29).
   void onReading(uint32_t now_ms, bool valid, float range_mm, float pitch_up_rad);
   // Forward motion blocked: obstacle within OBSTACLE_CLEAR_MS, or the sensor
-  // never answered, or its data is older than TOF_STALE_MS.
+  // never gave a valid reading, or its last valid one is older than TOF_STALE_MS.
   bool blocked(uint32_t now_ms) const;
 
  private:

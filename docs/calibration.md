@@ -210,7 +210,10 @@ stands on the floor.
 2. Hold a box about 50 cm in front of the sensor: obstacle stop **yes**; it
    clears about half a second after the box goes. On flat ground the trigger
    is near 630 mm of range (D24).
-3. Cover the sensor or unplug it: obstacle stop must read **yes** (fail-safe).
+3. Cover the sensor or unplug it: obstacle stop must read **yes** (fail-safe)
+   and stay **yes** for as long as it is covered. A covered sensor reports
+   invalid ranges, which the firmware does not count as data; if it clears
+   after half a second while still covered, stop.
 
 ---
 

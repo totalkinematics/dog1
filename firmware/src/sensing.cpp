@@ -38,9 +38,13 @@ float obstacleRangeThreshold(float pitch_up_rad) {
 }
 
 void ObstacleStop::onReading(uint32_t now_ms, bool valid, float range_mm, float pitch_up_rad) {
+  // The sensor looks down at the floor, so a healthy one always has a return. An invalid
+  // reading (covered, blinded, no return) is not data: only valid ones keep the sensor
+  // fresh, so one that stays invalid for TOF_STALE_MS blocks (Neon review 2026-12-02, C29).
+  if (!valid || !(range_mm == range_mm) || !(range_mm - range_mm == 0.0f)) return;
   last_reading_ms_ = now_ms;
   reading_seen_ = true;
-  if (valid && range_mm >= 0.0f && range_mm < obstacleRangeThreshold(pitch_up_rad)) {
+  if (range_mm >= 0.0f && range_mm < obstacleRangeThreshold(pitch_up_rad)) {
     last_obstacle_ms_ = now_ms;
     obstacle_seen_ = true;
   }

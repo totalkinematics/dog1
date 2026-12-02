@@ -88,7 +88,8 @@ switch within reach during every test.
 - **Forward motion near obstacles.** The range sensor blocks forward walking
   while something is closer than the flat-ground return minus 100 mm, and for
   **500 ms** after it clears. It also blocks forward walking if the sensor is
-  missing or its data is older than 200 ms.
+  missing, or its last valid reading is older than 200 ms: a covered or
+  blinded sensor that reports only invalid ranges blocks too.
 
 **It does not:**
 

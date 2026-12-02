@@ -473,6 +473,71 @@ def test_a_driver_out_of_closed_loop_faults_and_bad_readings_are_refused(tmp_pat
     assert not dj.heartbeat(0, t + gap + 20)
 
 
+def test_a_blinded_range_sensor_blocks_forward_walking():
+    """Neon review 2026-12-02 C29 (1): the range sensor looks down at the floor, so a healthy one always has a
+    return. A reading the sensor marks invalid (covered, blinded, no return) refreshed the staleness timer, so a
+    sensor that stayed invalid never blocked and the robot walked forward blind. Only a valid reading counts as
+    data now: invalid ones for TOF_STALE_MS block, as a missing sensor does."""
+    period, stale = int(P.TOF_PERIOD_MS), int(P.TOF_STALE_MS)
+    floor = fw.obstacle_threshold(0.0) + 50.0          # a flat-ground return, longer than the trigger
+    o = fw.ObstacleStop()
+    assert o.blocked(0)                                 # never answered
+    for t in range(0, 200, period):
+        o.on_reading(t, True, floor, 0.0)
+    assert not o.blocked(200)
+    for t in range(200, 200 + 2 * stale, period):
+        o.on_reading(t, False, 0.0, 0.0)
+    assert o.blocked(200 + 2 * stale - period)
+    t = 200 + 2 * stale
+    o.on_reading(t, True, floor, 0.0)
+    assert not o.blocked(t + 1)
+    for k in range(1, 50):                              # an odd invalid reading between valid ones does not block
+        o.on_reading(t + k * period, k % 2 == 0, floor, 0.0)
+        assert not o.blocked(t + k * period + 1), k
+    t += 50 * period
+    o.on_reading(t, True, 300.0, 0.0)                   # an obstacle blocks for OBSTACLE_CLEAR_MS
+    assert o.blocked(t + int(P.OBSTACLE_CLEAR_MS) - period)
+
+
+def test_driver_settings_read_back_catches_a_small_gain_error():
+    """Neon review 2026-12-02 C29 (2): stage 3 compared every float with an absolute 1e-3, which is 1.3% of
+    vel_gain. A board holding each value as float32 must pass; one 1% off vel_gain, or left at the 0.5.1
+    default torque_constant, must not."""
+    import importlib.util
+    import struct
+    import types
+
+    spec = importlib.util.spec_from_file_location("xdrive_config", ROOT / "firmware" / "xdrive_config.py")
+    xc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(xc)
+
+    def f32(v: float) -> float:
+        return struct.unpack("<f", struct.pack("<f", v))[0]
+
+    def board(overrides=None):
+        root = types.SimpleNamespace()
+        for name, value, _ in xc.settings(5) + xc.watchdog():
+            value = (overrides or {}).get(name, value)
+            obj, parts = root, name.split(".")[1:]
+            for p in parts[:-1]:
+                if not hasattr(obj, p):
+                    setattr(obj, p, types.SimpleNamespace())
+                obj = getattr(obj, p)
+            setattr(obj, parts[-1], f32(value) if isinstance(value, float) else value)
+        return root
+
+    floats = [ln for ln in xc.render(5, stage="check").splitlines()[1:] if ln.startswith("abs(")]
+
+    def ok(odrv0) -> bool:
+        return all(eval(ln, {"odrv0": odrv0}) for ln in floats)
+
+    vg = "odrv0.axis0.controller.config.vel_gain"
+    v = {n: val for n, val, _ in xc.settings(5)}[vg]
+    assert len(floats) >= 8 and ok(board())
+    assert not ok(board({vg: v * 1.01}))
+    assert not ok(board({"odrv0.axis0.motor.config.torque_constant": 0.04}))
+
+
 def test_first_reading_takes_the_turn_nearest_zero():
     """The AS5047P is absolute over one motor turn, 37.5 deg at the joint (D43). A driver that starts
     reports its angle within that turn, so the firmware takes the turn nearest the calibrated zero.

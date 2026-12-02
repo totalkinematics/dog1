@@ -1108,8 +1108,10 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   range, about 1 s ahead at 0.6 m/s.
 - **Effect.** Forward speed is forced to zero for 500 ms after the last
   obstacle reading. Backing up, sidestepping and turning stay free.
-- **Fail-safe.** If the sensor never answers, or its data is older than 200 ms,
-  forward motion is blocked.
+- **Fail-safe.** If the sensor never answers, or its last valid reading is older
+  than 200 ms, forward motion is blocked. The sensor looks down at the floor, so a
+  healthy one always has a return; a reading it marks invalid (covered, blinded, no
+  return) is not counted as data (Neon review 2026-12-02, C29).
 - **Range.** 50 Hz, 15 ms timing budget, long distance mode.
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
