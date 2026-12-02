@@ -137,14 +137,17 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
     case od::kHeartbeat: {
       uint32_t err = 0;
       uint8_t state = 0;
-      if (od::parseHeartbeat(f, err, state)) gSupervisor.onHeartbeat(node, now_ms, err);
+      if (od::parseHeartbeat(f, err, state)) {
+        gSupervisor.onHeartbeat(node, now_ms, err);
+        if (!gJoint[indexOf(node)].onHeartbeat(err, now_ms)) gSupervisor.onTurnLost(node);
+      }
       break;
     }
     case od::kEncoderEstimates: {
       float pos = 0.0f;
       float vel = 0.0f;
       if (od::parseEncoder(f, pos, vel)) {
-        gJoint[indexOf(node)].onReading(pos, now_ms, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
+        if (!gJoint[indexOf(node)].onReading(pos, now_ms)) gSupervisor.onTurnLost(node);
         gSupervisor.onEncoder(node, now_ms);
       }
       break;

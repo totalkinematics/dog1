@@ -39,14 +39,19 @@ float turnOffset(float motor_turns, const JointCal& cal);
 
 // One driver and its joint. A 0.5.1 driver counts motor turns from its own
 // encoder angle at its power-up, so its count and the Teensy's motor turns
-// differ by whole turns; the Teensy takes them when it first hears the driver
-// (the power-up rule, D43). Every reading and every command goes through this
-// one pair of conversions, joint() and command().
+// differ by whole turns; the Teensy takes them once, when it first hears the
+// driver after the Teensy starts (the power-up rule, D43). Every reading and
+// every command goes through this one pair of conversions, joint() and
+// command(). A driver heard again after DRIVER_FEEDBACK_TIMEOUT_MS of silence
+// keeps its turn only if its next heartbeat carries its own watchdog error;
+// otherwise it may have restarted and the turn is lost (D51).
 class DriverJoint {
  public:
   explicit DriverJoint(JointCal cal = defaultCal()) : cal_(cal) {}
-  // An encoder estimate from the driver. False once the driver's turn is lost.
-  bool onReading(float driver_turns, uint32_t now_ms, uint32_t silence_ms);
+  // An encoder estimate and a heartbeat from the driver. Each returns false once
+  // the driver's turn is lost (D51).
+  bool onReading(float driver_turns, uint32_t now_ms);
+  bool onHeartbeat(uint32_t axis_error, uint32_t now_ms);
   float joint() const;                   // the joint angle of the last reading (rad)
   float command(float joint_rad) const;  // Set_Input_Pos turns that put the joint there
   bool seen() const { return seen_; }
@@ -55,9 +60,12 @@ class DriverJoint {
  private:
   JointCal cal_;
   float offset_ = 0.0f;  // whole turns added to the driver's count
+  void heard(uint32_t now_ms);
+
   float last_ = 0.0f;    // the driver's last count
-  uint32_t last_ms_ = 0;
+  uint32_t heard_ms_ = 0;  // the driver's last frame of either kind
   bool seen_ = false;
+  bool doubt_ = false;     // heard again after a silence, its next heartbeat not yet judged
   bool lost_ = false;
 };
 

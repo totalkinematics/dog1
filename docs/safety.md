@@ -130,7 +130,10 @@ as what the robot does when disarmed.
   at standing height, feet on the floor under the hips). The joint encoders
   know their angle within 37.5 deg at the joint; a joint started further out
   reads a whole turn wrong, and the joint limits then protect nothing
-  (`docs/calibration.md` section 0, D43).
+  (`docs/calibration.md` section 0, D43). A driver that restarts while the
+  Teensy runs (a loose power lead, a brown-out) has lost its turn: the app
+  shows fault `turn_lost` with its node and Clear does nothing. Put the robot
+  on its stand in the zero pose and reset the Teensy (D51).
 - **Tensioning ropes** (`docs/rope_routing.md`): motors unpowered, eye
   protection on, hands clear of the line the rope would whip along.
 - **Calibration** (`docs/calibration.md`): robot on its stand, legs free to

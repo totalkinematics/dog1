@@ -1754,15 +1754,18 @@ joint guard (D12, D19) then passed poses past the crank spread.
   on, Teensy reflashed or reset. The zero pose is the standing pose, so the simplest way to keep it is a stand
   that holds the torso reference plane 300 mm above the floor with the feet resting on the floor under the hips
   (`docs/calibration.md` section 0, `docs/safety.md` section 5).
-- **Firmware.** On a driver's first encoder reading, and on the first after a silence of
-  `DRIVER_FEEDBACK_TIMEOUT_MS` (it may have restarted), the Teensy adds the whole number of turns that puts the
-  joint within half a motor turn (+/-18.75 deg) of its zero, and takes the same turns off every position it
+- **Firmware.** On a driver's first encoder reading after the Teensy starts, the Teensy adds the whole number of
+  turns that puts the joint within half a motor turn (+/-18.75 deg) of its zero, and takes the same turns off every
+  position it
   commands: one class, `DriverJoint`, does both conversions, and main.cpp converts through nothing else
   (host-tested). Without it a zero that happens to sit near a turn boundary reads a leg 2 deg off zero as 35 deg
   off.
 - **Corrected after the check (2026-12-02, C1).** As first committed, the turns were added to readings but not
   taken off commands: a zero of 0.40 turn with the joint at +10 deg would have armed with a 37.5 deg jump, a zero
   of 3.3 turns with three turns (112.5 deg). Neither had reached hardware.
+- **Corrected after the check (2026-12-02, C2).** As first committed, the Teensy also took the turn again after any
+  200 ms silence, which puts a joint that only went quiet a whole turn wrong. It now takes it once; D51 says how a
+  restart is told from a quiet bus.
 - **Bench, on the first board** (`docs/calibration.md` section 1): the board must start at the encoder's absolute
   angle, and `pre_calibrated` must survive a reboot. One community report says the stock Makerbase build starts
   at 0 and recalibrates the encoder at every boot; then the rule cannot work, and the fork's `encoder.cpp` change
@@ -1969,3 +1972,36 @@ and $2,332.19 with the Pi 4 at replacement price (D46).
 The owner's call if the break test fails: 1.2 to 1.5 mm rope, which changes the grooves, the pitch and the core
 lengths of D47. Expect creep: at about 11% of break, of the order of 1% a year, so the preload falls by about a
 quarter in three months; the re-tension schedule in section 6 and the 8 mm of travel cover it.
+
+## D51. Each driver's turn is taken once; its own watchdog error tells a quiet bus from a restart (amends D43; check 2026-12-02, C2)
+
+**Was.** On the first reading after a silence of `DRIVER_FEEDBACK_TIMEOUT_MS` the Teensy took the turn again, as if
+the driver had restarted. A driver that only went quiet keeps counting, so a joint that had moved more than
+18.75 deg from zero came back a whole turn wrong (the check: -7.5 deg believed at +30 deg), inside the arm-pose
+window, and Clear and Arm would have driven it there.
+
+**What 0.5.1 offers.** No restart marker over CAN: no uptime, no Set_Linear_Count, and nothing written over CAN
+can be read back except errors and state (the heartbeat). But every axis error latches until Clear_Errors, a
+restart clears them all, and a running driver that hears no frame addressed to it for `DRIVER_WATCHDOG_S` (0.1 s)
+latches `AXIS_ERROR_WATCHDOG_TIMER_EXPIRED` (0x800) itself, in any state (`axis.cpp` 213-230, `axis.hpp` 144-161).
+The Teensy sends Clear_Errors only on leaving Fault, which needs every driver answering.
+
+**Now** (`DriverJoint` in `firmware/src/joints.cpp`).
+- The Teensy takes each driver's turn once, at the driver's first reading after the Teensy starts.
+- A driver heard again after `DRIVER_FEEDBACK_TIMEOUT_MS` (200 ms, longer than its watchdog) with no frame at all
+  is judged at its next heartbeat. With 0x800 it ran on through the silence, deaf to the Teensy: it keeps its turn.
+  Without, it restarted, or it heard the Teensy all along while the Teensy could not hear it. Either way its turn
+  is in doubt: fault `turn_lost` (6) with the node, and Clear is refused. Reset the Teensy with the robot in the
+  power-up pose (D43); that takes every turn again.
+- Host tests: a quiet bus keeps +30 and -45 deg in both directions; a restart at 0, 10 and 30 deg loses the
+  turn; a silence shorter than the timeout, or readings that stop while heartbeats go on, are not judged; Clear is
+  refused; every fault code has its name in the app.
+
+**What it cannot do.**
+- A restart quicker than 200 ms from the driver's last frame to its first is not seen. The bench step in
+  `docs/calibration.md` section 2 switches one driver off and on and must see `turn_lost`.
+- A driver that restarted and then heard nothing from the Teensy for 0.1 s (the Teensy's transmit stalled, see the
+  check's C7) latches 0x800 too and keeps a turn that may be wrong: a restart and a transmit stall together.
+- A one-way silence (the Teensy deaf, the driver not) costs a Teensy reset though the turn was right.
+- It needs the watchdog on and shorter than 200 ms. With it off every silence reads as a restart (safe, a reset
+  each time); `firmware/xdrive_config.py` reads it back (the check's C6).

@@ -56,6 +56,7 @@ class Fault(IntEnum):
     POSE = 3          # a leg too far outside its limits to arm from (D44)
     TILT = 4          # the body tipped past TILT_FAULT_DEG (D45)
     FOLLOWING = 5     # a joint stayed far from its target: jammed, stalled or at a stop (D45)
+    TURN_LOST = 6     # a driver may have restarted, so its joint's turn is unknown: reset the Teensy in the power-up pose (D51)
 
 
 def crc16(data: bytes) -> int:

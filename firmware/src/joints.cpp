@@ -8,6 +8,7 @@ namespace dog1 {
 namespace {
 
 constexpr float kTwoPi = 6.283185307179586f;
+constexpr uint32_t kWatchdogExpired = 0x800u;  // AXIS_ERROR_WATCHDOG_TIMER_EXPIRED, ODrive 0.5.1
 
 }  // namespace
 
@@ -61,11 +62,27 @@ float jointRad(float motor_turns, const JointCal& cal) {
 
 float turnOffset(float motor_turns, const JointCal& cal) { return roundf(cal.zero_turns - motor_turns); }
 
-bool DriverJoint::onReading(float driver_turns, uint32_t now_ms, uint32_t silence_ms) {
-  if (!seen_ || now_ms - last_ms_ >= silence_ms) offset_ = turnOffset(driver_turns, cal_);
+void DriverJoint::heard(uint32_t now_ms) {
+  if (seen_ && now_ms - heard_ms_ >= param::DRIVER_FEEDBACK_TIMEOUT_MS) doubt_ = true;
+  heard_ms_ = now_ms;
+}
+
+bool DriverJoint::onReading(float driver_turns, uint32_t now_ms) {
+  heard(now_ms);
+  if (!seen_) offset_ = turnOffset(driver_turns, cal_);  // once per Teensy start (D43, D51)
   seen_ = true;
   last_ = driver_turns;
-  last_ms_ = now_ms;
+  return !lost_;
+}
+
+bool DriverJoint::onHeartbeat(uint32_t axis_error, uint32_t now_ms) {
+  heard(now_ms);
+  if (doubt_) {
+    // A restart clears every error. Only a driver that ran on deaf to the Teensy
+    // latches its own watchdog error, so only that one keeps its turn (D51).
+    if (!(axis_error & kWatchdogExpired)) lost_ = true;
+    doubt_ = false;
+  }
   return !lost_;
 }
 

@@ -41,7 +41,8 @@ _SIGNATURES = {
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
     "dog1_dj_new": (_v, [_f, _f]),
     "dog1_dj_free": (None, [_v]),
-    "dog1_dj_reading": (_i, [_v, _f, _u, _u]),
+    "dog1_dj_reading": (_i, [_v, _f, _u]),
+    "dog1_dj_heartbeat": (_i, [_v, _u, _u]),
     "dog1_dj_joint": (_f, [_v]),
     "dog1_dj_command": (_f, [_v, _f]),
     "dog1_dj_lost": (_i, [_v]),
@@ -68,6 +69,7 @@ _SIGNATURES = {
     "dog1_sup_heartbeat": (None, [_v, _i, _u, _u]),
     "dog1_sup_encoder": (None, [_v, _i, _u]),
     "dog1_sup_clear_fault": (None, [_v, _u]),
+    "dog1_sup_turn_lost": (None, [_v, _i]),
     "dog1_sup_arm_pose": (None, [_v, _i, _i]),
     "dog1_sup_limits": (None, [_v, _f, _u, _f, _u]),
     "dog1_sup_motion": (None, [_v, _u, _f, _f, _i]),
@@ -193,8 +195,11 @@ class DriverJoint(_Handle):
     def __init__(self, zero_turns: float = 0.0, direction: float = 1.0) -> None:
         super().__init__(direction, zero_turns)
 
-    def reading(self, driver_turns: float, now_ms: int, silence_ms: int) -> bool:
-        return bool(self._lib.dog1_dj_reading(self._h, driver_turns, now_ms & 0xFFFFFFFF, silence_ms))
+    def reading(self, driver_turns: float, now_ms: int) -> bool:
+        return bool(self._lib.dog1_dj_reading(self._h, driver_turns, now_ms & 0xFFFFFFFF))
+
+    def heartbeat(self, axis_error: int, now_ms: int) -> bool:
+        return bool(self._lib.dog1_dj_heartbeat(self._h, axis_error, now_ms & 0xFFFFFFFF))
 
     def joint(self) -> float:
         return float(self._lib.dog1_dj_joint(self._h))
@@ -265,6 +270,9 @@ class Supervisor(_Handle):
 
     def encoder(self, node: int, now_ms: int) -> None:
         self._lib.dog1_sup_encoder(self._h, node, now_ms & 0xFFFFFFFF)
+
+    def turn_lost(self, node: int) -> None:
+        self._lib.dog1_sup_turn_lost(self._h, node)
 
     def clear_fault(self, now_ms: int) -> None:
         self._lib.dog1_sup_clear_fault(self._h, now_ms & 0xFFFFFFFF)

@@ -24,7 +24,10 @@ legs free to swing. Read `docs/safety.md` first. Wiring is in
   holds the torso reference plane 300 mm above the floor, feet on the floor
   under the hips (within about 40 mm) and leg planes vertical: that is the zero
   pose (section 3). A joint started further out reads a whole turn wrong, and
-  nothing in the firmware can tell. Section 3 sets the zeros by hand.
+  nothing in the firmware can tell. Section 3 sets the zeros by hand. The
+  Teensy takes each turn once; a driver that restarts while the Teensy runs
+  raises fault `turn_lost`, cleared only by a Teensy reset in the zero pose
+  (D51).
 
 ---
 
@@ -84,6 +87,14 @@ within +/-15 deg of the zero pose when the switch goes on.
 3. Connect the CAN bus and power the drivers. If any driver is silent the
    app shows the fault and its node id once you arm; fix wiring or the node
    id before going on.
+4. Restart detection (D51), robot on its stand, disarmed. Unplug one
+   driver's CAN lead for 2 s and plug it back: the app must not show
+   `turn_lost` (the driver's heartbeat carries its watchdog error, 0x800;
+   the next arm shows `driver_error` for it once, and Clear clears it).
+   Then switch that driver's power off for 2 s and on: the app must show
+   `turn_lost` with its node, and Clear must do nothing. If it does not, the
+   driver restarts faster than 200 ms or its watchdog is off: stop. Reset the
+   Teensy in the zero pose and arm once to check every joint holds still.
 
 ---
 

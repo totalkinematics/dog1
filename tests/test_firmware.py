@@ -193,7 +193,6 @@ def _motor(q: float, zero: float, direction: float) -> float:
 def test_a_command_lands_where_the_reading_came_from():
     """C1 (check 2026-12-02): reading and command convert through one DriverJoint, so arming in the
     power-up pose sends each driver its own count, whatever the zero and the turn the driver started in."""
-    silence = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
     step = np.radians(2.0)
     for zero in (0.0, 0.40, -0.45, 3.3, -1.9):
         for direction in (1.0, -1.0):
@@ -201,7 +200,7 @@ def test_a_command_lands_where_the_reading_came_from():
                 motor = _motor(q0, zero, direction)
                 driver = FakeDriver(motor)
                 dj = fw.DriverJoint(zero, direction)
-                assert dj.reading(driver.count(motor), 0, silence)
+                assert dj.reading(driver.count(motor), 0)
                 case = (zero, direction, np.degrees(q0))
                 assert dj.joint() == pytest.approx(q0, abs=1e-4), case
                 assert dj.command(q0) == pytest.approx(driver.count(motor), abs=1e-4), case
@@ -214,6 +213,73 @@ def test_main_converts_only_through_the_driver_joint():
     for name in ("jointRad(", "motorTurns(", "turnOffset("):
         assert name not in main, name
 
+WATCHDOG_EXPIRED = 0x800  # AXIS_ERROR_WATCHDOG_TIMER_EXPIRED in 0.5.1 (tools/odrive/enums.py)
+
+
+def _started_and_moved(direction: float, q: float):
+    """The Teensy and one driver started in the power-up pose; then the joint moved to q."""
+    driver = FakeDriver(0.0)
+    dj = fw.DriverJoint(0.0, direction)
+    assert dj.heartbeat(0, 0) and dj.reading(driver.count(0.0), 0)
+    for t in range(100, 1100, 100):              # heartbeats every 100 ms, readings between
+        assert dj.heartbeat(0, t) and dj.reading(driver.count(_motor(q * t / 1000, 0.0, direction)), t + 5)
+    return driver, dj, _motor(q, 0.0, direction), 1005  # its last reading
+
+
+def test_a_quiet_bus_keeps_the_turn():
+    """C2 (check 2026-12-02): the turn is taken once per Teensy start. A driver that ran on through a
+    silence deaf to the Teensy has latched its own watchdog error (0.1 s), which only a running driver
+    can hold; it keeps its turn. Before, the Teensy re-took the turn and believed -7.5 deg at +30 deg."""
+    gap = int(P.DRIVER_FEEDBACK_TIMEOUT_MS) + 100
+    for direction in (1.0, -1.0):
+        for q in np.radians([30.0, -45.0]):
+            driver, dj, motor, t = _started_and_moved(direction, q)
+            assert dj.reading(driver.count(motor), t + gap)
+            assert dj.heartbeat(WATCHDOG_EXPIRED, t + gap + 20)
+            assert dj.joint() == pytest.approx(q, abs=1e-4), (direction, np.degrees(q))
+            assert dj.command(q) == pytest.approx(driver.count(motor), abs=1e-4)
+
+
+def test_a_restarted_driver_loses_its_turn():
+    """C2: a driver that restarted counts again from its power-up angle and has no error, so after a
+    silence a heartbeat without the watchdog error loses the turn: a fault that only a Teensy reset in
+    the power-up pose clears. A driver that heard the Teensy all along is judged the same way (safe)."""
+    gap = int(P.DRIVER_FEEDBACK_TIMEOUT_MS) + 100
+    for q in np.radians([30.0, 10.0, 0.0]):
+        driver, dj, motor, t = _started_and_moved(1.0, q)
+        restarted = FakeDriver(motor)
+        assert dj.reading(restarted.count(motor), t + gap)   # not judged until its heartbeat
+        assert not dj.heartbeat(0, t + gap + 20), np.degrees(q)
+        assert not dj.reading(restarted.count(motor), t + gap + 25)
+    # silences shorter than the timeout, and a driver whose readings stop while its heartbeats go on, are not judged
+    driver, dj, motor, t = _started_and_moved(1.0, 0.3)
+    assert dj.reading(driver.count(motor), t + int(P.DRIVER_FEEDBACK_TIMEOUT_MS) - 10)
+    for t2 in range(t + 300, t + 1000, 100):
+        assert dj.heartbeat(0, t2)
+    assert dj.reading(driver.count(motor), t + 1000)
+
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    for node in range(1, 13):
+        s.heartbeat(node, 0)
+        s.encoder(node, 0)
+    s.command(0, True)
+    assert s.update(0) == 1
+    s.turn_lost(5)
+    assert s.update(5) == 3 and (s.fault(), s.fault_node()) == (6, 5)
+    s.turn_lost(7)
+    assert s.fault_node() == 5                      # the first lost driver is the one reported
+    for node in range(1, 13):
+        s.heartbeat(node, 10)
+        s.encoder(node, 10)
+    s.clear_fault(10)
+    assert s.update(10) == 3                        # clearing is refused: only a restart takes the turn again
+
+    from dog1_pi.link import Fault                  # the app names every fault the firmware raises
+
+    codes = re.search(r"enum class FaultCode[^{]*\{([^}]*)\}", (ROOT / "firmware/include/safety.h").read_text())
+    for name, value in re.findall(r"(\w+) = (\d+)", codes.group(1)):
+        assert Fault[re.sub(r"(?<!^)(?=[A-Z])", "_", name).upper()] == int(value), name
+
 
 def test_first_reading_takes_the_turn_nearest_zero():
     """The AS5047P is absolute over one motor turn, 37.5 deg at the joint (D43). A driver that starts
@@ -223,11 +289,11 @@ def test_first_reading_takes_the_turn_nearest_zero():
     for zero in (0.02, 0.5, 0.97, 3.3, -1.9):
         for delta in np.linspace(-0.45, 0.45, 19):
             dj = fw.DriverJoint(zero)
-            dj.reading((zero + delta) % 1.0, 0, 200)    # the driver's first reading: one turn's worth
+            dj.reading((zero + delta) % 1.0, 0)    # the driver's first reading: one turn's worth
             assert dj.joint() == pytest.approx(delta * turn, abs=1e-4), (zero, delta)
     # past half a turn (18.75 deg at the joint) the wrong turn is taken: hence the power-up rule
     dj = fw.DriverJoint(0.0)
-    dj.reading(0.6, 0, 200)
+    dj.reading(0.6, 0)
     assert dj.joint() == pytest.approx(-0.4 * turn, abs=1e-5)
 
 

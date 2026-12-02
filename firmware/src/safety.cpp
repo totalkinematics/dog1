@@ -50,7 +50,7 @@ FaultCode Supervisor::checkDrivers(uint32_t now_ms, uint8_t& node, bool with_err
 }
 
 void Supervisor::requestClearFault(uint32_t now_ms) {
-  if (mode_ != Mode::Fault) return;
+  if (mode_ != Mode::Fault || turn_lost_) return;
   uint8_t node = 0;
   // Answering is enough: the e-stop Fault sends latches an error in every driver
   // until the firmware clears it on the way out (D38). Arming checks errors again.
@@ -77,6 +77,12 @@ void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad,
   if (following && !following_) follow_since_ms_ = now_ms;
   following_ = following;
   follow_node_ = follow_node;
+}
+
+void Supervisor::onTurnLost(uint8_t node) {
+  if (turn_lost_) return;
+  turn_lost_ = true;
+  enterFault(FaultCode::TurnLost, node);
 }
 
 void Supervisor::setArmPose(bool allowed, uint8_t node) {

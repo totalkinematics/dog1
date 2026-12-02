@@ -20,7 +20,8 @@
 namespace dog1 {
 
 enum class Mode : uint8_t { Idle = 0, Active = 1, Holding = 2, Fault = 3 };
-enum class FaultCode : uint8_t { None = 0, DriverSilent = 1, DriverError = 2, Pose = 3, Tilt = 4, Following = 5 };
+enum class FaultCode : uint8_t { None = 0, DriverSilent = 1, DriverError = 2, Pose = 3, Tilt = 4, Following = 5,
+                               TurnLost = 6 };
 
 class Supervisor {
  public:
@@ -33,6 +34,8 @@ class Supervisor {
   void onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error);
   void onEncoder(uint8_t node, uint32_t now_ms);
   void requestClearFault(uint32_t now_ms);
+  // A driver's turn is unknown (D51): fault, and refuse to clear until the Teensy restarts.
+  void onTurnLost(uint8_t node);
   // Whether the legs, as measured, may arm (armPoseAllowed); node is the first
   // node of a leg that may not. An arm request otherwise enters Fault (D44).
   void setArmPose(bool allowed, uint8_t node);
@@ -59,6 +62,7 @@ class Supervisor {
   Mode mode_ = Mode::Idle;
   FaultCode fault_ = FaultCode::None;
   uint8_t fault_node_ = 0;
+  bool turn_lost_ = false;
   uint32_t last_command_ms_ = 0;
   bool command_seen_ = false;
   bool enable_ = false;
