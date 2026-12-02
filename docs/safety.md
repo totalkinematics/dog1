@@ -32,9 +32,9 @@ In order of preference:
    **Holding**: the drivers stay in closed loop and hold the last targets, and
    the gait stops. A returning link does **not** restart motion; the operator
    must disarm and arm again (a fresh enable edge, D22).
-3. **Main switch** (the toggle after the 40 A fuse). Removes all power. This
-   is the hard stop, and the only one that does not depend on the Teensy
-   firmware.
+3. **Main switch** (the XT90-S loop key after the 40 A fuse, D42). Pull the
+   key: it removes all power. This is the hard stop, and the only one that
+   does not depend on the Teensy firmware or the drivers' own watchdog.
 4. **Pull the battery** off its adapter if the switch can't be reached.
 
 The firmware also e-stops every driver on its own when a driver stops
@@ -96,8 +96,9 @@ as what the robot does when disarmed.
   surface, and never unattended.
 - Do not use a pack that is swollen, dented, wet, hot or that was dropped
   hard. Recycle it.
-- The 40 A blade fuse sits right after the adapter. Replace it with the same
-  rating only; never bridge it.
+- The 40 A blade fuse sits within 150 mm of the adapter, on 12 AWG wire.
+  Replace it with the same rating only; never bridge it. Several joints held
+  at their current limit at once can blow it (`docs/wiring.md` section 1).
 - Remove the pack for storage and transport. Store it part-charged, cool and
   dry.
 - Keep the adapter lead strain-relieved where it drops through the e-box lid

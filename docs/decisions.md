@@ -1717,3 +1717,26 @@ refuses to start on a non-loopback address without a token. The simulator server
 Not done: no `Origin` check (a page that does not know the token cannot connect), and the first client is still
 the driver until it leaves, so a forgotten tab holds the controls. Use a network you control; the token goes
 over it in clear.
+
+## D42. Main switch, fuse and trunk wire named (amends D29 wiring; review 2026-12-01, D1E-11)
+
+The power path was "40 A blade fuse with inline holder and toggle switch" (a search link) and 16 AWG wire, with
+no rating for the switch or the trunk. The switch has to close into 12 drivers' input capacitors with no
+pre-charge and open the bus as the hard stop; a generic panel toggle is rated about 20 A at 12 V d.c.
+
+**Now:** an **XT90-S anti-spark loop key** (90 A, built-in pre-charge resistor) is the main switch, **12 AWG**
+runs from the adapter through the fuse and key to the star bus, and the fuse sits within 150 mm of the adapter
+(`docs/wiring.md` section 1, BOM). The pack's energy is 86 Wh (6 cells, 21.6 V nominal x 4 Ah), not 72.
+
+**The fuse against the current.** At the 20.6 A limit (D39) a motor dissipates 62 W if the 195 mOhm is line to
+line, 124 W per phase. Eight pitch joints held at the limit draw 23-45 A from a 22 V pack, all twelve 34-68 A;
+the trot draws 4-6.5 A. A pile-up or stall at the limit can blow the 40 A fuse or trip the pack and drop the
+robot. ODrive 0.5.1 cannot share out a bus budget: `dc_max_positive_current` faults the driver when exceeded
+(`low_level.cpp`), it does not limit it, so setting it low would drop the robot sooner. The bench test in
+`docs/wiring.md` section 7 finds where the pack cuts out.
+
+**The owner's call (not changed):** the two bucks hang on the switched bus, so the hard stop, a blown fuse or a
+pack trip also cuts the Pi 4 mid-write and the Teensy. Feeding the bucks from before the key through their own
+3 A fuse and a small switch (about 8 dollars) keeps the logic up when the motors are cut, but then the key no
+longer removes all power, and the guides' "main switch off" before working on the robot would have to name
+both switches.

@@ -12,10 +12,10 @@ Read `docs/safety.md` before connecting the battery.
 ```
 Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
   -> Power Wheels adapter (screwed to the cradle's +X wall)
-  -> lead down through the cradle floor and the e-box lid hole (x = 50 mm)
-  -> 40 A blade fuse
-  -> toggle switch (main power)
-  -> 24 V star bus in the e-box
+  -> 12 AWG lead down through the cradle floor and the e-box lid hole (x = 50 mm)
+  -> 40 A blade fuse, within 150 mm of the adapter
+  -> XT90-S anti-spark loop key (main switch, D42)
+  -> 24 V star bus in the e-box (12 AWG)
        -> 12x XDrive Mini, 16 AWG drop each (motor and logic power)
        -> LM2596 buck, set to 5.0 V  -> Teensy 4.1 VIN
        -> 24 V to 5.1 V 5 A buck     -> plain USB-C lead -> Pi 4 USB-C input
@@ -23,7 +23,7 @@ Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
 
 | Rail | Source | Loads | Notes |
 |---|---|---|---|
-| 24 V (18-25 V on the pack) | battery through the fuse and switch | 12 XDrives | 16 AWG drops, XT60 on the main lead |
+| 24 V (18-25 V on the pack) | battery through the fuse and loop key | 12 XDrives | 12 AWG from the adapter to the star bus; 16 AWG drops, XT60 on each |
 | 5.0 V | LM2596 | Teensy 4.1 (VIN) | Set the output with a meter **before** connecting the Teensy |
 | 3.3 V | Teensy's own regulator | BNO086, VL53L1X, SN65HVD230 | Under 250 mA in total |
 | 5.1 V | dedicated 5 A buck | Pi 4, Camera Module 3, 30 mm fan | At least 3 A continuous (D2) |
@@ -37,8 +37,21 @@ board read as an audio accessory, and it gets no power. The fallback is 5.1 V
 into header pin 2 or 4 and ground on pin 6. That path bypasses the board's
 input protection, so put a 3 A inline fuse at the buck output if you use it.
 
-**Budget.** Logic 18.3 W, about 88 W trotting, about 49 min of continuous
-trot on 72 Wh (D2).
+**Budget.** Logic 18.3 W, about 88 W trotting, about 59 min of continuous
+trot on the 86 Wh pack (6 cells, 21.6 V nominal x 4 Ah; D2). If the motor's
+195 mOhm is per phase, not line to line, the trot's copper loss doubles to
+about 105 W and the runtime is nearer 40 min.
+
+**Main switch, fuse and wire (D42).** The main switch is an **XT90-S
+anti-spark loop key** on the positive lead: pull the key to cut all power. It
+is rated 90 A, and its built-in resistor pre-charges the 12 drivers' input
+capacitors so the contacts do not weld on insertion; a generic panel toggle is
+rated about 20 A at 12 V d.c. and does neither. Run **12 AWG** from the
+adapter through the fuse and the loop key to the star bus. The 40 A fuse
+protects that wire, not the robot: at the 20.6 A current limit a motor
+dissipates 62 W (124 W if the 195 mOhm is per phase), so eight pitch joints
+held at the limit draw 23-45 A and all twelve 34-68 A. A pile-up or a stall at
+the limit can blow the fuse or trip the pack, and the robot drops.
 
 ---
 
@@ -167,5 +180,10 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
 3. Power the bucks alone from a current-limited bench supply at 24 V (1 A
    limit): LM2596 reads 5.0 V, Pi buck reads 5.1 V. Only then connect the
    Teensy and the Pi.
-4. First battery power with the robot on its stand and the motors idle
+4. **Pack and adapter, before the legs are roped.** Load the pack through the
+   adapter, fuse and loop key with a resistive load (or the motors held at
+   their limit on the stand) at about 20, 30 and 40 A for 2 s each. Note
+   where the pack cuts out and whether it needs re-seating to recover; write
+   it down. Kobalt publishes no overcurrent figure (D42).
+5. First battery power with the robot on its stand and the motors idle
    (`docs/safety.md`).
