@@ -1414,7 +1414,11 @@ losing the link stops the commands, so the robot holds (D22).
 
 - **Gait picker:** stand, trot and joint.
 - **Keyboard:** W/S, A/D and Q/E drive, T trots, Space stands, Enter arms and
-  Esc disarms.
+  Esc disarms. Esc works whatever has focus, the gait picker and text boxes
+  included; Enter arms only when no control has focus, so Enter on a focused
+  button presses that button. Every disarm (Esc, the button, gamepad B) sends
+  enable off at once instead of at the next 50 ms tick (Neon review 2026-12-02,
+  C30).
 - **Gamepad** (Gamepad API, standard mapping): left stick drives, right stick
   turns, and A/B/X/Y arm, disarm, stand and trot. The gamepad overrides the
   keys while a stick is outside the 12% deadzone.

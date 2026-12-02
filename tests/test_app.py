@@ -7,6 +7,7 @@ headless Chrome driven over the DevTools protocol.
 
 import glob
 import json
+from contextlib import contextmanager
 import os
 import shutil
 import subprocess
@@ -130,8 +131,9 @@ MOVE_SLIDER = """(() => {
 })()"""
 
 
-@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
-def test_check5_app_page_in_headless_chrome(sim_url, app_url, tmp_path):
+@contextmanager
+def _chrome_page(tmp_path):
+    """Headless Chrome on about:blank, driven over the DevTools protocol."""
     profile = tmp_path / "chrome"
     proc = subprocess.Popen([CHROME, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
                              "--remote-allow-origins=*", "--no-first-run", "--no-default-browser-check",
@@ -148,6 +150,16 @@ def test_check5_app_page_in_headless_chrome(sim_url, app_url, tmp_path):
         targets = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10).read())
         page = next(t for t in targets if t["type"] == "page")
         cdp = CDP(page["webSocketDebuggerUrl"])
+        yield cdp
+    finally:
+        if cdp is not None:
+            cdp.close()
+        stop(proc)
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_check5_app_page_in_headless_chrome(sim_url, app_url, tmp_path):
+    with _chrome_page(tmp_path) as cdp:
         cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
         cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
         cdp.until("window.dog1.state.frames >= 3", 30, "3 camera frames drawn")
@@ -171,7 +183,49 @@ def test_check5_app_page_in_headless_chrome(sim_url, app_url, tmp_path):
         assert abs(sent - moved["now"] * 3.141592653589793 / 180) < 1e-6
         cdp.until(f"window.dog1.state.telemetry.joints[1] - ({start}) > 0.07", 5, "FL joint A to follow the slider")
         assert cdp.eval("window.dog1.state.telemetry.mode") == "active"
-    finally:
-        if cdp is not None:
-            cdp.close()
-        stop(proc)
+
+
+def _key(cdp, key: str, vk: int, text: str = "") -> None:
+    """A real key press, delivered to the focused element as a user's would be."""
+    ev = {"key": key, "code": key, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+    cdp.call("Input.dispatchKeyEvent", type="keyDown", **ev, **({"text": text} if text else {}))
+    cdp.call("Input.dispatchKeyEvent", type="keyUp", **ev)
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(app_url, tmp_path):
+    """Neon review 2026-12-02 C30 (1). Escape is the keyboard stop: it was dropped while the gait picker or a
+    text box had focus, which is where focus stays after picking a gait. Enter was the arm key everywhere
+    outside a text box, so Enter on a focused Disarm button armed the robot and cancelled the button's click.
+    Now Escape disarms from any focus, and Enter on a button presses that button."""
+    with _chrome_page(tmp_path) as cdp:
+        cdp.call("Page.navigate", url=f"{app_url}/?robot=ws://127.0.0.1:9")
+        cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+        cdp.call("Page.bringToFront")
+        cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        time.sleep(1.5)  # the link to nothing has failed and disarmed; from here only key presses change the state
+        state = "window.dog1.arm.state"
+
+        def focus(el_id):
+            got = cdp.eval(f"(document.getElementById('{el_id}').focus(), document.activeElement.id)")
+            assert got == el_id, got
+
+        for el in ("gait", "robot-url", "disarm", "speed"):
+            cdp.eval("window.dog1.arm.arm()")
+            focus(el)
+            _key(cdp, "Escape", 27)
+            assert cdp.eval(state) == "off", f"Escape ignored with focus on #{el}"
+        cdp.eval("window.dog1.arm.disarm()")
+        focus("disarm")
+        _key(cdp, "Enter", 13, "\r")
+        assert cdp.eval(state) == "off", "Enter on Disarm armed the robot"
+        cdp.eval("window.dog1.arm.arm()")
+        focus("disarm")
+        _key(cdp, "Enter", 13, "\r")
+        assert cdp.eval(state) == "off", "Enter on Disarm did not disarm"
+        focus("arm")
+        _key(cdp, "Enter", 13, "\r")
+        assert cdp.eval(state) != "off", "Enter on Arm did not arm"
+        cdp.eval("window.dog1.arm.disarm(); document.activeElement.blur()")
+        _key(cdp, "Enter", 13, "\r")
+        assert cdp.eval(state) != "off", "Enter on the page no longer arms"

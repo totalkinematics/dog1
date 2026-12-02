@@ -24,7 +24,7 @@ reasons are in `docs/decisions.md` (D2, D19, D22-D25, D29, D31).
 
 In order of preference:
 
-1. **Disarm in the app** (Disarm button, Esc key or gamepad B). The firmware
+1. **Disarm in the app** (Disarm button, Esc key from any focus, or gamepad B; each sends enable off at once). The firmware
    goes to Idle and the drivers go limp. The robot sits or falls, so do this
    on the stand or when it is standing low.
 2. **Stop sending commands** (close the app, lose Wi-Fi, pull the Pi's

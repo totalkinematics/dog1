@@ -239,15 +239,32 @@ function typingIn(target) {
   return (target.tagName === "INPUT" && target.type !== "range") || target.tagName === "SELECT";
 }
 
+// Every stop: disarm, drop held keys, and send enable off now rather than at the next tick.
+function disarmNow() {
+  arm.disarm();
+  state.keys.clear();
+  state.link?.sendNow();
+}
+
+// Enter arms only with no control focused: on a focused button it presses that button
+// (Neon review 2026-12-02, C30: Enter on Disarm used to arm).
+function nothingFocused(target) {
+  return target === document.body || target === document.documentElement;
+}
+
 function wireInput() {
   window.addEventListener("keydown", (e) => {
-    if (typingIn(e.target)) return;
     const k = e.key.toLowerCase();
+    if (k === "escape") {  // the keyboard stop works from any focus, the gait picker included (C30)
+      disarmNow();
+      e.preventDefault();
+      return;
+    }
+    if (typingIn(e.target)) return;
     if (DRIVE_KEYS.has(k)) state.keys.add(k);
     else if (k === " ") setGait("stand");
     else if (k === "t") setGait("trot");
-    else if (k === "enter") arm.arm();
-    else if (k === "escape") arm.disarm();
+    else if (k === "enter" && nothingFocused(e.target)) arm.arm();
     else return;
     e.preventDefault();
   });
@@ -255,7 +272,7 @@ function wireInput() {
   window.addEventListener("blur", () => state.keys.clear());
   $("connect").addEventListener("click", connect);
   $("arm").addEventListener("click", () => arm.arm());
-  $("disarm").addEventListener("click", () => arm.disarm());
+  $("disarm").addEventListener("click", disarmNow);
   $("clear-fault").addEventListener("click", () => { state.clearFault = CLEAR_FAULT_CYCLES; });
   $("gait").addEventListener("change", (e) => setGait(e.target.value));
   $("speed").addEventListener("input", (e) => {
@@ -273,7 +290,7 @@ function pollGamepad() {
     const pressed = gp.buttons.map((b) => b.pressed);
     const edge = (i) => pressed[i] && !state.padPrev[i];
     if (edge(0)) arm.arm();
-    if (edge(1)) arm.disarm();
+    if (edge(1)) disarmNow();
     if (edge(2)) setGait("stand");
     if (edge(3)) setGait("trot");
     state.padPrev = pressed;
