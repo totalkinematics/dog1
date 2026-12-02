@@ -32,6 +32,7 @@ def entries(P):
         ("LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG", P.LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG,
          "toward-centre leg direction maximum (deg, D19)"),
         ("CAPSTAN_RATIO", P.CAPSTAN_RATIO, "motor turns per joint turn"),
+        ("CAPSTAN_EFFICIENCY", P.CAPSTAN_EFFICIENCY, "rope drive efficiency (D33, D39)"),
         ("BODY_LENGTH", P.BODY_LENGTH, "hip-to-hip length (mm)"),
         ("ABAD_AXIS_Y", P.ABAD_AXIS_Y, "ab/ad axis |y| (mm, D9)"),
         ("ABAD_AXIS_Z", P.ABAD_AXIS_Z, "ab/ad and pitch axis z below the torso reference plane (mm)"),

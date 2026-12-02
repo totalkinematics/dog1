@@ -62,7 +62,8 @@ bool ObstacleStop::blocked(uint32_t now_ms) const {
 
 float jointTorqueFromIq(float iq_a) {
   if (!(iq_a == iq_a)) return 0.0f;
-  return fabsf(iq_a) * param::MOTOR_KT_NM_PER_A * param::CAPSTAN_RATIO;
+  // Through the rope at its efficiency, as the driver gains and D39 count it (Neon review 2026-12-02, M24).
+  return fabsf(iq_a) * param::MOTOR_KT_NM_PER_A * param::CAPSTAN_RATIO * param::CAPSTAN_EFFICIENCY;
 }
 
 bool FootContact::update(float fsr_counts, float torque_nm) {

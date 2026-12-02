@@ -141,6 +141,13 @@ int dog1_obstacle_blocked(void* o, unsigned int now_ms) {
   return static_cast<dog1::ObstacleStop*>(o)->blocked(now_ms) ? 1 : 0;
 }
 
+float dog1_joint_torque_from_iq(float iq_a) { return dog1::jointTorqueFromIq(iq_a); }
+void* dog1_contact_new() { return new (std::nothrow) dog1::FootContact(); }
+void dog1_contact_free(void* c) { delete static_cast<dog1::FootContact*>(c); }
+int dog1_contact_update(void* c, float fsr_counts, float torque_nm) {
+  return static_cast<dog1::FootContact*>(c)->update(fsr_counts, torque_nm) ? 1 : 0;
+}
+
 void* dog1_sup_new(unsigned int command_timeout_ms, unsigned int feedback_timeout_ms) {
   return new (std::nothrow) dog1::Supervisor(command_timeout_ms, feedback_timeout_ms);
 }

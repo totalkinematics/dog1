@@ -1060,6 +1060,27 @@ def test_the_stride_leaves_room_for_the_full_balance_shift():
                     assert q is not None and fw.allowed(leg, q), (shift, (vx, vy, wz), leg)
 
 
+def test_foot_contact_uses_the_joint_torque_the_rope_delivers():
+    """Neon review 2026-12-02 M24 (sensing coverage). jointTorqueFromIq left out CAPSTAN_EFFICIENCY, which the driver
+    settings (xdrive_config.gains) and D39 use, so it read 11% more joint torque than the rope delivers and the torque
+    path called a foot down early. Neither it nor FootContact was reachable from the host tests. Now both are, and
+    the torque is |Iq| x Kt x ratio x efficiency; contact switches on and off at its two thresholds."""
+    iq = 3.0
+    want = iq * P.MOTOR_KT_NM_PER_A * P.CAPSTAN_RATIO * P.CAPSTAN_EFFICIENCY
+    assert fw.joint_torque_from_iq(iq) == pytest.approx(want, rel=1e-5)
+    assert fw.joint_torque_from_iq(-iq) == pytest.approx(want, rel=1e-5)
+    assert fw.joint_torque_from_iq(float("nan")) == 0.0
+    c = fw.FootContact()
+    on, off = P.IQ_CONTACT_ON_NM, P.IQ_CONTACT_OFF_NM
+    assert not c.update(0.0, on - 0.01)
+    assert c.update(0.0, on)                              # torque on
+    assert c.update(0.0, off)                             # held down to the off threshold
+    assert not c.update(0.0, off - 0.01)
+    assert c.update(P.FSR_CONTACT_ON_COUNTS, 0.0)         # FSR on
+    assert c.update(P.FSR_CONTACT_OFF_COUNTS, 0.0)
+    assert not c.update(P.FSR_CONTACT_OFF_COUNTS - 1, 0.0)
+
+
 def test_battery_and_imu_status_reach_the_app():
     from dog1_pi.link import STATUS_BATTERY_LOW, STATUS_IMU_STALE, Telemetry
 

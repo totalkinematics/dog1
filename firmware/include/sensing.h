@@ -49,7 +49,8 @@ class ObstacleStop {
   bool obstacle_seen_ = false;
 };
 
-// Joint torque magnitude from a motor's measured Iq, through the capstan.
+// Joint torque magnitude from a motor's measured Iq, through the capstan at
+// CAPSTAN_EFFICIENCY; 0 for NaN.
 float jointTorqueFromIq(float iq_a);
 
 class FootContact {

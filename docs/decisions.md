@@ -1129,7 +1129,9 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
-reaches 2.0 Nm (Kt = 8.27/KV, through 9.6:1). It releases below 200 counts
+reaches 2.0 Nm (Kt = 8.27/KV, through 9.6:1 at the 0.9 rope efficiency; the
+efficiency was left out before the Neon review 2026-12-02, M24, which read 11%
+more torque than the rope delivers). It releases below 200 counts
 and 1.0 Nm. Kt follows `MOTOR_KV` through the generated header (170 KV since D33). The
 four contacts go to the app in telemetry. The gait does not use them for step
 timing yet; that is a tuning task for after commissioning.

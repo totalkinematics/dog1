@@ -67,6 +67,10 @@ _SIGNATURES = {
     "dog1_obstacle_free": (None, [_v]),
     "dog1_obstacle_reading": (None, [_v, _u, _i, _f, _f]),
     "dog1_obstacle_blocked": (_i, [_v, _u]),
+    "dog1_joint_torque_from_iq": (_f, [_f]),
+    "dog1_contact_new": (_v, []),
+    "dog1_contact_free": (None, [_v]),
+    "dog1_contact_update": (_i, [_v, _f, _f]),
     "dog1_sup_new": (_v, [_u, _u]),
     "dog1_sup_free": (None, [_v]),
     "dog1_sup_command": (None, [_v, _u, _i]),
@@ -193,6 +197,11 @@ def obstacle_threshold(pitch_up: float) -> float:
     return float(lib().dog1_obstacle_threshold(pitch_up))
 
 
+def joint_torque_from_iq(iq_a: float) -> float:
+    """Joint torque magnitude (Nm) from a motor's measured Iq, as the firmware's foot contact uses it."""
+    return float(lib().dog1_joint_torque_from_iq(iq_a))
+
+
 class _Handle:
     _prefix = ""
 
@@ -280,6 +289,15 @@ class ObstacleStop(_Handle):
 
     def blocked(self, now_ms: int) -> bool:
         return bool(self._lib.dog1_obstacle_blocked(self._h, now_ms & 0xFFFFFFFF))
+
+
+class FootContact(_Handle):
+    """The firmware's foot contact with hysteresis (D24)."""
+
+    _prefix = "dog1_contact"
+
+    def update(self, fsr_counts: float, torque_nm: float) -> bool:
+        return bool(self._lib.dog1_contact_update(self._h, fsr_counts, torque_nm))
 
 
 class Supervisor(_Handle):
