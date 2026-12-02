@@ -1647,8 +1647,11 @@ first heartbeat since the clear and is judged on what that heartbeat carries, no
 **A refused arm enters Fault.** An arm request while a driver is silent or in error used to do nothing. It now
 enters Fault, so the app shows the fault and the node (`docs/calibration.md` section 2 says so).
 
-Not done: the heartbeat's axis state is still not read. The watchdog and the error word cover a driver that
-drops out of closed loop; a lost closed-loop command on arming leaves that one joint limp with no fault.
+The heartbeat's axis state is read (Neon review 2026-12-02, C28). In Active or Holding, a heartbeat sent a
+feedback timeout (200 ms) or more after arming that is not closed loop (8) faults `driver_idle` (7) with its node,
+so a lost closed-loop request on arming, or a driver that drops to idle with no error, no longer leaves one joint
+limp with no fault. Encoder, current and bus readings that are not finite numbers are refused, and a driver heard
+again after a silence shows its last trusted reading until its heartbeat judges it (D51).
 
 ## D39. Joint torque is 9.4 Nm, not 12 (amends spec 2 and 3, D33; review 2026-12-01, D1M-3)
 

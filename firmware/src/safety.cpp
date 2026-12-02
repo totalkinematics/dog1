@@ -18,13 +18,29 @@ void Supervisor::onCommand(uint32_t now_ms, bool enable) {
   enable_ = enable;
 }
 
-void Supervisor::onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error) {
+void Supervisor::onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error, uint8_t axis_state) {
   if (!validNode(node)) return;
   const uint8_t i = static_cast<uint8_t>(node - 1u);
   heartbeat_ms_[i] = now_ms;
   heartbeat_seen_[i] = true;
   beat_after_clear_[i] = true;
   axis_error_[i] = axis_error;
+  axis_state_[i] = axis_state;
+}
+
+// A driver out of closed loop with no error (its closed-loop request lost, or it dropped to
+// idle by itself) is one limp joint the error word does not show. Heartbeats sent within a
+// feedback timeout of arming may predate the request taking effect (C28).
+FaultCode Supervisor::checkClosedLoop(uint8_t& node) const {
+  for (uint8_t i = 0; i < kNodeCount; ++i) {
+    if (axis_state_[i] != kAxisClosedLoop &&
+        static_cast<int32_t>(heartbeat_ms_[i] - armed_ms_) >= static_cast<int32_t>(feedback_timeout_ms_)) {
+      node = static_cast<uint8_t>(i + 1u);
+      return FaultCode::DriverIdle;
+    }
+  }
+  node = 0;
+  return FaultCode::None;
 }
 
 bool Supervisor::heardSinceClear() const {
@@ -124,6 +140,9 @@ Mode Supervisor::update(uint32_t now_ms) {
   uint8_t node = 0;
   const FaultCode drivers = checkDrivers(now_ms, node);
   const bool fresh = commandsFresh(now_ms);
+  uint8_t idle_node = 0;
+  const FaultCode idle =
+      (mode_ == Mode::Active || mode_ == Mode::Holding) ? checkClosedLoop(idle_node) : FaultCode::None;
   switch (mode_) {
     case Mode::Idle:
       if (!(fresh && enable_ && arm_request_)) break;
@@ -138,12 +157,15 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(FaultCode::Pose, pose_node_);
       } else {
         mode_ = Mode::Active;
+        armed_ms_ = now_ms;
         for (uint32_t& ms : follow_over_ms_) ms = 0;  // nothing from before arming counts
       }
       break;
     case Mode::Active:
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
+      } else if (idle != FaultCode::None) {
+        enterFault(idle, idle_node);
       } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
         enterFault(FaultCode::Tilt, 0);
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
@@ -157,6 +179,8 @@ Mode Supervisor::update(uint32_t now_ms) {
     case Mode::Holding:
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
+      } else if (idle != FaultCode::None) {
+        enterFault(idle, idle_node);
       } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
         enterFault(FaultCode::Tilt, 0);
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {

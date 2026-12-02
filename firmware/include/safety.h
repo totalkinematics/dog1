@@ -23,7 +23,10 @@ namespace dog1 {
 
 enum class Mode : uint8_t { Idle = 0, Active = 1, Holding = 2, Fault = 3 };
 enum class FaultCode : uint8_t { None = 0, DriverSilent = 1, DriverError = 2, Pose = 3, Tilt = 4, Following = 5,
-                               TurnLost = 6 };
+                               TurnLost = 6, DriverIdle = 7 };
+
+// AXIS_STATE_CLOSED_LOOP_CONTROL in the 0.5.1 heartbeat (can_simple.cpp:399).
+constexpr uint8_t kAxisClosedLoop = 8;
 
 class Supervisor {
  public:
@@ -35,7 +38,9 @@ class Supervisor {
 
   // Every valid command from the link. enable is the operator's enable bit.
   void onCommand(uint32_t now_ms, bool enable);
-  void onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error);
+  // axis_state is the heartbeat's: in Active or Holding, one sent DRIVER_FEEDBACK_TIMEOUT_MS
+  // or more after arming that is not closed loop faults DriverIdle (Neon review 2026-12-02, C28).
+  void onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error, uint8_t axis_state);
   void onEncoder(uint8_t node, uint32_t now_ms);
   void requestClearFault(uint32_t now_ms);
   // A driver's turn is unknown (D51): fault, and refuse to clear until the Teensy restarts.
@@ -64,6 +69,7 @@ class Supervisor {
   void enterFault(FaultCode code, uint8_t node);
   uint32_t followOverMs() const;
   bool heardSinceClear() const;
+  FaultCode checkClosedLoop(uint8_t& node) const;
 
   uint32_t command_timeout_ms_;
   uint32_t feedback_timeout_ms_;
@@ -94,6 +100,8 @@ class Supervisor {
   uint32_t heartbeat_ms_[kNodeCount] = {};
   uint32_t encoder_ms_[kNodeCount] = {};
   uint32_t axis_error_[kNodeCount] = {};
+  uint8_t axis_state_[kNodeCount] = {};
+  uint32_t armed_ms_ = 0;  // the last Idle -> Active
   bool heartbeat_seen_[kNodeCount] = {};
   bool beat_after_clear_[kNodeCount] = {};  // a heartbeat since the last clear
   bool encoder_seen_[kNodeCount] = {};

@@ -139,6 +139,13 @@ within +/-15 deg of the zero pose when the switch goes on.
    firmware sends every driver the measured pose before it asks for closed
    loop, and stock 0.5.1 also takes its own position on entering closed
    loop; a jerk means neither holds on this build: stop and disarm.
+7. A driver that leaves closed loop (D38). Arm on the stand and leave it
+   armed for 5 s: no fault (every driver reaches closed loop, state 8 in
+   its heartbeat, within 0.2 s of arming). Then, over USB on one driver,
+   `odrv0.axis0.requested_state = 1` (idle): the app must show
+   `driver_idle` with that node within 0.2 s, and every joint goes limp.
+   If arming alone shows `driver_idle`, this build is slower to enter
+   closed loop or numbers its states differently: stop.
 
 ---
 

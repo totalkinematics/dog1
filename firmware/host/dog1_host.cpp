@@ -144,9 +144,10 @@ void dog1_sup_free(void* s) { delete static_cast<dog1::Supervisor*>(s); }
 void dog1_sup_command(void* s, unsigned int now_ms, int enable) {
   static_cast<dog1::Supervisor*>(s)->onCommand(now_ms, enable != 0);
 }
-void dog1_sup_heartbeat(void* s, int node, unsigned int now_ms, unsigned int axis_error) {
-  if (node < 0 || node > 255) return;
-  static_cast<dog1::Supervisor*>(s)->onHeartbeat(static_cast<uint8_t>(node), now_ms, axis_error);
+void dog1_sup_heartbeat(void* s, int node, unsigned int now_ms, unsigned int axis_error, int axis_state) {
+  if (node < 0 || node > 255 || axis_state < 0 || axis_state > 255) return;
+  static_cast<dog1::Supervisor*>(s)->onHeartbeat(static_cast<uint8_t>(node), now_ms, axis_error,
+                                                 static_cast<uint8_t>(axis_state));
 }
 void dog1_sup_encoder(void* s, int node, unsigned int now_ms) {
   if (node < 0 || node > 255) return;

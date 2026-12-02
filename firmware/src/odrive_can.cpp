@@ -52,6 +52,10 @@ bool isReply(const Frame& f, uint8_t cmd, uint8_t min_len) {
   return !f.rtr && cmdOf(f.id) == cmd && f.len >= min_len;
 }
 
+// A NaN or infinite estimate is not a reading: the frame is refused, so a driver that sends
+// only those goes silent to the supervisor (Neon review 2026-12-02, C28).
+bool finite(float v) { return v == v && v - v == 0.0f; }
+
 }  // namespace
 
 uint16_t arbitrationId(uint8_t node, uint8_t cmd) {
@@ -95,21 +99,29 @@ bool parseHeartbeat(const Frame& f, uint32_t& axis_error, uint8_t& axis_state) {
 
 bool parseEncoder(const Frame& f, float& pos_turns, float& vel_turns_s) {
   if (!isReply(f, kEncoderEstimates, 8)) return false;
-  pos_turns = getF32(f.data);
-  vel_turns_s = getF32(f.data + 4);
+  const float p = getF32(f.data);
+  const float v = getF32(f.data + 4);
+  if (!finite(p) || !finite(v)) return false;
+  pos_turns = p;
+  vel_turns_s = v;
   return true;
 }
 
 bool parseIq(const Frame& f, float& iq_setpoint, float& iq_measured) {
   if (!isReply(f, kGetIq, 8)) return false;
-  iq_setpoint = getF32(f.data);
-  iq_measured = getF32(f.data + 4);
+  const float s = getF32(f.data);
+  const float m = getF32(f.data + 4);
+  if (!finite(s) || !finite(m)) return false;
+  iq_setpoint = s;
+  iq_measured = m;
   return true;
 }
 
 bool parseVbus(const Frame& f, float& vbus_v) {
   if (!isReply(f, kGetVbus, 4)) return false;
-  vbus_v = getF32(f.data);
+  const float v = getF32(f.data);
+  if (!finite(v)) return false;
+  vbus_v = v;
   return true;
 }
 

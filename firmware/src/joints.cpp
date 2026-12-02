@@ -68,11 +68,20 @@ void DriverJoint::heard(uint32_t now_ms) {
 }
 
 bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t now_ms) {
+  // Not a reading: ignored, and not counted as hearing the driver (Neon review 2026-12-02, C28).
+  if (!(driver_turns == driver_turns) || !(driver_turns - driver_turns == 0.0f) ||
+      !(driver_turns_s == driver_turns_s) || !(driver_turns_s - driver_turns_s == 0.0f)) {
+    return !lost_;
+  }
   heard(now_ms);
   if (!seen_) offset_ = turnOffset(driver_turns, cal_);  // once per Teensy start (D43, D51)
   seen_ = true;
-  last_ = driver_turns;
-  last_s_ = driver_turns_s;
+  // A count heard after a silence is not shown until its heartbeat judges it: a restarted
+  // driver's would read a turn off in telemetry and the arm-pose check meanwhile (C28).
+  if (!doubt_) {
+    last_ = driver_turns;
+    last_s_ = driver_turns_s;
+  }
   return !lost_;
 }
 

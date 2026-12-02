@@ -164,9 +164,10 @@ class SimRobot(threading.Thread):
     def _tick(self) -> None:
         now = self.ctl.t_ms
         self._read_link(now)
-        if now % 10 == 0:  # simulated drivers: always healthy
+        if now % 10 == 0:  # simulated drivers: always healthy, in closed loop while armed
+            state = fw.AXIS_CLOSED_LOOP if self.mode in (MODE_ACTIVE, MODE_HOLDING) else fw.AXIS_IDLE
             for node in NODES:
-                self.sup.heartbeat(node, now, 0)
+                self.sup.heartbeat(node, now, 0, state)
                 self.sup.encoder(node, now)
         self._check_motion(now)
         mode = self.sup.update(now)

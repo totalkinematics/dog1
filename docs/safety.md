@@ -38,8 +38,9 @@ In order of preference:
 4. **Pull the battery** off its adapter if the switch can't be reached.
 
 The firmware also e-stops every driver on its own when a driver stops
-reporting for **200 ms** or reports an axis error, or when an arm request
-finds one so (Fault; the app shows the node). The e-stop repeats every 100 ms
+reporting for **200 ms** or reports an axis error, or, while armed, reports
+itself out of closed loop (`driver_idle`), or when an arm request finds one
+so (Fault; the app shows the node). The e-stop repeats every 100 ms
 and stays latched until an operator presses Clear fault with all 12 drivers
 answering. The firmware then clears the drivers' errors and goes to Idle for
 at least one control tick, so an Arm sent together with the Clear does not arm.

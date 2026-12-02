@@ -383,6 +383,96 @@ def test_a_restarted_driver_loses_its_turn():
         assert Fault[re.sub(r"(?<!^)(?=[A-Z])", "_", name).upper()] == int(value), name
 
 
+NONFINITE_CPP = r"""
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include "odrive_can.h"
+using namespace dog1::odrive;
+int main() {
+  Frame f{};
+  f.len = 8;
+  const float bad[3] = {NAN, INFINITY, -INFINITY};
+  float a = 0.0f, b = 0.0f;
+  int ok = 0;
+  for (float v : bad) {
+    f.id = arbitrationId(3, kEncoderEstimates);
+    std::memset(f.data, 0, 8); std::memcpy(f.data, &v, 4); ok += parseEncoder(f, a, b);
+    std::memset(f.data, 0, 8); std::memcpy(f.data + 4, &v, 4); ok += parseEncoder(f, a, b);
+    f.id = arbitrationId(3, kGetIq); ok += parseIq(f, a, b);
+    f.id = arbitrationId(1, kGetVbus); std::memcpy(f.data, &v, 4); ok += parseVbus(f, a);
+  }
+  const float g = 1.5f;
+  f.id = arbitrationId(3, kEncoderEstimates);
+  std::memcpy(f.data, &g, 4); std::memcpy(f.data + 4, &g, 4);
+  std::printf("%d %d\n", ok, parseEncoder(f, a, b) ? 1 : 0);
+  return 0;
+}
+"""
+
+
+def test_a_driver_out_of_closed_loop_faults_and_bad_readings_are_refused(tmp_path):
+    """Neon review 2026-12-02 C28. The heartbeat carries the axis state (0.5.1 can_simple.cpp:399); a driver whose
+    closed-loop request was lost, or that dropped to idle with no error, left one joint limp with no fault (D38's
+    'not done'). In Active or Holding, a heartbeat sent a feedback timeout or more after arming that is not closed
+    loop faults `driver_idle` with its node. Encoder, current and bus readings that are not finite are refused,
+    and a driver heard again after a silence shows its last trusted reading until its heartbeat judges it."""
+    closed, idle = 8, 1
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def armed():
+        s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), feedback)
+        for n in range(1, 13):
+            s.heartbeat(n, 0, 0, idle)
+            s.encoder(n, 0)
+        s.command(0, False)
+        s.command(10, True)
+        assert s.update(10) == 1
+        return s
+
+    def beat(s, t, state_of=lambda n: closed, command=True):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0, state_of(n))
+            s.encoder(n, t)
+        if command:
+            s.command(t, True)
+        return s.update(t)
+
+    s = armed()
+    assert all(beat(s, t) == 1 for t in range(20, 1000, 50))
+    s = armed()
+    assert beat(s, 20, lambda n: idle) == 1                 # a heartbeat sent before the request took effect
+    s = armed()
+    modes = [(t, beat(s, t, lambda n: idle if n == 4 else closed)) for t in range(20, 600, 50)]
+    first = next(t for t, m in modes if m == 3)
+    assert 10 + feedback <= first <= 10 + feedback + 60, modes
+    assert (s.fault(), s.fault_node()) == (7, 4)
+    s = armed()                                             # dropping out later, in Holding
+    assert beat(s, 300) == 1
+    mode = 1
+    for t in range(350, 700, 50):
+        mode = beat(s, t, command=False)
+    assert mode == 2
+    assert beat(s, 700, lambda n: idle if n == 9 else closed, command=False) == 3
+    assert (s.fault(), s.fault_node()) == (7, 9)
+
+    src, exe = tmp_path / "x.cpp", tmp_path / "x"
+    src.write_text(NONFINITE_CPP)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    f"-I{ROOT / 'firmware' / 'include'}", str(src), str(ROOT / "firmware" / "src" / "odrive_can.cpp"),
+                    "-o", str(exe)], check=True)
+    assert subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split() == ["0", "1"]
+
+    gap = feedback + 100
+    driver, dj, motor, t = _started_and_moved(1.0, np.radians(30.0))
+    before = dj.joint()
+    assert dj.reading(float("nan"), t + 10) and dj.joint() == pytest.approx(before, abs=1e-5)
+    restarted = FakeDriver(motor)
+    dj.reading(restarted.count(motor), t + gap)             # unjudged: -7.5 deg would show here before
+    assert dj.joint() == pytest.approx(before, abs=1e-5)
+    assert not dj.heartbeat(0, t + gap + 20)
+
+
 def test_first_reading_takes_the_turn_nearest_zero():
     """The AS5047P is absolute over one motor turn, 37.5 deg at the joint (D43). A driver that starts
     reports its angle within that turn, so the firmware takes the turn nearest the calibrated zero.

@@ -30,6 +30,7 @@ SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "se
 BUILD = ROOT / "sim" / ".build"
 FLAGS = ["-std=c++17", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror"]
 LEGS = ("FL", "FR", "BL", "BR")
+AXIS_IDLE, AXIS_CLOSED_LOOP = 1, 8  # 0.5.1 axis states in the heartbeat
 
 _fp = ctypes.POINTER(ctypes.c_float)
 _i, _f, _u, _v = ctypes.c_int, ctypes.c_float, ctypes.c_uint, ctypes.c_void_p
@@ -68,7 +69,7 @@ _SIGNATURES = {
     "dog1_sup_new": (_v, [_u, _u]),
     "dog1_sup_free": (None, [_v]),
     "dog1_sup_command": (None, [_v, _u, _i]),
-    "dog1_sup_heartbeat": (None, [_v, _i, _u, _u]),
+    "dog1_sup_heartbeat": (None, [_v, _i, _u, _u, _i]),
     "dog1_sup_encoder": (None, [_v, _i, _u]),
     "dog1_sup_clear_fault": (None, [_v, _u]),
     "dog1_sup_turn_lost": (None, [_v, _i]),
@@ -273,8 +274,9 @@ class Supervisor(_Handle):
     def command(self, now_ms: int, enable: bool) -> None:
         self._lib.dog1_sup_command(self._h, now_ms & 0xFFFFFFFF, int(bool(enable)))
 
-    def heartbeat(self, node: int, now_ms: int, axis_error: int = 0) -> None:
-        self._lib.dog1_sup_heartbeat(self._h, node, now_ms & 0xFFFFFFFF, axis_error & 0xFFFFFFFF)
+    def heartbeat(self, node: int, now_ms: int, axis_error: int = 0, axis_state: int = AXIS_CLOSED_LOOP) -> None:
+        """axis_state as the 0.5.1 heartbeat carries it; the default is a driver in closed loop."""
+        self._lib.dog1_sup_heartbeat(self._h, node, now_ms & 0xFFFFFFFF, axis_error & 0xFFFFFFFF, axis_state)
 
     def encoder(self, node: int, now_ms: int) -> None:
         self._lib.dog1_sup_encoder(self._h, node, now_ms & 0xFFFFFFFF)

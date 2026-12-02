@@ -147,7 +147,7 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       uint32_t err = 0;
       uint8_t state = 0;
       if (od::parseHeartbeat(f, err, state)) {
-        gSupervisor.onHeartbeat(node, now_ms, err);
+        gSupervisor.onHeartbeat(node, now_ms, err, state);
         if (!gJoint[indexOf(node)].onHeartbeat(err, now_ms)) gSupervisor.onTurnLost(node);
       }
       break;
