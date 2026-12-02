@@ -80,8 +80,10 @@ void estopAll() {
   for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::estop(node));
 }
 
-void clearAll() {
-  for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::clearErrors(node));
+void clearAll(uint32_t now_ms) {
+  for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) {
+    if (gJoint[indexOf(node)].mayClear(now_ms)) send(od::clearErrors(node));
+  }
 }
 
 int16_t toMrad(float rad) {
@@ -292,7 +294,7 @@ void sendTelemetry(uint32_t now_ms) {
   if (n > 0) Serial1.write(buf, n);
 }
 
-void onModeChange(Mode from, Mode to) {
+void onModeChange(Mode from, Mode to, uint32_t now_ms) {
   switch (to) {
     case Mode::Active:
       if (from == Mode::Idle) {
@@ -303,7 +305,7 @@ void onModeChange(Mode from, Mode to) {
       gGait.reset();
       break;
     case Mode::Idle:
-      if (from == Mode::Fault) clearAll();
+      if (from == Mode::Fault) clearAll(now_ms);
       setAllAxes(od::kIdle);
       break;
     case Mode::Fault:
@@ -391,8 +393,8 @@ void setup() {
   dog1::canhw::begin(pr::CAN_BAUD);
   gSupervisor.setMotionLimits(pr::TILT_FAULT_DEG * kDeg, pr::TILT_FAULT_MS, pr::FOLLOW_ERROR_MAX_RAD, pr::FOLLOW_ERROR_MS,
                               pr::FOLLOW_ERROR_WINDOW_MS);
-  // A Teensy reset can find drivers in closed loop or tripped by their watchdog (D38).
-  clearAll();
+  // A Teensy reset can find drivers in closed loop (idle them now) or tripped by
+  // their watchdog (the Idle repeat clears them once heard; D38, D51).
   setAllAxes(od::kIdle);
   analogReadResolution(pr::FSR_ADC_BITS);
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) gFsrZero[l] = 0.0f;
@@ -425,7 +427,7 @@ void loop() {
     checkMotion(nowMs);
     const Mode m = gSupervisor.update(nowMs);
     if (m != gMode) {
-      onModeChange(gMode, m);
+      onModeChange(gMode, m, nowMs);
       gMode = m;
     }
     pollImu(nowMs);
@@ -457,7 +459,7 @@ void loop() {
   // not block arming. Arming still needs every driver error-free (D38).
   if (gMode == Mode::Idle && nowMs - lastIdle >= kIdleRepeatMs) {
     lastIdle = nowMs;
-    clearAll();
+    clearAll(nowMs);
     setAllAxes(od::kIdle);
   }
   if (gMode == Mode::Fault && nowMs - lastEstop >= kEstopRepeatMs) {

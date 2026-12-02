@@ -87,6 +87,10 @@ bool DriverJoint::onHeartbeat(uint32_t axis_error, uint32_t now_ms) {
   return !lost_;
 }
 
+bool DriverJoint::mayClear(uint32_t now_ms) const {
+  return seen_ && !doubt_ && now_ms - heard_ms_ < param::DRIVER_FEEDBACK_TIMEOUT_MS / 2u;
+}
+
 float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }
 
 float DriverJoint::rate() const { return last_s_ * kTwoPi / (param::CAPSTAN_RATIO * cal_.direction); }

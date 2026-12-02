@@ -236,8 +236,12 @@ def test_a_quiet_bus_keeps_the_turn():
     for direction in (1.0, -1.0):
         for q in np.radians([30.0, -45.0]):
             driver, dj, motor, t = _started_and_moved(direction, q)
+            # in Idle the Teensy clears errors every 100 ms; it must not clear the evidence before the judgement
+            assert dj.may_clear(t + 50) and not dj.may_clear(t + int(P.DRIVER_FEEDBACK_TIMEOUT_MS) // 2)
             assert dj.reading(driver.count(motor), t + gap)
+            assert not dj.may_clear(t + gap + 1)
             assert dj.heartbeat(WATCHDOG_EXPIRED, t + gap + 20)
+            assert dj.may_clear(t + gap + 21)
             assert dj.joint() == pytest.approx(q, abs=1e-4), (direction, np.degrees(q))
             assert dj.command(q) == pytest.approx(driver.count(motor), abs=1e-4)
 

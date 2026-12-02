@@ -2002,7 +2002,8 @@ window, and Clear and Arm would have driven it there.
 can be read back except errors and state (the heartbeat). But every axis error latches until Clear_Errors, a
 restart clears them all, and a running driver that hears no frame addressed to it for `DRIVER_WATCHDOG_S` (0.1 s)
 latches `AXIS_ERROR_WATCHDOG_TIMER_EXPIRED` (0x800) itself, in any state (`axis.cpp` 213-230, `axis.hpp` 144-161).
-The Teensy sends Clear_Errors only on leaving Fault, which needs every driver answering.
+The Teensy clears errors on leaving Fault and every 100 ms in Idle (D38), but never a driver it has not heard
+for 100 ms or whose silence is not judged yet (`DriverJoint::mayClear`), so no clear wipes that evidence.
 
 **Now** (`DriverJoint` in `firmware/src/joints.cpp`).
 - The Teensy takes each driver's turn once, at the driver's first reading after the Teensy starts.

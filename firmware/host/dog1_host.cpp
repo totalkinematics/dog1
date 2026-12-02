@@ -69,6 +69,9 @@ int dog1_dj_heartbeat(void* d, unsigned int axis_error, unsigned int now_ms) {
 float dog1_dj_joint(void* d) { return static_cast<dog1::DriverJoint*>(d)->joint(); }
 float dog1_dj_rate(void* d) { return static_cast<dog1::DriverJoint*>(d)->rate(); }
 float dog1_dj_command(void* d, float joint_rad) { return static_cast<dog1::DriverJoint*>(d)->command(joint_rad); }
+int dog1_dj_may_clear(void* d, unsigned int now_ms) {
+  return static_cast<dog1::DriverJoint*>(d)->mayClear(now_ms) ? 1 : 0;
+}
 int dog1_dj_lost(void* d) { return static_cast<dog1::DriverJoint*>(d)->turnLost() ? 1 : 0; }
 
 int dog1_arm_pose_allowed(int leg, const float* q) {

@@ -57,6 +57,10 @@ class DriverJoint {
   float command(float joint_rad) const;  // Set_Input_Pos turns that put the joint there
   bool seen() const { return seen_; }
   bool turnLost() const { return lost_; }
+  // Clear_Errors may go to this driver: heard within half the silence timeout
+  // and not waiting for the heartbeat that judges a silence. A clear in between
+  // would wipe the watchdog error that heartbeat is judged by (D51).
+  bool mayClear(uint32_t now_ms) const;
 
  private:
   JointCal cal_;
