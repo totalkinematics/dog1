@@ -9,6 +9,8 @@ import { RobotLink } from "./robot.js";
 const $ = (id) => document.getElementById(id);
 const DRIVE_KEYS = new Set(["w", "a", "s", "d", "q", "e"]);
 const CLEAR_FAULT_CYCLES = 5;
+const TELEMETRY_STALE_MS = 500;
+const NO_DRIVE = { vx: 0, vy: 0, wz: 0, active: false };
 
 const arm = new ArmSequencer();
 const state = {
@@ -17,6 +19,7 @@ const state = {
   hello: null,
   telemetry: null,
   telemetryCount: 0,
+  telemetryAt: 0,  // performance.now() of the last telemetry
   frames: 0,
   frameErrors: 0,
   frameSize: [0, 0],
@@ -36,10 +39,30 @@ const state = {
   pendingFrame: null,
 };
 // Test hook: the browser-level test reads this (pytest, D32).
-window.dog1 = { state, arm };
+window.dog1 = { state, arm, drive: currentDrive };
+
+// The gamepad is read here, when a command is built: animation frames stop in a hidden tab while commands go
+// on, and the last stick position was sent on. A hidden page drives nothing (Neon review 2026-12-02, M25).
+function readPad() {
+  const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+  const gp = pads.find((p) => p && p.connected);
+  if (!gp) {
+    state.pad = { ...NO_DRIVE };
+    state.padPrev = [];
+    return null;
+  }
+  state.pad = { ...driveFromGamepad(gp.axes, state.limits, state.speedFrac), active: gamepadActive(gp.axes) };
+  return gp;
+}
+
+function currentDrive() {
+  if (document.hidden) return { ...NO_DRIVE };
+  readPad();
+  return state.pad.active ? state.pad : driveFromKeys(state.keys, state.limits, state.speedFrac);
+}
 
 function currentCommand() {
-  const drive = state.pad.active ? state.pad : driveFromKeys(state.keys, state.limits, state.speedFrac);
+  const drive = currentDrive();
   const cmd = buildCommand(state.limits, {
     enable: arm.next(),
     clearFault: state.clearFault > 0,
@@ -58,15 +81,26 @@ function currentCommand() {
 function connect() {
   if (state.link) state.link.close();
   arm.disarm();
+  // Nothing from the last link carries over: old readings, or joint mode from them (M25).
+  state.telemetry = null;
+  state.telemetryAt = 0;
+  setGait("stand");
   const link = new RobotLink($("robot-url").value.trim(), currentCommand, state.limits.command_period_ms, state.token);
-  link.addEventListener("hello", (e) => { state.hello = e.detail; });
+  link.addEventListener("hello", (e) => {
+    if (state.link !== link) return;
+    state.hello = e.detail;
+    if (e.detail.driver !== true) arm.disarm();  // another client took over with a stop
+  });
   link.addEventListener("telemetry", (e) => {
+    if (state.link !== link) return;
     state.telemetry = e.detail;
+    state.telemetryAt = performance.now();
     state.telemetryCount += 1;
   });
-  link.addEventListener("frame", (e) => onFrame(e.detail));
+  link.addEventListener("frame", (e) => { if (state.link === link) onFrame(e.detail); });
   link.addEventListener("status", (e) => {
-    if (!e.detail.control) arm.disarm();  // a dropped link never re-enables on its own
+    if (state.link !== link) return;
+    if (!e.detail.control || !e.detail.driver) arm.disarm();  // a dropped link never re-enables on its own
     renderStatus(e.detail);
   });
   state.link = link;
@@ -130,6 +164,8 @@ function renderTelemetry() {
   if (!t) return;
   const deg = (r) => (r * DEG_PER_RAD).toFixed(1);
   const dl = document.createElement("dl");
+  const age = performance.now() - state.telemetryAt;
+  if (age > TELEMETRY_STALE_MS) row(dl, "Telemetry", `STALE: nothing for ${(age / 1000).toFixed(1)} s`, { "data-stale": "1" });
   row(dl, "Mode", t.mode === "holding" ? "holding (press Arm to resume)" : t.mode, { "data-mode": t.mode });
   row(dl, "Fault", t.fault === "none" ? "none" : t.fault_node ? `${t.fault}, node ${t.fault_node}` : t.fault);
   row(dl, "Battery", t.battery_low ? "LOW: stop and change the pack" : "ok");
@@ -152,9 +188,12 @@ function renderTelemetry() {
     LEGS.forEach((leg, l) => {
       const tr = table.insertRow();
       tr.insertCell().textContent = leg;
-      for (let j = 0; j < 3; j++) tr.insertCell().textContent = t.joints[3 * l + j].toFixed(3);
+      for (let j = 0; j < 3; j++) {
+        const v = t.joints[3 * l + j];  // degrees, as the sliders; a short or bad message shows a dash (M25)
+        tr.insertCell().textContent = Number.isFinite(v) ? (v * DEG_PER_RAD).toFixed(1) : "—";
+      }
     });
-    row(dl, "Joints (rad: ab/ad, A, B)", table);
+    row(dl, "Joints (deg: ab/ad, A, B)", table);
   }
   $("telemetry").replaceChildren(dl);
 }
@@ -227,7 +266,15 @@ function loadJointsFromTelemetry() {
   for (let l = 0; l < LEGS.length; l++) checkLeg(l);
 }
 
+// Joint mode starts its sliders from the readings, so it needs a full, fresh set (M25).
+function freshJoints() {
+  const t = state.telemetry;
+  return !!t && performance.now() - state.telemetryAt < TELEMETRY_STALE_MS && Array.isArray(t.joints) &&
+    t.joints.length === JOINTS.length * LEGS.length && t.joints.every(Number.isFinite);
+}
+
 function setGait(g) {
+  if (g === "joint" && !freshJoints()) g = state.gait === "joint" ? "stand" : state.gait;
   state.gait = g;
   $("gait").value = g;
   if (g === "joint") loadJointsFromTelemetry();
@@ -252,6 +299,17 @@ function nothingFocused(target) {
   return target === document.body || target === document.documentElement;
 }
 
+// No arming with a drive key held or a stick off centre: the robot would walk off at once (M25).
+function armIfNeutral() {
+  readPad();
+  if (state.keys.size === 0 && !state.pad.active) arm.arm();
+}
+
+function dropDrive() {
+  state.keys.clear();
+  state.pad = { ...NO_DRIVE };
+}
+
 function wireInput() {
   window.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
@@ -264,14 +322,15 @@ function wireInput() {
     if (DRIVE_KEYS.has(k)) state.keys.add(k);
     else if (k === " ") setGait("stand");
     else if (k === "t") setGait("trot");
-    else if (k === "enter" && nothingFocused(e.target)) arm.arm();
+    else if (k === "enter" && nothingFocused(e.target)) armIfNeutral();
     else return;
     e.preventDefault();
   });
   window.addEventListener("keyup", (e) => state.keys.delete(e.key.toLowerCase()));
-  window.addEventListener("blur", () => state.keys.clear());
+  window.addEventListener("blur", dropDrive);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) dropDrive(); });
   $("connect").addEventListener("click", connect);
-  $("arm").addEventListener("click", () => arm.arm());
+  $("arm").addEventListener("click", armIfNeutral);
   $("disarm").addEventListener("click", disarmNow);
   $("clear-fault").addEventListener("click", () => { state.clearFault = CLEAR_FAULT_CYCLES; });
   $("gait").addEventListener("change", (e) => setGait(e.target.value));
@@ -283,13 +342,11 @@ function wireInput() {
 }
 
 function pollGamepad() {
-  const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
-  const gp = pads.find((p) => p && p.connected);
+  const gp = document.hidden ? null : readPad();
   if (gp) {
-    state.pad = { ...driveFromGamepad(gp.axes, state.limits, state.speedFrac), active: gamepadActive(gp.axes) };
     const pressed = gp.buttons.map((b) => b.pressed);
     const edge = (i) => pressed[i] && !state.padPrev[i];
-    if (edge(0)) arm.arm();
+    if (edge(0)) armIfNeutral();
     if (edge(1)) disarmNow();
     if (edge(2)) setGait("stand");
     if (edge(3)) setGait("trot");

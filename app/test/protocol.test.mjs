@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   ArmSequencer, buildCommand, driveFromGamepad, driveFromKeys, gamepadActive, jointPoseAllowed, parseMessage,
 } from "../src/protocol.js";
+import { RobotLink } from "../src/robot.js";
 
 const L = JSON.parse(readFileSync(new URL("../src/limits.json", import.meta.url), "utf8"));
 const rad = (d) => (d * Math.PI) / 180;
@@ -57,6 +58,46 @@ test("keyboard and gamepad driving", () => {
   assert.equal(g.wz === 0, true);  // inside the deadzone
   assert.equal(gamepadActive([0.05, 0.05, 0.05]), false);
   assert.equal(gamepadActive([0, 0.5, 0]), true);
+});
+
+test("a replaced link's old sockets cannot stop or disconnect the new one", () => {
+  // Neon review 2026-12-02 M25: connect() opened new sockets while the old ones closed asynchronously; the late
+  // close stopped the new link's command timer, cleared its driver flag and reported it disconnected.
+  class FakeWS extends EventTarget {
+    static OPEN = 1;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 0;
+      FakeWS.all.push(this);
+    }
+    close() { this.readyState = 3; }
+    send() {}
+  }
+  FakeWS.all = [];
+  const saved = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWS;
+  const link = new RobotLink("ws://robot", () => null, 50);
+  try {
+    const status = [];
+    link.addEventListener("status", (e) => status.push(e.detail.control));
+    link.connect();
+    const oldControl = FakeWS.all[0];
+    link.connect();
+    const control = FakeWS.all[2];
+    control.readyState = 1;
+    control.dispatchEvent(new Event("open"));
+    control.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true }) }));
+    assert.equal(link.driver, true);
+    status.length = 0;
+    oldControl.dispatchEvent(new Event("close"));
+    assert.deepEqual(status, []);
+    assert.equal(link.driver, true);
+    assert.notEqual(link.timer, null);
+  } finally {
+    link.close();
+    globalThis.WebSocket = saved;
+  }
 });
 
 test("messages", () => {

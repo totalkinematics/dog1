@@ -1170,7 +1170,13 @@ an option later.
 **Who drives.** The first `/control` client drives; later clients only receive
 telemetry until it disconnects. The bridge never makes commands of its own, so
 if the app or the Wi-Fi drops, commands stop and the Teensy holds within
-300 ms (D22). A malformed or non-finite command is dropped and counted.
+300 ms (D22). A malformed or non-finite command is dropped and counted. Any
+client can stop: a command with enable off from a viewer reaches the Teensy and
+makes that client the driver, so the old driver's next enable cannot re-arm on
+the rising edge the supervisor arms on; both are told by a new hello. A viewer's
+enable command still does nothing. Telemetry is skipped for a client with
+256 kB unsent, so one that stops reading cannot grow the bridge's memory (Neon
+review 2026-12-02, M25).
 
 **UART.** The bridge finds the tty that `dtoverlay=uart3` created from the
 device-tree alias, so the `/dev/ttyAMA` number doesn't matter; `--serial`
@@ -1460,6 +1466,15 @@ reject. The guard stays the authority.
 `createImageBitmap`. It keeps only the newest frame, so a slow decode skips
 frames instead of queueing them. The spec's "live WebRTC camera view" became
 JPEG over WebSocket in D25.
+
+**Guards (Neon review 2026-12-02, M25).** The gamepad is read when each command
+is built, not only on animation frames (which stop in a hidden tab while commands
+go on), and a hidden page drives nothing. Arm does nothing while a drive key is
+held or a stick is off centre. Joint mode needs a full set of telemetry readings
+under 500 ms old. Reconnecting starts in stand with no old readings, and a
+replaced connection's late events no longer touch the new one. The joint table
+shows degrees, as the sliders do, a dash for a missing or bad reading, and the
+panel says STALE when telemetry stops for 500 ms.
 
 **Telemetry panel.** Mode (with the Holding hint), fault and node, obstacle
 stop, the four foot contacts, roll and pitch, range and self-test.
@@ -1765,9 +1780,12 @@ Now `setup_pi.sh` writes a random token to `/opt/dog1/token` (mode 600) once and
 carries `?token=`. The app takes it from its own address: `?robot=ws://PI:8765&token=TOKEN`. `python -m dog1_pi`
 refuses to start on a non-loopback address without a token. The simulator server stays on 127.0.0.1 with none.
 
-Not done: no `Origin` check (a page that does not know the token cannot connect), and the first client is still
-the driver until it leaves, so a forgotten tab holds the controls. Use a network you control; the token goes
-over it in clear.
+On loopback with no token, a handshake whose `Origin` is not loopback is refused, so a web page open in the
+operator's browser cannot drive the robot through an SSH forward or the simulator (Neon review 2026-12-02, M25).
+A forgotten tab still holds the controls, but any other client can stop the robot and take them (D25).
+
+Not done, the owner's call: the token goes over the network in clear (`ws://`, in the URL and so in browser
+history), and the service runs as the login user with no systemd sandboxing. Use a network you control.
 
 ## D42. Main switch, fuse and trunk wire named (amends D29 wiring; review 2026-12-01, D1E-11)
 

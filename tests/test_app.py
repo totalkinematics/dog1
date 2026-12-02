@@ -74,7 +74,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 6" in r.stdout, tail(r)
+    assert "# pass 7" in r.stdout, tail(r)
 
 
 class CDP:
@@ -190,6 +190,66 @@ def _key(cdp, key: str, vk: int, text: str = "") -> None:
     ev = {"key": key, "code": key, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
     cdp.call("Input.dispatchKeyEvent", type="keyDown", **ev, **({"text": text} if text else {}))
     cdp.call("Input.dispatchKeyEvent", type="keyUp", **ev)
+
+
+def _key_event(cdp, kind: str, key: str, code: str, vk: int, text: str = "") -> None:
+    ev = {"key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+    cdp.call("Input.dispatchKeyEvent", type=kind, **ev, **({"text": text} if text else {}))
+
+
+FAKE_PAD = """(() => {
+  const pad = {connected: true, axes: [0, -1, 0, 0], buttons: Array.from({length: 4}, () => ({pressed: false}))};
+  Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => [pad]});
+})()"""
+
+TELEMETRY = """(() => {
+  window.dog1.state.telemetry = {type: 'telemetry', mode: 'idle', fault: 'none', fault_node: 0, battery_low: false,
+    obstacle_stop: false, contact: {}, imu_ok: true, roll: 0, pitch: 0, range_mm: 700, self_test_ok: true,
+    joints: [0.1, 'x']};
+  window.dog1.state.telemetryAt = performance.now();
+})()"""
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_app_drive_input_telemetry_and_arming_guards(app_url, tmp_path):
+    """Neon review 2026-12-02 M25. The gamepad was read only on animation frames, which stop in a hidden tab while
+    commands keep going, so the last stick position was sent on; it is now read at each send and drive is zero
+    while the page is hidden. Arming went ahead with a drive key held. The joint table threw on fewer than 12
+    readings (stopping every telemetry update), showed radians beside degree sliders, and never said when telemetry
+    stopped. Joint mode could start from no or old readings."""
+    with _chrome_page(tmp_path) as cdp:
+        cdp.call("Page.navigate", url=f"{app_url}/?robot=ws://127.0.0.1:9")
+        cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+        cdp.call("Page.bringToFront")
+        cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        time.sleep(1.5)
+        cdp.eval(FAKE_PAD)
+        assert cdp.eval("window.dog1.drive().vx") > 0, "the stick is read when a command is built"
+        cdp.eval("Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});"
+                 "document.dispatchEvent(new Event('visibilitychange'))")
+        assert cdp.eval("window.dog1.drive().vx") == 0, "a hidden page still drove"
+        cdp.eval("Object.defineProperty(document, 'hidden', {configurable: true, get: () => false});"
+                 "Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => []})")
+
+        cdp.eval("window.dog1.arm.disarm(); document.activeElement.blur()")
+        _key_event(cdp, "keyDown", "w", "KeyW", 87, "w")
+        _key_event(cdp, "keyDown", "Enter", "Enter", 13, "\r")
+        _key_event(cdp, "keyUp", "Enter", "Enter", 13)
+        assert cdp.eval("window.dog1.arm.state") == "off", "armed with W held"
+        _key_event(cdp, "keyUp", "w", "KeyW", 87)
+        _key_event(cdp, "keyDown", "Enter", "Enter", 13, "\r")
+        _key_event(cdp, "keyUp", "Enter", "Enter", 13)
+        assert cdp.eval("window.dog1.arm.state") != "off", "did not arm with nothing held"
+        cdp.eval("window.dog1.arm.disarm()")
+
+        cdp.eval(TELEMETRY)
+        time.sleep(0.3)
+        text = cdp.eval("document.getElementById('telemetry').textContent")
+        assert "5.7" in text and "—" in text and "STALE" not in text, text
+        time.sleep(0.6)
+        assert "STALE" in cdp.eval("document.getElementById('telemetry').textContent")
+        cdp.eval("const g = document.getElementById('gait'); g.value = 'joint'; g.dispatchEvent(new Event('change'))")
+        assert cdp.eval("window.dog1.state.gait") == "stand", "joint mode started from stale readings"
 
 
 @pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")

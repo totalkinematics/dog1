@@ -30,7 +30,7 @@ from websockets.exceptions import ConnectionClosed
 
 from . import config
 from .camera import LatestFrame
-from .link import SlipDecoder, Telemetry
+from .link import FLAG_ENABLE, SlipDecoder, Telemetry
 from .protocol import command_from_json
 
 log = logging.getLogger("dog1_pi")
@@ -38,6 +38,8 @@ log = logging.getLogger("dog1_pi")
 
 TX_MAX = 32          # queued commands; only alternating flags can fill it, and the newest is always kept
 RECONNECT_MAX_S = 5.0
+WRITE_BUFFER_MAX = 256 * 1024  # a client with this much telemetry unsent is skipped until it catches up (M25)
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 class Bridge:
@@ -92,7 +94,17 @@ class Bridge:
             if t is None:
                 continue
             self.stats["telemetry"] += 1
-            broadcast(self.controls, json.dumps(t.to_json()))
+            broadcast(self._readers(), json.dumps(t.to_json()))
+
+    def _readers(self) -> list:
+        """The /control clients keeping up: telemetry is not queued without bound for one that stopped reading
+        (Neon review 2026-12-02, M25)."""
+        out = []
+        for c in self.controls:
+            t = getattr(c, "transport", None)
+            if t is None or t.get_write_buffer_size() < WRITE_BUFFER_MAX:
+                out.append(c)
+        return out
 
     def _lost(self, why: str) -> None:
         """Drop the link: no reader or writer left on it, nothing stale queued; reopen it if we can."""
@@ -172,6 +184,11 @@ class Bridge:
 
     def check_token(self, connection: ServerConnection, request):
         if self.token is None:
+            # Loopback with no token: a web page open in the operator's browser could otherwise open /control.
+            # Browsers always send Origin; refuse one that is not loopback (Neon review 2026-12-02, M25).
+            origin = request.headers.get("Origin")
+            if origin is not None and urlsplit(origin).hostname not in LOOPBACK_HOSTS:
+                return connection.respond(HTTPStatus.FORBIDDEN, "origin not allowed without a token\n")
             return None
         sent = parse_qs(urlsplit(request.path).query).get("token", [""])[0]
         if hmac.compare_digest(sent.encode(), self.token.encode()):
@@ -215,13 +232,19 @@ class Bridge:
         try:
             await ws.send(json.dumps({"type": "hello", **self.info, "driver": self.driver is ws}))
             async for message in ws:
-                if self.driver is not ws or not isinstance(message, str):
+                if not isinstance(message, str):
                     continue
                 try:
                     cmd = command_from_json(json.loads(message), self.seq)
                 except ValueError:
                     self.stats["rejected"] += 1
                     continue
+                if self.driver is not ws:
+                    if cmd.flags & FLAG_ENABLE:
+                        continue  # a viewer cannot drive
+                    # but any client can stop, and the stop makes it the driver, so the old driver's next enable
+                    # cannot re-arm on the edge the supervisor arms on (Neon review 2026-12-02, M25)
+                    await self._take_over(ws)
                 self.seq = (self.seq + 1) & 0xFF
                 self._write(cmd.encode(), cmd.flags)
                 self.stats["commands"] += 1
@@ -229,6 +252,16 @@ class Bridge:
             self.controls.discard(ws)
             if self.driver is ws:
                 self.driver = None
+
+    async def _take_over(self, ws: ServerConnection) -> None:
+        old, self.driver = self.driver, ws
+        for c, driving in ((old, False), (ws, True)):
+            if c is None:
+                continue
+            try:
+                await c.send(json.dumps({"type": "hello", **self.info, "driver": driving}))
+            except ConnectionClosed:
+                pass
 
 
 async def start_server(bridge: Bridge, host: str, port: int):

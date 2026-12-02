@@ -29,17 +29,22 @@ export class RobotLink extends EventTarget {
     v.binaryType = "arraybuffer";
     this.control = c;
     this.video = v;
+    // A replaced connection's sockets close late; their events must not touch the new one (Neon review
+    // 2026-12-02, M25: a late close stopped the new link's commands and reported it disconnected).
+    const live = () => this.control === c && this.video === v;
     for (const ws of [c, v]) {
-      ws.addEventListener("open", () => this.#status());
-      ws.addEventListener("error", () => this.#status());
+      ws.addEventListener("open", () => { if (live()) this.#status(); });
+      ws.addEventListener("error", () => { if (live()) this.#status(); });
     }
     c.addEventListener("close", () => {
+      if (!live()) return;
       this.#stopSending();
       this.driver = false;
       this.#status();
     });
-    v.addEventListener("close", () => this.#status());
+    v.addEventListener("close", () => { if (live()) this.#status(); });
     c.addEventListener("message", (e) => {
+      if (!live()) return;
       const m = parseMessage(e.data);
       if (!m) return;
       if (m.type === "hello") {
@@ -47,12 +52,13 @@ export class RobotLink extends EventTarget {
         this.#emit("hello", m);
         this.#status();
         if (this.driver) this.#startSending();
+        else this.#stopSending();  // another client took over with a stop
       } else if (m.type === "telemetry") {
         this.#emit("telemetry", m);
       }
     });
     v.addEventListener("message", (e) => {
-      if (e.data instanceof ArrayBuffer) this.#emit("frame", e.data);
+      if (live() && e.data instanceof ArrayBuffer) this.#emit("frame", e.data);
     });
   }
 

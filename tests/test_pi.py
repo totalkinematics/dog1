@@ -170,6 +170,86 @@ def test_bridge_never_drops_a_disarm_and_survives_a_lost_link(monkeypatch):
     asyncio.run(body())
 
 
+def test_any_client_can_stop_and_a_web_page_cannot_drive_the_loopback_bridge():
+    """Neon review 2026-12-02 M25. (1) Only the first /control client's commands reached the Teensy, so a second
+    operator's Disarm was dropped while the first held the link. A stop (enable off) from any client now reaches
+    the Teensy and makes that client the driver, so the old driver's enable commands cannot re-arm on the edge the
+    supervisor arms on; both are told. A viewer's enable command still does nothing. (2) On loopback with no token,
+    any web page open in the operator's browser could open /control: a page whose Origin is not loopback is now
+    refused. (3) A client that stops reading no longer has telemetry queued for it without bound."""
+    import types
+
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        fd = open_serial(os.ttyname(slave), P.LINK_BAUD)
+        bridge = Bridge(LatestFrame(loop), fd, {"robot": "dog1"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/control"
+
+        def sent():
+            try:
+                data = os.read(master, 65536)
+            except BlockingIOError:
+                data = b""
+            return [Command.decode(p) for p in SlipDecoder().feed(data)]
+
+        try:
+            async with connect(url) as c1, connect(url) as c2:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                on = json.dumps({"type": "command", "enable": True, "gait": "trot"})
+                await c1.send(on)
+                await asyncio.sleep(0.1)
+                sent()
+                await c2.send(json.dumps({"type": "command", "enable": True}))   # a viewer cannot drive
+                await asyncio.sleep(0.1)
+                assert sent() == []
+                await c2.send(json.dumps({"type": "command", "enable": False}))  # but it can stop
+                m1 = json.loads(await asyncio.wait_for(c1.recv(), 2))
+                m2 = json.loads(await asyncio.wait_for(c2.recv(), 2))
+                assert (m1["type"], m1["driver"]) == ("hello", False) and (m2["type"], m2["driver"]) == ("hello", True)
+                await c1.send(on)                                                  # the old driver's next enable
+                await asyncio.sleep(0.1)
+                got = sent()
+                assert len(got) == 1 and got[0] is not None and got[0].flags & 1 == 0, got
+            for origin, ok in ((None, True), ("http://127.0.0.1:8080", True), ("http://localhost:8080", True),
+                               ("http://[::1]:8080", True), ("https://evil.example", False),
+                               ("http://127.0.0.1.evil.example", False)):
+                if ok:
+                    async with connect(url, origin=origin) as c:
+                        await c.recv()
+                else:
+                    with pytest.raises(InvalidStatus):
+                        async with connect(url, origin=origin):
+                            pass
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+            for f in (fd, master, slave):
+                os.close(f)
+
+    asyncio.run(body())
+
+    class Client:  # hashable, as a ServerConnection is
+        def __init__(self, buffered):
+            self.transport = types.SimpleNamespace(get_write_buffer_size=lambda: buffered)
+
+    def client(buffered):
+        return Client(buffered)
+
+    b = Bridge(None, None, {})
+    fast, slow = client(0), client(10 ** 6)
+    b.controls = {fast, slow}
+    assert b._readers() == [fast]
+
+
 def test_bridge_refuses_clients_without_the_token():
     """Anyone who can reach the port could otherwise arm the robot, from any device or web page on the
     network (D41)."""
