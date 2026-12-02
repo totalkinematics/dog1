@@ -7,8 +7,9 @@
 //   Active   closed loop, following commands.
 //   Holding  closed loop, holding the last targets: commands stopped arriving
 //            for COMMAND_TIMEOUT_MS. Leaving it needs a fresh enable edge.
-//   Fault    a driver stopped reporting or reported an error: e-stop all,
-//            latched until a clear request with every driver healthy.
+//   Fault    a driver stopped reporting or reported an error, or an arm request
+//            found one so: e-stop all, latched until a clear request with every
+//            driver answering. Arming needs every driver error-free (D38).
 #pragma once
 
 #include <stdint.h>
@@ -36,7 +37,8 @@ class Supervisor {
   FaultCode fault() const { return fault_; }
   uint8_t faultNode() const { return fault_node_; }
   bool commandsFresh(uint32_t now_ms) const;
-  FaultCode checkDrivers(uint32_t now_ms, uint8_t& node) const;
+  // with_errors false checks only that every driver answers.
+  FaultCode checkDrivers(uint32_t now_ms, uint8_t& node, bool with_errors = true) const;
 
  private:
   void enterFault(FaultCode code, uint8_t node);

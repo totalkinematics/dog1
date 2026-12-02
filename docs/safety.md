@@ -38,9 +38,16 @@ In order of preference:
 4. **Pull the battery** off its adapter if the switch can't be reached.
 
 The firmware also e-stops every driver on its own when a driver stops
-reporting for **200 ms** or reports an axis error (Fault). The e-stop repeats
-every 100 ms and stays latched until an operator presses Clear fault with all
-12 drivers healthy.
+reporting for **200 ms** or reports an axis error, or when an arm request
+finds one so (Fault; the app shows the node). The e-stop repeats every 100 ms
+and stays latched until an operator presses Clear fault with all 12 drivers
+answering. The firmware then clears the drivers' errors; arming needs all 12
+error-free (D38).
+
+**Each driver also stops on its own.** Its watchdog drops it to idle (limp)
+**0.1 s** after the last CAN frame addressed to it (D38). A hung or reset
+Teensy, a cut CAN pair or an unplugged CAN lead therefore leaves no joint
+powered: the robot sits or falls.
 
 **There is no wireless hardware e-stop.** The RC kit in the spec was dropped
 (D20); every remote stop goes through the Pi and the Teensy. Keep the main
@@ -73,8 +80,9 @@ switch within reach during every test.
 - **Detect people.** Nothing on the robot detects a hand in a leg.
 - **Survive bad calibration.** The limits are only as good as the joint zeros.
   An uncalibrated joint can be commanded into a hard stop.
-- **Protect against firmware faults.** If the Teensy hangs with the drivers in
-  closed loop, they keep their last position target. Use the main switch.
+- **Protect against every firmware fault.** A Teensy that stops talking to the
+  drivers lets them go limp within 0.1 s (D38). A Teensy that hangs while it
+  still sends frames is not caught. Use the main switch.
 
 **The simulator differs.** In `sim/sim_server.py`, Idle and Fault hold the
 last pose instead of going limp (D31). Do not take the simulator's behaviour
@@ -104,8 +112,8 @@ as what the robot does when disarmed.
   protection on, hands clear of the line the rope would whip along.
 - **Calibration** (`docs/calibration.md`): robot on its stand, legs free to
   swing, nothing within leg reach.
-- **Flashing the Teensy** resets it; the drivers keep their last state for up
-  to 200 ms, then fault. Flash with the robot on its stand.
+- **Flashing the Teensy** resets it; each driver goes limp 0.1 s after the
+  Teensy's last frame (D38). Flash with the robot on its stand.
 - **Bench supply:** current-limit it (1 A) for first power of the bucks and
   the logic.
 

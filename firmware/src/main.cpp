@@ -37,6 +37,7 @@ constexpr uint32_t kIqPeriodUs = 1000000u / pr::IQ_POLL_RATE_HZ;
 constexpr uint32_t kEncoderPeriodUs = 1000000u / pr::ENCODER_FEEDBACK_RATE_HZ;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
+constexpr uint32_t kIdleRepeatMs = 100u;
 constexpr uint32_t kTofPollMs = 2u;
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 
@@ -331,6 +332,9 @@ void setup() {
     gIqMeasured[i] = 0.0f;
   }
   dog1::canhw::begin(pr::CAN_BAUD);
+  // A Teensy reset can find drivers in closed loop or tripped by their watchdog (D38).
+  clearAll();
+  setAllAxes(od::kIdle);
   analogReadResolution(pr::FSR_ADC_BITS);
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) gFsrZero[l] = 0.0f;
   gImuReady = dog1::imuhw::begin(static_cast<uint16_t>(pr::IMU_REPORT_INTERVAL_MS));
@@ -344,6 +348,7 @@ void loop() {
   static uint32_t lastIq = 0;
   static uint32_t lastEncoder = 0;
   static uint32_t lastEstop = 0;
+  static uint32_t lastIdle = 0;
   static uint32_t lastTelemetry = 0;
   static uint32_t lastReport = 0;
   static uint32_t lastTof = 0;
@@ -380,6 +385,14 @@ void loop() {
   if (nowUs - lastIq >= kIqPeriodUs) {
     lastIq = nowUs;
     for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestIq(node));
+  }
+  // In Idle, repeat Idle and clear the drivers' latched errors (a watchdog trip, the
+  // e-stop's own bit), so a lost frame leaves no joint powered and a stale error does
+  // not block arming. Arming still needs every driver error-free (D38).
+  if (gMode == Mode::Idle && nowMs - lastIdle >= kIdleRepeatMs) {
+    lastIdle = nowMs;
+    clearAll();
+    setAllAxes(od::kIdle);
   }
   if (gMode == Mode::Fault && nowMs - lastEstop >= kEstopRepeatMs) {
     lastEstop = nowMs;

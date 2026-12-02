@@ -54,6 +54,7 @@ ENCODER_FEEDBACK_RATE_HZ = 100 # encoder estimates requested by remote frame; OD
 IQ_POLL_RATE_HZ = 25           # Get_Iq requests per driver (foot contact backup)
 COMMAND_TIMEOUT_MS = 300       # no command for this long: stop and hold stance
 DRIVER_FEEDBACK_TIMEOUT_MS = 200   # missing heartbeat or encoder data: fault
+DRIVER_WATCHDOG_S = 0.1        # each driver goes idle this long after the last frame addressed to it (D38)
 JOINT_SPEED_MAX_RAD_S = 15.0   # joint target slew limit
 
 # Gait and command link (decisions D23).

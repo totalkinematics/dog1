@@ -1620,3 +1620,28 @@ Bus load, D22's encoder row replaced (a remote frame is about 50 bits with stuff
 
 Settle it on the first board: read `odrv0.fw_version_minor` and `fw_version_revision`, and watch the bus for 5 s
 with the Teensy off: only heartbeats (0x001) should appear.
+
+## D38. Drivers stop on their own; Clear fault works (amends D22; review 2026-12-01, D1E-2, D1E-1, D1E-5)
+
+**Watchdog.** As first written, every stop except the main switch went through the Teensy and one CAN pair: a
+hung or reset Teensy, or a cut pair, left the drivers in closed loop on their last target. ODrive 0.5.1 has an
+axis watchdog (`axis.hpp`: `enable_watchdog`, `watchdog_timeout`, off by default); every CAN frame addressed to
+the axis feeds it (`can_simple.cpp`), and when it trips the axis leaves closed loop and sets
+`ERROR_WATCHDOG_TIMER_EXPIRED`. Each driver now runs it at `DRIVER_WATCHDOG_S` = 0.1 s (`docs/calibration.md`
+section 1). The Teensy addresses every node at least every 10 ms in every mode (encoder poll, D37), so only a
+silent Teensy or a broken bus trips it.
+
+**Idle means idle.** The firmware sends Clear_Errors and Set_Axis_State(IDLE) to every node at boot and every
+100 ms while in Idle. A lost Idle frame can no longer leave a joint powered while the app says idle, and the
+watchdog bit a Teensy reset leaves behind does not block arming.
+
+**Clear fault.** Fault e-stops every driver, and ODrive 0.5.1 latches `ERROR_ESTOP_REQUESTED` in each one's error
+word until a Clear_Errors frame (`can_simple.cpp`). The old clear needed every driver error-free before it sent
+Clear_Errors, so it could never succeed. Now leaving Fault needs every driver **answering** (heartbeat and encoder
+fresh); the firmware clears their errors on the way to Idle, and arming needs every driver **error-free**.
+
+**A refused arm enters Fault.** An arm request while a driver is silent or in error used to do nothing. It now
+enters Fault, so the app shows the fault and the node (`docs/calibration.md` section 2 says so).
+
+Not done: the heartbeat's axis state is still not read. The watchdog and the error word cover a driver that
+drops out of closed loop; a lost closed-loop command on arming leaves that one joint limp with no fault.

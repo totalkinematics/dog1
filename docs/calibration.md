@@ -34,6 +34,8 @@ so check `odrv0.fw_version_minor` and `fw_version_revision` first):
 | `can.config.baud_rate` | 1000000 | 1 Mbit/s bus (D22) |
 | `axis0.config.can_node_id` | from the table in `docs/wiring.md` section 2 | FL 1-3, FR 4-6, BL 7-9, BR 10-12 |
 | `axis0.config.can_heartbeat_rate_ms` | 100 | 10 Hz heartbeat (D22) |
+| `axis0.config.enable_watchdog` | `True` | a driver that hears nothing goes idle by itself (D38) |
+| `axis0.config.watchdog_timeout` | 0.1 | seconds; `DRIVER_WATCHDOG_S`. Every frame addressed to the node feeds it, and the Teensy addresses each node every 10 ms in every mode |
 | motor pole pairs | per the bought motor's datasheet | |
 | encoder | AS5047P absolute, 14 bit, on the 8 mm diametric magnet | |
 | `axis0.motor.config.current_lim` | see below | joint torque limit |

@@ -138,6 +138,53 @@ def test_feedback_is_requested(tmp_path):
     assert "send(od::requestEncoder(node))" in main and "send(od::requestIq(node))" in main
 
 
+def test_supervisor_clears_the_estop_it_caused():
+    """Fault e-stops every driver, and ODrive 0.5.1 latches ESTOP_REQUESTED in each one's error
+    word until a Clear_Errors frame (D38). Clear fault must work while the drivers still report
+    it; arming must not, and a refused arm must say why."""
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    estop = 0x4000
+
+    def drivers(t, err=0, silent=()):
+        for n in range(1, 13):
+            if n not in silent:
+                s.heartbeat(n, t, err)
+                s.encoder(n, t)
+
+    drivers(0)
+    s.command(0, False)
+    s.command(10, True)
+    drivers(10)
+    assert s.update(10) == 1
+    drivers(20, err=1)
+    assert s.update(20) == 3          # a driver error: fault, and the firmware e-stops all
+    drivers(250, err=estop, silent=(4,))
+    s.command(250, False)
+    s.clear_fault(250)
+    assert s.update(250) == 3         # node 4 silent for 230 ms: no clear
+    drivers(260, err=estop)
+    s.clear_fault(260)
+    assert s.update(260) == 0         # all answering: idle, though each still reports the e-stop
+    drivers(300, err=estop)           # this heartbeat left before the firmware's Clear_Errors
+    s.command(310, True)
+    assert s.update(310) == 3 and s.fault() == 2 and s.fault_node() == 1   # refused arm: fault, with the node
+    drivers(400)
+    s.clear_fault(400)
+    s.command(410, False)
+    s.command(420, True)
+    drivers(420)
+    assert s.update(420) == 1         # error-free: armed
+
+
+def test_driver_watchdog_is_fed_in_every_mode():
+    """A driver whose watchdog trips goes idle (D38). The firmware addresses every node at the
+    encoder poll rate in every mode, so the watchdog must outlast a few poll periods."""
+    assert 1.0 / P.ENCODER_FEEDBACK_RATE_HZ * 3 <= P.DRIVER_WATCHDOG_S < P.COMMAND_TIMEOUT_MS / 1000.0
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    setup = main[main.index("void setup()"):main.index("void loop()")]
+    assert "setAllAxes(od::kIdle)" in setup
+
+
 LINK_CPP = r"""
 #include <cstdio>
 #include "link.h"
