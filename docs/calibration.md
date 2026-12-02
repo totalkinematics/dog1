@@ -94,13 +94,17 @@ Every power-up from here on follows the power-up rule (section 0): every joint
 within +/-15 deg of the zero pose when the switch goes on.
 
 1. Logic only (`docs/wiring.md` section 7). USB serial on the Teensy prints
-   once a second: `dog1 self-test ok, mode idle, rejected targets 0, imu ok,
-   range sensor ok`. A `FAILED` self-test or a missing sensor stops here.
+   once a second: `dog1 self-test ok, mode idle, rejected targets 0, CAN
+   frames dropped 0, imu ok, range sensor ok`. A `FAILED` self-test or a
+   missing sensor stops here. The dropped count climbs while no driver is on
+   the bus: nothing acknowledges the frames.
 2. Start the app (`README.md`), connect to the robot. Telemetry shows mode
    `idle`, fault `none`, self-test `ok`.
 3. Connect the CAN bus and power the drivers. If any driver is silent the
    app shows the fault and its node id once you arm; fix wiring or the node
-   id before going on.
+   id before going on. Reset the Teensy: `CAN frames dropped` must stay at
+   0, in Idle and armed. If it climbs, the transmit queue overflows: note how
+   fast, and do not trot until it is fixed (the check's C7).
 4. Restart detection (D51), robot on its stand, disarmed. Unplug one
    driver's CAN lead for 2 s and plug it back: the app must not show
    `turn_lost` (the driver's heartbeat carries its watchdog error, 0x800;

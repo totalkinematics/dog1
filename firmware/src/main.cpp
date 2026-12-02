@@ -70,7 +70,10 @@ bool gTofReady = false;
 
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
 
-void send(const od::Frame& f) { (void)dog1::canhw::write(f); }
+uint32_t gTxDropped = 0;  // frames the transmit queue refused, on the self-test line
+void send(const od::Frame& f) {
+  if (!dog1::canhw::write(f)) ++gTxDropped;
+}
 
 void setAllAxes(uint32_t state) {
   for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::setAxisState(node, state));
@@ -410,6 +413,7 @@ void loop() {
   static uint32_t lastEncoder = 0;
   static uint32_t lastEstop = 0;
   static uint32_t lastIdle = 0;
+  static bool idleClear = false;
   static uint32_t lastVbus = 0;
   static uint32_t lastTelemetry = 0;
   static uint32_t lastReport = 0;
@@ -456,11 +460,17 @@ void loop() {
   }
   // In Idle, repeat Idle and clear the drivers' latched errors (a watchdog trip, the
   // e-stop's own bit), so a lost frame leaves no joint powered and a stale error does
-  // not block arming. Arming still needs every driver error-free (D38).
-  if (gMode == Mode::Idle && nowMs - lastIdle >= kIdleRepeatMs) {
+  // not block arming. Arming still needs every driver error-free (D38). Each goes every
+  // 100 ms, the two 50 ms apart: together with the polls they overran the 40 frames
+  // the transmit queue holds.
+  if (gMode == Mode::Idle && nowMs - lastIdle >= kIdleRepeatMs / 2u) {
     lastIdle = nowMs;
-    clearAll(nowMs);
-    setAllAxes(od::kIdle);
+    idleClear = !idleClear;
+    if (idleClear) {
+      clearAll(nowMs);
+    } else {
+      setAllAxes(od::kIdle);
+    }
   }
   if (gMode == Mode::Fault && nowMs - lastEstop >= kEstopRepeatMs) {
     lastEstop = nowMs;
@@ -478,6 +488,8 @@ void loop() {
     Serial.print(modeName(gMode));
     Serial.print(", rejected targets ");
     Serial.print(gRejected);
+    Serial.print(", CAN frames dropped ");
+    Serial.print(gTxDropped);
     Serial.print(", imu ");
     Serial.print(gImuReady ? "ok" : "missing");
     Serial.print(", range sensor ");
