@@ -55,6 +55,11 @@ IQ_POLL_RATE_HZ = 25           # Get_Iq requests per driver (foot contact backup
 COMMAND_TIMEOUT_MS = 300       # no command for this long: stop and hold stance
 DRIVER_FEEDBACK_TIMEOUT_MS = 200   # missing heartbeat or encoder data: fault
 DRIVER_WATCHDOG_S = 0.1        # each driver goes idle this long after the last frame addressed to it (D38)
+DRIVER_HEARTBEAT_MS = 100      # heartbeat period set on each driver (D22)
+DRIVER_VEL_LIMIT_TURN_S = 30.0 # driver velocity limit; the slew limit is 22.9 motor turns/s (D40)
+DRIVER_UNDERVOLTAGE_V = 18.0   # 6 cells at 3.0 V (D40)
+DRIVER_OVERVOLTAGE_V = 26.5    # a full pack is 25.2 V; protects the two bucks (D40)
+DRIVER_REGEN_LIMIT_A = 10.0    # each driver's regenerated bus current into the pack; no brake resistor (D40)
 JOINT_SPEED_MAX_RAD_S = 15.0   # joint target slew limit
 
 # Gait and command link (decisions D23).
@@ -71,6 +76,7 @@ APP_COMMAND_PERIOD_MS = 50     # app command rate, 6 per COMMAND_TIMEOUT_MS (D32
 
 # Sensing (decisions D24).
 MOTOR_KV = 170.0               # MAD 5008 EEE V2.0, 170 KV (decisions D33)
+MOTOR_POLE_PAIRS = 14          # MAD product page (D40)
 MOTOR_KT_NM_PER_A = 8.27 / MOTOR_KV   # approximate torque constant; the firmware follows it
 MOTOR_TESTED_TORQUE_NM = 1.09  # vendor test at MOTOR_TESTED_CURRENT_A (D33)
 MOTOR_TESTED_CURRENT_A = 20.6

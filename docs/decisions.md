@@ -1676,3 +1676,29 @@ instead of 1.7x.
 firmware yet (review D1E-4). Bench test to add to D33's on the sample motors: torque at 10, 15 and 20.6 A, and
 10 minutes at 9 A with no airflow with the motor plate's temperature logged. If the plate passes 60 C, print the
 carriers and hip blocks' motor plates in PET-CF, PC or PA-CF, or put a 3 mm aluminium disc under each motor.
+
+## D40. Driver settings come from one script (review 2026-12-01, D1E-9)
+
+The driver table in `docs/calibration.md` had seven rows. ODrive 0.5.1's defaults for the rest stop the robot or
+leave the pack unprotected (`controller.hpp`, `motor.hpp`, `odrive_main.h` at `fw-v0.5.1`): `vel_limit` 2 turn/s
+with the overspeed error on, against the trot's 11.2 motor turns/s and the 22.9 of the slew limit; 7 pole pairs
+(the MAD 5008 has 14); `torque_constant` 0.04; an incremental encoder; a 2 ohm brake resistor that is not fitted;
+an 8 V undervoltage and a 59.9 V overvoltage trip; no watchdog.
+
+`firmware/xdrive_config.py NODE [--commissioning]` prints the `odrivetool` lines for one board, every value from
+`cad/parameters.py`, and `docs/calibration.md` section 1 runs it. Values and reasons:
+
+| Setting | Value | Why |
+|---|---|---|
+| `vel_limit` | 30 turn/s (`DRIVER_VEL_LIMIT_TURN_S`) | above the 22.9 turn/s slew limit; the overspeed trip is 1.2x that, 36 turn/s, below the 51 turn/s a 170 KV motor reaches at 18 V |
+| `pos_gain`, `vel_gain`, `vel_integrator_gain` | 80, 0.0758, 0 | ODrive's position-velocity cascade with no integrator is a PD; these make it the simulator's joint PD (`SIM_JOINT_KP` 80, `SIM_JOINT_KV` 1) through 9.6:1 at 0.9. Starting values: tune on the stand |
+| encoder | `ENCODER_MODE_SPI_ABS_AMS`, CS pin 7, cpr 16384 | the on-board AS5047P. The CS pin is from two community configurations of this board, not Makerbase: read the factory value first |
+| `brake_resistance`, `dc_max_negative_current` | 0, -10 A (`DRIVER_REGEN_LIMIT_A`) | no resistor is fitted, so regenerated current goes back to the pack and the other drivers |
+| bus trips | 18.0 V, 26.5 V | 6 cells at 3.0 V; a full pack is 25.2 V, and the LM2596 takes 40 V at most |
+| `current_lim` | 20.6 A, half to commission | D39 |
+| start-up | no calibration, no closed loop | nothing moves until the Teensy arms it |
+
+**Bench, on the first board:** dump the factory configuration before writing; with the leg on the stand and the
+pack full, swing a joint fast and stop it while reading `odrv0.vbus_voltage`. If the bus climbs toward 26.5 V the
+pack is not taking the regenerated current, and a brake resistor is needed (the owner's call: the XDrive Mini's
+AUX output is not confirmed).

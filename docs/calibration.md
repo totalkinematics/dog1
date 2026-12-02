@@ -23,25 +23,29 @@ legs free to swing. Read `docs/safety.md` first. Wiring is in
 
 Keep the firmware the board ships with: ODrive CANSimple, an ODrive 0.5.1 fork. The spec's Murshid
 `dev-get_iq` firmware could not be found (D20, D35). **Do not run the `odrivetool` firmware upgrade.** It bricks
-the board, and recovering it needs an ST-Link. Set the unused `axis1.config.can_node_id` to 63 so axis1 never
-answers on the bus. Then check that the board replies to a `Get_Iq` (0x014) remote frame and to `Set_Input_Pos`.
-If it doesn't, the CAN fix that CARA 2 used is needed (spec section 2), and dog1 has no source for it. Then, with
-`odrivetool` over USB (setting names as in ODrive 0.5.1; 0.5.2 renamed the CAN ones to `config.can.*`,
-so check `odrv0.fw_version_minor` and `fw_version_revision` first):
+the board, and recovering it needs an ST-Link.
 
-| Setting | Value | Why |
-|---|---|---|
-| `can.config.baud_rate` | 1000000 | 1 Mbit/s bus (D22) |
-| `axis0.config.can_node_id` | from the table in `docs/wiring.md` section 2 | FL 1-3, FR 4-6, BL 7-9, BR 10-12 |
-| `axis0.config.can_heartbeat_rate_ms` | 100 | 10 Hz heartbeat (D22) |
-| `axis0.config.enable_watchdog` | `True` | a driver that hears nothing goes idle by itself (D38) |
-| `axis0.config.watchdog_timeout` | 0.1 | seconds; `DRIVER_WATCHDOG_S`. Every frame addressed to the node feeds it, and the Teensy addresses each node every 10 ms in every mode |
-| motor pole pairs | per the bought motor's datasheet | |
-| encoder | AS5047P absolute, 14 bit, on the 8 mm diametric magnet | |
-| `axis0.motor.config.current_lim` | see below | joint torque limit |
+1. Connect `odrivetool` over USB to one board. Read `odrv0.fw_version_minor` and `fw_version_revision`: the
+   setting names below are 0.5.1's (0.5.2 renamed the CAN ones to `config.can.*`, D37). Dump the factory
+   settings once (`odrv0.axis0.encoder.config`, `odrv0.config`) and keep them.
+2. Print the settings for this board's node id (`docs/wiring.md` section 2) and paste them into `odrivetool`:
 
-Run the motor and encoder calibration on each driver with its motor
-unloaded (before the rope goes on), save, and label the board with its node id.
+   ```sh
+   uv run python firmware/xdrive_config.py NODE --commissioning
+   ```
+
+   The script sets every value from `cad/parameters.py` and says why on each line: CAN id and heartbeat, the
+   watchdog (D38), no start-up calibration or closed loop, 14 pole pairs, the AS5047P in absolute SPI mode, the
+   current limit, a velocity limit above the slew limit (the default 2 turn/s faults the trot), position gains
+   that match the simulator, no brake resistor, and bus voltage trips for a 6-cell pack (D40). If the board has
+   an axis1, set its node id to 63 so it never answers. Without `--commissioning` it sets the full current.
+3. Reboot. Run the motor and encoder calibration with the motor unloaded (before the rope goes on):
+   `odrv0.axis0.requested_state = AXIS_STATE_FULL_CALIBRATION_SEQUENCE`. Then set
+   `odrv0.axis0.motor.config.pre_calibrated = True` and `odrv0.axis0.encoder.config.pre_calibrated = True`, save,
+   reboot, and read both back: they must still be `True`.
+4. Check on the bus that the board answers a `Get_Iq` (0x014) and an encoder estimates (0x009) remote frame and
+   follows `Set_Input_Pos`. If it doesn't, the CAN fix that CARA 2 used is needed (spec section 2), and dog1 has
+   no source for it. Label the board with its node id.
 
 **Current limit.** `current_lim` is `DRIVER_CURRENT_LIM_A` = **20.6 A**, the current the motor was tested to
 (1.09 Nm, D33). Through the capstan (motor torque x 9.6 x 0.9 rope efficiency) that is **9.4 Nm at the joint**,

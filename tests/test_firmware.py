@@ -185,6 +185,36 @@ def test_driver_watchdog_is_fed_in_every_mode():
     assert "setAllAxes(od::kIdle)" in setup
 
 
+def test_driver_settings():
+    """docs/calibration.md section 1 runs firmware/xdrive_config.py on every driver (D40). ODrive 0.5.1's
+    defaults fault the trot (vel_limit 2 turn/s), assume 7 pole pairs and leave the watchdog off."""
+    import importlib.util
+    import math
+
+    spec = importlib.util.spec_from_file_location("xdrive_config", ROOT / "firmware" / "xdrive_config.py")
+    xc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(xc)
+    s = {name.split(".", 1)[1]: value for name, value, _ in xc.settings(5)}
+    assert not any(".config.can." in n for n in s), "0.5.2 names; the board runs 0.5.1 (D37)"
+    assert s["axis0.config.can_node_id"] == 5 and s["can.config.baud_rate"] == P.CAN_BAUD
+    assert 2 * s["axis0.config.can_heartbeat_rate_ms"] <= P.DRIVER_FEEDBACK_TIMEOUT_MS
+    assert s["axis0.config.enable_watchdog"] is True and s["axis0.config.watchdog_timeout"] == P.DRIVER_WATCHDOG_S
+    slew_turns = P.JOINT_SPEED_MAX_RAD_S * P.CAPSTAN_RATIO / (2 * math.pi)
+    assert s["axis0.controller.config.vel_limit"] >= 1.25 * slew_turns
+    assert s["axis0.controller.config.vel_limit"] * 1.2 < P.MOTOR_KV * P.DRIVER_UNDERVOLTAGE_V / 60
+    assert s["axis0.motor.config.current_lim"] == P.DRIVER_CURRENT_LIM_A
+    assert dict((n.split(".", 1)[1], v) for n, v, _ in xc.settings(5, True))["axis0.motor.config.current_lim"] \
+        == round(P.DRIVER_CURRENT_LIM_A / 2, 1)
+    k = P.CAPSTAN_RATIO ** 2 * P.CAPSTAN_EFFICIENCY / (2 * math.pi)
+    vg, pg = s["axis0.controller.config.vel_gain"], s["axis0.controller.config.pos_gain"]
+    assert abs(vg * k - P.SIM_JOINT_KV) < 1e-3 and abs(vg * pg * k - P.SIM_JOINT_KP) < 0.05
+    assert 6 * 4.2 < s["config.dc_bus_overvoltage_trip_level"] < 28 and s["config.dc_bus_undervoltage_trip_level"] >= 6 * 3.0
+    assert s["config.brake_resistance"] == 0 and s["config.dc_max_negative_current"] < 0
+    for bad in (0, 13):
+        with pytest.raises(ValueError):
+            xc.settings(bad)
+
+
 LINK_CPP = r"""
 #include <cstdio>
 #include "link.h"
