@@ -45,6 +45,7 @@ def entries(P):
         ("CONTROL_RATE_HZ", P.CONTROL_RATE_HZ, "control loop rate (Hz, D22)"),
         ("CAN_BAUD", P.CAN_BAUD, "CAN bit rate (D22)"),
         ("CAN_COMMAND_RATE_HZ", P.CAN_COMMAND_RATE_HZ, "Set_Input_Pos rate per driver (Hz, D22)"),
+        ("ENCODER_FEEDBACK_RATE_HZ", P.ENCODER_FEEDBACK_RATE_HZ, "encoder estimate request rate per driver (Hz, D37)"),
         ("IQ_POLL_RATE_HZ", P.IQ_POLL_RATE_HZ, "Get_Iq request rate per driver (Hz, D22)"),
         ("COMMAND_TIMEOUT_MS", P.COMMAND_TIMEOUT_MS, "command watchdog (ms, D22)"),
         ("DRIVER_FEEDBACK_TIMEOUT_MS", P.DRIVER_FEEDBACK_TIMEOUT_MS, "driver heartbeat/encoder timeout (ms, D22)"),

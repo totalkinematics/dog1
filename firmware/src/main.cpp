@@ -34,6 +34,7 @@ constexpr Joint kJoints[dog1::kJointsPerLeg] = {Joint::Abad, Joint::A, Joint::B}
 constexpr uint32_t kCtrlPeriodUs = 1000000u / pr::CONTROL_RATE_HZ;
 constexpr uint32_t kCmdPeriodUs = 1000000u / pr::CAN_COMMAND_RATE_HZ;
 constexpr uint32_t kIqPeriodUs = 1000000u / pr::IQ_POLL_RATE_HZ;
+constexpr uint32_t kEncoderPeriodUs = 1000000u / pr::ENCODER_FEEDBACK_RATE_HZ;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
 constexpr uint32_t kTofPollMs = 2u;
@@ -341,6 +342,7 @@ void loop() {
   static uint32_t lastCtrl = 0;
   static uint32_t lastCmd = 0;
   static uint32_t lastIq = 0;
+  static uint32_t lastEncoder = 0;
   static uint32_t lastEstop = 0;
   static uint32_t lastTelemetry = 0;
   static uint32_t lastReport = 0;
@@ -370,6 +372,10 @@ void loop() {
   if ((gMode == Mode::Active || gMode == Mode::Holding) && nowUs - lastCmd >= kCmdPeriodUs) {
     lastCmd = nowUs;
     sendTargets();
+  }
+  if (nowUs - lastEncoder >= kEncoderPeriodUs) {
+    lastEncoder = nowUs;
+    for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestEncoder(node));
   }
   if (nowUs - lastIq >= kIqPeriodUs) {
     lastIq = nowUs;

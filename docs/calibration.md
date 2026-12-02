@@ -23,18 +23,17 @@ legs free to swing. Read `docs/safety.md` first. Wiring is in
 
 Keep the firmware the board ships with: ODrive CANSimple, an ODrive 0.5.1 fork. The spec's Murshid
 `dev-get_iq` firmware could not be found (D20, D35). **Do not run the `odrivetool` firmware upgrade.** It bricks
-the board, and recovering it needs an ST-Link. Set the unused `axis1.config.can.node_id` to 63 so axis1 never
+the board, and recovering it needs an ST-Link. Set the unused `axis1.config.can_node_id` to 63 so axis1 never
 answers on the bus. Then check that the board replies to a `Get_Iq` (0x014) remote frame and to `Set_Input_Pos`.
 If it doesn't, the CAN fix that CARA 2 used is needed (spec section 2), and dog1 has no source for it. Then, with
-`odrivetool` over USB (setting names as in ODrive 0.5.x; check them against
-your firmware build):
+`odrivetool` over USB (setting names as in ODrive 0.5.1; 0.5.2 renamed the CAN ones to `config.can.*`,
+so check `odrv0.fw_version_minor` and `fw_version_revision` first):
 
 | Setting | Value | Why |
 |---|---|---|
 | `can.config.baud_rate` | 1000000 | 1 Mbit/s bus (D22) |
-| `axis0.config.can.node_id` | from the table in `docs/wiring.md` section 2 | FL 1-3, FR 4-6, BL 7-9, BR 10-12 |
-| `axis0.config.can.heartbeat_rate_ms` | 100 | 10 Hz heartbeat (D22) |
-| `axis0.config.can.encoder_rate_ms` | 10 | 100 Hz encoder estimates (D22) |
+| `axis0.config.can_node_id` | from the table in `docs/wiring.md` section 2 | FL 1-3, FR 4-6, BL 7-9, BR 10-12 |
+| `axis0.config.can_heartbeat_rate_ms` | 100 | 10 Hz heartbeat (D22) |
 | motor pole pairs | per the bought motor's datasheet | |
 | encoder | AS5047P absolute, 14 bit, on the 8 mm diametric magnet | |
 | `axis0.motor.config.current_lim` | see below | joint torque limit |

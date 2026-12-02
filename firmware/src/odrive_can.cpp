@@ -42,6 +42,12 @@ Frame blank(uint8_t node, uint8_t cmd, uint8_t len) {
   return f;
 }
 
+Frame request(uint8_t node, uint8_t cmd) {
+  Frame f = blank(node, cmd, 8);
+  f.rtr = true;
+  return f;
+}
+
 bool isReply(const Frame& f, uint8_t cmd, uint8_t min_len) {
   return !f.rtr && cmdOf(f.id) == cmd && f.len >= min_len;
 }
@@ -74,11 +80,9 @@ Frame estop(uint8_t node) { return blank(node, kEstop, 0); }
 
 Frame clearErrors(uint8_t node) { return blank(node, kClearErrors, 0); }
 
-Frame requestIq(uint8_t node) {
-  Frame f = blank(node, kGetIq, 8);
-  f.rtr = true;
-  return f;
-}
+Frame requestIq(uint8_t node) { return request(node, kGetIq); }
+
+Frame requestEncoder(uint8_t node) { return request(node, kEncoderEstimates); }
 
 bool parseHeartbeat(const Frame& f, uint32_t& axis_error, uint8_t& axis_state) {
   if (!isReply(f, kHeartbeat, 5)) return false;

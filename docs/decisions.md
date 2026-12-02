@@ -985,7 +985,7 @@ alone would need 1.56 Mbit/s. dog1 runs the control loop (IK, gait, safety) at
 | Traffic | Rate per driver | Frames/s | Bits/s |
 |---|---|---|---|
 | Set_Input_Pos | 200 Hz | 2400 | 312 k |
-| Encoder estimates (cyclic) | 100 Hz | 1200 | 156 k |
+| Encoder estimates (requested, D37) | 100 Hz | 1200 | 156 k |
 | Heartbeat | 10 Hz | 120 | 16 k |
 | Get_Iq request and reply | 25 Hz | 300 + 300 | 54 k |
 | **Total** | | | **about 538 kbit/s, 54% load** |
@@ -1597,3 +1597,26 @@ clash: all 8 pitch boards and both left ab/ad boards.
 
 The simulator counts all 12 boards in the e-box mass (`MASS_EBOX_ELECTRONICS`). Wherever they go, move that
 mass. Once a placement is chosen, add the board envelope to `cad/check_motor_clearance.py`.
+
+
+## D37. Driver feedback is requested, not cyclic (amends D22; review 2026-12-01, D1E-7)
+
+The XDrive Mini ships with an ODrive 0.5.1 fork (D20, D35). In ODrive `fw-v0.5.1` the only message a driver
+sends unasked is its heartbeat (`interface_can.cpp`, `can_heartbeat_rate_ms`). Encoder estimates (0x009), like
+Get_Iq, are sent only in answer to a remote frame (`can_simple.cpp`, `if (msg.rtr)`). Cyclic encoder messages and
+the `axis0.config.can.*` setting names came in 0.5.2. The supervisor needs an encoder frame from all 12 nodes
+before it arms (D22), so as first written the robot could never arm and every joint read 0.
+
+The firmware now sends a remote frame for 0x009 to every node at `ENCODER_FEEDBACK_RATE_HZ` (100 Hz), next to
+the Get_Iq poll. `docs/calibration.md` uses the 0.5.1 names (`axis0.config.can_node_id`,
+`axis0.config.can_heartbeat_rate_ms`) and no longer sets an encoder rate.
+
+Bus load, D22's encoder row replaced (a remote frame is about 50 bits with stuffing):
+
+| Traffic | Rate per driver | Frames/s | Bits/s |
+|---|---|---|---|
+| Encoder request and reply | 100 Hz | 1200 + 1200 | 156 k + 60 k |
+| **Total** | | | **about 600 kbit/s, 60% load** |
+
+Settle it on the first board: read `odrv0.fw_version_minor` and `fw_version_revision`, and watch the bus for 5 s
+with the Teensy off: only heartbeats (0x001) should appear.

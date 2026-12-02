@@ -112,6 +112,32 @@ def test_supervisor_watchdog_rearm_and_faults():
     assert s.update(600) == 3 and s.fault() == 2 and s.fault_node() == 5
 
 
+ODRIVE_CPP = r"""
+#include <cstdio>
+#include "odrive_can.h"
+using namespace dog1::odrive;
+int main() {
+  const Frame e = requestEncoder(7), q = requestIq(7);
+  std::printf("%x %d %d %x %d %d\n", e.id, e.rtr, e.len, q.id, q.rtr, q.len);
+  return 0;
+}
+"""
+
+
+def test_feedback_is_requested(tmp_path):
+    """ODrive 0.5.1 sends only its heartbeat unasked and answers encoder estimates and Get_Iq
+    only to a remote frame (D37), so the firmware must ask for every reading it waits for."""
+    src, exe = tmp_path / "x.cpp", tmp_path / "x"
+    src.write_text(ODRIVE_CPP)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    f"-I{ROOT / 'firmware' / 'include'}", str(src), str(ROOT / "firmware" / "src" / "odrive_can.cpp"),
+                    "-o", str(exe)], check=True)
+    out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
+    assert out == ["e9", "1", "8", "f4", "1", "8"]
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    assert "send(od::requestEncoder(node))" in main and "send(od::requestIq(node))" in main
+
+
 LINK_CPP = r"""
 #include <cstdio>
 #include "link.h"

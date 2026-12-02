@@ -17,6 +17,7 @@ enum Cmd : uint8_t {
   kEncoderEstimates = 0x09,
   kSetInputPos = 0x0C,
   kGetIq = 0x14,
+  kGetVbus = 0x17,
   kClearErrors = 0x18,
 };
 
@@ -43,6 +44,9 @@ Frame setAxisState(uint8_t node, uint32_t state);
 Frame estop(uint8_t node);
 Frame clearErrors(uint8_t node);
 Frame requestIq(uint8_t node);  // remote frame; the driver answers with kGetIq
+// Remote frame; the driver answers with kEncoderEstimates. ODrive 0.5.1 (the
+// XDrive firmware) never sends encoder estimates unasked, only its heartbeat (D37).
+Frame requestEncoder(uint8_t node);
 
 bool parseHeartbeat(const Frame& f, uint32_t& axis_error, uint8_t& axis_state);
 bool parseEncoder(const Frame& f, float& pos_turns, float& vel_turns_s);
