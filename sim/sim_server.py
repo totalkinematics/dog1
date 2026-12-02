@@ -110,12 +110,13 @@ class SimRobot(threading.Thread):
         self.ctl = Controller(self.model, self.data)
         self.sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
         self.sup.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD,
-                        int(P.FOLLOW_ERROR_MS))
+                        int(P.FOLLOW_ERROR_MS), int(P.FOLLOW_ERROR_WINDOW_MS))
         self.cam = CameraRenderer(self.model) if self.frame_period else None
         self.dec = SlipDecoder()
         self.cmd = Command()
         self.mode = MODE_IDLE
         self.qadr = [int(self.model.joint(f"{leg}_{j}").qposadr[0]) for leg in M.LEGS for j in M.JOINTS]
+        self.dadr = [int(self.model.joint(f"{leg}_{j}").dofadr[0]) for leg in M.LEGS for j in M.JOINTS]
         self.touch = [int(self.model.sensor(f"{leg}_touch").adr[0]) for leg in M.LEGS]
         self.tel_period_ms = 1000 // int(P.TELEMETRY_RATE_HZ)
         self.next_tel_ms = 0
@@ -193,6 +194,7 @@ class SimRobot(threading.Thread):
         if self.mode in (MODE_ACTIVE, MODE_HOLDING):
             targets = np.concatenate([ctl.targets[leg] for leg in M.LEGS])
             err = np.abs(targets - self.data.qpos[self.qadr])
+            err[np.abs(self.data.qvel[self.dadr]) >= P.FOLLOW_STALL_RAD_S] = 0.0  # only joints that are not moving
         i = int(np.argmax(err))
         self.sup.motion(now, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[i]), i + 1 if err[i] > 0 else 0)
 

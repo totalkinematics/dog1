@@ -147,7 +147,7 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       float pos = 0.0f;
       float vel = 0.0f;
       if (od::parseEncoder(f, pos, vel)) {
-        if (!gJoint[indexOf(node)].onReading(pos, now_ms)) gSupervisor.onTurnLost(node);
+        if (!gJoint[indexOf(node)].onReading(pos, vel, now_ms)) gSupervisor.onTurnLost(node);
         gSupervisor.onEncoder(node, now_ms);
       }
       break;
@@ -203,6 +203,8 @@ void checkMotion(uint32_t now_ms) {
       for (Joint j : kJoints) {
         const uint8_t node = dog1::canNode(kLegs[l], j);
         const uint8_t i = indexOf(node);
+        // only a joint that is not moving: a healthy one lags a fast target while it moves (D45)
+        if (!(fabsf(gJoint[i].rate()) < pr::FOLLOW_STALL_RAD_S)) continue;
         const float e = fabsf(dog1::jointValue(gTarget[l], j) - gJoint[i].joint());
         if (e > worst) {
           worst = e;
@@ -387,7 +389,8 @@ void setup() {
     gIqMeasured[i] = 0.0f;
   }
   dog1::canhw::begin(pr::CAN_BAUD);
-  gSupervisor.setMotionLimits(pr::TILT_FAULT_DEG * kDeg, pr::TILT_FAULT_MS, pr::FOLLOW_ERROR_MAX_RAD, pr::FOLLOW_ERROR_MS);
+  gSupervisor.setMotionLimits(pr::TILT_FAULT_DEG * kDeg, pr::TILT_FAULT_MS, pr::FOLLOW_ERROR_MAX_RAD, pr::FOLLOW_ERROR_MS,
+                              pr::FOLLOW_ERROR_WINDOW_MS);
   // A Teensy reset can find drivers in closed loop or tripped by their watchdog (D38).
   clearAll();
   setAllAxes(od::kIdle);

@@ -69,10 +69,13 @@ switch within reach during every test.
   there. A leg resting far outside its limits (folded under, crossed) cannot
   arm: the app shows fault `pose` and the leg's ab/ad node. Move it back by
   hand, clear the fault and arm again (D44).
-- **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or any
-  joint **0.25 rad** from its target for **500 ms** (a jammed rope, a hard
-  stop, a stalled motor), enters Fault and e-stops every driver: the app shows
-  fault `tilt`, or `following` with the node (D45). A short stumble does not.
+- **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or a
+  joint that is not moving (slower than 1 rad/s) **0.25 rad** from its target
+  for **100 ms** in all within a second (a jammed rope, a hard stop, a stalled
+  motor, also mid-trot), enters Fault and e-stops every driver: the app shows
+  fault `tilt`, or `following` with the node (D45). A stumble shorter than
+  that does not. A joint stuck where the gait barely moves it (a slow trot) is
+  not caught.
 - **Torque.** The XDrive current limits set the joint torque; configure them
   for no more than **20.6 A**, 9.4 Nm at the joint (`docs/calibration.md`, D39).
 - **Forward motion near obstacles.** The range sensor blocks forward walking

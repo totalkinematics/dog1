@@ -1817,6 +1817,18 @@ the IMU stopped.
   on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) and bit 7 while
   the IMU data is older than `IMU_STALE_MS`. The app shows "Battery LOW" and "IMU stale".
 - The simulator server feeds the same checks (`sim/sim_server.py`).
+- **Corrected after the check (2026-12-02, C5).** A continuous 500 ms never tripped in a trot: the target swings
+  back past a stuck joint every 0.5 s period, so the longest stretch past the limit was 320 to 434 ms. Now the
+  time past `FOLLOW_ERROR_MAX_RAD` is summed over the last `FOLLOW_ERROR_WINDOW_MS` (1 s, ten 100 ms slots) and
+  faults at `FOLLOW_ERROR_MS` (100 ms); a jam in a trot is past the limit for 12 to 70% of the time. Only joints
+  slower than `FOLLOW_STALL_RAD_S` (1 rad/s at the joint, from the driver's own velocity estimate) count: a
+  healthy joint lags a fast target by more than 0.25 rad for 20 to 40 ms while it moves (a 0.6 rad joint-mode
+  step at the 15 rad/s slew limit), and three such moves a second would otherwise fault. Arming clears the sum.
+  Host test: one pitch joint or both frozen at 20 points of the cycle on a front and a back leg at 120, 300 and
+  600 mm/s, every freeze the target leaves by more than 0.3 rad (265 of 360) faults with its node, in 0.2 to
+  0.9 s. Sim test: a 600 mm/s trot (peak 0.13 rad) and twelve fast 0.6 rad slider moves do not fault; without
+  the speed gate the moves do. A joint frozen where the target never passes it by 0.3 rad (most freezes at
+  120 mm/s) is not caught: its error stays near the healthy trot's.
 
 Not done, the owner's call: a time limit on Holding after which the robot lowers itself and idles (D22 says
 Holding lasts); a "sit and idle" battery level, which needs a sit motion; a stall check on time at the current

@@ -27,7 +27,9 @@ class Supervisor {
  public:
   Supervisor(uint32_t command_timeout_ms, uint32_t feedback_timeout_ms);
   // The motion limits default to off; the firmware sets them from dog1_params.h.
-  void setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms);
+  // follow_ms is the time past follow_rad summed over the last follow_window_ms.
+  void setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms,
+                       uint32_t follow_window_ms);
 
   // Every valid command from the link. enable is the operator's enable bit.
   void onCommand(uint32_t now_ms, bool enable);
@@ -40,9 +42,11 @@ class Supervisor {
   // node of a leg that may not. An arm request otherwise enters Fault (D44).
   void setArmPose(bool allowed, uint8_t node);
   // Every control tick: the body's tilt (0 when the IMU is stale) and the
-  // largest |target - measured| over the joints, with its node (0 unless the
-  // drivers are in closed loop). Either past its limit for its hold time, in
-  // Active or Holding, enters Fault (D45).
+  // largest |target - measured| over the joints that are not moving, with its
+  // node (0 unless the drivers are in closed loop). Tilt past its limit for its
+  // hold time, or the error past its limit for follow_ms in all within the
+  // window, in Active or Holding, enters Fault (D45). The window catches a jam
+  // in a trot: the target swings back past a stuck joint every period.
   void onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad, uint8_t follow_node);
 
   Mode update(uint32_t now_ms);
@@ -56,6 +60,7 @@ class Supervisor {
 
  private:
   void enterFault(FaultCode code, uint8_t node);
+  uint32_t followOverMs() const;
 
   uint32_t command_timeout_ms_;
   uint32_t feedback_timeout_ms_;
@@ -74,8 +79,12 @@ class Supervisor {
   uint32_t follow_hold_ms_ = 0;
   bool tilted_ = false;
   uint32_t tilt_since_ms_ = 0;
-  bool following_ = false;
-  uint32_t follow_since_ms_ = 0;
+  static constexpr uint8_t kFollowSlots = 10;
+  uint32_t follow_window_ms_ = 0;
+  uint32_t follow_over_ms_[kFollowSlots] = {};  // time past the limit in each tenth of the window
+  uint32_t follow_slot_ = 0;                    // now / slot length for the newest slot
+  uint32_t motion_ms_ = 0;
+  bool motion_seen_ = false;
   uint8_t follow_node_ = 0;
   uint8_t pose_node_ = 0;
   uint32_t heartbeat_ms_[kNodeCount] = {};

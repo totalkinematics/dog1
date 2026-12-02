@@ -67,11 +67,12 @@ void DriverJoint::heard(uint32_t now_ms) {
   heard_ms_ = now_ms;
 }
 
-bool DriverJoint::onReading(float driver_turns, uint32_t now_ms) {
+bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t now_ms) {
   heard(now_ms);
   if (!seen_) offset_ = turnOffset(driver_turns, cal_);  // once per Teensy start (D43, D51)
   seen_ = true;
   last_ = driver_turns;
+  last_s_ = driver_turns_s;
   return !lost_;
 }
 
@@ -87,6 +88,8 @@ bool DriverJoint::onHeartbeat(uint32_t axis_error, uint32_t now_ms) {
 }
 
 float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }
+
+float DriverJoint::rate() const { return last_s_ * kTwoPi / (param::CAPSTAN_RATIO * cal_.direction); }
 
 float DriverJoint::command(float joint_rad) const { return motorTurns(joint_rad, cal_) - offset_; }
 

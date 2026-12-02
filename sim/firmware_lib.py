@@ -41,7 +41,8 @@ _SIGNATURES = {
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
     "dog1_dj_new": (_v, [_f, _f]),
     "dog1_dj_free": (None, [_v]),
-    "dog1_dj_reading": (_i, [_v, _f, _u]),
+    "dog1_dj_reading": (_i, [_v, _f, _f, _u]),
+    "dog1_dj_rate": (_f, [_v]),
     "dog1_dj_heartbeat": (_i, [_v, _u, _u]),
     "dog1_dj_joint": (_f, [_v]),
     "dog1_dj_command": (_f, [_v, _f]),
@@ -71,7 +72,7 @@ _SIGNATURES = {
     "dog1_sup_clear_fault": (None, [_v, _u]),
     "dog1_sup_turn_lost": (None, [_v, _i]),
     "dog1_sup_arm_pose": (None, [_v, _i, _i]),
-    "dog1_sup_limits": (None, [_v, _f, _u, _f, _u]),
+    "dog1_sup_limits": (None, [_v, _f, _u, _f, _u, _u]),
     "dog1_sup_motion": (None, [_v, _u, _f, _f, _i]),
     "dog1_sup_update": (_i, [_v, _u]),
     "dog1_sup_fault": (_i, [_v]),
@@ -195,8 +196,11 @@ class DriverJoint(_Handle):
     def __init__(self, zero_turns: float = 0.0, direction: float = 1.0) -> None:
         super().__init__(direction, zero_turns)
 
-    def reading(self, driver_turns: float, now_ms: int) -> bool:
-        return bool(self._lib.dog1_dj_reading(self._h, driver_turns, now_ms & 0xFFFFFFFF))
+    def reading(self, driver_turns: float, now_ms: int, driver_turns_s: float = 0.0) -> bool:
+        return bool(self._lib.dog1_dj_reading(self._h, driver_turns, driver_turns_s, now_ms & 0xFFFFFFFF))
+
+    def rate(self) -> float:
+        return float(self._lib.dog1_dj_rate(self._h))
 
     def heartbeat(self, axis_error: int, now_ms: int) -> bool:
         return bool(self._lib.dog1_dj_heartbeat(self._h, axis_error, now_ms & 0xFFFFFFFF))
@@ -280,8 +284,9 @@ class Supervisor(_Handle):
     def arm_pose(self, allowed: bool, node: int = 0) -> None:
         self._lib.dog1_sup_arm_pose(self._h, int(allowed), node)
 
-    def limits(self, tilt_rad: float, tilt_ms: int, follow_rad: float, follow_ms: int) -> None:
-        self._lib.dog1_sup_limits(self._h, tilt_rad, tilt_ms, follow_rad, follow_ms)
+    def limits(self, tilt_rad: float, tilt_ms: int, follow_rad: float, follow_ms: int,
+               follow_window_ms: int) -> None:
+        self._lib.dog1_sup_limits(self._h, tilt_rad, tilt_ms, follow_rad, follow_ms, follow_window_ms)
 
     def motion(self, now_ms: int, tilt_rad: float, follow_rad: float = 0.0, node: int = 0) -> None:
         self._lib.dog1_sup_motion(self._h, now_ms & 0xFFFFFFFF, tilt_rad, follow_rad, node)

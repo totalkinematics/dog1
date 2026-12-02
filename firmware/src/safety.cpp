@@ -62,11 +62,19 @@ void Supervisor::requestClearFault(uint32_t now_ms) {
   for (uint32_t& e : axis_error_) e = 0u;  // the next heartbeat re-reports any error that stays
 }
 
-void Supervisor::setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms) {
+void Supervisor::setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms,
+                                 uint32_t follow_window_ms) {
   tilt_max_rad_ = tilt_rad;
   tilt_hold_ms_ = tilt_ms;
   follow_max_rad_ = follow_rad;
   follow_hold_ms_ = follow_ms;
+  follow_window_ms_ = follow_window_ms;
+}
+
+uint32_t Supervisor::followOverMs() const {
+  uint32_t sum = 0;
+  for (uint32_t ms : follow_over_ms_) sum += ms;
+  return sum;
 }
 
 void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad, uint8_t follow_node) {
@@ -74,9 +82,20 @@ void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad,
   if (tilted && !tilted_) tilt_since_ms_ = now_ms;
   tilted_ = tilted;
   const bool following = follow_max_rad_ > 0.0f && !(follow_err_rad <= follow_max_rad_);
-  if (following && !following_) follow_since_ms_ = now_ms;
-  following_ = following;
-  follow_node_ = follow_node;
+  const uint32_t slot_ms = follow_window_ms_ >= kFollowSlots ? follow_window_ms_ / kFollowSlots : 1u;
+  const uint32_t slot = now_ms / slot_ms;
+  const uint32_t dt = motion_seen_ ? now_ms - motion_ms_ : 0u;
+  motion_ms_ = now_ms;
+  motion_seen_ = true;
+  for (uint8_t n = 0; n < kFollowSlots && follow_slot_ != slot; ++n) {
+    ++follow_slot_;
+    follow_over_ms_[follow_slot_ % kFollowSlots] = 0;  // a slot that left the window
+  }
+  follow_slot_ = slot;
+  if (following) {
+    follow_over_ms_[slot % kFollowSlots] += dt < slot_ms ? dt : slot_ms;
+    follow_node_ = follow_node;
+  }
 }
 
 void Supervisor::onTurnLost(uint8_t node) {
@@ -111,6 +130,7 @@ Mode Supervisor::update(uint32_t now_ms) {
           enterFault(FaultCode::Pose, pose_node_);
         } else {
           mode_ = Mode::Active;
+          for (uint32_t& ms : follow_over_ms_) ms = 0;  // nothing from before arming counts
         }
       }
       break;
@@ -119,7 +139,7 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(drivers, node);
       } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
         enterFault(FaultCode::Tilt, 0);
-      } else if (following_ && now_ms - follow_since_ms_ >= follow_hold_ms_) {
+      } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (!fresh) {
         mode_ = Mode::Holding;
@@ -132,7 +152,7 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(drivers, node);
       } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
         enterFault(FaultCode::Tilt, 0);
-      } else if (following_ && now_ms - follow_since_ms_ >= follow_hold_ms_) {
+      } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (fresh && !enable_) {
         mode_ = Mode::Idle;

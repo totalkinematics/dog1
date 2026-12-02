@@ -50,9 +50,10 @@ class DriverJoint {
   explicit DriverJoint(JointCal cal = defaultCal()) : cal_(cal) {}
   // An encoder estimate and a heartbeat from the driver. Each returns false once
   // the driver's turn is lost (D51).
-  bool onReading(float driver_turns, uint32_t now_ms);
+  bool onReading(float driver_turns, float driver_turns_s, uint32_t now_ms);
   bool onHeartbeat(uint32_t axis_error, uint32_t now_ms);
   float joint() const;                   // the joint angle of the last reading (rad)
+  float rate() const;                    // the joint speed of the last reading (rad/s)
   float command(float joint_rad) const;  // Set_Input_Pos turns that put the joint there
   bool seen() const { return seen_; }
   bool turnLost() const { return lost_; }
@@ -63,6 +64,7 @@ class DriverJoint {
   void heard(uint32_t now_ms);
 
   float last_ = 0.0f;    // the driver's last count
+  float last_s_ = 0.0f;  // and its speed (turn/s)
   uint32_t heard_ms_ = 0;  // the driver's last frame of either kind
   bool seen_ = false;
   bool doubt_ = false;     // heard again after a silence, its next heartbeat not yet judged

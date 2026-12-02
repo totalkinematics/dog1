@@ -205,6 +205,8 @@ def test_a_command_lands_where_the_reading_came_from():
                 assert dj.joint() == pytest.approx(q0, abs=1e-4), case
                 assert dj.command(q0) == pytest.approx(driver.count(motor), abs=1e-4), case
                 assert dj.command(q0 + step) == pytest.approx(driver.count(_motor(q0 + step, zero, direction)), abs=1e-4), case
+                dj.reading(driver.count(motor), 1, 2.0)        # 2 turn/s at the motor
+                assert dj.rate() == pytest.approx(direction * 2.0 * 2 * np.pi / P.CAPSTAN_RATIO, rel=1e-5), case
 
 
 def test_main_converts_only_through_the_driver_joint():
@@ -413,13 +415,62 @@ def test_link_codec_matches_cpp(tmp_path):
     pk = SlipDecoder().feed(bytes.fromhex(out[0]) + bytes.fromhex(out[1]))
     assert Command.decode(pk[0]) == cmd and Telemetry.decode(pk[1]) == tel
 
+def _trot_joints(vx: float, secs: float = 4.0) -> np.ndarray:
+    """The firmware gait's joint targets at 1 ms, after a second to get going: [t, leg, joint]."""
+    g = fw.Gait()
+    out = []
+    for _ in range(int(secs * 1000)):
+        feet = g.step(0.001, vx, 0.0, 0.0, True)
+        out.append([fw.ik(leg, feet[leg]) for leg in range(4)])
+    return np.array(out)[1000:]
+
+
+def test_a_jammed_joint_faults_in_a_trot():
+    """C5 (check 2026-12-02): a joint frozen anywhere in the trot's cycle, one pitch joint or both, at slow
+    and full speed, faults `following` with its node, because the time the target spends past the limit is
+    summed over a window; the target swings back past a stuck joint every period, so no single stretch is
+    long. A frozen joint the target never leaves by more than the limit plus 0.05 rad is not asked for."""
+    import math
+
+    tick = int(1000 / P.CONTROL_RATE_HZ)
+    lim = P.FOLLOW_ERROR_MAX_RAD
+    cases = slowest = 0
+    for vx in (120.0, 300.0, float(P.GAIT_SPEED_MAX_MM_S)):
+        q = _trot_joints(vx)
+        for leg in (0, 3):
+            for js in ((1,), (2,), (1, 2)):
+                for t0 in range(0, 500, 25):
+                    err = np.max([np.abs(q[t0:t0 + 2500, leg, j] - q[t0, leg, j]) for j in js], axis=0)
+                    if err.max() < lim + 0.05:
+                        continue
+                    node = 1 + 3 * leg + js[-1]
+                    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+                    s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), lim, int(P.FOLLOW_ERROR_MS), int(P.FOLLOW_ERROR_WINDOW_MS))
+                    mode = None
+                    for t in range(0, 2500, tick):
+                        if t % 50 == 0:
+                            for n in range(1, 13):
+                                s.heartbeat(n, t)
+                                s.encoder(n, t)
+                            s.command(t, True)
+                        s.motion(t, 0.0, float(err[t]), node)
+                        mode = s.update(t)
+                        if mode == 3:
+                            break
+                    cases += 1
+                    assert mode == 3 and (s.fault(), s.fault_node()) == (5, node), (vx, leg, js, t0)
+                    slowest = max(slowest, t)
+    assert cases >= 200 and slowest <= 2000, (cases, slowest)
+
+
 def test_tilt_and_following_error_fault_after_their_hold_time():
     """D45: a tipped body or a joint held far from its target faults; brief ones do not."""
     import math
 
     def armed():
         s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
-        s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS))
+        s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS),
+                 int(P.FOLLOW_ERROR_WINDOW_MS))
         for node in range(1, 13):
             s.heartbeat(node, 0)
             s.encoder(node, 0)
