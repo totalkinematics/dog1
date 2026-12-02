@@ -23,7 +23,15 @@ void Supervisor::onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error)
   const uint8_t i = static_cast<uint8_t>(node - 1u);
   heartbeat_ms_[i] = now_ms;
   heartbeat_seen_[i] = true;
+  beat_after_clear_[i] = true;
   axis_error_[i] = axis_error;
+}
+
+bool Supervisor::heardSinceClear() const {
+  for (bool b : beat_after_clear_) {
+    if (!b) return false;
+  }
+  return true;
 }
 
 void Supervisor::onEncoder(uint8_t node, uint32_t now_ms) {
@@ -50,16 +58,11 @@ FaultCode Supervisor::checkDrivers(uint32_t now_ms, uint8_t& node, bool with_err
 }
 
 void Supervisor::requestClearFault(uint32_t now_ms) {
-  if (mode_ != Mode::Fault || turn_lost_) return;
-  uint8_t node = 0;
-  // Answering is enough: the e-stop Fault sends latches an error in every driver
-  // until the firmware clears it on the way out (D38). Arming checks errors again.
-  if (checkDrivers(now_ms, node, false) != FaultCode::None) return;
-  mode_ = Mode::Idle;
-  fault_ = FaultCode::None;
-  fault_node_ = 0;
-  arm_request_ = false;
-  for (uint32_t& e : axis_error_) e = 0u;  // the next heartbeat re-reports any error that stays
+  (void)now_ms;
+  // Only latched here: update() does the clear, so Idle lasts at least one tick and
+  // an enable edge read in the same pass cannot jump Fault -> Active (Neon review
+  // 2026-12-02, C26).
+  if (mode_ == Mode::Fault && !turn_lost_) clear_requested_ = true;
 }
 
 void Supervisor::setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms,
@@ -114,6 +117,7 @@ void Supervisor::enterFault(FaultCode code, uint8_t node) {
   fault_ = code;
   fault_node_ = node;
   arm_request_ = false;
+  clear_requested_ = false;
 }
 
 Mode Supervisor::update(uint32_t now_ms) {
@@ -122,16 +126,19 @@ Mode Supervisor::update(uint32_t now_ms) {
   const bool fresh = commandsFresh(now_ms);
   switch (mode_) {
     case Mode::Idle:
-      if (fresh && enable_ && arm_request_) {
-        arm_request_ = false;
-        if (drivers != FaultCode::None) {
-          enterFault(drivers, node);  // a refused arm says which node and why
-        } else if (!pose_ok_) {
-          enterFault(FaultCode::Pose, pose_node_);
-        } else {
-          mode_ = Mode::Active;
-          for (uint32_t& ms : follow_over_ms_) ms = 0;  // nothing from before arming counts
-        }
+      if (!(fresh && enable_ && arm_request_)) break;
+      // After a clear, wait for every driver's first heartbeat since it: that word, not the
+      // one the clear wiped, says whether its errors really cleared (C26). A driver that
+      // stays quiet goes stale and refuses the arm as silent.
+      if (drivers == FaultCode::None && !heardSinceClear()) break;
+      arm_request_ = false;
+      if (drivers != FaultCode::None) {
+        enterFault(drivers, node);  // a refused arm says which node and why
+      } else if (!pose_ok_) {
+        enterFault(FaultCode::Pose, pose_node_);
+      } else {
+        mode_ = Mode::Active;
+        for (uint32_t& ms : follow_over_ms_) ms = 0;  // nothing from before arming counts
       }
       break;
     case Mode::Active:
@@ -162,6 +169,22 @@ Mode Supervisor::update(uint32_t now_ms) {
       }
       break;
     case Mode::Fault:
+      if (clear_requested_) {
+        clear_requested_ = false;  // one tick's request; the app repeats it
+        // Answering is enough: the e-stop Fault sends latches an error in every driver
+        // until the firmware clears it on the way out (D38). Arming checks errors again,
+        // on heartbeats sent after this clear.
+        if (!turn_lost_ && checkDrivers(now_ms, node, false) == FaultCode::None) {
+          mode_ = Mode::Idle;
+          fault_ = FaultCode::None;
+          fault_node_ = 0;
+          arm_request_ = false;
+          for (uint8_t i = 0; i < kNodeCount; ++i) {
+            axis_error_[i] = 0u;
+            beat_after_clear_[i] = false;
+          }
+        }
+      }
       break;
   }
   return mode_;

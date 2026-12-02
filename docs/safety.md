@@ -41,8 +41,10 @@ The firmware also e-stops every driver on its own when a driver stops
 reporting for **200 ms** or reports an axis error, or when an arm request
 finds one so (Fault; the app shows the node). The e-stop repeats every 100 ms
 and stays latched until an operator presses Clear fault with all 12 drivers
-answering. The firmware then clears the drivers' errors; arming needs all 12
-error-free (D38).
+answering. The firmware then clears the drivers' errors and goes to Idle for
+at least one control tick, so an Arm sent together with the Clear does not arm.
+Arming then waits for every driver's first heartbeat after the clear, which
+must be error-free (D38).
 
 **Each driver also stops on its own.** Its watchdog drops it to idle (limp)
 **0.1 s** after the last CAN frame addressed to it (D38). A hung or reset

@@ -170,10 +170,73 @@ def test_supervisor_clears_the_estop_it_caused():
     assert s.update(310) == 3 and s.fault() == 2 and s.fault_node() == 1   # refused arm: fault, with the node
     drivers(400)
     s.clear_fault(400)
+    assert s.update(400) == 0         # the clear is done in update() (Neon review 2026-12-02, C26)
     s.command(410, False)
     s.command(420, True)
     drivers(420)
     assert s.update(420) == 1         # error-free: armed
+
+
+def test_clear_then_arm_waits_for_the_drivers_word_after_the_clear():
+    """Neon review 2026-12-02 C26: a clear and an enable edge read in the same pass of loop() jumped Fault ->
+    Active in one update(), past the Clear_Errors, the idle request and the capture the firmware does on the way;
+    and the clear wiped every error word, so an arm right after it went ahead before any driver had reported
+    since. Now update() does the clear, so Idle lasts at least a tick and an edge read before it is dropped,
+    and arming waits for each driver's first heartbeat after the clear and is judged on what it carries."""
+    estop = 0x4000
+
+    def drivers(s, t, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err)
+            s.encoder(n, t)
+
+    def faulted_and_cleared(clear_tick=True):
+        s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+        drivers(s, 0)
+        s.command(0, False)
+        s.command(10, True)
+        assert s.update(10) == 1
+        drivers(s, 20, err=1)
+        assert s.update(20) == 3
+        drivers(s, 30, err=estop)
+        s.command(40, False)
+        s.clear_fault(40)
+        if clear_tick:
+            assert s.update(40) == 0
+        return s
+
+    # a clear and an enable edge in the same pass: Idle, never straight to Active
+    s = faulted_and_cleared(clear_tick=False)
+    s.command(41, True)
+    assert s.update(41) == 0
+    assert s.update(42) == 0          # the edge read before the clear does not arm later either
+
+    # an arm right after the clear waits for every driver's next heartbeat
+    s = faulted_and_cleared()
+    s.command(45, True)
+    for n in range(1, 13):
+        s.encoder(n, 45)
+    assert s.update(45) == 0
+    drivers(s, 90)
+    assert s.update(90) == 1
+
+    # and is judged on it: a driver still e-stopped refuses the arm with its node
+    s = faulted_and_cleared()
+    s.command(45, True)
+    drivers(s, 60, err=estop)
+    assert s.update(60) == 3 and (s.fault(), s.fault_node()) == (2, 1)
+
+    # a driver that says nothing after the clear refuses it as silent within the feedback timeout
+    s = faulted_and_cleared()
+    mode = 0
+    for t in range(45, 45 + 2 * int(P.DRIVER_FEEDBACK_TIMEOUT_MS), 5):
+        for n in range(1, 13):
+            s.encoder(n, t)
+        s.command(t, True)
+        mode = s.update(t)
+        if mode != 0:
+            break
+    assert mode == 3 and s.fault() == 1 and t <= 40 + int(P.DRIVER_FEEDBACK_TIMEOUT_MS), (mode, t)
 
 
 class FakeDriver:

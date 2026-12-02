@@ -1639,6 +1639,10 @@ watchdog bit a Teensy reset leaves behind does not block arming.
 word until a Clear_Errors frame (`can_simple.cpp`). The old clear needed every driver error-free before it sent
 Clear_Errors, so it could never succeed. Now leaving Fault needs every driver **answering** (heartbeat and encoder
 fresh); the firmware clears their errors on the way to Idle, and arming needs every driver **error-free**.
+The clear request is only latched when it arrives and done in the supervisor's next update, so Idle lasts at
+least one tick and an enable edge read in the same pass is dropped. An arm after a clear waits for each driver's
+first heartbeat since the clear and is judged on what that heartbeat carries, not on the word the clear zeroed
+(Neon review 2026-12-02, C26).
 
 **A refused arm enters Fault.** An arm request while a driver is silent or in error used to do nothing. It now
 enters Fault, so the app shows the fault and the node (`docs/calibration.md` section 2 says so).

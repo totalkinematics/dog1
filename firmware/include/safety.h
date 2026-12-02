@@ -10,7 +10,9 @@
 //   Fault    a driver stopped reporting or reported an error, or an arm request
 //            found one so, or the body tipped or a joint stayed far from its
 //            target (D45): e-stop all, latched until a clear request with every
-//            driver answering. Arming needs every driver error-free (D38).
+//            driver answering, done in update() so Idle lasts a tick. Arming
+//            then waits for every driver's first heartbeat after the clear and
+//            needs it error-free (D38; Neon review 2026-12-02, C26).
 #pragma once
 
 #include <stdint.h>
@@ -61,6 +63,7 @@ class Supervisor {
  private:
   void enterFault(FaultCode code, uint8_t node);
   uint32_t followOverMs() const;
+  bool heardSinceClear() const;
 
   uint32_t command_timeout_ms_;
   uint32_t feedback_timeout_ms_;
@@ -68,6 +71,7 @@ class Supervisor {
   FaultCode fault_ = FaultCode::None;
   uint8_t fault_node_ = 0;
   bool turn_lost_ = false;
+  bool clear_requested_ = false;  // latched by requestClearFault, done in update()
   uint32_t last_command_ms_ = 0;
   bool command_seen_ = false;
   bool enable_ = false;
@@ -91,6 +95,7 @@ class Supervisor {
   uint32_t encoder_ms_[kNodeCount] = {};
   uint32_t axis_error_[kNodeCount] = {};
   bool heartbeat_seen_[kNodeCount] = {};
+  bool beat_after_clear_[kNodeCount] = {};  // a heartbeat since the last clear
   bool encoder_seen_[kNodeCount] = {};
 };
 
