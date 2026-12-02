@@ -78,9 +78,15 @@ bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t n
 
 bool DriverJoint::onHeartbeat(uint32_t axis_error, uint32_t now_ms) {
   heard(now_ms);
+  // A restarted 0.5.1 driver sends no heartbeat for 1.5 s, and by then may hold the
+  // same watchdog error as one that ran on: a gap this long is a lost turn whatever
+  // the heartbeat carries (D51).
+  if (beat_seen_ && now_ms - beat_ms_ >= param::DRIVER_RESTART_GAP_MS) lost_ = true;
+  beat_ms_ = now_ms;
+  beat_seen_ = true;
   if (doubt_) {
-    // A restart clears every error. Only a driver that ran on deaf to the Teensy
-    // latches its own watchdog error, so only that one keeps its turn (D51).
+    // Within that gap a restart shows as cleared errors. A driver that ran on deaf
+    // to the Teensy has latched its own watchdog error and keeps its turn.
     if (!(axis_error & kWatchdogExpired)) lost_ = true;
     doubt_ = false;
   }

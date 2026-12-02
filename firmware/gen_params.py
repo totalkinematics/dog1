@@ -59,6 +59,7 @@ def entries(P):
         ("IQ_POLL_RATE_HZ", P.IQ_POLL_RATE_HZ, "Get_Iq request rate per driver (Hz, D22)"),
         ("COMMAND_TIMEOUT_MS", P.COMMAND_TIMEOUT_MS, "command watchdog (ms, D22)"),
         ("DRIVER_FEEDBACK_TIMEOUT_MS", P.DRIVER_FEEDBACK_TIMEOUT_MS, "driver heartbeat/encoder timeout (ms, D22)"),
+        ("DRIVER_RESTART_GAP_MS", P.DRIVER_RESTART_GAP_MS, "a heartbeat gap this long loses the driver's turn (ms, D51)"),
         ("GAIT_PERIOD_S", P.GAIT_PERIOD_S, "trot period (s, D23)"),
         ("GAIT_DUTY", P.GAIT_DUTY, "stance fraction (D23)"),
         ("GAIT_STEP_HEIGHT", P.GAIT_STEP_HEIGHT, "swing foot lift (mm, D23)"),

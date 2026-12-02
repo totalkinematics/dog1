@@ -266,6 +266,15 @@ def test_a_restarted_driver_loses_its_turn():
         assert dj.reading(restarted.count(motor), t + gap)   # not judged until its heartbeat
         assert not dj.heartbeat(0, t + gap + 20), np.degrees(q)
         assert not dj.reading(restarted.count(motor), t + gap + 25)
+    # check 2026-12-02 R1: a driver restarted while its CAN was out latches the watchdog error by itself about
+    # 1.6 s after its power returns. It sent no heartbeat for 1.5 s, so the gap loses the turn whatever it carries.
+    for q in np.radians([30.0, -45.0, 60.0]):
+        driver, dj, motor, t = _started_and_moved(1.0, q)
+        restarted = FakeDriver(motor)
+        back = t + int(P.DRIVER_RESTART_GAP_MS)
+        assert dj.reading(restarted.count(motor), back)
+        assert not dj.heartbeat(WATCHDOG_EXPIRED, back + 20), np.degrees(q)
+        assert dj.lost() and not dj.reading(restarted.count(motor), back + 25)
     # silences shorter than the timeout, and a driver whose readings stop while its heartbeats go on, are not judged
     driver, dj, motor, t = _started_and_moved(1.0, 0.3)
     assert dj.reading(driver.count(motor), t + int(P.DRIVER_FEEDBACK_TIMEOUT_MS) - 10)

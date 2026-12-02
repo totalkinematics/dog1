@@ -39,9 +39,9 @@ def test_actuated_dof_is_12():
 
 def test_healthy_trot_and_fast_slider_moves_do_not_fault():
     """C5 (check 2026-12-02): the following-error fault, now summed over a window and counted only for joints
-    slower than FOLLOW_STALL_RAD_S, stays quiet on the simulated robot: a full-speed trot, which peaks at
-    0.13 rad of error, and 0.6 rad joint-mode steps at the 15 rad/s slew limit, which lag past 0.25 rad
-    for 20 to 40 ms while the joint moves."""
+    slower than FOLLOW_STALL_RAD_S, stays quiet on the simulated robot: a full-speed trot, whose counted
+    error peaks at 0.098 rad against the 0.15 rad limit, and 0.6 rad joint-mode steps at the 15 rad/s slew
+    limit, which lag well past the limit while the joint moves."""
     import math
     import sys
 

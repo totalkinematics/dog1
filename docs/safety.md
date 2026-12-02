@@ -73,12 +73,12 @@ switch within reach during every test.
   section 5). The app shows fault `pose` and the leg's ab/ad node. Move it
   back by hand, clear the fault and arm again (D44).
 - **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or a
-  joint that is not moving (slower than 1 rad/s) **0.25 rad** from its target
+  joint that is not moving (slower than 1 rad/s) **0.15 rad** from its target
   for **100 ms** in all within a second (a jammed rope, a hard stop, a stalled
   motor, also mid-trot), enters Fault and e-stops every driver: the app shows
   fault `tilt`, or `following` with the node (D45). A stumble shorter than
-  that does not. A joint stuck where the gait barely moves it (a slow trot) is
-  not caught.
+  that does not. A joint stuck where the gait's target never leaves it by
+  0.15 rad (a few points of a slow trot's cycle) is not caught.
 - **Torque.** The XDrive current limits set the joint torque; configure them
   for no more than **20.6 A**: 9.4 Nm at the joint by the motor's tested
   torque, 8.7 Nm by its torque constant (`docs/calibration.md`, D39).
@@ -142,8 +142,10 @@ as what the robot does when disarmed.
   know their angle within 37.5 deg at the joint; a joint started further out
   reads a whole turn wrong, and the joint limits then protect nothing
   (`docs/calibration.md` section 0, D43). A driver that restarts while the
-  Teensy runs (a loose power lead, a brown-out) has lost its turn: the app
-  shows fault `turn_lost` with its node and Clear does nothing. Put the robot
+  Teensy runs (a loose power lead, a brown-out), or whose heartbeats stop for
+  a second or more (a CAN lead reseated: the Teensy cannot tell that from a
+  restart), has lost its turn: the app shows fault `turn_lost` with its node
+  and Clear does nothing. Put the robot
   on its stand in the zero pose and reset the Teensy (D51).
 - **Tensioning ropes** (`docs/rope_routing.md`): motors unpowered, eye
   protection on, hands clear of the line the rope would whip along.

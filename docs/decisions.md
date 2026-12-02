@@ -1845,6 +1845,15 @@ the IMU stopped.
   0.9 s. Sim test: a 600 mm/s trot (peak 0.13 rad) and twelve fast 0.6 rad slider moves do not fault; without
   the speed gate the moves do. A joint frozen where the target never passes it by 0.3 rad (most freezes at
   120 mm/s) is not caught: its error stays near the healthy trot's.
+- **Lowered after the second check (2026-12-02, R2).** `FOLLOW_ERROR_MAX_RAD` is 0.15 rad, not 0.25. The driver's
+  position loop is 80 Nm/rad against 8.66 Nm at the current limit, so a stalled joint is at its current limit
+  from 0.108 rad of error: at 0.25 the check found a third to a half of slow-trot jams sitting at the current
+  limit 28 to 76% of the time with no fault. The healthy trot's counted error (joints under 1 rad/s) peaks at
+  0.098 rad at 600 mm/s in the simulator, and the sim test passes unchanged. The host test now asks for every
+  freeze the target leaves by more than 0.20 rad: 348 of 360 (all at 300 and 600 mm/s, 108 of 120 at 120 mm/s)
+  fault with their node in 0.12 to 0.9 s. The 0.05 rad between 0.098 and 0.15 is a simulator margin: a loaded
+  stand-up, rope stretch and friction on hardware are not in it, and a false trip goes limp. Commissioning
+  decides whether it holds.
 
 Not done, the owner's call: a time limit on Holding after which the robot lowers itself and idles (D22 says
 Holding lasts); a "sit and idle" battery level, which needs a sit motion; a stall check on time at the current
@@ -2030,15 +2039,22 @@ for 100 ms or whose silence is not judged yet (`DriverJoint::mayClear`), so no c
   Without, it restarted, or it heard the Teensy all along while the Teensy could not hear it. Either way its turn
   is in doubt: fault `turn_lost` (6) with the node, and Clear is refused. Reset the Teensy with the robot in the
   power-up pose (D43); that takes every turn again.
+- A gap of `DRIVER_RESTART_GAP_MS` (1 s) or more between two heartbeats of a driver is `turn_lost` whatever the
+  heartbeat carries (second check 2026-12-02, R1). The 0x800 rule alone was wrong: a restarted 0.5.1 driver that
+  hears nothing addressed to it latches 0x800 by itself about 1.6 s after its power returns (its axis thread, which
+  runs the watchdog down and sends the heartbeat, starts 1.5 s after boot), so a power lead reseated before the
+  CAN lead was believed: +30 deg read as -7.5 deg, Clear accepted, armed. Every restart leaves a heartbeat gap of
+  1.5 s or more, so the gap catches it however it comes back. Cost: a bus quiet for a second or more (a CAN lead
+  pulled by hand) needs a Teensy reset in the power-up pose though no driver restarted.
 - Host tests: a quiet bus keeps +30 and -45 deg in both directions; a restart at 0, 10 and 30 deg loses the
   turn; a silence shorter than the timeout, or readings that stop while heartbeats go on, are not judged; Clear is
   refused; every fault code has its name in the app.
 
 **What it cannot do.**
-- A restart quicker than 200 ms from the driver's last frame to its first is not seen. The bench step in
-  `docs/calibration.md` section 2 switches one driver off and on and must see `turn_lost`.
-- A driver that restarted and then heard nothing from the Teensy for 0.1 s (the Teensy's transmit stalled, see the
-  check's C7) latches 0x800 too and keeps a turn that may be wrong: a restart and a transmit stall together.
+- It rests on the driver sending no heartbeat for more than 1 s after any restart. That is stock 0.5.1's source
+  (1.5 s), not measured on Makerbase's build: the bench step in `docs/calibration.md` section 2 restarts one
+  driver three ways and must see `turn_lost` each time. A build that heartbeats sooner than 1 s after a restart
+  and has heard nothing from the Teensy for 0.1 s would keep a turn that may be wrong.
 - A one-way silence (the Teensy deaf, the driver not) costs a Teensy reset though the turn was right.
 - It needs the watchdog on and shorter than 200 ms. With it off every silence reads as a restart (safe, a reset
   each time); `firmware/xdrive_config.py` reads it back (the check's C6).

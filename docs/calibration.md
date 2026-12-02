@@ -25,8 +25,8 @@ legs free to swing. Read `docs/safety.md` first. Wiring is in
   under the hips (within about 40 mm) and leg planes vertical: that is the zero
   pose (section 3). A joint started further out reads a whole turn wrong, and
   nothing in the firmware can tell. Section 3 sets the zeros by hand. The
-  Teensy takes each turn once; a driver that restarts while the Teensy runs
-  raises fault `turn_lost`, cleared only by a Teensy reset in the zero pose
+  Teensy takes each turn once; a driver that restarts while the Teensy runs,
+  or goes unheard for a second or more, raises fault `turn_lost`, cleared only by a Teensy reset in the zero pose
   (D51).
 
 ---
@@ -72,10 +72,14 @@ the board, and recovering it needs an ST-Link.
    ```
 
    A `False` is a setting that did not stick: fix it before the board goes on the robot. From here on the axis
-   goes idle 0.1 s after the last frame addressed to it.
+   goes idle 0.1 s after the last frame addressed to it. Any later re-calibration needs
+   `odrv0.axis0.config.enable_watchdog = False` first (save, reboot), then this step again.
 5. Check on the bus that the board answers a `Get_Iq` (0x014) and an encoder estimates (0x009) remote frame and
-   follows `Set_Input_Pos`. If it doesn't, the CAN fix that CARA 2 used is needed (spec section 2), and dog1 has
-   no source for it. Label the board with its node id.
+   follows `Set_Input_Pos`. With the watchdog saved, the axis latches its watchdog error (0x800) about 1.6 s after
+   every power-up with nothing addressed to it, and an axis with an error leaves closed loop. So send
+   `Clear_Errors` (0x018), keep a frame addressed to the node going at least every 50 ms, then request closed loop
+   and send the position. If it still doesn't follow, the CAN fix that CARA 2 used is needed (spec section 2), and
+   dog1 has no source for it. Label the board with its node id.
 
 **Current limit.** `current_lim` is `DRIVER_CURRENT_LIM_A` = **20.6 A**, the current the motor was tested to
 (1.09 Nm, D33). Through the capstan (motor torque x 9.6 x 0.9 rope efficiency) that is **9.4 Nm at the joint**
@@ -107,19 +111,28 @@ within +/-15 deg of the zero pose when the switch goes on.
    id before going on. Reset the Teensy: `CAN frames dropped` must stay at
    0, in Idle and armed. If it climbs, the transmit queue overflows: note how
    fast, and do not trot until it is fixed (the check's C7).
-4. Restart detection (D51), robot on its stand, disarmed. Unplug one
-   driver's CAN lead for 2 s and plug it back: the app must not show
-   `turn_lost` (the driver's heartbeat carries its watchdog error, 0x800;
-   the next arm shows `driver_error` for it once, and Clear clears it).
-   Then switch that driver's power off for 2 s and on: the app must show
-   `turn_lost` with its node, and Clear must do nothing. If it does not, the
-   driver restarts faster than 200 ms or its watchdog is off: stop. Reset the
-   Teensy in the zero pose and arm once to check every joint holds still.
+4. Restart detection (D51), robot on its stand, disarmed. A driver whose
+   heartbeats stop for a second or more has lost its turn, because a
+   restarted driver sends none for 1.5 s. Three trials on one driver. After
+   each the app must show `turn_lost` with its node and Clear must do
+   nothing; then reset the Teensy in the zero pose before the next.
+   - Unplug the driver's CAN lead for 2 s and plug it back. (It did not
+     restart, but the Teensy cannot tell a gap this long from one that did.)
+   - Switch the driver's power off for 2 s and on.
+   - Unplug its CAN lead, switch its power off and on, wait 5 s, plug the
+     lead back. (It now carries its watchdog error, 0x800, as a driver that
+     ran on would.)
+
+   If a trial does not show `turn_lost`, this build heartbeats sooner than
+   1 s after a restart, or its watchdog is off: stop. After the last reset,
+   arm once to check every joint holds still.
 5. Every watchdog on the robot (D38). Arm on the stand, then unplug the CAN
    lead at the Teensy for 2 s: every joint must go limp at once (about
    0.1 s) and the app shows `driver_silent`. A joint that holds its pose has
    its watchdog off: stop, and redo section 1 step 4 on that board. Plug the
-   lead back: no `turn_lost`; Clear, and every joint reads what it did.
+   lead back: every node shows `turn_lost` (the gap was over a second).
+   Put the robot in the zero pose, reset the Teensy, and check every joint
+   reads zero.
 
 ---
 

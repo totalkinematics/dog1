@@ -43,8 +43,9 @@ float turnOffset(float motor_turns, const JointCal& cal);
 // driver after the Teensy starts (the power-up rule, D43). Every reading and
 // every command goes through this one pair of conversions, joint() and
 // command(). A driver heard again after DRIVER_FEEDBACK_TIMEOUT_MS of silence
-// keeps its turn only if its next heartbeat carries its own watchdog error;
-// otherwise it may have restarted and the turn is lost (D51).
+// keeps its turn only if its next heartbeat carries its own watchdog error and
+// comes within DRIVER_RESTART_GAP_MS of the heartbeat before it; otherwise it
+// may have restarted and the turn is lost (D51).
 class DriverJoint {
  public:
   explicit DriverJoint(JointCal cal = defaultCal()) : cal_(cal) {}
@@ -72,6 +73,8 @@ class DriverJoint {
   uint32_t heard_ms_ = 0;  // the driver's last frame of either kind
   bool seen_ = false;
   bool doubt_ = false;     // heard again after a silence, its next heartbeat not yet judged
+  uint32_t beat_ms_ = 0;   // the driver's last heartbeat
+  bool beat_seen_ = false;
   bool lost_ = false;
 };
 
