@@ -1915,3 +1915,35 @@ Left for the bench: D1E-16, CAN receive from FlexCAN_T4's default mailboxes with
 with its interrupt queue (`enableFIFO`, `enableFIFOInterrupt`, `events`) is the fix, but it changes how every
 frame arrives and cannot be proven without a Teensy and a bus; watch for `driver_silent` faults with all 12
 drivers on the bus first.
+
+## D49. Large drum rope terminations take the rope and the jackscrew (amends D13 and the spec 4.1 item 3 wording; review 2026-12-01, D1M-2)
+
+**Why.** The web refilled each end block's M3 bore, the radial rope hole stopped 0.8 mm short of the groove floor
+(r 68.2 against 69.0) and ran into the bore, and the guide's M3 x 20 left none of the 8 mm travel: no drive could
+be roped as written. Reproduced on the solids of `capstan_drum_fl_a` and the left ab/ad drum: every point along
+the bores was solid, and the rope hole was blind before the groove.
+
+**Now.** Both ends of every large drum are the same (`build_capstan._terminate`, `tensioner_layout()`; the
+ab/ad drums in `build_carrier.py` use it too). The rim ends in a grooved half-round cap the rope turns round, so
+nothing is threaded through a hole. A 7 mm end block carries an ISO 4017 M3 x 25 hex head screw at r 54.9 mm;
+pockets through the web hold the clamp and its travel, the nylon-insert nut with a spanner jaw, and the tail;
+the bore is cut after every union. The rope goes two turns round the screw between two washers, clamped by a
+nut: no knot. The screw length is the shortest stocked one that takes the stack (`P.tensioner_screw_length()`:
+washers, rope, clamp nut, 8 mm travel, block, nylon-insert nut, 1 mm of thread). Two 5.5 mm spanners from either
+face do all of it; an Allen key cannot reach the ab/ad end next to the pitch motors. The fixed end runs its
+screw fully in; on the ab/ad drums that is the end next to the pitch motors, and its screw goes in before they
+do (`docs/assembly.md` section 5). Sectors, clocks, diameters, rope planes and the ratio are unchanged. The
+BOM adds 24 M3 x 25 hex screws, 72 washers, 24 nuts, 24 nylon-insert nuts and two thin 5.5 mm spanners: $2,267.20
+as bought and $2,322.20 with the Pi 4 at replacement price (D46).
+
+**Checks** (`cad/build_capstan.py`, `cad/build_carrier.py`, `tests/test_cad.py`): the bore and the screw's
+surface are empty; the block is solid round the bore; the hardware is clear over the whole travel; the rope path
+from the groove round the cap into the washer gap is open at slack and at full travel; the screw takes the stack;
+the ab/ad hardware clears the pitch motors (8.9 mm left, 5.5 mm right with the screw drawn in; at full slack the
+right one would touch the motor, so that end is the fixed one). A refilled bore or a blocked rope path fails them.
+
+**Risk.** The rope bears on a 3.2 mm groove radius at the cap: about 50 MPa at 190 N and 26 MPa at the 100 N
+preload, near PETG's limit. The rim end is a 15 mm cantilever at about 10 MPa, and the web between the ab/ad
+tensioner pocket and its lightening hole is 2.4 mm. Proof-pull one printed drum (`docs/rope_routing.md`
+section 5) before printing all twelve; if the cap groove dents, sleeve it or deepen the rim. Spanner reach past
+the cranks and plates on an assembled leg is not checked.

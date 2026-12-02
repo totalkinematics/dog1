@@ -26,9 +26,11 @@ D13-D17. Numbers: `cad/parameters.py`.
 The drive is an **open** loop: both strands run on the same side of the line
 between the drum centres, at the external tangents, and both drums turn the
 same way. The rope leaves the large drum at the tangent points, wraps the
-small drum, and returns; each end runs along the rim groove to its end block.
+small drum, and returns; each end runs along the rim groove, round the
+half-round cap at the end of the rim, and back inside the rim to its jackscrew.
 The builder checks that both tangent points stay on the rim over the whole
-joint range (D13).
+joint range (D13), and that the screw, its nuts and the rope's path round the
+cap into the clamp are clear over the jackscrew's whole travel.
 
 ---
 
@@ -70,18 +72,30 @@ turn freely; tape the large drum in place so it stays there.
    the external tangents, into the rim groove.
 3. **Rim.** Lay each half along the groove toward its end of the sector.
    Keep it in the groove; it must not cross itself.
-4. **Fixed end.** At one end block, pass the rope inward through the 1.4 mm
-   radial hole in the rim. Tie a double overhand stopper knot against the
-   block, leave a 15 mm tail and heat-seal it. The knot cannot pull through
-   the hole.
-5. **Jackscrew end.** At the other block, pass the rope through its radial
-   hole and tie it with a clove hitch and two half hitches around the shank of
-   an M3 x 20 screw, clamped between two washers by a nut. Push the screw
-   through the block's M3 hole and put a nut on the far side. Tightening that
-   nut draws the screw, and the rope, through the block: 8 mm of travel.
-   Start with the screw nearly fully out, so the travel is there to use.
-6. Use the same block as the jackscrew on every drive, the one you can reach
-   with a hex key with the leg assembled.
+4. **Fixed end.** Both ends of every large drum are the same: the rim stops
+   in a grooved half-round cap, and just inside it an end block carries an
+   M3 x 25 hex head jackscrew (in order: head, washer, washer, clamp nut, the
+   block, washer, nylon-insert nut). On the ab/ad drums the fixed end is the
+   one next to the pitch motors; on the pitch drums, either. Run its
+   nylon-insert nut on until the clamp nut sits against the block: the fixed
+   end uses none of the travel. Lead the rope along the groove to the end of
+   the rim, round the cap in its groove, and back inside the rim to the screw.
+   Slacken the clamp nut, lay the rope two turns round the screw between the
+   two washers, clockwise seen from the block, pull it snug and tighten the
+   clamp nut with a 5.5 mm spanner while a second one holds the head. Cut the
+   tail to 10 mm and heat-seal it.
+5. **Jackscrew end.** At the other end start at full slack: the nylon-insert
+   nut on only until a thread or two of the screw shows past it, the clamp
+   nut 8 mm off the block. Lead the rope round that cap and back to the screw
+   as in step 4, pull the slack out by hand, and clamp it the same way.
+6. **Draw it up.** Hold the head or the clamp nut with one spanner and turn the
+   nylon-insert nut with the other, from either face of the drum through the
+   pocket. Each turn draws the screw and the rope 0.5 mm toward the block,
+   16 turns for the full 8 mm. Tension it as in section 5.
+
+The jackscrews go in at assembly, each sliding in along its own line from the
+rim-end side of its block. The ab/ad drum's screw next to the pitch motors
+cannot go in once those motors are on.
 
 ---
 
@@ -97,7 +111,8 @@ dog1 choice: the smallest round figure above 86 N.
 **Measuring it.** Push the middle of a free strand sideways with a 1 kg
 force (a luggage scale with a hook, or a 1 kg weight on a thread). At 100 N
 the strand deflects about **1.3 mm**; more deflection means less tension.
-Adjust the jackscrew nut a quarter turn at a time and check both strands.
+Adjust the jackscrew's nylon-insert nut a quarter turn at a time and check
+both strands.
 This is an approximation for a short strand between two drums; the feel test
 below is the real check.
 
@@ -106,7 +121,7 @@ turn the joint: there must be no free play at all, and both strands must stay
 straight. Then turn the joint through its full range by hand: smooth, no
 rope jumping out of the groove, no wraps riding over each other.
 
-Lock the jackscrew nut with a second nut when the drive is done.
+The nylon-insert nut holds where it is left; no lock nut is needed.
 
 ---
 
@@ -115,10 +130,13 @@ Lock the jackscrew nut with a second nut when the drive is done.
 | When | Check |
 |---|---|
 | After the first 30 min of walking | Re-tension every drive (section 5) |
-| After each of the first three sessions | Re-tension; new rope settles at the knots |
-| Before every session | Deflection and feel test on every drive; look at the radial holes and knots for fraying |
+| After each of the first three sessions | Re-tension; new rope settles in the clamps |
+| Before every session | Deflection and feel test on every drive; look at the rope round the caps and at the clamps for fraying |
 | Any fraying, a flattened rope, or a drive that will not hold tension | Replace that rope; never splice |
 
-A drive that keeps losing tension usually has a knot creeping. Re-tie it with
-a longer tail. A rope that frays at a radial hole means a sharp hole edge:
-chamfer it lightly with a 2 mm drill turned by hand.
+A drive that keeps losing tension usually has rope slipping in a clamp: mark
+the rope at the washer to see it, then re-clamp with the turns snug and the
+clamp nut tight. When the jackscrew's clamp nut reaches the block, its travel is
+used up: back the nylon-insert nut off to full slack, re-clamp the rope 8 mm
+further along, and tension again. A rope that frays at a cap means a rough
+groove: smooth it with fine abrasive paper.

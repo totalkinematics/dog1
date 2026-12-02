@@ -128,7 +128,7 @@ CAPSTAN_RATIO = CAPSTAN_LARGE_DRUM_D_EFF / CAPSTAN_SMALL_DRUM_D_EFF  # = 9.6
 ROPE_DIAMETER = 1.0               # SPEC Dyneema DM20
 
 ROPE_GROOVE_PITCH = 1.3           # helical groove pitch on the small drum
-ROPE_HOLE_D = 1.4                 # rope pass-through and anchor holes
+ROPE_HOLE_D = 1.4                 # small drum rope cross hole
 SMALL_DRUM_WRAPS = 5              # rope turns on the small drum (capstan friction)
 SMALL_DRUM_CORE_D = CAPSTAN_SMALL_DRUM_D_EFF - ROPE_DIAMETER   # groove root
 SMALL_DRUM_FLANGE_D = CAPSTAN_SMALL_DRUM_D_EFF + 6.0
@@ -173,12 +173,38 @@ def large_drum_sector_deg(rom_deg):
 PITCH_DRUM_SECTOR_DEG = large_drum_sector_deg(2 * max(JOINT_A_RANGE_DEG, JOINT_B_RANGE_DEG))
 ABAD_DRUM_SECTOR_DEG = large_drum_sector_deg(2 * ABAD_RANGE_DEG)
 
-# Jackscrew tensioner (SPEC: integrated M3 jackscrews on the large drums)
+# Jackscrew tensioner (SPEC: integrated M3 jackscrews on the large drums; D13; review
+# 2026-12-01, D1M-2). Both ends of a large drum are the same: the rope runs round the
+# rounded end of the rim in its groove, back inside the rim, and two turns round the
+# screw between two washers under its head, clamped by a nut. The screw slides
+# through the end block; a nylon-insert nut on the block's far face draws it through.
+# One end is fixed, its screw drawn fully in; the other tensions. Two 5.5 mm spanners
+# from the drum faces do all of it. Positions: build_capstan.tensioner_layout().
 TENSIONER_SCREW = 3.0
 TENSIONER_TRAVEL = 8.0
 TENSIONER_BLOCK_W = LARGE_DRUM_RIM_THICK   # flush with both drum faces
-TENSIONER_BLOCK_H = 8.0
-TENSIONER_BLOCK_L = 14.0
+TENSIONER_BLOCK_L = 7.0                    # along the screw; the nylon-insert nut bears on it
+TENSIONER_HEAD_H = 2.0                     # ISO 4017 M3 hex head (5.5 AF, as the nuts)
+TENSIONER_WASHER_D = 7.0                   # DIN 125 M3 washer
+TENSIONER_WASHER_T = 0.5
+TENSIONER_NYLOCK_H = 4.0                   # DIN 985 M3 nylon-insert nut
+TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at full slack
+TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
+TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
+TENSIONER_SCREW_LENGTHS = (16, 20, 25, 30, 35, 40)   # stocked M3 hex head lengths
+
+
+def tensioner_stack_mm():
+    """Screw needed under the head at full slack: washer, rope, washer, clamp nut, travel,
+    block, washer, nylon-insert nut, thread out (M3_NUT_THICK is defined below)."""
+    return (3 * TENSIONER_WASHER_T + ROPE_DIAMETER + M3_NUT_THICK + TENSIONER_TRAVEL
+            + TENSIONER_BLOCK_L + TENSIONER_NYLOCK_H + TENSIONER_THREAD_OUT)
+
+
+def tensioner_screw_length():
+    """The jackscrew: the shortest stocked M3 hex head screw that takes the stack."""
+    return min(n for n in TENSIONER_SCREW_LENGTHS if n >= tensioner_stack_mm())
+
 
 # --------------------------------------------------------------------------
 # Body (SPEC)

@@ -50,3 +50,26 @@ def test_check2_stl_watertight_positive_volume_fits_bed(path):
     assert mesh.volume > 0, f"volume {mesh.volume}"
     ok, how = fits_bed(mesh.extents)
     assert ok, f"extents {mesh.extents} do not fit 220 x 220 x 250 mm ({how})"
+
+
+def test_large_drum_rope_terminations_open():
+    """Review 2026-12-01, D1M-2: on a mirrored pitch drum and both ab/ad drums, asked point by
+    point, the screw passes the block, the screw hardware is clear over the whole travel, the
+    rope's path from the rim groove round the cap into the clamp is open, and the stocked
+    jackscrew takes the stack."""
+    import cadquery as cq
+
+    from cad import build_capstan as C
+    from cad import build_carrier as K
+    from cad import parameters as P
+    from cad.build_hip import side_clock
+
+    drum = C.pitch_drum("FR", "B").val()
+    checks = C.termination_checks(lambda x, y, z: drum.isInside(cq.Vector(x, y, z)),
+                                  C.pitch_drum_centre_deg("FR", "B"), P.PITCH_DRUM_SECTOR_DEG / 2, -1.0)
+    for side in (1, -1):
+        ab, plane = K.abad_drum(side), K.abad_drum_plane(side)
+        ends = C.termination_checks(lambda x, y, z: ab.isInside(plane.toWorldCoords((x, y, z))),
+                                    side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2)
+        checks.update({f"ab/ad {side}: {k}": ok for k, ok in ends.items()})
+    assert all(checks.values()), [k for k, ok in checks.items() if not ok]

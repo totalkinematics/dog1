@@ -3,8 +3,9 @@
 Every dimension comes from cad/parameters.py. The small drum is a smooth core
 whose radius puts the rope centreline on CAPSTAN_SMALL_DRUM_D_EFF. A large
 drum is a sector whose rim groove puts the rope centreline on
-CAPSTAN_LARGE_DRUM_D_EFF. Both rope ends terminate on the large drum: one in a
-fixed anchor block, the other in an M3 jackscrew tensioner block.
+CAPSTAN_LARGE_DRUM_D_EFF. Both rope ends terminate on the large drum, each turned
+round the rounded end of the rim and clamped on an M3 jackscrew through an end
+block: one end stays fixed, the other tensions (tensioner_layout()).
 
 The crank (cad/build_leg.py) bolts face to face onto the large drum hub's +Z
 face with 3x M3 into heat-set inserts on CRANK_BOLT_CIRCLE_D, clocked from
@@ -112,17 +113,143 @@ def _sector(r: float, half_deg: float, t: float, z0: float, centre_deg: float) -
     )
 
 
-def _end_block(angle_deg: float, r_c: float, z_mid: float) -> cq.Workplane:
-    """Tangential block with an M3 through hole (anchor or jackscrew)."""
-    blk = (
-        cq.Workplane("XY")
-        .box(P.TENSIONER_BLOCK_L, P.TENSIONER_BLOCK_H, P.TENSIONER_BLOCK_W)
-        .faces(">X").workplane().hole(P.M3_CLEAR)
-    )
-    a = math.radians(angle_deg)
-    return blk.rotate((0, 0, 0), (0, 0, 1), angle_deg + 90.0).translate(
-        (r_c * math.cos(a), r_c * math.sin(a), z_mid)
-    )
+def tensioner_layout() -> dict:
+    """Jackscrew geometry in the block frame, the same at every large drum end (D13;
+    review 2026-12-01, D1M-2). s runs along the screw from the block centre, + toward the
+    sector centre; n is the distance from the drum axis along the block's radial line.
+    Values are at full slack, clamp nut TENSIONER_TRAVEL off the block; tensioning moves
+    the screw, its head and the clamp by up to +TENSIONER_TRAVEL."""
+    L, w, tr = P.TENSIONER_BLOCK_L, P.TENSIONER_WASHER_T, P.TENSIONER_TRAVEL
+    r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
+    head = -L / 2 - tr - P.M3_NUT_THICK - 2 * w - P.ROPE_DIAMETER   # under the head
+    head_top = head - P.TENSIONER_HEAD_H
+    nylock_end = L / 2 + w + P.TENSIONER_NYLOCK_H
+    tail = head + P.tensioner_screw_length()
+    below = P.M3_NUT_AF / 2 + P.TENSIONER_SPANNER_JAW     # a spanner jaw under a nut
+    # On the screw at full slack: (s from, s to, radius about the axis, moves with the screw).
+    hardware = [
+        (head_top, head, P.M3_NUT_AF / math.sqrt(3), True),           # hex head
+        (head, -L / 2 - tr, P.TENSIONER_WASHER_D / 2, True),          # washers, rope, clamp nut
+        (L / 2, nylock_end, below, False),                            # washer, nylon-insert nut, a spanner
+        (nylock_end, tail, P.M3_CLEAR / 2, True),                     # tail
+    ]
+    # Highest screw axis that keeps all of it TENSIONER_CLEAR inside the rim over the travel.
+    r_ok = r_in - P.TENSIONER_CLEAR
+    axis_r = min(math.sqrt(r_ok ** 2 - s ** 2) - rad
+                 for s0, s1, rad, m in hardware for s in (s0, s1 + tr * m))
+    # The rim ends in a half-round cap above the head, so the rope comes off it toward the clamp.
+    # Flush with the rim's outer face, so its groove carries on from the rim groove; 0.1 mm off
+    # its inner face, where the pocket below would otherwise touch it.
+    cap_r = P.LARGE_DRUM_RIM_BAND / 2 - 0.1
+    cap_c = P.LARGE_DRUM_RIM_R - cap_r
+    cap_deg = math.degrees(math.asin(cap_r / cap_c))
+    return {
+        "axis_r": axis_r, "head": head, "head_top": head_top, "tail": tail, "below": below,
+        "hardware": hardware,
+        # Pockets through the web, (s from, s to, depth below the axis): the clamp and its
+        # travel; the nylon-insert nut and a spanner on it; the screw's tail.
+        "pockets": [(-r_in, -L / 2, below), (L / 2, nylock_end + 0.5, below),
+                    (nylock_end, tail + tr + 1.0, P.M3_CLEAR / 2 + 1.0)],
+        "cap_r": cap_r, "cap_c": cap_c, "cap_deg": cap_deg,
+        "block_deg": cap_deg + math.degrees(math.asin(-head_top / cap_c)),
+    }
+
+
+def hardware_span(lay: dict, t0: float = 0.0, t1: float = P.TENSIONER_TRAVEL) -> list:
+    """(s from, s to, radius) the screw hardware sweeps while the screw is drawn in from t0 to t1 mm."""
+    return [(s0 + t0 * m, s1 + t1 * m, rad) for s0, s1, rad, m in lay["hardware"]]
+
+
+def _end_frame(centre_deg: float, half: float, end: int):
+    """Block frame at one sector end (end +1 or -1): (s, n) -> drum (x, y), and the screw direction."""
+    a = math.radians(centre_deg + end * (half - tensioner_layout()["block_deg"]))
+    u = (math.cos(a), math.sin(a))
+    t = (end * math.sin(a), -end * math.cos(a))
+    return (lambda s, n: (n * u[0] + s * t[0], n * u[1] + s * t[1])), t
+
+
+def _frame_box(xy, s0, s1, n0, n1, z0, z1) -> cq.Workplane:
+    pts = [xy(s0, n0), xy(s1, n0), xy(s1, n1), xy(s0, n1)]
+    return cq.Workplane("XY").workplane(offset=z0).polyline(pts).close().extrude(z1 - z0)
+
+
+def _terminate(drum: cq.Workplane, centre_deg: float, half: float) -> cq.Workplane:
+    """Rope terminations at both ends of a large drum sector (pitch and ab/ad): the rim ends
+    in a grooved half-round cap the rope turns round; an end block with the screw bore;
+    pockets through the web for the clamp and its travel on one side of the block and the
+    nylon-insert nut, a spanner and the screw's tail on the other."""
+    lay = tensioner_layout()
+    t_rim, z_mid = P.LARGE_DRUM_RIM_THICK, P.LARGE_DRUM_RIM_THICK / 2
+    r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
+    r_eff = P.CAPSTAN_LARGE_DRUM_D_EFF / 2
+    L, r_s, r_c = P.TENSIONER_BLOCK_L, lay["axis_r"], lay["cap_c"]
+    inside_rim = cq.Workplane("XY").workplane(offset=-2.0).circle(r_in).extrude(t_rim + 4.0)
+    for end in (1, -1):
+        # The rim stops on the cap's centre line; the half-round cap and its groove go beyond it.
+        cap = math.radians(centre_deg + end * (half - lay["cap_deg"]))
+        span = lay["cap_deg"] + 2.0
+        beyond = _sector(P.LARGE_DRUM_RIM_R + 1.0, span / 2, t_rim + 2.0, -1.0,
+                         centre_deg + end * (half - lay["cap_deg"] + span / 2))
+        x, y = r_c * math.cos(cap), r_c * math.sin(cap)
+        drum = drum.cut(beyond.cut(inside_rim)).union(
+            cq.Workplane("XY").center(x, y).circle(lay["cap_r"]).extrude(t_rim).intersect(beyond))
+        groove = cq.Solid.makeTorus(r_eff - r_c, P.ROPE_DIAMETER / 2 + 0.1).translate(cq.Vector(x, y, z_mid))
+        drum = drum.cut(beyond.val().intersect(groove))
+    bores = []
+    for end in (1, -1):
+        xy, t = _end_frame(centre_deg, half, end)
+        drum = drum.union(_frame_box(xy, -L / 2, L / 2, r_s - lay["below"], r_in + 0.5, 0.0, t_rim))
+        for s0, s1, depth in lay["pockets"]:
+            drum = drum.cut(_frame_box(xy, s0, s1, r_s - depth, r_in + 1.0, -1.0, t_rim + 1.0).intersect(inside_rim))
+        x, y = xy(-L / 2 - 1.0, r_s)
+        bores.append(cq.Solid.makeCylinder(P.M3_CLEAR / 2, L + 2.0, cq.Vector(x, y, z_mid), cq.Vector(t[0], t[1], 0)))
+    for b in bores:
+        drum = drum.cut(b)
+    return drum
+
+
+def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1.0) -> dict[str, bool]:
+    """Both rope ends of a finished large drum, asked point by point (`inside(x, y, z)`):
+    the screw passes the block, the block is solid round the bore, the screw hardware and a
+    spanner on the nut are clear over the whole travel, and the rope's path from the rim
+    groove round the cap into the clamp is open at full slack and full travel."""
+    lay = tensioner_layout()
+    L, tr, r_s, r_c = P.TENSIONER_BLOCK_L, P.TENSIONER_TRAVEL, lay["axis_r"], lay["cap_c"]
+    r_eff = P.CAPSTAN_LARGE_DRUM_D_EFF / 2
+    rho = r_eff - r_c                                      # rope centreline round the cap
+    zm = z_sign * P.LARGE_DRUM_RIM_THICK / 2
+    out = {"jackscrew takes the stack": P.tensioner_screw_length() >= P.tensioner_stack_mm()}
+    ring = [(math.cos(2 * math.pi * k / 8), math.sin(2 * math.pi * k / 8)) for k in range(8)]
+    for end in (1, -1):
+        xy, _ = _end_frame(centre_deg, half, end)
+        tag = "upper end" if end > 0 else "lower end"
+
+        def clear(pts):
+            return not any(inside(*xy(s, n), zm + z_sign * dz) for s, n, dz in pts)
+
+        out[f"{tag}: screw passes the block"] = clear(
+            [(s, r_s + 1.4 * c, 1.4 * q) for s in (-L / 2 - 0.5, -L / 4, 0.0, L / 4, L / 2 + 0.5)
+             for c, q in ring + [(0.0, 0.0)]])
+        out[f"{tag}: block solid round the bore"] = all(
+            inside(*xy(s, r_s + 2.7 * c), zm + z_sign * 2.7 * q) for s in (-L / 4, L / 4) for c, q in ring)
+        out[f"{tag}: screw hardware clear over the travel"] = clear(
+            [(s0 + 0.05 + (s1 - s0 - 0.1) * i / 4, r_s + (rad - 0.1) * c, (rad - 0.1) * q)
+             for s0, s1, rad in hardware_span(lay) for i in range(5) for c, q in ring])
+        # Rope: along the rim groove onto the cap, round it, then straight into the washer gap.
+        cs = lay["head_top"]
+        cn = math.sqrt(r_c ** 2 - cs ** 2)                     # cap centre
+        a_top = math.atan2(cn, cs)
+        rope = [(r_eff * math.cos(a_top - 0.02 * k), r_eff * math.sin(a_top - 0.02 * k), 0.0) for k in range(1, 10)]
+        for shift in (0.0, tr):
+            es = lay["head"] + P.TENSIONER_WASHER_T + P.ROPE_DIAMETER / 2 + shift
+            en = r_s + P.TENSIONER_WASHER_D / 2 - P.ROPE_DIAMETER / 2
+            a_off = math.atan2(en - cn, es - cs) - math.acos(rho / math.hypot(es - cs, en - cn)) + 2 * math.pi
+            rope += [(cs + rho * math.cos(a), cn + rho * math.sin(a), 0.0)
+                     for a in (a_top + (a_off - a_top) * k / 12 for k in range(13))]
+            ps, pn = cs + rho * math.cos(a_off), cn + rho * math.sin(a_off)
+            rope += [(ps + (es - ps) * k / 8, pn + (en - pn) * k / 8, 0.0) for k in range(1, 9)]
+        out[f"{tag}: rope path open from the groove round the cap to the clamp"] = clear(rope)
+    return out
 
 
 def crank_bolt_angles_deg() -> list[float]:
@@ -179,19 +306,8 @@ def large_drum(centre_deg: float, sector_deg: float) -> cq.Workplane:
             .circle(P.M3_INSERT_D / 2).extrude(P.M3_INSERT_DEPTH)
         )
 
-    # Anchor block (one rope end) and jackscrew block (other end), inside the rim.
-    r_blk = r_rim_in - P.TENSIONER_BLOCK_H / 2 + 0.5
-    a_end = half - 10.0
-    for ang in (centre_deg - a_end, centre_deg + a_end):
-        drum = drum.union(_end_block(ang, r_blk, z_mid))
-        a = math.radians(ang)
-        rope_pass = cq.Solid.makeCylinder(
-            P.ROPE_HOLE_D / 2, P.LARGE_DRUM_RIM_BAND + 2.0,
-            cq.Vector(r_blk * math.cos(a), r_blk * math.sin(a), z_mid),
-            cq.Vector(math.cos(a), math.sin(a), 0),
-        )
-        drum = drum.cut(rope_pass)
-    return drum
+    # Rope terminations: a fixed end and a jackscrew end, built the same (D13, D1M-2).
+    return _terminate(drum, centre_deg, half)
 
 
 def pitch_drum_centre_deg(corner: str, joint: str) -> float:
@@ -291,6 +407,18 @@ if __name__ == "__main__":
         failures.append("insert wall too thin")
     print(f"small drums: A {P.small_drum_length():.1f} mm, B {P.small_drum_length(P.SMALL_DRUM_B_HUB_EXT):.1f} mm; "
           f"shaft engagement {P.SMALL_DRUM_SHAFT_ENGAGE:.1f} mm, dowel protrusion {P.SMALL_DRUM_DOWEL_PROTRUSION:.1f} mm")
+    lay = tensioner_layout()
+    print(f"jackscrew: M3 x {P.tensioner_screw_length()} hex head for a {P.tensioner_stack_mm():.1f} mm stack, "
+          f"axis at r {lay['axis_r']:.2f} mm, block {lay['block_deg']:.1f} deg in from the sector end")
+    for c in CORNERS:
+        for j in JOINTS:
+            name = pitch_drum_name(c, j)
+            s = built[name].val()
+            ends = termination_checks(lambda x, y, z: s.isInside(cq.Vector(x, y, z)), pitch_drum_centre_deg(c, j),
+                                      P.PITCH_DRUM_SECTOR_DEG / 2, 1.0 if c[1] == "L" else -1.0)
+            bad = [k for k, ok in ends.items() if not ok]
+            print(f"{name}: rope terminations {'ok' if not bad else 'FAIL: ' + ', '.join(bad)}")
+            failures += [f"{name} {k}" for k in bad]
     for check, ok in small_drum_checks().items():
         print(f"check {check}: {ok}")
         if not ok:

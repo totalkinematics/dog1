@@ -120,8 +120,12 @@ drums and four carriers are all different.
 
 1. Press the pitch shaft into the carrier's pitch boss from the outboard side,
    cross hole lined up with the carrier's ab/ad bore.
-2. Bolt both pitch motors to the carrier's motor plate (4x M3 each, heads on
-   the drum side; length as in section 4 step 3).
+2. First fit the carrier ab/ad drum's fixed-end jackscrew, at the end next to
+   the pitch motors, and run its nylon-insert nut on until the clamp nut sits
+   against the block (`docs/rope_routing.md` section 4 step 4): it cannot go
+   in once the motors are on (D49). Then bolt both pitch motors to the
+   carrier's motor plate (4x M3 each, heads on the drum side; length as in
+   section 4 step 3).
 3. Fit the pitch small drums: `capstan_small_drum_a` on motor A,
    `capstan_small_drum_b` (long hub) on motor B, each with its dowel in the
    693 in its carrier housing. Fit the dowel last, as in section 4.

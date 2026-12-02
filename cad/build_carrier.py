@@ -21,7 +21,7 @@ import cadquery as cq
 import numpy as np
 
 from cad import parameters as P
-from cad.build_capstan import _end_block, _sector
+from cad.build_capstan import _end_frame, _sector, _terminate, hardware_span, tensioner_layout, termination_checks
 from cad.build_chassis import cam_mount, core_half, tof_mount
 from cad.build_ebox import fits_bed
 from cad.build_hip import (
@@ -108,20 +108,36 @@ def abad_drum(side: int):
             cq.Workplane("XY").center(r_hc * math.cos(a), r_hc * math.sin(a)).circle(hole_d / 2).extrude(T)
         )
     drum = drum.cut(cq.Solid.makeTorus(r_eff, P.ROPE_DIAMETER / 2 + 0.1).translate(cq.Vector(0, 0, T / 2)))
-    r_blk = r_in - P.TENSIONER_BLOCK_H / 2 + 0.5
-    for ang in (centre - (half - 10.0), centre + (half - 10.0)):
-        drum = drum.union(_end_block(ang, r_blk, T / 2))
-        a = math.radians(ang)
-        drum = drum.cut(cq.Solid.makeCylinder(
-            P.ROPE_HOLE_D / 2, P.LARGE_DRUM_RIM_BAND + 2.0,
-            cq.Vector(r_blk * math.cos(a), r_blk * math.sin(a), T / 2), cq.Vector(math.cos(a), math.sin(a), 0),
-        ))
-    ya, za = axis_yz(side)
-    plane = cq.Plane(origin=(P.abad_drive(side)["drum_x0"], ya, za), xDir=(0, 1, 0), normal=(1, 0, 0))
-    shape = drum.val().transformShape(plane.rG)
+    drum = _terminate(drum, centre, half)
+    shape = drum.val().transformShape(abad_drum_plane(side).rG)
     for j in JOINTS:
         shape = shape.cut(pitch_motor_envelope(side, j, P.ABAD_DRUM_MOTOR_CUT))
     return shape
+
+
+def abad_drum_plane(side: int) -> cq.Plane:
+    """The ab/ad drum's sketch frame in the body frame (front end)."""
+    ya, za = axis_yz(side)
+    return cq.Plane(origin=(P.abad_drive(side)["drum_x0"], ya, za), xDir=(0, 1, 0), normal=(1, 0, 0))
+
+
+def abad_tensioner_clearances(side: int) -> tuple[float, float]:
+    """Pitch motors to the ab/ad drum's screw hardware (review 2026-12-01, D1M-2): at the
+    jackscrew end over the whole travel, and at the fixed end, the one nearer the motors,
+    with its screw drawn fully in."""
+    centre, half = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2
+    lay, plane = tensioner_layout(), abad_drum_plane(side)
+    motors = [pitch_motor_envelope(side, j) for j in JOINTS]
+
+    def gap(end, t0, t1):
+        xy, t = _end_frame(centre, half, end)
+        cyls = [cq.Solid.makeCylinder(rad, s1 - s0, cq.Vector(*xy(s0, lay["axis_r"]), T / 2), cq.Vector(*t, 0))
+                for s0, s1, rad in hardware_span(lay, t0, t1)]
+        return min(c.transformShape(plane.rG).distance(m) for c in cyls for m in motors)
+
+    slack = {end: gap(end, 0.0, P.TENSIONER_TRAVEL) for end in (1, -1)}
+    jack = max(slack, key=slack.get)
+    return slack[jack], gap(-jack, P.TENSIONER_TRAVEL, P.TENSIONER_TRAVEL)
 
 
 def carrier_front(side: int) -> cq.Workplane:
@@ -429,6 +445,14 @@ if __name__ == "__main__":
         d_motor = min(abad_drum(side).distance(pitch_motor_envelope(side, j)) for j in JOINTS)
         print(f"{tag} carrier: ab/ad drum plane x {P.abad_drive(side)['drum_x0']:.1f}, ab/ad drum to pitch motors {d_motor:.2f} mm")
         geom[f"{tag} ab/ad drum clears the pitch motors by >= 1.5 mm"] = d_motor >= P.ABAD_DRUM_MOTOR_CUT - 0.5
+        front, plane = fronts[side].val(), abad_drum_plane(side)
+        ends = termination_checks(lambda x, y, z: front.isInside(plane.toWorldCoords((x, y, z))),
+                                  side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2)
+        geom.update({f"{tag} ab/ad drum {k}": ok for k, ok in ends.items()})
+        jack, fixed = abad_tensioner_clearances(side)
+        print(f"{tag} ab/ad screw hardware to the pitch motors: jackscrew end {jack:.2f} mm over the travel, "
+              f"fixed end {fixed:.2f} mm drawn fully in")
+        geom[f"{tag} ab/ad screw hardware clears the pitch motors"] = min(jack, fixed) >= P.TENSIONER_CLEAR
         for check, ok in design_checks(side, fronts[side], hip).items():
             print(f"check {tag} {check}: {ok}")
             if not ok:
