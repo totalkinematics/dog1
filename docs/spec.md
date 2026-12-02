@@ -61,6 +61,10 @@
 | **Stability** | Direct counter-tilt | CoM shift (Z_nom*tan theta) | **v2**: Prevents IMU feedback oscillation loops on slopes. |
 | **Polymer** | PC + PET-CF | 100% PLA | **v1**: PET-CF/PETG prevents viscoelastic creep under tension. |
 
+**Review change, 2026-12-01:** with the motor the owner chose (MAD 5008 EEE 170 KV, decisions D33), dog1's
+joints are limited to **9.4 Nm**, the motor's tested 20.6 A through the 9.6:1 capstan, not the 12 Nm above
+(decisions D39).
+
 ---
 
 ## 4. dog1 Baseline Architecture and Perception System

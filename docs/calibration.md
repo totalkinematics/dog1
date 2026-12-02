@@ -43,20 +43,14 @@ so check `odrv0.fw_version_minor` and `fw_version_revision` first):
 Run the motor and encoder calibration on each driver with its motor
 unloaded (before the rope goes on), save, and label the board with its node id.
 
-**Current limit for 12 Nm at the joint.** Joint torque = motor torque x 9.6 x 0.9 (rope efficiency), and motor
-torque = Kt x current. For 12 Nm at the joint the motor needs 1.389 Nm. For the MAD 5008 EEE V2.0 at 170 KV (D33):
+**Current limit.** `current_lim` is `DRIVER_CURRENT_LIM_A` = **20.6 A**, the current the motor was tested to
+(1.09 Nm, D33). Through the capstan (motor torque x 9.6 x 0.9 rope efficiency) that is **9.4 Nm at the joint**,
+the limit the simulator also uses (`JOINT_TORQUE_MAX`, D39). The spec's 12 Nm would need 26.2 A (vendor Kt
+0.053) to 28.6 A (8.27/KV = 0.049): past the motor's listed maximum current, with 100-120 W of copper loss in a
+130 g motor that has no airflow (D39). Measure torque against current on a sample motor (D33).
 
-| Kt source | Kt (Nm/A) | Current for 12 Nm at the joint |
-|---|---|---|
-| Vendor test, 1.09 Nm at 20.6 A | 0.053 | 26.2 A |
-| 8.27 / KV | 0.049 | 28.6 A |
-
-The vendor tested only to 20.6 A (9.4 Nm at the joint); both figures above it are linear extrapolations,
-not verified. Measure torque against current on a sample motor (D33).
-
-Set `current_lim` to that value or lower, never above the driver's own
-continuous rating. Start commissioning at **half** of it. `MOTOR_KV` in `cad/parameters.py` is 170; change it only if a different motor is bought (D33), so the foot
-contact torque estimate (D24) stays right.
+Never set it above the driver's own continuous rating (the manual in the box). Start commissioning at **half**
+(10.3 A, about 4.7 Nm at the joint): enough to stand (1.7 Nm), not enough for the trot's 7.1 Nm peaks.
 
 ---
 

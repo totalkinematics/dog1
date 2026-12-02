@@ -1645,3 +1645,34 @@ enters Fault, so the app shows the fault and the node (`docs/calibration.md` sec
 
 Not done: the heartbeat's axis state is still not read. The watchdog and the error word cover a driver that
 drops out of closed loop; a lost closed-loop command on arming leaves that one joint limp with no fault.
+
+## D39. Joint torque is 9.4 Nm, not 12 (amends spec 2 and 3, D33; review 2026-12-01, D1M-3)
+
+**Why.** Spec 3 says the 9.6:1 capstan "delivers 12 Nm peak"; that is CARA 2's figure for a rewound 90 KV
+motor. With the MAD 5008 EEE 170 KV (D33), 12 Nm at the joint is 1.389 Nm at the motor (x 9.6 x 0.9), which
+needs 26.2 A (vendor Kt 1.09 / 20.6 = 0.053) to 28.6 A (8.27 / 170 = 0.049). Resellers list 20.6 A as the motor's
+**maximum** current, not a test point. At 26-29 A the copper loss is 97-119 W if the 195 mOhm is line to line
+(twice that per phase), in a 130 g motor with no propeller airflow, bolted to a 4 mm PETG plate. The thermal
+figures are estimates (the review's: about 3-4 K/s at the stator, about 3 Nm at the joint continuous in still
+air); the 26-29 A is arithmetic.
+
+**Now.** `JOINT_TORQUE_MAX` = `MOTOR_TESTED_TORQUE_NM` x 9.6 x 0.9 = **9.4 Nm**, and the driver current limit
+`DRIVER_CURRENT_LIM_A` = 20.6 A (`docs/calibration.md` section 1; commissioning starts at half). The simulator's
+actuators are capped at the new figure.
+
+**What it does to the spec's criteria** (section 6):
+
+| Check | Effect |
+|---|---|
+| 6. Trot >= 5 m at >= 0.4 m/s, tilt, clearance | None. The 15 s run is unchanged: 432.18 mm/s, tilt 2.5 deg, clearance 190 mm. The trot's highest joint torque is 7.1 Nm (rms 2.6 Nm on the busiest joint), so it never reaches 9.4 |
+| Standing (`sim.model --check`) | None: 1.74 Nm at the worst joint |
+| 1-5, 7, 8 (CAD, STLs, BOM, firmware, app, clashes, camera) | None: no torque in them |
+
+What is lost is headroom, not a criterion: at 9.4 Nm one leg pushes about 146 N down at the zero pose (2.0 times
+the robot's weight), against about 186 N (2.5 times) at 12 Nm. Hard landings and recoveries have 1.3x over the trot's peak
+instead of 1.7x.
+
+**Not changed (the owner's call):** the motor plates stay PETG (D3), and there is no time-at-current limit in the
+firmware yet (review D1E-4). Bench test to add to D33's on the sample motors: torque at 10, 15 and 20.6 A, and
+10 minutes at 9 A with no airflow with the motor plate's temperature logged. If the plate passes 60 C, print the
+carriers and hip blocks' motor plates in PET-CF, PC or PA-CF, or put a 3 mm aluminium disc under each motor.

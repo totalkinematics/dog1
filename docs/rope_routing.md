@@ -87,11 +87,11 @@ turn freely; tape the large drum in place so it stays there.
 
 ## 5. Tension
 
-**Target preload: 100 N** on each strand. At the 12 Nm joint peak the rope
-carries 172 N of torque load, split 86 N up on one strand and down on the
-other. A 100 N preload keeps the slack strand taut at peak torque, so the
-drive never loses contact or gains backlash, and the tight strand stays near
-186 N, well under the cord's 30 kg working load (spec 2). The 100 N is a
+**Target preload: 100 N** on each strand. At the 9.4 Nm joint limit (D39)
+the rope carries 135 N of torque load, split 68 N up on one strand and down
+on the other. A 100 N preload keeps the slack strand taut at peak torque, so
+the drive never loses contact or gains backlash, and the tight strand stays
+near 168 N, well under the cord's 30 kg working load (spec 2). The 100 N is a
 dog1 choice: the smallest round figure above 86 N.
 
 **Measuring it.** Push the middle of a free strand sideways with a 1 kg

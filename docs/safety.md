@@ -1,6 +1,6 @@
 # dog1 safety
 
-dog1 is an 8.4 kg robot with twelve 12 Nm joints, a 24 V lithium-ion pack
+dog1 is a 7.5 kg robot with twelve 9.4 Nm joints, a 24 V lithium-ion pack
 that can deliver 600 W bursts, and rope drives that pinch. Read this guide
 before the first power-up, and again before the first walk. The design
 reasons are in `docs/decisions.md` (D2, D19, D22-D25, D29, D31).
@@ -12,7 +12,7 @@ reasons are in `docs/decisions.md` (D2, D19, D22-D25, D29, D31).
 | Hazard | Where | What to do |
 |---|---|---|
 | Pinch and crush | Capstan drums (rope running onto a drum), the 5-bar cranks and distal links closing, the knee | Keep fingers out of the leg and drum area whenever the drivers are enabled. Work on the legs only with the main switch off. |
-| Sudden motion | Any joint, up to 12 Nm and 15 rad/s at the joint | Arm only with the robot on its stand or with clear space around it. |
+| Sudden motion | Any joint, up to 9.4 Nm and 15 rad/s at the joint | Arm only with the robot on its stand or with clear space around it. |
 | Falling robot | Power loss or Idle: the drivers go limp and the legs fold | Test on the stand. Cutting power to a standing robot drops it. |
 | Battery | Kobalt 24 V 4 Ah Li-ion pack (KB 424-03, D35) | See section 4. |
 | Rope failure | 1 mm Dyneema under tension; a snapped rope lets a leg go slack | Wear eye protection when tensioning; inspect ropes before each session (`docs/rope_routing.md`). |
@@ -65,7 +65,7 @@ switch within reach during every test.
   leg holds its last allowed target.
 - **Joint speed.** Targets move at no more than **15 rad/s** at the joint.
 - **Torque.** The XDrive current limits set the joint torque; configure them
-  for no more than **12 Nm** at the joint (`docs/calibration.md`).
+  for no more than **20.6 A**, 9.4 Nm at the joint (`docs/calibration.md`, D39).
 - **Forward motion near obstacles.** The range sensor blocks forward walking
   while something is closer than the flat-ground return minus 100 mm, and for
   **500 ms** after it clears. It also blocks forward walking if the sensor is

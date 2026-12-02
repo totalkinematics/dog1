@@ -465,7 +465,10 @@ MASS_LEG_LINK = 0.035             # each crank and distal link
 MASS_FOOT = 0.045                 # squash ball, TPU cup, bolts
 
 # Simulator (decisions D27).
-JOINT_TORQUE_MAX = 12.0           # spec 2: 12 Nm peak at the joint
+# 9.4 Nm at the joint: the motor's tested 1.09 Nm at 20.6 A through the capstan. Spec 2 and 3 say 12 Nm, which
+# needs 26-29 A, past the motor's listed maximum (D39).
+JOINT_TORQUE_MAX = MOTOR_TESTED_TORQUE_NM * CAPSTAN_RATIO * CAPSTAN_EFFICIENCY
+DRIVER_CURRENT_LIM_A = MOTOR_TESTED_CURRENT_A   # XDrive current_lim; commissioning starts at half (D39)
 SIM_TIMESTEP = 0.001              # matches CONTROL_RATE_HZ
 SIM_JOINT_KP = 80.0               # position actuator stiffness (Nm/rad at the joint)
 SIM_JOINT_KV = 1.0                # position actuator damping (Nm s/rad)
