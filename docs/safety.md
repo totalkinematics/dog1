@@ -107,10 +107,11 @@ switch within reach during every test.
 - **Time out Holding.** With the link lost the robot holds its stance until
   the pack runs down (D22). The app shows **Battery LOW** below 20.4 V
   (3.4 V a cell, D45); nothing on the robot acts on it.
-- **Catch a fall without the IMU.** The tilt fault reads the IMU; while its
-  data is stale or the IMU is missing (the self-test line says `imu
-  missing`, the app "IMU stale"), the robot still arms and trots with no
-  tilt fault (D45).
+- **Walk without the IMU.** The tilt fault reads the IMU, so with its data
+  stale or the IMU missing (the self-test line says `imu missing`, the app
+  "IMU stale") an arm request enters Fault `imu_stale`, and an armed robot
+  whose IMU data stays stale for 200 ms does too and goes limp. A body already
+  tipped past 45 deg refuses the arm with `tilt` (D45).
 - **Protect against every firmware fault.** A Teensy that stops talking to the
   drivers lets them go limp within 0.1 s (D38). A Teensy that hangs while it
   still sends frames is not caught. Use the main switch.

@@ -58,6 +58,7 @@ class Fault(IntEnum):
     FOLLOWING = 5     # a joint stayed far from its target: jammed, stalled or at a stop (D45)
     TURN_LOST = 6     # a driver may have restarted, so its joint's turn is unknown: reset the Teensy in the power-up pose (D51)
     DRIVER_IDLE = 7   # armed, a driver reported itself out of closed loop with no error: one limp joint (D38)
+    IMU_STALE = 8     # no IMU data: no tilt fault could act, so no arming, and armed it faults (D45)
 
 
 def crc16(data: bytes) -> int:

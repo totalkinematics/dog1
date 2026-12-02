@@ -186,6 +186,11 @@ If either is reversed, flip `kImuPitchUpSign` or `kImuRollSign` in
 `firmware/include/board_pins.h` and reflash. The defaults (roll +1, pitch -1)
 assume the board flat with x forward (D24).
 
+Then, with the main switch off, unplug the IMU's lead, switch on and press
+Arm: the app must show fault `imu_stale` and nothing moves. Plug it back,
+reset the Teensy, and arm once to check it arms. Any arm that goes ahead with
+the IMU unplugged: stop (D45).
+
 ---
 
 ## 5. Foot contact sensors

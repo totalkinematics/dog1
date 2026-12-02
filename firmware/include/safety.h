@@ -23,7 +23,7 @@ namespace dog1 {
 
 enum class Mode : uint8_t { Idle = 0, Active = 1, Holding = 2, Fault = 3 };
 enum class FaultCode : uint8_t { None = 0, DriverSilent = 1, DriverError = 2, Pose = 3, Tilt = 4, Following = 5,
-                               TurnLost = 6, DriverIdle = 7 };
+                               TurnLost = 6, DriverIdle = 7, ImuStale = 8 };
 
 // AXIS_STATE_CLOSED_LOOP_CONTROL in the 0.5.1 heartbeat (can_simple.cpp:399).
 constexpr uint8_t kAxisClosedLoop = 8;
@@ -48,7 +48,10 @@ class Supervisor {
   // Whether the legs, as measured, may arm (armPoseAllowed); node is the first
   // node of a leg that may not. An arm request otherwise enters Fault (D44).
   void setArmPose(bool allowed, uint8_t node);
-  // Every control tick: the body's tilt (0 when the IMU is stale) and the
+  // Every control tick: the body's tilt (NaN when the IMU is stale or missing: unknown,
+  // not level; an arm request then faults ImuStale, and armed, an unknown tilt for the
+  // tilt hold time does too; an arm request with the body tipped faults Tilt; Neon
+  // review 2026-12-02, C31) and the
   // largest |target - measured| over the joints that are not moving, with its
   // node (0 unless the drivers are in closed loop). Tilt past its limit for its
   // hold time, or the error past its limit for follow_ms in all within the
@@ -89,6 +92,8 @@ class Supervisor {
   uint32_t follow_hold_ms_ = 0;
   bool tilted_ = false;
   uint32_t tilt_since_ms_ = 0;
+  bool tilt_unknown_ = false;  // the last onMotion had no tilt (the IMU stale or missing)
+  uint32_t unknown_since_ms_ = 0;
   static constexpr uint8_t kFollowSlots = 10;
   uint32_t follow_window_ms_ = 0;
   uint32_t follow_over_ms_[kFollowSlots] = {};  // time past the limit in each tenth of the window

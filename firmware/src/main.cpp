@@ -204,7 +204,8 @@ bool imuFresh(uint32_t now_ms) { return gImuReady && gImuSeen && (now_ms - gImuM
 // Every control tick, before the supervisor: body tilt and the largest joint
 // following error, which it turns into a fault (D45).
 void checkMotion(uint32_t now_ms) {
-  const float tilt = imuFresh(now_ms) ? fmaxf(fabsf(gRoll), fabsf(gPitchUp)) : 0.0f;
+  // Stale or missing IMU: the tilt is unknown, not level (Neon review 2026-12-02, C31).
+  const float tilt = imuFresh(now_ms) ? fmaxf(fabsf(gRoll), fabsf(gPitchUp)) : NAN;
   float worst = 0.0f;
   uint8_t worst_node = 0;
   if (gMode == Mode::Active || gMode == Mode::Holding) {

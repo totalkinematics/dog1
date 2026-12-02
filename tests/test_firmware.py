@@ -772,8 +772,58 @@ def test_tilt_and_following_error_fault_after_their_hold_time():
     assert run(s, 700, 700 + int(P.FOLLOW_ERROR_MS) + 20, follow=big, node=7) == 3
     assert (s.fault(), s.fault_node()) == (5, 7)
 
-    s = armed()  # a NaN reading counts as past the limit
-    assert run(s, 5, 5 + int(P.TILT_FAULT_MS) + 20, tilt=float("nan")) == 3
+    s = armed()  # a NaN tilt (no IMU data) faults imu_stale after the same hold (Neon review 2026-12-02, C31)
+    assert run(s, 5, 5 + int(P.TILT_FAULT_MS) + 20, tilt=float("nan")) == 3 and s.fault() == 8
+
+
+def test_no_arming_or_walking_without_the_imu():
+    """Neon review 2026-12-02 C31 (3) and the safety-joints report's #7. The tilt fault reads the IMU; with its data
+    stale or missing, main.cpp passed a tilt of 0, so the robot armed and trotted with tilt protection off and a
+    hang mid-walk even cleared a tilt already counting. Now an unknown tilt (NaN) refuses the arm with fault
+    `imu_stale` (8), and armed, an IMU stale for TILT_FAULT_MS faults the same way. A body already tipped past
+    the limit refuses the arm with `tilt` instead of energising every joint for a tick first."""
+    import math
+
+    nan = float("nan")
+    hold = int(P.TILT_FAULT_MS)
+
+    def sup():
+        s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+        s.limits(math.radians(P.TILT_FAULT_DEG), hold, P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS),
+                 int(P.FOLLOW_ERROR_WINDOW_MS))
+        return s
+
+    def tick(s, t, tilt, enable=True):
+        for n in range(1, 13):
+            s.heartbeat(n, t)
+            s.encoder(n, t)
+        s.command(t, enable)
+        s.motion(t, tilt)
+        return s.update(t)
+
+    s = sup()
+    assert tick(s, 0, nan, False) == 0
+    assert tick(s, 10, nan) == 3 and (s.fault(), s.fault_node()) == (8, 0)
+
+    s = sup()
+    assert tick(s, 0, math.radians(P.TILT_FAULT_DEG) + 0.1, False) == 0
+    assert tick(s, 10, math.radians(P.TILT_FAULT_DEG) + 0.1) == 3 and s.fault() == 4
+
+    s = sup()
+    assert tick(s, 0, 0.0, False) == 0
+    assert tick(s, 10, 0.05) == 1
+    mode = 1
+    for t in range(20, 20 + hold - 20, 5):
+        mode = tick(s, t, nan)
+    assert mode == 1                                   # a short gap in the IMU data does not
+    assert tick(s, 20 + hold - 15, 0.05) == 1
+    for t in range(300, 300 + hold + 20, 5):
+        mode = tick(s, t, nan)
+    assert mode == 3 and s.fault() == 8
+
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    check = main.split("void checkMotion", 1)[1].split("\n}", 1)[0]
+    assert ": NAN" in check and ": 0.0f" not in check   # an unknown tilt is unknown, not level
 
 
 def test_battery_and_imu_status_reach_the_app():

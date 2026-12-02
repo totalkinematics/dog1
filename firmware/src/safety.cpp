@@ -97,7 +97,11 @@ uint32_t Supervisor::followOverMs() const {
 }
 
 void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad, uint8_t follow_node) {
-  const bool tilted = tilt_max_rad_ > 0.0f && !(tilt_rad <= tilt_max_rad_);
+  // An unknown tilt is not a level one (C31): it refuses arming, and armed it faults after the hold time.
+  const bool unknown = tilt_max_rad_ > 0.0f && !(tilt_rad == tilt_rad);
+  if (unknown && !tilt_unknown_) unknown_since_ms_ = now_ms;
+  tilt_unknown_ = unknown;
+  const bool tilted = tilt_max_rad_ > 0.0f && !unknown && tilt_rad > tilt_max_rad_;
   if (tilted && !tilted_) tilt_since_ms_ = now_ms;
   tilted_ = tilted;
   const bool following = follow_max_rad_ > 0.0f && !(follow_err_rad <= follow_max_rad_);
@@ -155,6 +159,10 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(drivers, node);  // a refused arm says which node and why
       } else if (!pose_ok_) {
         enterFault(FaultCode::Pose, pose_node_);
+      } else if (tilt_unknown_) {
+        enterFault(FaultCode::ImuStale, 0);  // no tilt fault could protect this arm (C31)
+      } else if (tilted_) {
+        enterFault(FaultCode::Tilt, 0);      // already tipped: refuse before energising anything
       } else {
         mode_ = Mode::Active;
         armed_ms_ = now_ms;
@@ -166,6 +174,8 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(drivers, node);
       } else if (idle != FaultCode::None) {
         enterFault(idle, idle_node);
+      } else if (tilt_unknown_ && now_ms - unknown_since_ms_ >= tilt_hold_ms_) {
+        enterFault(FaultCode::ImuStale, 0);
       } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
         enterFault(FaultCode::Tilt, 0);
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
@@ -181,6 +191,8 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(drivers, node);
       } else if (idle != FaultCode::None) {
         enterFault(idle, idle_node);
+      } else if (tilt_unknown_ && now_ms - unknown_since_ms_ >= tilt_hold_ms_) {
+        enterFault(FaultCode::ImuStale, 0);
       } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
         enterFault(FaultCode::Tilt, 0);
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {

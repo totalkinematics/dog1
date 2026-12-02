@@ -1852,6 +1852,11 @@ the IMU stopped.
   on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) and bit 7 while
   the IMU data is older than `IMU_STALE_MS`. The app shows "Battery LOW" and "IMU stale".
 - The simulator server feeds the same checks (`sim/sim_server.py`).
+- **No IMU, no arming (Neon review 2026-12-02, C31).** The tilt passed while the IMU is stale or missing is now
+  NaN (unknown), not 0: before, the robot armed and trotted with the tilt fault silently off, and a hang mid-walk
+  cleared a tilt already counting. An arm request with the tilt unknown enters Fault `imu_stale` (8); armed, an
+  unknown tilt for `TILT_FAULT_MS` does the same. An arm request with the body already past `TILT_FAULT_DEG`
+  enters Fault `tilt` instead of energising every joint for a tick first.
 - **Corrected after the check (2026-12-02, C5).** A continuous 500 ms never tripped in a trot: the target swings
   back past a stuck joint every 0.5 s period, so the longest stretch past the limit was 320 to 434 ms. Now the
   time past `FOLLOW_ERROR_MAX_RAD` is summed over the last `FOLLOW_ERROR_WINDOW_MS` (1 s, ten 100 ms slots) and
