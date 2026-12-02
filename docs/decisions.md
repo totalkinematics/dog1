@@ -1887,3 +1887,31 @@ part changes. A panel cut-out in `cad/build_ebox.py` is the owner's alternative.
 
 **What to print now** (`docs/assembly.md` section 1): the parts no option above changes. Hold the carriers
 (with the ab/ad drums), hip blocks, small drums and the eight pitch drums.
+
+## D48. Small corrections from the review (review 2026-12-01, D1E-6, D1E-12, D1E-13, D1E-14, D1E-15, D1M-9, D1M-10, D1M-12)
+
+- **Joint readings in the app (D1E-6).** The telemetry panel shows the 12 joint values in radians, one row per
+  leg, so calibration section 3 can be done with the app alone.
+- **Teensy VIN and USB (D1E-12).** VIN and VUSB are joined on the board; `docs/wiring.md` says to cut the pads
+  (or the cable's 5 V wire) before USB meets the buck.
+- **Termination (D1E-13).** The SN65HVD230 board probably carries its own 120 ohm; measure it alone, count it as
+  the Teensy-end terminator, one at the last XDrive, the others off.
+- **What the simulator proves (D1E-14).** The README says next to check 6 what the model leaves out (rope
+  stretch and slip, motor curve, bus voltage, current-limit dynamics, driver faults, the shared bus, sensor
+  error) and that the pass is tuned to one stiffness: 0.4 m/s stays open until the hardware trots. The driver
+  gains already come from the simulator's (D40). Not done: a motor model and a 5 ms command hold in the
+  simulator.
+- **Stale numbers (D1E-15).** The spec's section 4.5 budget points at D2, D35 and the BOM; the 86 Wh and 7.5 kg
+  were corrected in D42 and D39; the BOM lines are in D46.
+- **Motor screws (D1M-9).** The vendor's "M3x4" is four holes, not a depth. The guide sizes the screw from the
+  measured thread depth (M3 x 8 with a washer at 3.5 mm or more, M3 x 6 below) and calibration section 7 asks for
+  the measurement.
+- **Shaft stock (D1M-10).** The BOM prefers ground h6 shaft, and the guide says to try the bearings before
+  cutting and to cross-drill on a drill press in a V-block.
+- **Mass (D1M-12).** 7.53 kg is a top-down figure (CARA 2's mass with corrections); the review's bottom-up
+  estimate is 7.0 to 7.4 kg. Weigh parts as they arrive.
+
+Left for the bench: D1E-16, CAN receive from FlexCAN_T4's default mailboxes with no FIFO. The library's FIFO
+with its interrupt queue (`enableFIFO`, `enableFIFOInterrupt`, `events`) is the fix, but it changes how every
+frame arrives and cannot be proven without a Teensy and a bus; watch for `driver_silent` faults with all 12
+drivers on the bus first.

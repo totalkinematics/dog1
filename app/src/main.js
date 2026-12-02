@@ -146,6 +146,16 @@ function renderTelemetry() {
   row(dl, "Roll / pitch", t.imu_ok === false ? "IMU stale" : `${deg(t.roll)}° / ${deg(t.pitch)}°`);
   row(dl, "Range", `${t.range_mm} mm`);
   row(dl, "Self-test", t.self_test_ok ? "ok" : "FAILED");
+  if (Array.isArray(t.joints)) {
+    const table = document.createElement("table");
+    table.className = "joint-readings";
+    LEGS.forEach((leg, l) => {
+      const tr = table.insertRow();
+      tr.insertCell().textContent = leg;
+      for (let j = 0; j < 3; j++) tr.insertCell().textContent = t.joints[3 * l + j].toFixed(3);
+    });
+    row(dl, "Joints (rad: ab/ad, A, B)", table);
+  }
   $("telemetry").replaceChildren(dl);
 }
 

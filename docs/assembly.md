@@ -79,6 +79,9 @@ drums and four carriers are all different.
 - **Shafts:** cut four 20 mm pitch shafts to **71.5 mm** and cross-drill each
   **12.2 mm** through, centred **12 mm** from its inboard end. Cut the 12 mm
   ab/ad shafts to **54 mm** (left legs) and **64 mm** (right legs). Deburr.
+  Bought bar is rarely within the bearings' fit: slide a 6704 and a 6801 on
+  before cutting, and turn or lap to fit if they bind or rock. Drill the cross
+  hole on a drill press with the shaft in a V-block.
 - **Small drums:** press a 3 x 12 mm hardened dowel 6.5 mm into each boss,
   except where section 5 says to fit it later.
 
@@ -106,7 +109,10 @@ drums and four carriers are all different.
 3. Ab/ad motors and their small drums, in the D16 order: press the 693 into
    its housing, place the small drum without its dowel, shim the hub 1 mm off
    the plate, press the dowel through the housing into the boss, then fit the
-   motor from the far side, bolt it and tighten the set screw.
+   motor from the far side, bolt it and tighten the set screw. Motor screws: M3, the length that leaves no more thread in
+   the motor than its mount holes are deep (measure it on a sample, section
+   7 of `docs/calibration.md`): M3 x 8 with a washer on the 4 mm plate for 3.5
+   mm or more, M3 x 6 below that. A longer screw reaches the windings.
 
 ---
 
@@ -115,7 +121,7 @@ drums and four carriers are all different.
 1. Press the pitch shaft into the carrier's pitch boss from the outboard side,
    cross hole lined up with the carrier's ab/ad bore.
 2. Bolt both pitch motors to the carrier's motor plate (4x M3 each, heads on
-   the drum side).
+   the drum side; length as in section 4 step 3).
 3. Fit the pitch small drums: `capstan_small_drum_a` on motor A,
    `capstan_small_drum_b` (long hub) on motor B, each with its dowel in the
    693 in its carrier housing. Fit the dowel last, as in section 4.

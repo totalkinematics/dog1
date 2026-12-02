@@ -19,7 +19,7 @@ structural.
 | Item | Value |
 |---|---|
 | Actuated joints | 12 (3 per leg) |
-| Mass (model) | 7.53 kg |
+| Mass (model) | 7.53 kg (top-down; weigh parts as they arrive, D48) |
 | Hip-to-hip | 380 x 180 mm; overall about 571 x 405 mm |
 | Standing height | 300 mm (torso reference plane) |
 | Joint torque | 9.4 Nm peak (the motor's tested 20.6 A; the spec said 12, D39), 9.6:1 capstan, 1 mm Dyneema |
@@ -121,6 +121,12 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
 
 **Differences from the spec's wording, all recorded in decisions:**
 
+- **What check 6 proves.** The simulator's joint is a rigid 9.6:1 gear with a
+  position actuator: no rope stretch or slip, no motor torque-speed curve,
+  bus voltage, current-limit dynamics or driver faults, targets every 1 ms
+  rather than 200 Hz over a shared bus, perfect encoders and IMU. The pass is
+  also tuned to the 80 Nm/rad stiffness (320 fails 0.4 m/s). Treat "trots at
+  0.4 m/s" as open until the hardware does it (D48).
 - **Check 6 steps.** `--steps 5000` at the 1 ms timestep is 5 s, and 5 m in
   5 s needs 1.0 m/s, above the gait limit. The run uses 15000 steps; every
   criterion is unchanged (D28).

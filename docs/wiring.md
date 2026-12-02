@@ -28,6 +28,12 @@ Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
 | 3.3 V | Teensy's own regulator | BNO086, VL53L1X, SN65HVD230 | Under 250 mA in total |
 | 5.1 V | dedicated 5 A buck | Pi 4, Camera Module 3, 30 mm fan | At least 3 A continuous (D2) |
 
+**Teensy VIN and USB.** The Teensy 4.1 joins VIN and VUSB with a trace. With
+the LM2596 on VIN, plugging in USB ties the buck to the computer's 5 V. Cut
+the VUSB-VIN pads on the underside before the first USB connection (USB alone
+then no longer powers the board; power the logic from the buck), or use a USB
+cable with its 5 V wire cut.
+
 **Grounds.** All grounds are common: battery negative, both buck outputs, the
 Teensy, the Pi 4 and the CAN transceiver. The serial link needs it.
 
@@ -71,7 +77,10 @@ the limit can blow the fuse or trip the pack, and the robot drops.
 - **Bit rate:** 1 Mbit/s (D22).
 - **Terminators:** 120 ohm at each end of the chain, and nowhere else. With
   power off, CANH to CANL measures about **60 ohm**. 120 ohm means one is
-  missing; 40 ohm means one too many.
+  missing; 40 ohm means one too many. The SN65HVD230 board likely carries its
+  own 120 ohm: measure it alone first, and if it reads 120 ohm it is the
+  Teensy-end terminator. Fit one terminator at the last XDrive, and switch off
+  any termination on the other XDrives.
 - **Node ids** (spec 4.3, set on each XDrive before installing it):
 
 | Leg | Ab/ad | Joint A | Joint B |

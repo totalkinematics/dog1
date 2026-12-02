@@ -63,7 +63,8 @@
 
 **Review change, 2026-12-01:** with the motor the owner chose (MAD 5008 EEE 170 KV, decisions D33), dog1's
 joints are limited to **9.4 Nm**, the motor's tested 20.6 A through the 9.6:1 capstan, not the 12 Nm above
-(decisions D39).
+(decisions D39). Section 4.5's budget (a 3 Ah pack, a Pi Zero 2 W) is also superseded: D2, D35 and
+`bom/bom.csv`.
 
 ---
 

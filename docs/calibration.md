@@ -98,8 +98,9 @@ With the drivers **idle** (limp), for each leg:
 1. Set the leg in the zero pose by hand. Use a protractor on each crank, or
    check the knee pin height against the 245 mm. Ab/ad: level across the two
    hip axes, leg plane square to it.
-2. Read the leg's three joint values in telemetry (`joints`, radians, CAN
-   node order). With the default calibration, motor turns = value x 9.6 /
+2. Read the leg's three joint values in the app's telemetry panel (the
+   **Joints** table: one row per leg, ab/ad, A, B in radians; `joints` in the
+   raw telemetry, CAN node order). With the default calibration, motor turns = value x 9.6 /
    (2 pi). Record that as the joint's **zero_turns**.
 3. Move each joint by hand in its positive direction: ab/ad swinging the foot
    **outward**, joints A and B turning their crank **forward** (D21). If the
@@ -161,7 +162,7 @@ pytest suite before printing the affected parts:
 |---|---|---|
 | `CAM_LENS_DEPTH`, `CAM_LENS_OFFSET_Z` | Camera Module 3 Wide: PCB face to lens front, lens centre to hole pattern (D8) | camera bracket |
 | `BATTERY_ENVELOPE_X/Y/Z` | Kobalt pack plus Power Wheels adapter (D18, D29) | battery cradle |
-| `MOTOR_*` | the bought motor: diameter, height, bolt circle, shaft (D6, D20) | hip blocks, carriers, small drums |
+| `MOTOR_*` | the bought motor: diameter, height, bolt circle, shaft (D6, D20); also the thread depth of its mount holes, which sets the motor screw length (`docs/assembly.md` section 4) | hip blocks, carriers, small drums |
 | `PI4_SOC_FROM_HOLE_END`, `PI4_SOC_FROM_SIDE` | SoC centre on your Pi 4 (D2) | fan position in the e-box lid |
 
 ---
