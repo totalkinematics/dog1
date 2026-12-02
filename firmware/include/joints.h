@@ -37,6 +37,30 @@ float jointRad(float motor_turns, const JointCal& cal);
 // joint was that close when the driver started (the power-up rule, D43).
 float turnOffset(float motor_turns, const JointCal& cal);
 
+// One driver and its joint. A 0.5.1 driver counts motor turns from its own
+// encoder angle at its power-up, so its count and the Teensy's motor turns
+// differ by whole turns; the Teensy takes them when it first hears the driver
+// (the power-up rule, D43). Every reading and every command goes through this
+// one pair of conversions, joint() and command().
+class DriverJoint {
+ public:
+  explicit DriverJoint(JointCal cal = defaultCal()) : cal_(cal) {}
+  // An encoder estimate from the driver. False once the driver's turn is lost.
+  bool onReading(float driver_turns, uint32_t now_ms, uint32_t silence_ms);
+  float joint() const;                   // the joint angle of the last reading (rad)
+  float command(float joint_rad) const;  // Set_Input_Pos turns that put the joint there
+  bool seen() const { return seen_; }
+  bool turnLost() const { return lost_; }
+
+ private:
+  JointCal cal_;
+  float offset_ = 0.0f;  // whole turns added to the driver's count
+  float last_ = 0.0f;    // the driver's last count
+  uint32_t last_ms_ = 0;
+  bool seen_ = false;
+  bool lost_ = false;
+};
+
 // Move from `from` toward `to` by at most max_step_rad on every joint, along
 // the straight line between them. The allowed set (per-joint ranges, D12,
 // D19) is convex, so every step between two allowed poses is allowed.

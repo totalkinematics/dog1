@@ -44,11 +44,7 @@ constexpr uint32_t kTofPollMs = 2u;
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 
 dog1::Supervisor gSupervisor(pr::COMMAND_TIMEOUT_MS, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
-dog1::JointCal gCal[dog1::kNodeCount];
-float gMotorPos[dog1::kNodeCount];
-float gTurnOffset[dog1::kNodeCount];
-uint32_t gEncoderMs[dog1::kNodeCount];
-bool gEncoderSeen[dog1::kNodeCount];
+dog1::DriverJoint gJoint[dog1::kNodeCount];  // reads and commands, one conversion each way (D43)
 float gIqMeasured[dog1::kNodeCount];
 dog1::LegJoints gTarget[dog1::kLegCount];
 dog1::Gait gGait;
@@ -104,7 +100,7 @@ dog1::LegJoints measuredLeg(uint8_t l) {
   dog1::LegJoints q{};
   for (Joint j : kJoints) {
     const uint8_t i = indexOf(dog1::canNode(kLegs[l], j));
-    dog1::setJoint(q, j, dog1::jointRad(gMotorPos[i], gCal[i]));
+    dog1::setJoint(q, j, gJoint[i].joint());
   }
   return q;
 }
@@ -129,8 +125,7 @@ void sendTargets() {
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     for (Joint j : kJoints) {
       const uint8_t node = dog1::canNode(kLegs[l], j);
-      const float turns = dog1::motorTurns(dog1::jointValue(gTarget[l], j), gCal[indexOf(node)]);
-      send(od::setInputPos(node, turns, 0.0f, 0.0f));
+      send(od::setInputPos(node, gJoint[indexOf(node)].command(dog1::jointValue(gTarget[l], j)), 0.0f, 0.0f));
     }
   }
 }
@@ -149,15 +144,7 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       float pos = 0.0f;
       float vel = 0.0f;
       if (od::parseEncoder(f, pos, vel)) {
-        const uint8_t i = indexOf(node);
-        // A driver seen for the first time, or again after a silence, may have
-        // restarted: take the motor turn nearest the joint's zero (D43).
-        if (!gEncoderSeen[i] || now_ms - gEncoderMs[i] >= pr::DRIVER_FEEDBACK_TIMEOUT_MS) {
-          gTurnOffset[i] = dog1::turnOffset(pos, gCal[i]);
-        }
-        gEncoderSeen[i] = true;
-        gEncoderMs[i] = now_ms;
-        gMotorPos[i] = pos + gTurnOffset[i];
+        gJoint[indexOf(node)].onReading(pos, now_ms, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
         gSupervisor.onEncoder(node, now_ms);
       }
       break;
@@ -213,7 +200,7 @@ void checkMotion(uint32_t now_ms) {
       for (Joint j : kJoints) {
         const uint8_t node = dog1::canNode(kLegs[l], j);
         const uint8_t i = indexOf(node);
-        const float e = fabsf(dog1::jointValue(gTarget[l], j) - dog1::jointRad(gMotorPos[i], gCal[i]));
+        const float e = fabsf(dog1::jointValue(gTarget[l], j) - gJoint[i].joint());
         if (e > worst) {
           worst = e;
           worst_node = node;
@@ -294,7 +281,7 @@ void sendTelemetry(uint32_t now_ms) {
   t.roll_mrad = toMrad(gRoll);
   t.pitch_mrad = toMrad(gPitchUp);
   t.range_mm = static_cast<uint16_t>(lroundf(fminf(fmaxf(gRangeMm, 0.0f), 65535.0f)));
-  for (uint8_t i = 0; i < dog1::kNodeCount; ++i) t.joint_mrad[i] = toMrad(dog1::jointRad(gMotorPos[i], gCal[i]));
+  for (uint8_t i = 0; i < dog1::kNodeCount; ++i) t.joint_mrad[i] = toMrad(gJoint[i].joint());
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeTelemetry(t, buf, sizeof(buf));
   if (n > 0) Serial1.write(buf, n);
@@ -394,10 +381,6 @@ void setup() {
   Serial.begin(115200);
   Serial1.begin(pr::LINK_BAUD);
   for (uint8_t i = 0; i < dog1::kNodeCount; ++i) {
-    gCal[i] = dog1::defaultCal();
-    gMotorPos[i] = 0.0f;
-    gTurnOffset[i] = 0.0f;
-    gEncoderSeen[i] = false;
     gIqMeasured[i] = 0.0f;
   }
   dog1::canhw::begin(pr::CAN_BAUD);

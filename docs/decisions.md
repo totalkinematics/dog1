@@ -1756,8 +1756,13 @@ joint guard (D12, D19) then passed poses past the crank spread.
   (`docs/calibration.md` section 0, `docs/safety.md` section 5).
 - **Firmware.** On a driver's first encoder reading, and on the first after a silence of
   `DRIVER_FEEDBACK_TIMEOUT_MS` (it may have restarted), the Teensy adds the whole number of turns that puts the
-  joint within half a motor turn (+/-18.75 deg) of its zero (`turnOffset`, host-tested). Without it a zero that
-  happens to sit near a turn boundary reads a leg 2 deg off zero as 35 deg off.
+  joint within half a motor turn (+/-18.75 deg) of its zero, and takes the same turns off every position it
+  commands: one class, `DriverJoint`, does both conversions, and main.cpp converts through nothing else
+  (host-tested). Without it a zero that happens to sit near a turn boundary reads a leg 2 deg off zero as 35 deg
+  off.
+- **Corrected after the check (2026-12-02, C1).** As first committed, the turns were added to readings but not
+  taken off commands: a zero of 0.40 turn with the joint at +10 deg would have armed with a 37.5 deg jump, a zero
+  of 3.3 turns with three turns (112.5 deg). Neither had reached hardware.
 - **Bench, on the first board** (`docs/calibration.md` section 1): the board must start at the encoder's absolute
   angle, and `pre_calibrated` must survive a reboot. One community report says the stock Makerbase build starts
   at 0 and recalibrates the encoder at every boot; then the rule cannot work, and the fork's `encoder.cpp` change

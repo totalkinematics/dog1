@@ -56,9 +56,16 @@ int dog1_neutral(int leg, float* foot) {
   return 1;
 }
 
-float dog1_turn_offset(float motor_turns, float zero_turns) {
-  return dog1::turnOffset(motor_turns, {1.0f, zero_turns});
+void* dog1_dj_new(float direction, float zero_turns) {
+  return new (std::nothrow) dog1::DriverJoint({direction, zero_turns});
 }
+void dog1_dj_free(void* d) { delete static_cast<dog1::DriverJoint*>(d); }
+int dog1_dj_reading(void* d, float driver_turns, unsigned int now_ms, unsigned int silence_ms) {
+  return static_cast<dog1::DriverJoint*>(d)->onReading(driver_turns, now_ms, silence_ms) ? 1 : 0;
+}
+float dog1_dj_joint(void* d) { return static_cast<dog1::DriverJoint*>(d)->joint(); }
+float dog1_dj_command(void* d, float joint_rad) { return static_cast<dog1::DriverJoint*>(d)->command(joint_rad); }
+int dog1_dj_lost(void* d) { return static_cast<dog1::DriverJoint*>(d)->turnLost() ? 1 : 0; }
 
 int dog1_arm_pose_allowed(int leg, const float* q) {
   return validLeg(leg) && dog1::armPoseAllowed(legOf(leg), joints(q)) ? 1 : 0;

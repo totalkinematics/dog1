@@ -61,6 +61,18 @@ float jointRad(float motor_turns, const JointCal& cal) {
 
 float turnOffset(float motor_turns, const JointCal& cal) { return roundf(cal.zero_turns - motor_turns); }
 
+bool DriverJoint::onReading(float driver_turns, uint32_t now_ms, uint32_t silence_ms) {
+  if (!seen_ || now_ms - last_ms_ >= silence_ms) offset_ = turnOffset(driver_turns, cal_);
+  seen_ = true;
+  last_ = driver_turns;
+  last_ms_ = now_ms;
+  return !lost_;
+}
+
+float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }
+
+float DriverJoint::command(float joint_rad) const { return motorTurns(joint_rad, cal_) - offset_; }
+
 LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_rad) {
   const float d0 = to.abad - from.abad;
   const float d1 = to.a - from.a;

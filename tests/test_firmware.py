@@ -176,16 +176,59 @@ def test_supervisor_clears_the_estop_it_caused():
     assert s.update(420) == 1         # error-free: armed
 
 
+class FakeDriver:
+    """A 0.5.1 driver: at power-up it counts from its encoder's angle within one motor turn (encoder.cpp:494-508)."""
+
+    def __init__(self, motor_turns: float) -> None:
+        self.turns_at_start = round(motor_turns)
+
+    def count(self, motor_turns: float) -> float:
+        return motor_turns - self.turns_at_start
+
+
+def _motor(q: float, zero: float, direction: float) -> float:
+    return zero + direction * q * P.CAPSTAN_RATIO / (2 * np.pi)
+
+
+def test_a_command_lands_where_the_reading_came_from():
+    """C1 (check 2026-12-02): reading and command convert through one DriverJoint, so arming in the
+    power-up pose sends each driver its own count, whatever the zero and the turn the driver started in."""
+    silence = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+    step = np.radians(2.0)
+    for zero in (0.0, 0.40, -0.45, 3.3, -1.9):
+        for direction in (1.0, -1.0):
+            for q0 in np.radians([0.0, 10.0, -10.0, 14.0, -14.0]):
+                motor = _motor(q0, zero, direction)
+                driver = FakeDriver(motor)
+                dj = fw.DriverJoint(zero, direction)
+                assert dj.reading(driver.count(motor), 0, silence)
+                case = (zero, direction, np.degrees(q0))
+                assert dj.joint() == pytest.approx(q0, abs=1e-4), case
+                assert dj.command(q0) == pytest.approx(driver.count(motor), abs=1e-4), case
+                assert dj.command(q0 + step) == pytest.approx(driver.count(_motor(q0 + step, zero, direction)), abs=1e-4), case
+
+
+def test_main_converts_only_through_the_driver_joint():
+    """C1: one conversion each way; main.cpp may not convert turns and radians on its own."""
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    for name in ("jointRad(", "motorTurns(", "turnOffset("):
+        assert name not in main, name
+
+
 def test_first_reading_takes_the_turn_nearest_zero():
     """The AS5047P is absolute over one motor turn, 37.5 deg at the joint (D43). A driver that starts
     reports its angle within that turn, so the firmware takes the turn nearest the calibrated zero.
     Without it a zero near a turn boundary reads a leg 2 deg off zero as 35 deg off."""
+    turn = 2 * np.pi / P.CAPSTAN_RATIO                  # one motor turn at the joint, rad
     for zero in (0.02, 0.5, 0.97, 3.3, -1.9):
         for delta in np.linspace(-0.45, 0.45, 19):
-            raw = (zero + delta) % 1.0          # the driver's first reading: one turn's worth
-            assert abs(raw + fw.turn_offset(raw, zero) - zero - delta) < 1e-4, (zero, delta)
+            dj = fw.DriverJoint(zero)
+            dj.reading((zero + delta) % 1.0, 0, 200)    # the driver's first reading: one turn's worth
+            assert dj.joint() == pytest.approx(delta * turn, abs=1e-4), (zero, delta)
     # past half a turn (18.75 deg at the joint) the wrong turn is taken: hence the power-up rule
-    assert abs(0.6 + fw.turn_offset(0.6, 0.0)) == pytest.approx(0.4, abs=1e-6)
+    dj = fw.DriverJoint(0.0)
+    dj.reading(0.6, 0, 200)
+    assert dj.joint() == pytest.approx(-0.4 * turn, abs=1e-5)
 
 
 def test_arming_settles_slowly_from_the_captured_pose():

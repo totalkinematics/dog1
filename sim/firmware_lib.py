@@ -39,7 +39,12 @@ _SIGNATURES = {
     "dog1_allowed": (_i, [_i, _fp]),
     "dog1_neutral": (_i, [_i, _fp]),
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
-    "dog1_turn_offset": (_f, [_f, _f]),
+    "dog1_dj_new": (_v, [_f, _f]),
+    "dog1_dj_free": (None, [_v]),
+    "dog1_dj_reading": (_i, [_v, _f, _u, _u]),
+    "dog1_dj_joint": (_f, [_v]),
+    "dog1_dj_command": (_f, [_v, _f]),
+    "dog1_dj_lost": (_i, [_v]),
     "dog1_arm_pose_allowed": (_i, [_i, _fp]),
     "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, ctypes.POINTER(_u)]),
     "dog1_gait_new": (_v, []),
@@ -146,10 +151,6 @@ def guard(leg: int, current, requested, max_step: float) -> np.ndarray | None:
     return out.astype(float) if lib().dog1_guard(leg, _p(c), _p(r), max_step, _p(out)) else None
 
 
-def turn_offset(motor_turns: float, zero_turns: float) -> float:
-    return float(lib().dog1_turn_offset(motor_turns, zero_turns))
-
-
 def arm_pose_allowed(leg: int, q) -> bool:
     return bool(lib().dog1_arm_pose_allowed(leg, _p(_arr(q))))
 
@@ -182,6 +183,27 @@ class _Handle:
         if h:
             getattr(self._lib, f"{self._prefix}_free")(h)
             self._h = None
+
+
+class DriverJoint(_Handle):
+    """One driver and its joint (D43): the firmware's only conversions between driver turns and joint radians."""
+
+    _prefix = "dog1_dj"
+
+    def __init__(self, zero_turns: float = 0.0, direction: float = 1.0) -> None:
+        super().__init__(direction, zero_turns)
+
+    def reading(self, driver_turns: float, now_ms: int, silence_ms: int) -> bool:
+        return bool(self._lib.dog1_dj_reading(self._h, driver_turns, now_ms & 0xFFFFFFFF, silence_ms))
+
+    def joint(self) -> float:
+        return float(self._lib.dog1_dj_joint(self._h))
+
+    def command(self, joint_rad: float) -> float:
+        return float(self._lib.dog1_dj_command(self._h, joint_rad))
+
+    def lost(self) -> bool:
+        return bool(self._lib.dog1_dj_lost(self._h))
 
 
 class Gait(_Handle):
