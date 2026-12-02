@@ -25,7 +25,7 @@ body centre, +x forward, +y left, +z up, mm). Reasons are in
   Continuous autofocus.
 - **Stream.** The Pi 4's hardware encoder makes one JPEG per frame (picamera2
   `MJPEGEncoder`). `firmware/pi/dog1_pi` serves them on
-  `ws://PI:8765/video`, one binary message per frame, newest frame only
+  `ws://PI:8765/video?token=TOKEN`, one binary message per frame, newest frame only (D41)
   (D25). The app draws them on a canvas (D32). On 2.4 GHz Wi-Fi run the
   streamer with `--fps 15`.
 - **Not used for control.** The camera feeds the operator only; no vision

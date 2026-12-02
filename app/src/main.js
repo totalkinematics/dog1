@@ -30,6 +30,7 @@ const state = {
   sentJoints: new Array(12).fill(0),
   blocked: [false, false, false, false],
   clearFault: 0,
+  token: "",  // the Pi's access token, from ?token= (D41)
   lastCommand: null,
   decoding: false,
   pendingFrame: null,
@@ -57,7 +58,7 @@ function currentCommand() {
 function connect() {
   if (state.link) state.link.close();
   arm.disarm();
-  const link = new RobotLink($("robot-url").value.trim(), currentCommand, state.limits.command_period_ms);
+  const link = new RobotLink($("robot-url").value.trim(), currentCommand, state.limits.command_period_ms, state.token);
   link.addEventListener("hello", (e) => { state.hello = e.detail; });
   link.addEventListener("telemetry", (e) => {
     state.telemetry = e.detail;
@@ -295,6 +296,7 @@ async function init() {
   state.limits = await (await fetch("./limits.json")).json();
   buildJointSliders();
   const params = new URLSearchParams(location.search);
+  state.token = params.get("token") ?? "";
   $("robot-url").value = params.get("robot") ?? `ws://${location.hostname || "127.0.0.1"}:${state.limits.stream_port}`;
   wireInput();
   connect();

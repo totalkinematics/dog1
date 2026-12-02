@@ -9,7 +9,7 @@ Wants=network-online.target
 User=@USER@
 SupplementaryGroups=dialout video
 WorkingDirectory=/opt/dog1
-ExecStart=/opt/dog1/venv/bin/python -m dog1_pi --source pi --serial auto
+ExecStart=/opt/dog1/venv/bin/python -m dog1_pi --source pi --serial auto --token-file /opt/dog1/token
 Restart=on-failure
 RestartSec=2
 # Streamer memory budget (cad/parameters.py PI4_STREAMER_RSS_LIMIT_MB, D2).

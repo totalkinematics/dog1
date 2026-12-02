@@ -1702,3 +1702,18 @@ an 8 V undervoltage and a 59.9 V overvoltage trip; no watchdog.
 pack full, swing a joint fast and stop it while reading `odrv0.vbus_voltage`. If the bus climbs toward 26.5 V the
 pack is not taking the regenerated current, and a brake resistor is needed (the owner's call: the XDrive Mini's
 AUX output is not confirmed).
+
+## D41. The Pi's websocket needs a token (amends D25; review 2026-12-01, D1E-10)
+
+The bridge listened on 0.0.0.0 with no check: any device on the Wi-Fi, and any web page open in a browser on it
+(websockets are not held to the same-origin rule), could open `/control`, become the driver, arm the robot and
+drive it.
+
+Now `setup_pi.sh` writes a random token to `/opt/dog1/token` (mode 600) once and prints it, the service passes
+`--token-file`, and the bridge refuses the handshake (HTTP 403) on `/control` and `/video` unless the URL
+carries `?token=`. The app takes it from its own address: `?robot=ws://PI:8765&token=TOKEN`. `python -m dog1_pi`
+refuses to start on a non-loopback address without a token. The simulator server stays on 127.0.0.1 with none.
+
+Not done: no `Origin` check (a page that does not know the token cannot connect), and the first client is still
+the driver until it leaves, so a forgotten tab holds the controls. Use a network you control; the token goes
+over it in clear.

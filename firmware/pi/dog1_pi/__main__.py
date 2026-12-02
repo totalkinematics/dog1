@@ -1,10 +1,11 @@
-"""python -m dog1_pi [--source pi|synthetic] [--serial auto|PATH|none] [--port N]"""
+"""python -m dog1_pi [--source pi|synthetic] [--serial auto|PATH|none] [--port N] [--token-file PATH]"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import logging
+from pathlib import Path
 
 from . import config
 from .camera import LatestFrame, PiCameraSource, SyntheticSource
@@ -23,10 +24,28 @@ def parse(argv=None) -> argparse.Namespace:
     ap.add_argument("--width", type=int, default=config.FRAME_WIDTH)
     ap.add_argument("--height", type=int, default=config.FRAME_HEIGHT)
     ap.add_argument("--fps", type=float, default=config.FRAME_RATE)
+    ap.add_argument("--token-file", help="clients must send this file's token as ?token= (setup_pi.sh writes one)")
     return ap.parse_args(argv)
 
 
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def load_token(args: argparse.Namespace) -> str | None:
+    """The token, or None on a loopback address. Anything that can reach the port could otherwise arm the
+    robot, from any device or any web page on the network (D41)."""
+    if args.token_file:
+        token = Path(args.token_file).read_text().strip()
+        if not token:
+            raise SystemExit(f"{args.token_file} is empty")
+        return token
+    if args.host not in LOOPBACK:
+        raise SystemExit(f"refusing to serve the robot's controls on {args.host} without --token-file")
+    return None
+
+
 async def amain(args: argparse.Namespace) -> None:
+    token = load_token(args)
     loop = asyncio.get_running_loop()
     frames = LatestFrame(loop)
     cls = PiCameraSource if args.source == "pi" else SyntheticSource
@@ -36,7 +55,7 @@ async def amain(args: argparse.Namespace) -> None:
         path = find_uart3() if args.serial == "auto" else args.serial
         fd = open_serial(path, config.LINK_BAUD)
         log.info("Teensy link on %s at %d baud", path, config.LINK_BAUD)
-    bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source})
+    bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source}, token)
     source.start()
     server = await start_server(bridge, args.host, args.port)
     log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",

@@ -9,6 +9,7 @@ import subprocess
 import time
 import tty
 
+import pytest
 from PIL import Image
 
 from conftest import PY, ROOT, free_port, stop, wait_port
@@ -77,6 +78,39 @@ def test_bridge_over_pty():
                 os.close(f)
 
     asyncio.run(body())
+
+
+def test_bridge_refuses_clients_without_the_token():
+    """Anyone who can reach the port could otherwise arm the robot, from any device or web page on the
+    network (D41)."""
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        bridge = Bridge(LatestFrame(loop), None, {"robot": "dog1"}, token="s3cret")
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            for path in ("/control", "/video", "/control?token=wrong", "/video?token="):
+                with pytest.raises(InvalidStatus):
+                    async with connect(f"ws://127.0.0.1:{port}{path}"):
+                        pass
+            async with connect(f"ws://127.0.0.1:{port}/control?token=s3cret") as c:
+                assert json.loads(await c.recv())["driver"] is True
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+
+    asyncio.run(body())
+
+
+def test_streamer_needs_a_token_off_loopback():
+    r = subprocess.run([PY, "-m", "dog1_pi", "--source", "synthetic", "--serial", "none", "--host", "0.0.0.0",
+                        "--port", "0"], cwd=ROOT / "firmware" / "pi", capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and "without --token-file" in r.stderr
+    assert "--token-file /opt/dog1/token" in (ROOT / "firmware" / "pi" / "dog1-pi.service").read_text()
 
 
 def test_streamer_memory_within_budget():

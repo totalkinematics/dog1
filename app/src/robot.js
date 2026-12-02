@@ -8,10 +8,11 @@ import { parseMessage } from "./protocol.js";
 
 export class RobotLink extends EventTarget {
   // commandSource() returns the next command message; it is called every periodMs
-  // while this client is the driver.
-  constructor(baseUrl, commandSource, periodMs) {
+  // while this client is the driver. token is the Pi's access token (D41), if any.
+  constructor(baseUrl, commandSource, periodMs, token = "") {
     super();
     this.base = baseUrl.replace(/\/+$/, "");
+    this.query = token ? `?token=${encodeURIComponent(token)}` : "";
     this.commandSource = commandSource;
     this.periodMs = periodMs;
     this.control = null;
@@ -23,8 +24,8 @@ export class RobotLink extends EventTarget {
 
   connect() {
     this.close();
-    const c = new WebSocket(`${this.base}/control`);
-    const v = new WebSocket(`${this.base}/video`);
+    const c = new WebSocket(`${this.base}/control${this.query}`);
+    const v = new WebSocket(`${this.base}/video${this.query}`);
     v.binaryType = "arraybuffer";
     this.control = c;
     this.video = v;

@@ -2,7 +2,8 @@
 Teensy (decisions D25).
 
 The first /control client is the driver; later ones only receive telemetry
-until the driver disconnects. The bridge never makes commands of its own: if
+until the driver disconnects. With a token set, a client that does not send it
+as ?token= is refused at the handshake, on both paths (D41). The bridge never makes commands of its own: if
 the app or the Wi-Fi drops, commands stop and the Teensy holds within its
 300 ms watchdog (D22).
 """
@@ -10,9 +11,12 @@ the app or the Wi-Fi drops, commands stop and the Teensy holds within its
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
+from http import HTTPStatus
+from urllib.parse import parse_qs, urlsplit
 
 from websockets.asyncio.server import ServerConnection, broadcast, serve
 from websockets.exceptions import ConnectionClosed
@@ -26,8 +30,9 @@ log = logging.getLogger("dog1_pi")
 
 
 class Bridge:
-    def __init__(self, frames: LatestFrame, serial_fd: int | None, info: dict) -> None:
+    def __init__(self, frames: LatestFrame, serial_fd: int | None, info: dict, token: str | None = None) -> None:
         self.frames = frames
+        self.token = token
         self.fd = serial_fd
         self.info = dict(info)
         self.decoder = SlipDecoder()
@@ -66,6 +71,14 @@ class Bridge:
             os.write(self.fd, data)
         except OSError:
             self.stats["write_errors"] += 1
+
+    def check_token(self, connection: ServerConnection, request):
+        if self.token is None:
+            return None
+        sent = parse_qs(urlsplit(request.path).query).get("token", [""])[0]
+        if hmac.compare_digest(sent.encode(), self.token.encode()):
+            return None
+        return connection.respond(HTTPStatus.FORBIDDEN, "token required\n")
 
     async def handler(self, ws: ServerConnection) -> None:
         path = ws.request.path.split("?", 1)[0]
@@ -123,4 +136,5 @@ class Bridge:
 async def start_server(bridge: Bridge, host: str, port: int):
     """Attach the serial reader and start serving. Port 0 picks a free port."""
     bridge.attach(asyncio.get_running_loop())
-    return await serve(bridge.handler, host, port, max_size=config.MAX_MESSAGE_BYTES, compression=None)
+    return await serve(bridge.handler, host, port, process_request=bridge.check_token,
+                       max_size=config.MAX_MESSAGE_BYTES, compression=None)
