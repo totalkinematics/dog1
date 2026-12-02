@@ -133,6 +133,12 @@ within +/-15 deg of the zero pose when the switch goes on.
    lead back: every node shows `turn_lost` (the gap was over a second).
    Put the robot in the zero pose, reset the Teensy, and check every joint
    reads zero.
+6. Arming from a moved pose. Disarmed, move one leg by hand about 10 deg
+   (inside the power-up rule's 15 deg), then arm: the leg must settle slowly
+   from where it is, with no jerk toward where it was last held. The
+   firmware sends every driver the measured pose before it asks for closed
+   loop, and stock 0.5.1 also takes its own position on entering closed
+   loop; a jerk means neither holds on this build: stop and disarm.
 
 ---
 

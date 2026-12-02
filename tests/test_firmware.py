@@ -218,6 +218,21 @@ def test_every_entry_to_active_settles():
     assert "gSettling = true;" not in active.split("if (from == Mode::Idle)", 1)[1].split("}", 1)[0]
 
 
+def test_arming_sends_the_captured_targets_before_closed_loop():
+    """Neon review 2026-12-02 C27: a driver entering closed loop must already hold the captured pose as its
+    input. Stock 0.5.1 resets input_pos to its own estimate on entry (axis.cpp:319-338); a build that does not
+    would run on its last target from before Idle. So the targets go out first, and the target timer restarts
+    there so the loop does not send the same twelve frames again in the arming pass."""
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    active = re.search(r"case Mode::Active:(.*?)break;", main.split("void onModeChange", 1)[1], re.S).group(1)
+    entry = active.split("if (from == Mode::Idle)", 1)[1].split("}", 1)[0]
+    order = [entry.find(s) for s in ("captureTargets();", "sendTargets();", "setAllAxes(od::kClosedLoop);")]
+    assert -1 not in order and order == sorted(order), order
+    send = re.search(r"void sendTargets\(\) \{(.*?)\n\}", main, re.S).group(1)
+    assert "gLastCmdUs = micros();" in send
+    assert "nowUs - gLastCmdUs >= kCmdPeriodUs" in main and "static uint32_t lastCmd" not in main
+
+
 def test_main_converts_only_through_the_driver_joint():
     """C1: one conversion each way; main.cpp may not convert turns and radians on its own."""
     main = (ROOT / "firmware/src/main.cpp").read_text()

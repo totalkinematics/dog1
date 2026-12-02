@@ -126,7 +126,11 @@ void checkArmPose() {
   gSupervisor.setArmPose(true, 0);
 }
 
+// When the targets last went out (micros); arming sends them early and restarts the period.
+uint32_t gLastCmdUs = 0;
+
 void sendTargets() {
+  gLastCmdUs = micros();
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     for (Joint j : kJoints) {
       const uint8_t node = dog1::canNode(kLegs[l], j);
@@ -302,6 +306,10 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
     case Mode::Active:
       if (from == Mode::Idle) {
         captureTargets();
+        // Each driver holds the measured pose as its input before it enters closed loop. Stock 0.5.1
+        // also takes its own estimate on entry (axis.cpp:319-338); a build that does not would run on
+        // its last target from before Idle (Neon review 2026-12-02, C27; calibration section 2 step 6).
+        sendTargets();
         setAllAxes(od::kClosedLoop);
       }
       gSettling = true;  // from Idle or Holding: to the first targets at the arming rate (D44)
@@ -408,7 +416,6 @@ void setup() {
 
 void loop() {
   static uint32_t lastCtrl = 0;
-  static uint32_t lastCmd = 0;
   static uint32_t lastIq = 0;
   static uint32_t lastEncoder = 0;
   static uint32_t lastEstop = 0;
@@ -442,10 +449,7 @@ void loop() {
     lastTof = nowMs;
     pollTof(nowMs);
   }
-  if ((gMode == Mode::Active || gMode == Mode::Holding) && nowUs - lastCmd >= kCmdPeriodUs) {
-    lastCmd = nowUs;
-    sendTargets();
-  }
+  if ((gMode == Mode::Active || gMode == Mode::Holding) && nowUs - gLastCmdUs >= kCmdPeriodUs) sendTargets();
   if (nowUs - lastEncoder >= kEncoderPeriodUs) {
     lastEncoder = nowUs;
     for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestEncoder(node));
