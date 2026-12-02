@@ -1876,6 +1876,13 @@ the IMU stopped.
   cleared a tilt already counting. An arm request with the tilt unknown enters Fault `imu_stale` (8); armed, an
   unknown tilt for `TILT_FAULT_MS` does the same. An arm request with the body already past `TILT_FAULT_DEG`
   enters Fault `tilt` instead of energising every joint for a tick first.
+- **Runaways count (Neon review 2026-12-02, M24).** The speed gate skipped every joint at 1 rad/s or more, so a
+  joint running away from its target (a reversed motor, a slipping rope, a limp leg falling) never counted, nor did
+  a NaN rate or position. One host-tested rule, `countedFollowError` in `joints.cpp`, now serves the firmware, the
+  simulator server and the sim test: a slow joint counts as before, a fast one counts unless it moves toward its
+  target, and an unreadable one is NaN, which counts as past the limit. The healthy trot and the fast slider moves
+  still do not fault. The window stays one sum over all twelve joints (a per-joint window is not needed for the
+  jams tested and would let two joints each under 100 ms pass).
 - **Corrected after the check (2026-12-02, C5).** A continuous 500 ms never tripped in a trot: the target swings
   back past a stuck joint every 0.5 s period, so the longest stretch past the limit was 320 to 434 ms. Now the
   time past `FOLLOW_ERROR_MAX_RAD` is summed over the last `FOLLOW_ERROR_WINDOW_MS` (1 s, ten 100 ms slots) and

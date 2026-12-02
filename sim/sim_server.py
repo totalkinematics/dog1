@@ -194,9 +194,9 @@ class SimRobot(threading.Thread):
         err = np.zeros(len(self.qadr))
         if self.mode in (MODE_ACTIVE, MODE_HOLDING):
             targets = np.concatenate([ctl.targets[leg] for leg in M.LEGS])
-            err = np.abs(targets - self.data.qpos[self.qadr])
-            err[np.abs(self.data.qvel[self.dadr]) >= P.FOLLOW_STALL_RAD_S] = 0.0  # only joints that are not moving
-        i = int(np.argmax(err))
+            err = fw.follow_errors(targets, self.data.qpos[self.qadr], self.data.qvel[self.dadr])
+        nan = np.isnan(err)
+        i = int(np.argmax(nan)) if nan.any() else int(np.argmax(err))
         self.sup.motion(now, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[i]), i + 1 if err[i] > 0 else 0)
 
     def _send_telemetry(self) -> None:

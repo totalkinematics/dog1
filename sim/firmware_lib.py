@@ -50,6 +50,7 @@ _SIGNATURES = {
     "dog1_dj_command": (_f, [_v, _f]),
     "dog1_dj_lost": (_i, [_v]),
     "dog1_arm_pose_allowed": (_i, [_i, _fp]),
+    "dog1_follow_error": (_f, [_f, _f, _f]),
     "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, ctypes.POINTER(_u)]),
     "dog1_gait_new": (_v, []),
     "dog1_gait_free": (None, [_v]),
@@ -166,6 +167,16 @@ def guard(leg: int, current, requested, max_step: float) -> np.ndarray | None:
 
 def arm_pose_allowed(leg: int, q) -> bool:
     return bool(lib().dog1_arm_pose_allowed(leg, _p(_arr(q))))
+
+
+def follow_error(target: float, measured: float, rate: float) -> float:
+    """The following error a joint counts toward the D45 fault (firmware countedFollowError); NaN if unreadable."""
+    return float(lib().dog1_follow_error(target, measured, rate))
+
+
+def follow_errors(targets, measured, rates) -> np.ndarray:
+    """follow_error for each joint, as main.cpp's checkMotion computes them."""
+    return np.array([follow_error(float(t), float(m), float(r)) for t, m, r in zip(targets, measured, rates)])
 
 
 def step_targets(targets, requests, have, max_step: float) -> tuple[np.ndarray, bool, int]:

@@ -78,7 +78,8 @@ def test_healthy_trot_and_fast_slider_moves_do_not_fault():
             s.command(t, True)
         err = np.abs(np.concatenate([ctl.targets[leg] for leg in M.LEGS]) - data.qpos[qadr])
         peak = max(peak, float(err.max()))
-        err[np.abs(data.qvel[dadr]) >= P.FOLLOW_STALL_RAD_S] = 0.0   # as main.cpp's checkMotion
+        err = fw.follow_errors(np.concatenate([ctl.targets[leg] for leg in M.LEGS]), data.qpos[qadr],
+                               data.qvel[dadr])                   # as main.cpp's checkMotion
         i = int(np.argmax(err))
         s.motion(t, 0.0, float(err[i]), i + 1)
         assert s.update(t) == 1, (t, s.fault(), s.fault_node(), step)

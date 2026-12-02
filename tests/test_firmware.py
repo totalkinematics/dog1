@@ -319,6 +319,52 @@ def test_a_mode_change_pass_queues_only_its_own_frames():
         assert guard.startswith("settled && "), poll
 
 
+def test_a_runaway_or_unreadable_joint_counts_as_following_error():
+    """Neon review 2026-12-02 M24 (following-error gate). checkMotion skipped every joint at 1 rad/s or more, so a
+    joint running away from its target (a reversed motor, a slipping rope, a limp leg falling) never counted, and a
+    NaN rate or position was skipped too. The rule now lives in one host-tested function: a slow joint counts as
+    before; a fast joint counts unless it is moving toward its target (a healthy one lags a fast target); anything
+    not finite is NaN, which the supervisor counts as past the limit."""
+    import math
+
+    stall = P.FOLLOW_STALL_RAD_S
+    assert fw.follow_error(0.5, 0.3, 0.1) == pytest.approx(0.2)          # slow: counts
+    assert fw.follow_error(0.5, 0.3, 2 * stall) == 0.0                   # fast toward the target: a lag
+    assert fw.follow_error(0.5, 0.3, -2 * stall) == pytest.approx(0.2)   # fast away from it: counts
+    assert fw.follow_error(-0.5, -0.3, 2 * stall) == pytest.approx(0.2)
+    for args in ((0.5, float("nan"), 0.0), (0.5, 0.3, float("nan")), (float("inf"), 0.3, 0.0)):
+        assert math.isnan(fw.follow_error(*args)), args
+
+    # a joint running away at 3 rad/s faults `following` with its node within the hold time past the limit
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS),
+             int(P.FOLLOW_ERROR_WINDOW_MS))
+    for n in range(1, 13):
+        s.heartbeat(n, 0)
+        s.encoder(n, 0)
+    s.command(0, True)
+    s.motion(0, 0.0)
+    assert s.update(0) == 1
+    mode, t = 1, 0
+    for t in range(1, 400):
+        if t % 10 == 0:
+            for n in range(1, 13):
+                s.heartbeat(n, t)
+                s.encoder(n, t)
+            s.command(t, True)
+        q = -3.0 * t / 1000.0                                            # target 0, joint running negative
+        s.motion(t, 0.0, fw.follow_error(0.0, q, -3.0), 8)
+        mode = s.update(t)
+        if mode == 3:
+            break
+    assert mode == 3 and (s.fault(), s.fault_node()) == (5, 8) and t <= 50 + int(P.FOLLOW_ERROR_MS) + 5, t
+
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    check = main.split("void checkMotion", 1)[1].split("\n}", 1)[0]
+    assert "countedFollowError(" in check and "FOLLOW_STALL_RAD_S" not in check
+    assert "fw.follow_errors(" in (ROOT / "sim/sim_server.py").read_text()
+
+
 def test_main_converts_only_through_the_driver_joint():
     """C1: one conversion each way; main.cpp may not convert turns and radians on its own."""
     main = (ROOT / "firmware/src/main.cpp").read_text()

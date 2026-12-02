@@ -216,10 +216,14 @@ void checkMotion(uint32_t now_ms) {
       for (Joint j : kJoints) {
         const uint8_t node = dog1::canNode(kLegs[l], j);
         const uint8_t i = indexOf(node);
-        // only a joint that is not moving: a healthy one lags a fast target while it moves (D45)
-        if (!(fabsf(gJoint[i].rate()) < pr::FOLLOW_STALL_RAD_S)) continue;
-        const float e = fabsf(dog1::jointValue(gTarget[l], j) - gJoint[i].joint());
-        if (e > worst) {
+        // slow joints, and fast ones moving away from their target; NaN if unreadable (D45, M24)
+        const float e = dog1::countedFollowError(dog1::jointValue(gTarget[l], j), gJoint[i].joint(), gJoint[i].rate());
+        if (!(e == e)) {
+          if (worst == worst) {  // the first unreadable joint is the one reported
+            worst = e;
+            worst_node = node;
+          }
+        } else if (worst == worst && e > worst) {
           worst = e;
           worst_node = node;
         }

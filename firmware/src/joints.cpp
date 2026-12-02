@@ -117,6 +117,14 @@ float DriverJoint::rate() const { return last_s_ * kTwoPi / (param::CAPSTAN_RATI
 
 float DriverJoint::command(float joint_rad) const { return motorTurns(joint_rad, cal_) - offset_; }
 
+float countedFollowError(float target_rad, float measured_rad, float rate_rad_s) {
+  const float e = target_rad - measured_rad;
+  if (!(e - e == 0.0f) || !(rate_rad_s - rate_rad_s == 0.0f)) return NAN;
+  if (fabsf(rate_rad_s) < param::FOLLOW_STALL_RAD_S) return fabsf(e);
+  if (e * rate_rad_s > 0.0f) return 0.0f;  // moving toward the target: a lag, not a jam
+  return fabsf(e);
+}
+
 LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_rad) {
   const float d0 = to.abad - from.abad;
   const float d1 = to.a - from.a;

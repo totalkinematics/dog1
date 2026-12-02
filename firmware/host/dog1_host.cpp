@@ -74,6 +74,10 @@ int dog1_dj_may_clear(void* d, unsigned int now_ms) {
 }
 int dog1_dj_lost(void* d) { return static_cast<dog1::DriverJoint*>(d)->turnLost() ? 1 : 0; }
 
+float dog1_follow_error(float target, float measured, float rate) {
+  return dog1::countedFollowError(target, measured, rate);
+}
+
 int dog1_arm_pose_allowed(int leg, const float* q) {
   return validLeg(leg) && dog1::armPoseAllowed(legOf(leg), joints(q)) ? 1 : 0;
 }
