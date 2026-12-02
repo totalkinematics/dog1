@@ -37,6 +37,97 @@ def test_actuated_dof_is_12():
     assert "kNodeCount = kLegCount * kJointsPerLeg" in joints_h and "kJointsPerLeg = 3" in joints_h
 
 
+def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch):
+    """Neon review 2026-12-02 C31 (4), M26 (simulation half), idea i1. The simulator caps joint torque at the vendor's
+    9.4 Nm and updates the command every 1 ms; the driver's torque constant gives 8.66 Nm at 20.6 A, and the CAN
+    command arrives every 5 ms. Under both, a 600 mm/s trot must still not fault, keep its counted following error
+    under the 0.15 rad limit (measured 0.100 rad; 0.098 rad stock), and the range sensor's lower ROI edge
+    (-26.75 deg), which the single centre ray does not model, must never read under the obstacle threshold on flat
+    ground (measured 676 mm against 633 mm). Rope stretch, friction and a loaded stand-up are still not modelled:
+    commissioning reads the margin on hardware (docs/calibration.md section 8)."""
+    import math
+
+    import mujoco
+    import numpy as np
+
+    from cad import parameters as P
+    from sim import dog1_sim as S
+    from sim import firmware_lib as fw
+
+    hold_steps, torque = 5, 8.66
+
+    class Held:  # the CAN command hold: the driver keeps its last Set_Input_Pos for hold_steps ms
+        def __init__(self):
+            self.n, self.ctrl = 0, None
+
+        def __getattr__(self, name):
+            return getattr(mujoco, name)
+
+        def mj_step(self, m, d):
+            if self.ctrl is None or self.n % hold_steps == 0:
+                self.ctrl = d.ctrl.copy()
+            else:
+                d.ctrl[:] = self.ctrl
+            self.n += 1
+            mujoco.mj_step(m, d)
+
+    monkeypatch.setattr(S, "mujoco", Held())
+    low = math.radians(P.TOF_PITCH_DEG - P.TOF_ROI_HALF_FOV_DEG)
+    xml = M.mjcf()
+    site = (f'<site name="tof_low" pos="{P.TOF_MOUNT_X / 1000} {P.TOF_MOUNT_Y / 1000} {P.TOF_MOUNT_Z / 1000}" '
+            f'zaxis="{math.cos(low)} 0 {math.sin(low)}" size="0.005"/>\n      ')
+    i = xml.index('<site name="tof"')
+    xml = xml[:i] + site + xml[i:]
+    xml = xml.replace('<rangefinder name="tof" site="tof"/>',
+                      '<rangefinder name="tof" site="tof"/>\n    <rangefinder name="tof_low" site="tof_low"/>')
+    model = mujoco.MjModel.from_xml_string(xml)
+    model.actuator_forcerange[:, 0], model.actuator_forcerange[:, 1] = -torque, torque
+    data = mujoco.MjData(model)
+    M.reset_stand(model, data)
+    ctl = S.Controller(model, data)
+    names = [f"{leg}_{j}" for leg in M.LEGS for j in M.JOINTS]
+    qadr = [int(model.joint(n).qposadr[0]) for n in names]
+    dadr = [int(model.joint(n).dofadr[0]) for n in names]
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS),
+             int(P.FOLLOW_ERROR_WINDOW_MS))
+    for n in range(1, 13):
+        s.heartbeat(n, 0)
+        s.encoder(n, 0)
+    s.command(0, True)
+    s.motion(0, 0.0)
+    assert s.update(0) == 1
+    t, peak, rays, x0, yaw0 = 0, 0.0, [], 0.0, 0.0
+    for k in range(500 + 4000):
+        if k == 500:
+            yaw0, x0 = S.yaw_of(data.qpos[3:7]), float(data.qpos[0])
+        if k >= 500:
+            ctl.step(vx=float(P.GAIT_SPEED_MAX_MM_S), wz=-S.HEADING_GAIN * S.wrap(S.yaw_of(data.qpos[3:7]) - yaw0),
+                     trot=True)
+        else:
+            ctl.step()
+        t += ctl.dt_ms
+        if t % 10 == 0:
+            for n in range(1, 13):
+                s.heartbeat(n, t)
+                s.encoder(n, t)
+            s.command(t, True)
+        err = fw.follow_errors(np.concatenate([ctl.targets[leg] for leg in M.LEGS]), data.qpos[qadr],
+                               data.qvel[dadr])
+        j = int(np.argmax(err))
+        if k >= 500:
+            peak = max(peak, float(err.max()))
+            if t % int(P.TOF_PERIOD_MS) == 0:
+                r = float(data.sensor("tof_low").data[0])
+                if r >= 0:
+                    rays.append((r * 1000.0, fw.obstacle_threshold(ctl.pitch_up)))
+        s.motion(t, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[j]), j + 1)
+        assert s.update(t) == 1, (t, s.fault(), s.fault_node())
+    assert peak < P.FOLLOW_ERROR_MAX_RAD, peak
+    assert len(rays) > 100 and all(r >= th for r, th in rays), min(r - th for r, th in rays)
+    assert float(data.qpos[0]) - x0 > 1.6
+
+
 def test_healthy_trot_and_fast_slider_moves_do_not_fault():
     """C5 (check 2026-12-02): the following-error fault, now summed over a window and counted only for joints
     slower than FOLLOW_STALL_RAD_S, stays quiet on the simulated robot: a full-speed trot, whose counted
