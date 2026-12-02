@@ -79,6 +79,8 @@ _SIGNATURES = {
     "dog1_sup_update": (_i, [_v, _u]),
     "dog1_sup_fault": (_i, [_v]),
     "dog1_sup_fault_node": (_i, [_v]),
+    "dog1_sup_follow_peak": (_f, [_v]),
+    "dog1_sup_follow_peak_node": (_i, [_v]),
 }
 
 
@@ -305,3 +307,10 @@ class Supervisor(_Handle):
 
     def fault_node(self) -> int:
         return int(self._lib.dog1_sup_fault_node(self._h))
+
+    def follow_peak(self) -> float:
+        """Largest counted following error since the last arming (rad)."""
+        return float(self._lib.dog1_sup_follow_peak(self._h))
+
+    def follow_peak_node(self) -> int:
+        return int(self._lib.dog1_sup_follow_peak_node(self._h))

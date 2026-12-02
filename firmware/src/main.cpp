@@ -498,6 +498,11 @@ void loop() {
     Serial.print(", imu ");
     Serial.print(gImuReady ? "ok" : "missing");
     Serial.print(", range sensor ");
-    Serial.println(gTofReady ? "ok" : "missing");
+    Serial.print(gTofReady ? "ok" : "missing");
+    // Commissioning reads this against FOLLOW_ERROR_MAX_RAD (D45; Neon review 2026-12-02, C31).
+    Serial.print(", follow peak ");
+    Serial.print(static_cast<double>(gSupervisor.followPeak()), 3);
+    Serial.print(" rad node ");
+    Serial.println(gSupervisor.followPeakNode());
   }
 }

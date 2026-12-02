@@ -239,6 +239,14 @@ pytest suite before printing the affected parts:
 
 ## 8. First steps on the floor
 
+**Following-error margin (D45).** The USB serial line ends with `follow peak
+X rad node N`: the largest error of a joint slower than 1 rad/s since the
+last arming, against the 0.15 rad fault limit. Read it after a loaded
+stand-up, after 30 s of trot at 20% speed, and again at 50%. If it passes
+0.12 rad at any of them (less than 0.03 rad of margin), stop and take the
+figures to the owner before trotting faster: the limit and a current-based
+stall check are his call.
+
 Follow the test order in `docs/safety.md` section 6: stand, then trot at 20%
 speed with someone ready on the main switch. Watch the app's `rejected
 targets` (USB serial) and the joint readings; a leg that keeps rejecting

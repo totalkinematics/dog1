@@ -104,6 +104,10 @@ void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad,
   const bool tilted = tilt_max_rad_ > 0.0f && !unknown && tilt_rad > tilt_max_rad_;
   if (tilted && !tilted_) tilt_since_ms_ = now_ms;
   tilted_ = tilted;
+  if ((mode_ == Mode::Active || mode_ == Mode::Holding) && follow_err_rad > follow_peak_) {
+    follow_peak_ = follow_err_rad;  // NaN never compares greater: it faults below, it is not a peak
+    follow_peak_node_ = follow_node;
+  }
   const bool following = follow_max_rad_ > 0.0f && !(follow_err_rad <= follow_max_rad_);
   const uint32_t slot_ms = follow_window_ms_ >= kFollowSlots ? follow_window_ms_ / kFollowSlots : 1u;
   const uint32_t slot = now_ms / slot_ms;
@@ -167,6 +171,8 @@ Mode Supervisor::update(uint32_t now_ms) {
         mode_ = Mode::Active;
         armed_ms_ = now_ms;
         for (uint32_t& ms : follow_over_ms_) ms = 0;  // nothing from before arming counts
+        follow_peak_ = 0.0f;
+        follow_peak_node_ = 0;
       }
       break;
     case Mode::Active:

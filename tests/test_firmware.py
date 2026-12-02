@@ -826,6 +826,49 @@ def test_no_arming_or_walking_without_the_imu():
     assert ": NAN" in check and ": 0.0f" not in check   # an unknown tilt is unknown, not level
 
 
+def test_the_peak_counted_following_error_is_kept_for_commissioning():
+    """Neon review 2026-12-02 C31 (4): FOLLOW_ERROR_MAX_RAD (0.15 rad) sits 0.052 rad above the simulator's 0.098 rad
+    trot peak, and D45 leaves it to commissioning to decide whether that margin holds on hardware, but nothing
+    reported the margin. The limit stands (the owner's decision 5 covers a current-based stall check). The
+    supervisor now keeps the largest counted following error since arming with its node, and the once-a-second
+    USB serial line prints it, so the stand-up and slow-trot steps can read the real margin."""
+    import math
+
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS),
+             int(P.FOLLOW_ERROR_WINDOW_MS))
+
+    def drivers(t):
+        for n in range(1, 13):
+            s.heartbeat(n, t)
+            s.encoder(n, t)
+
+    drivers(0)
+    s.command(0, False)
+    s.motion(0, 0.0, 0.3, 4)                 # before arming: not counted
+    assert s.update(0) == 0
+    drivers(10)
+    s.command(10, True)
+    s.motion(10, 0.0)
+    assert s.update(10) == 1
+    assert s.follow_peak() == 0.0 and s.follow_peak_node() == 0
+    for t, e, n in ((20, 0.05, 3), (25, 0.09, 7), (30, 0.02, 2)):
+        s.motion(t, 0.0, e, n)
+    assert s.follow_peak() == pytest.approx(0.09) and s.follow_peak_node() == 7
+    drivers(40)
+    s.command(40, False)
+    assert s.update(40) == 0
+    assert s.follow_peak() == pytest.approx(0.09)   # still readable after disarming
+    drivers(50)
+    s.command(50, True)
+    s.motion(50, 0.0)
+    assert s.update(50) == 1
+    assert s.follow_peak() == 0.0                   # each arming starts a new peak
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    report = main.split("lastReport = nowMs;", 1)[1]
+    assert "follow peak" in report and "followPeak()" in report and "followPeakNode()" in report
+
+
 def test_battery_and_imu_status_reach_the_app():
     from dog1_pi.link import STATUS_BATTERY_LOW, STATUS_IMU_STALE, Telemetry
 

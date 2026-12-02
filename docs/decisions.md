@@ -1877,7 +1877,10 @@ the IMU stopped.
   freeze the target leaves by more than 0.20 rad: 348 of 360 (all at 300 and 600 mm/s, 108 of 120 at 120 mm/s)
   fault with their node in 0.12 to 0.9 s. The 0.05 rad between 0.098 and 0.15 is a simulator margin: a loaded
   stand-up, rope stretch and friction on hardware are not in it, and a false trip goes limp. Commissioning
-  decides whether it holds.
+  decides whether it holds. To make that a reading, not a guess, the supervisor keeps the largest counted
+  error since arming with its node and the USB serial line prints it once a second (`follow peak`;
+  `docs/calibration.md` section 8). The limit itself and a current-based stall check stay the owner's call
+  (Neon review 2026-12-02, C31 (4), which put the margin at 0.052 rad).
 
 Not done, the owner's call: a time limit on Holding after which the robot lowers itself and idles (D22 says
 Holding lasts); a "sit and idle" battery level, which needs a sit motion; a stall check on time at the current

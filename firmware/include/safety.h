@@ -64,6 +64,10 @@ class Supervisor {
   Mode mode() const { return mode_; }
   FaultCode fault() const { return fault_; }
   uint8_t faultNode() const { return fault_node_; }
+  // The largest counted following error since the last arming, and its node: what
+  // commissioning reads to judge FOLLOW_ERROR_MAX_RAD's margin (Neon review 2026-12-02, C31).
+  float followPeak() const { return follow_peak_; }
+  uint8_t followPeakNode() const { return follow_peak_node_; }
   bool commandsFresh(uint32_t now_ms) const;
   // with_errors false checks only that every driver answers.
   FaultCode checkDrivers(uint32_t now_ms, uint8_t& node, bool with_errors = true) const;
@@ -101,6 +105,8 @@ class Supervisor {
   uint32_t motion_ms_ = 0;
   bool motion_seen_ = false;
   uint8_t follow_node_ = 0;
+  float follow_peak_ = 0.0f;
+  uint8_t follow_peak_node_ = 0;
   uint8_t pose_node_ = 0;
   uint32_t heartbeat_ms_[kNodeCount] = {};
   uint32_t encoder_ms_[kNodeCount] = {};

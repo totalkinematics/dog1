@@ -177,5 +177,7 @@ int dog1_sup_update(void* s, unsigned int now_ms) {
 }
 int dog1_sup_fault(void* s) { return static_cast<int>(static_cast<dog1::Supervisor*>(s)->fault()); }
 int dog1_sup_fault_node(void* s) { return static_cast<dog1::Supervisor*>(s)->faultNode(); }
+float dog1_sup_follow_peak(void* s) { return static_cast<dog1::Supervisor*>(s)->followPeak(); }
+int dog1_sup_follow_peak_node(void* s) { return static_cast<dog1::Supervisor*>(s)->followPeakNode(); }
 
 }  // extern "C"
