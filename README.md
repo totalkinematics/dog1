@@ -24,9 +24,9 @@ structural.
 | Standing height | 300 mm (torso reference plane) |
 | Joint torque | 9.4 Nm peak (the motor's tested 20.6 A; the spec said 12, D39), 9.6:1 capstan, 1 mm Dyneema |
 | Trot (simulated) | 2 Hz, 0.43 m/s at a 500 mm/s command |
-| BOM, as bought (owned Pi 4 at 0.00) | $2,077.10 (excludes spare motors and shipping, D35) |
-| BOM, with the Pi 4 at replacement price | $2,132.10 |
-| Budget | $2,200.00 (D34; the spec said $1,500) |
+| BOM, as bought (owned Pi 4 at 0.00) | $2,241.24 (excludes spare motors and shipping, D35) |
+| BOM, with the Pi 4 at replacement price | $2,296.24 |
+| Budget | $2,200.00 (D34; the spec said $1,500). **Over** once the parts the design needs are listed: the owner's call (D46) |
 
 Recompute the BOM with `uv run python bom/total.py`; do not trust a typed
 figure, including the ones above.

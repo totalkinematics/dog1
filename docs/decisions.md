@@ -1813,3 +1813,32 @@ the IMU stopped.
 Not done, the owner's call: a time limit on Holding after which the robot lowers itself and idles (D22 says
 Holding lasts); a "sit and idle" battery level, which needs a sit motion; a stall check on time at the current
 limit apart from the following error; a snapped rope, which needs a joint-side sensor (D1E-8).
+
+## D46. Two bearings in every link joint, longer knee pins, and the parts the BOM lacked; the BOM is over budget (review 2026-12-01, D1M-5, D1M-8, D1E-15)
+
+**Why.** The links cut two MR106 seats at every elbow and knee, but the BOM and the guide bought and fitted one
+bearing per joint, and the outboard foot loads those joints in tilt. The knee spans 25.5 mm (rear distal link
+144.5 to 152.5, front distal link 127.0 to 135.0, `KNEE_SPACER_L` 9.5 mm between), so a 6 x 20 pin pressed
+flush outboard ended 2.5 mm into the outer bearing. The guide named a knee spacer, a shaft collar and an E-clip
+that nothing bought, and parts the design needs were missing: PET-CF for the small drums, a second PLA+ spool,
+nuts and washers, threadlocker, the FSR resistors, a Qwiic-to-pin cable, Teensy headers, epoxy and spare
+magnets. Two prices were stale (the Waveshare board at $4.99, the magnets at $0.89 each).
+
+**Now.**
+- 24 MR106, both seats of every crank elbow and front distal knee. 6 x 20 pins at the eight elbows, 6 x 30 at
+  the four knees, pressed flush with the rear distal link's outboard face; the 4.5 mm that stands proud inboard
+  is in crank A's plane at the knee, which crank A's elbow (radius 128 mm) never reaches (D11).
+- Six M6 washers (9.6 mm) make each knee spacer; a 20 mm shaft collar and a 12 mm E-clip as the guide said.
+- The BOM lists every part above with a search link and an estimated price where none was fetched.
+- `bom/total.py`: $2,241.24 as bought and $2,296.24 with the Pi 4 at replacement price, against $2,200. The
+  check fails honestly; the two budget tests are marked strict expected failures that name this entry, so the
+  suite stays green and turns red the day the BOM fits again.
+
+The owner's call: raise the ceiling or cut. Not in the totals: D35's own list (two spare motors, the drivers'
+landed cost, shipping), the motor-shaft or encoder-board parts of D36, and whatever the D36 and D1M-1 changes
+add. The review's rough floor with those is about $2,330. Not bought unless needed: an ST-Link (driver
+recovery) and the 3 A fuse of the Pi's header fallback.
+
+Not done, the owner's call: two bearings 12 mm or more apart at the knee and the rear elbow, or flanged
+6 x 12 x 4 bearings, which change `LINK_THICK` locally and the D11 stack. Two MR106 5 mm apart see roughly
+160 to 270 N in a hard trot step against about 220 N static rating.

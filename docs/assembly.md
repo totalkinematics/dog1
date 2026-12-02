@@ -17,11 +17,15 @@ FL, FR, BL, BR (front/back, left/right).
 - **Motor shaft.** The MAD 5008 EEE has no output shaft on the mount side.
   Swap in a longer 5 mm shaft (D36, path (a)) after trying it on the 2 sample
   motors.
-- **Small hardware not in the BOM or STLs:** the 9.5 mm knee spacer (one per
-  leg), the collar outboard of crank B on each pitch shaft, and the retaining
-  clip behind each ab/ad shaft. Use M6 washers or a cut 6 mm spacer for the
-  knee, a 20 mm shaft collar, and a 12 mm E-clip (groove the shaft) until
-  they are added.
+- **Small hardware that has no STL:** the knee spacer is six M6 washers
+  (9.6 mm), the collar outboard of crank B on each pitch shaft is a 20 mm
+  shaft collar, and the clip behind each ab/ad shaft is a 12 mm E-clip (groove
+  the shaft). All three are in the BOM (D46).
+- **Not in the BOM; buy only if needed:** an ST-Link V2 to recover a driver
+  whose firmware was overwritten (`docs/calibration.md` section 1), and a 3 A
+  inline fuse for the Pi's header fallback (`docs/wiring.md` section 1).
+  Check the XDrive Mini's CAN and power connectors on arrival; the wiring lot
+  assumes XT60 and loose CAN pins.
 - **Measure before printing** the values listed in `docs/calibration.md`
   section 7: camera lens, battery envelope, motor, Pi 4 SoC position.
 
@@ -58,8 +62,8 @@ drums and four carriers are all different.
   drum hub (3 per drum), e-box corner posts (4), IMU standoffs (4), camera
   bracket and e-box lips in the core halves, ToF bracket holes in the front
   end wall (2), and M2.5 inserts in the four Pi 4 standoffs.
-- **Bearings:** 16x 6704 (two per pitch drum), 12x MR106 (crank elbows and
-  front distal knees), 8x 6801 (two per hip boss), 12x 693 (small drum
+- **Bearings:** 16x 6704 (two per pitch drum), 24x MR106 (both seats of
+  each crank elbow and front distal knee, D46), 8x 6801 (two per hip boss), 12x 693 (small drum
   outboard supports). Press them square with a vice and a socket on the outer
   ring only.
 - **Shafts:** cut four 20 mm pitch shafts to **71.5 mm** and cross-drill each
@@ -124,11 +128,15 @@ From inboard to outboard on each pitch shaft:
 5. The shaft collar, snug but not preloading the bearings.
 
 Then the 5-bar: `leg_distal_front` on crank A's elbow, the rear distal link
-on crank B's elbow (6 mm pins pressed into the distal links run in the MR106s
-in the crank elbows). Use `leg_distal_rear_left` on FL and BL and
+on crank B's elbow (6 x 20 mm pins pressed into the distal links run in the
+two MR106s in each crank elbow). Use `leg_distal_rear_left` on FL and BL and
 `leg_distal_rear_right` on FR and BR; the foot spigot always points outboard.
 At the knee, the rear distal link's pressed pin runs in the front distal
-link's MR106, with the 9.5 mm spacer between the links.
+link's two MR106s, with six M6 washers (9.6 mm) between the links. The knee
+pin is **6 x 30 mm**: the span is 25.5 mm, so a 20 mm pin pressed flush
+outboard would never reach the inner bearing. Press it flush with the rear
+link's outboard face; it stands 4.5 mm proud inboard, where nothing passes at
+the knee (D11, D46).
 
 Check each leg by hand through its range: the cranks must never cross and
 nothing may rub.
