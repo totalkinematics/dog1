@@ -1842,3 +1842,48 @@ recovery) and the 3 A fuse of the Pi's header fallback.
 Not done, the owner's call: two bearings 12 mm or more apart at the knee and the rear elbow, or flanged
 6 x 12 x 4 bearings, which change `LINK_THICK` locally and the D11 stack. Two MR106 5 mm apart see roughly
 160 to 270 N in a hard trot step against about 220 N static rating.
+
+## D47. Open with D36: rope travel, the small drum's drive, the drivers' place; the main switch outside the e-box; what to print now (review 2026-12-01, D1M-1, D1M-4, D1M-6)
+
+Flag and options; the one change made is where the main switch sits. The rest is the owner's call, because each
+fix moves the parts D36 moves.
+
+**Rope travel on the small drum (D1M-1).** The rope is pinned at the middle of a 6.5 mm core, 2.5 wraps each
+way. A pitch joint's +/-60 deg is +/-1.6 motor turns (ab/ad +/-0.8), and each turn moves one wrap from one half
+to the other, so a half must hold 4.1 turns where 3.25 mm of core holds 2.5 at the 1.3 mm pitch: the winding
+strand reaches the flange at once and rides on itself. The core is also a plain cylinder; the groove pitch is
+never cut. `tests/test_rope_travel.py` checks core >= (wraps + 2 x travel + 1) x pitch and is a strict
+expected failure until fixed: pitch joints need 12.0 mm with 5 wraps or 10.7 mm with 4; ab/ad 9.9 mm. Three
+wraps (9.4 mm) do not work: the unwinding half would run out of turns at 1.6 turns of travel. Lengthening the
+core moves `PITCH_MOTOR_PLATE_Y1` inboard about 2 to 2.75 mm, which fails the rim axial gap in
+`cad/check_motor_clearance.py` (2.03 mm today), and moves the 693 housings, both small drums, all four
+carriers and both hip blocks. The review also asks for a cut helical groove and two grooves on the large drum
+rim (or a helical rim) to keep the fleet angle under 2 deg (3.6 deg at mid-range today, about 5.9 at the ends).
+Settle it on the bench: wind one printed drum and turn it 1.6 turns each way.
+
+**Torque into the small drum (D1M-4).** 1.25 to 1.39 Nm at the joint limit is 500 to 556 N at the flat of a
+5 mm shaft, held by one M3 grub in 3.5 mm of printed thread; D14's insert does not fit a 4 mm long hub.
+
+**Options, with D36:**
+
+| | What | Cost |
+|---|---|---|
+| D36 path (a), as preferred today | New 5 mm through-shafts; the small drum needs a hub at least 16 mm across and 8 mm long with a cross pin, or a bought clamp hub (D1M-4); magnet stays on the bell, so the boards still clash (D36 section 2); the core change above on its own | About 6 h and $10 of shaft stock, plus hubs; the board placement stays unsolved |
+| Path (b), the review's recommendation | Small drum bolted to the bell's four M3 holes; each motor turns round on its plate; magnet on the stator end of the shaft. Motor plates move about 26 mm inboard, carriers, hip blocks and small drums redrawn together with the longer core; left ab/ad motor moves forward about 7 mm or bolts to the hip end plate | CAD work, no parts; rope planes, large drums, links, shafts and the ratio stay |
+| Drivers off the motors | A small AS5047P encoder board behind each plate, the 12 XDrive Minis in the chassis core (two stacks of three per half, needs air), 0.36 kg moved in the simulator; first prove on the samples that the Mini takes an outside encoder (SPI absolute avoids an index search at every power-up) | About $100 to $180 of boards and cable, on top of a BOM already over the ceiling (D46); 12 motor leads extended |
+| Six XDrive 3.6 two-axis boards | No on-board encoder, same firmware family, in place of the 12 Minis | Not priced |
+| Boards stay on the motors with path (b) | Each board on the back of its plate, the two pitch boards with their 58 mm sides along the line between the motors, 3.96 mm apart | Not modelled; D36's clashes need running again |
+
+**Electronics in the e-box (D1M-6).** Nothing holds the Teensy, the bucks or the CAN board, and twelve 63 x 58 mm
+drivers need 438 cm2 against about 186 cm2 of e-box floor. Where the drivers go is D36; a tray or standoffs
+for the rest are drawn once that is settled.
+
+**Changed: the main switch is outside the e-box.** D29 put the fuse and switch in the e-box under the lid,
+which the battery cradle's screws hold: reaching the switch meant removing the battery, four screws, the cradle
+and the lid. The fuse holder and the XT90-S loop key (D42) now sit in the adapter's lead before it drops
+through the cradle floor, tied to the outside of the cradle's +X wall beside the adapter, so the key can be
+pulled from above with the battery in place (`docs/wiring.md` section 1, `docs/assembly.md` section 9). No
+part changes. A panel cut-out in `cad/build_ebox.py` is the owner's alternative.
+
+**What to print now** (`docs/assembly.md` section 1): the parts no option above changes. Hold the carriers
+(with the ab/ad drums), hip blocks, small drums and the eight pitch drums.

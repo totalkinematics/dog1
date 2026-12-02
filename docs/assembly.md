@@ -16,7 +16,9 @@ FL, FR, BL, BR (front/back, left/right).
   boards clash (D36). Settle a placement before the final build.
 - **Motor shaft.** The MAD 5008 EEE has no output shaft on the mount side.
   Swap in a longer 5 mm shaft (D36, path (a)) after trying it on the 2 sample
-  motors.
+  motors, or bolt the small drum to the bell (path (b)). The small drum's
+  core is also too short for the rope's travel (D47). D47 lists the options
+  and costs; print nothing that depends on them yet (section 1).
 - **Small hardware that has no STL:** the knee spacer is six M6 washers
   (9.6 mm), the collar outboard of crank B on each pitch shaft is a 20 mm
   shaft collar, and the clip behind each ab/ad shaft is a 12 mm E-clip (groove
@@ -48,6 +50,14 @@ is checked watertight and fits a 220 x 220 x 250 mm bed.
 | Small drums | `capstan_small_drum_a` (8), `capstan_small_drum_b` (4) | PET-CF, 100% infill |
 | Legs | `leg_crank` (8), `leg_distal_front` (4), `leg_distal_rear_left` (2), `leg_distal_rear_right` (2) | PETG |
 | Feet | `leg_foot_cup` (4) | TPU 95A |
+
+**Safe to print now:** `chassis_core_front`, `chassis_core_rear`, `cam_mount`,
+`tof_mount`, `ebox`, `ebox_lid`, `battery_cradle`, the links (`leg_crank`,
+`leg_distal_front`, `leg_distal_rear_left`, `leg_distal_rear_right`) and
+`leg_foot_cup`. **Hold** the carriers (they carry the ab/ad drums), both hip
+blocks, both small drums and the eight pitch drums: the small drum's rope
+travel, its drive and where the drivers go are open (D36, D47), and each fix
+moves or redraws them. Buy two motors and two drivers first, not twelve.
 
 Print rope-loaded PETG parts with at least 4 perimeters and 40% infill, and
 links flat. Drums, carriers and hip blocks print as noted in D13, D16 and
@@ -161,15 +171,19 @@ Rope all 12 drives and tension them as in `docs/rope_routing.md`.
 ## 9. E-box, electronics and battery
 
 1. Pi 4 on its M2.5 standoffs, ports through the aft wall; heatsink on the
-   SoC. Teensy 4.1, both bucks, the CAN board, fuse and switch in the fore
-   part.
+   SoC. Teensy 4.1, both bucks and the CAN board in the fore part. Nothing
+   holds them yet (D47): pad them so they cannot rattle. The fuse and the loop
+   key go outside, step 5.
 2. Bolt `ebox` to the core lips with 4x M3 at x = +/-80, y = +/-38 mm.
 3. Wire everything as in `docs/wiring.md`; camera flex through the fore-wall
    slot.
 4. Fan in `ebox_lid`. Do not fit the lid screws yet.
 5. `battery_cradle` on the lid: **M3 x 25** screws through the rail ends and
    the lid into the corner posts, in place of the lid screws (D29). Battery
-   lead down through the cradle floor and the lid hole.
+   lead from the adapter through the 40 A fuse and the XT90-S loop key, both
+   tied to the outside of the cradle's +X wall where the key can be pulled
+   with the battery in place, then down through the cradle floor and the lid
+   hole (`docs/wiring.md` section 1, D47).
 
 ---
 

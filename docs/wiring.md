@@ -12,9 +12,9 @@ Read `docs/safety.md` before connecting the battery.
 ```
 Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
   -> Power Wheels adapter (screwed to the cradle's +X wall)
+  -> 40 A blade fuse, within 150 mm of the adapter      } outside the e-box, tied to
+  -> XT90-S anti-spark loop key (main switch, D42)      } the cradle's +X wall (D47)
   -> 12 AWG lead down through the cradle floor and the e-box lid hole (x = 50 mm)
-  -> 40 A blade fuse, within 150 mm of the adapter
-  -> XT90-S anti-spark loop key (main switch, D42)
   -> 24 V star bus in the e-box (12 AWG)
        -> 12x XDrive Mini, 16 AWG drop each (motor and logic power)
        -> LM2596 buck, set to 5.0 V  -> Teensy 4.1 VIN
@@ -47,7 +47,11 @@ anti-spark loop key** on the positive lead: pull the key to cut all power. It
 is rated 90 A, and its built-in resistor pre-charges the 12 drivers' input
 capacitors so the contacts do not weld on insertion; a generic panel toggle is
 rated about 20 A at 12 V d.c. and does neither. Run **12 AWG** from the
-adapter through the fuse and the loop key to the star bus. The 40 A fuse
+adapter through the fuse and the loop key to the star bus. The fuse and the
+key stay **outside** the e-box, tied to the cradle's +X wall beside the
+adapter, so the key can be pulled from above with the battery in place (D47).
+Thread the lead through the floor and lid holes before fitting the connector
+on its e-box end. The 40 A fuse
 protects that wire, not the robot: at the 20.6 A current limit a motor
 dissipates 62 W (124 W if the 195 mOhm is per phase), so eight pitch joints
 held at the limit draw 23-45 A and all twelve 34-68 A. A pile-up or a stall at
