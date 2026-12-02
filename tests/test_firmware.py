@@ -957,6 +957,63 @@ def test_the_peak_counted_following_error_is_kept_for_commissioning():
     assert "follow peak" in report and "followPeak()" in report and "followPeakNode()" in report
 
 
+def test_gait_balance_and_obstacle_threshold_survive_bad_inputs():
+    """Neon review 2026-12-02 M24 (gait, sensing). One NaN speed, NaN time step or negative time step made the gait's
+    filtered speed and phase NaN for good: it never stopped moving and every foot target stayed NaN until a reset.
+    A negative step did the same to the balance shift. The obstacle threshold went negative only past about
+    -2.67 rad of pitch (far past the tilt fault), but nothing bounded it; it now never drops below the straight-down
+    ground return less the margin, and a NaN pitch keeps the most cautious value, the range cap."""
+    nan, inf = float("nan"), float("inf")
+    cases = {
+        "NaN speed": (0.001, nan, 0.0, 0.0, (0.0, 0.0)),
+        "infinite turn": (0.001, 0.0, 0.0, inf, (0.0, 0.0)),
+        "negative dt": (-P.GAIT_SPEED_FILTER_S, 300.0, 0.0, 0.0, (0.0, 0.0)),
+        "NaN dt": (nan, 300.0, 0.0, 0.0, (0.0, 0.0)),
+        "NaN shift": (0.001, 300.0, 0.0, 0.0, (nan, 0.0)),
+    }
+    for label, (dt, vx, vy, wz, shift) in cases.items():
+        g = fw.Gait()
+        for _ in range(300):
+            g.step(0.001, 300.0, 0.0, 0.0, True)
+        f = g.step(dt, vx, vy, wz, True, shift)
+        assert np.isfinite(f).all(), label
+        for _ in range(3000):
+            f = g.step(0.001, 0.0, 0.0, 0.0, False)
+        assert not g.moving and np.isfinite(f).all(), label
+    b = fw.Balance()
+    for dt in (-P.BALANCE_FILTER_S, nan, inf):
+        assert np.isfinite(b.update(dt, True, 0.1, 0.1)).all(), dt
+    floor = P.STANDING_HEIGHT_NOM + P.TOF_MOUNT_Z - P.OBSTACLE_GROUND_MARGIN
+    for p in np.linspace(-3.1, 0.6, 75):
+        t = fw.obstacle_threshold(float(p))
+        assert floor - 1e-3 <= t <= P.OBSTACLE_RANGE_MAX, (p, t)
+    assert fw.obstacle_threshold(nan) == P.OBSTACLE_RANGE_MAX
+
+
+@pytest.mark.xfail(strict=True, reason="owner's call (Neon review 2026-12-02, M24): a trot stride on top of a full "
+                   "balance shift does not fit the joint workspace; BALANCE_SHIFT_MAX, its per-axis clamp, "
+                   "GAIT_STEP_HALF_MAX or the neutral foot point must change")
+def test_the_stride_leaves_room_for_the_full_balance_shift():
+    """Neon review 2026-12-02 M24 (gait): the stride gave back only |shift_x| of the D19 reach, while the feet move by
+    both components and the balance clamps each axis to BALANCE_SHIFT_MAX on its own (42 mm on a diagonal). With
+    the shift sideways, 28 of 48 trot cases put a foot outside the joint limits or past IK. Giving back the whole
+    |shift| (now done) helps in 26 of 120 cases and costs 3% more rejections in 8 at the full diagonal shift, but
+    no stride budget fixes it: at 30 mm sideways the safe half stride is about 10.6 mm, and at 30/30 mm even a trot
+    in place leaves the limits. Standing is fine at every shift. The firmware guard rejects these poses (the leg
+    holds its last target), so the cost is uneven steps, not a pose past the limits. Strict xfail until settled."""
+    m = P.BALANCE_SHIFT_MAX
+    shifts = [(m, 0.0), (-m, 0.0), (0.0, m), (0.0, -m), (m, m), (m, -m), (-m, m), (-m, -m)]
+    cmds = [(600, 0, 0), (-600, 0, 0), (0, 600, 0), (0, -600, 0), (0, 0, 1), (0, 0, -1), (424, 424, 0), (0, 600, 1)]
+    for shift in shifts:
+        for vx, vy, wz in cmds:
+            g = fw.Gait()
+            for _ in range(1500):
+                f = g.step(0.001, vx, vy, wz, True, shift)
+                for leg in range(4):
+                    q = fw.ik(leg, f[leg])
+                    assert q is not None and fw.allowed(leg, q), (shift, (vx, vy, wz), leg)
+
+
 def test_battery_and_imu_status_reach_the_app():
     from dog1_pi.link import STATUS_BATTERY_LOW, STATUS_IMU_STALE, Telemetry
 

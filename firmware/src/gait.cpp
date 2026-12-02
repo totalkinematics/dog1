@@ -12,6 +12,8 @@ constexpr float kTwoPi = 6.283185307179586f;
 float phaseOffset(Leg leg) { return (leg == Leg::FL || leg == Leg::BR) ? 0.0f : 0.5f; }
 float frac(float x) { return x - floorf(x); }
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+bool finitef(float v) { return v == v && v - v == 0.0f; }
+float orZero(float v) { return finitef(v) ? v : 0.0f; }
 
 }  // namespace
 
@@ -33,7 +35,13 @@ void Gait::reset() {
 
 bool Gait::inSwing(Leg leg) const { return moving_ && frac(phase_ + phaseOffset(leg)) >= param::GAIT_DUTY; }
 
-void Gait::step(float dt_s, const GaitCommand& cmd, float shift_x, float shift_y, Vec3 feet[kLegCount]) {
+void Gait::step(float dt_s, const GaitCommand& cmd_in, float shift_x, float shift_y, Vec3 feet[kLegCount]) {
+  // A NaN or infinite input, or a negative step, would make the filtered speed and the phase NaN for good: the
+  // gait would never stop and every foot target would stay NaN (Neon review 2026-12-02, M24).
+  if (!finitef(dt_s) || dt_s < 0.0f) dt_s = 0.0f;
+  const GaitCommand cmd{orZero(cmd_in.vx_mm_s), orZero(cmd_in.vy_mm_s), orZero(cmd_in.wz_rad_s), cmd_in.trot};
+  shift_x = orZero(shift_x);
+  shift_y = orZero(shift_y);
   const float vmax = param::GAIT_SPEED_MAX_MM_S;
   const float wmax = param::GAIT_YAW_RATE_MAX_RAD_S;
   const float vx_t = cmd.trot ? clampf(cmd.vx_mm_s, -vmax, vmax) : 0.0f;
@@ -71,8 +79,9 @@ void Gait::step(float dt_s, const GaitCommand& cmd, float shift_x, float shift_y
     float sx = (vx_ - wz_ * n.y) * half_t;
     float sy = (vy_ + wz_ * n.x) * half_t;
     const float mag = sqrtf(sx * sx + sy * sy);
-    // The CoM shift spends part of the D19 reach, so the stride gives it back (D24).
-    const float lim = fmaxf(0.0f, param::GAIT_STEP_HALF_MAX - fabsf(shift_x));
+    // The CoM shift spends part of the D19 reach, so the stride gives it back (D24): both components, since
+    // the feet move by both (Neon review 2026-12-02, M24; only |shift_x| was given back).
+    const float lim = fmaxf(0.0f, param::GAIT_STEP_HALF_MAX - sqrtf(shift_x * shift_x + shift_y * shift_y));
     if (mag > lim) {
       const float k = lim / mag;
       sx *= k;

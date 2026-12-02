@@ -1091,8 +1091,21 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
 - **Shift.** The spec's CoM shift, X = Z_nom tan(pitch) and Y = Z_nom tan(roll)
   toward the uphill side, is clamped to +/-30 mm and filtered with a 0.3 s time
   constant. It decays to zero if the IMU is missing or silent for 50 ms.
-- **Stride budget.** The shift moves the feet by up to 30 mm, which eats into
-  the D19 reach, so the gait clamps the half-step to 100 mm minus |shift_x|.
+- **Stride budget.** The shift moves the feet by up to 30 mm on each axis
+  (42 mm on a diagonal), which eats into the D19 reach, so the gait clamps the
+  half-step to 100 mm minus the shift's length (|shift_x| alone before the Neon
+  review 2026-12-02, M24). That is not enough: at 30 mm sideways the half-step
+  that keeps every foot inside the joint limits is about 10.6 mm, and at 30/30 mm
+  even a trot in place leaves them; standing is fine at any shift. The joint
+  guard rejects those poses and the leg holds its last target, so the cost is
+  uneven steps on a side slope, not a pose past a limit. Fitting it is the
+  owner's call: a smaller `BALANCE_SHIFT_MAX` or a clamp on the shift's length,
+  a shorter `GAIT_STEP_HALF_MAX`, or another neutral foot point
+  (`test_the_stride_leaves_room_for_the_full_balance_shift` is a strict xfail
+  until then).
+- **Bad inputs.** A NaN or infinite speed, turn rate or shift counts as 0 and a
+  NaN or negative time step as no step, in the gait and the balance filter;
+  before, one such value left the gait moving with NaN feet until a reset (M24).
 
 **Obstacle stop.**
 

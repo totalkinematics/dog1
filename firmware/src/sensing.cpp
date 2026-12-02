@@ -22,6 +22,7 @@ Shift comShiftTarget(float roll_rad, float pitch_up_rad) {
 }
 
 Shift Balance::update(float dt_s, bool imu_ok, float roll_rad, float pitch_up_rad) {
+  if (!(dt_s > 0.0f) || !(dt_s - dt_s == 0.0f)) return s_;  // a bad step would make the shift NaN (M24)
   const Shift t = imu_ok ? comShiftTarget(roll_rad, pitch_up_rad) : Shift{0.0f, 0.0f};
   const float a = dt_s / (param::BALANCE_FILTER_S + dt_s);
   s_.x += a * (t.x - s_.x);
@@ -31,7 +32,10 @@ Shift Balance::update(float dt_s, bool imu_ok, float roll_rad, float pitch_up_ra
 
 float obstacleRangeThreshold(float pitch_up_rad) {
   const float h = param::STANDING_HEIGHT_NOM + param::TOF_MOUNT_Z;
-  const float dep = (-param::TOF_PITCH_DEG + param::TOF_ROI_HALF_FOV_DEG) * kDeg - pitch_up_rad;
+  float dep = (-param::TOF_PITCH_DEG + param::TOF_ROI_HALF_FOV_DEG) * kDeg - pitch_up_rad;
+  // Past straight down the formula runs to negative ranges; hold it at the straight-down return (M24).
+  // A NaN pitch fails both comparisons and keeps the range cap, the most cautious value.
+  if (dep > 1.5707963267948966f) dep = 1.5707963267948966f;
   float t = param::OBSTACLE_RANGE_MAX;
   if (dep > 0.01f) t = fminf(t, h / sinf(dep) - param::OBSTACLE_GROUND_MARGIN);
   return t;
