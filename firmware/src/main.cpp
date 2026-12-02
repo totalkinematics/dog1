@@ -302,9 +302,9 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
     case Mode::Active:
       if (from == Mode::Idle) {
         captureTargets();
-        gSettling = true;
         setAllAxes(od::kClosedLoop);
       }
+      gSettling = true;  // from Idle or Holding: to the first targets at the arming rate (D44)
       gGait.reset();
       break;
     case Mode::Idle:

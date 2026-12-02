@@ -209,6 +209,15 @@ def test_a_command_lands_where_the_reading_came_from():
                 assert dj.rate() == pytest.approx(direction * 2.0 * 2 * np.pi / P.CAPSTAN_RATIO, rel=1e-5), case
 
 
+def test_every_entry_to_active_settles():
+    """C12 (check 2026-12-02): back from Holding the gait restarts too, so it settles at the arming rate as
+    from Idle instead of at the full slew rate."""
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    active = re.search(r"case Mode::Active:(.*?)break;", main.split("void onModeChange", 1)[1], re.S).group(1)
+    assert "gSettling = true;" in active and "if (from == Mode::Idle)" in active
+    assert "gSettling = true;" not in active.split("if (from == Mode::Idle)", 1)[1].split("}", 1)[0]
+
+
 def test_main_converts_only_through_the_driver_joint():
     """C1: one conversion each way; main.cpp may not convert turns and radians on its own."""
     main = (ROOT / "firmware/src/main.cpp").read_text()
