@@ -63,6 +63,12 @@ DRIVER_REGEN_LIMIT_A = 10.0    # each driver's regenerated bus current into the 
 JOINT_SPEED_MAX_RAD_S = 15.0   # joint target slew limit
 ARM_SPEED_MAX_RAD_S = 1.0     # slew limit from arming until every leg reaches its first target (D44)
 ARM_POSE_SCALE = 0.9           # arm only from poses inside the allowed set dilated by 1/0.9 (D44)
+TILT_FAULT_DEG = 45.0          # roll or pitch past this for TILT_FAULT_MS: fault, drivers off (D45)
+TILT_FAULT_MS = 200
+FOLLOW_ERROR_MAX_RAD = 0.25    # a joint this far from its target for FOLLOW_ERROR_MS: fault (D45); the sim trot peaks at 0.12
+FOLLOW_ERROR_MS = 500
+BATTERY_LOW_V = 20.4           # 6 cells at 3.4 V: telemetry warns (D45); the drivers stop at DRIVER_UNDERVOLTAGE_V
+VBUS_POLL_RATE_HZ = 2          # Get_Vbus_Voltage requests to node 1; every driver is on the same bus (D45)
 
 # Gait and command link (decisions D23).
 GAIT_PERIOD_S = 0.5            # 2 Hz trot

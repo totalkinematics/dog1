@@ -10,6 +10,8 @@
 //   | 10..33 12 x joint target mrad i16, CAN node order (joint mode only)
 // Telemetry (Teensy -> Pi), 37 bytes + CRC:
 //   0 type 0x81 | 1 seq | 2 mode | 3 fault | 4 fault node | 5 gait | 6 status
+//   (bit0 obstacle stop, bits1-4 contact FL FR BL BR, bit5 self-test ok,
+//   bit6 battery low, bit7 IMU data stale)
 //   | 7 roll mrad i16 | 9 pitch mrad i16 | 11 range mm u16 | 13..36 12 x joint
 //   position mrad i16
 #pragma once
@@ -37,6 +39,8 @@ constexpr uint8_t kFlagClearFault = 0x02;
 constexpr uint8_t kStatusObstacleStop = 0x01;
 constexpr uint8_t kStatusContactFL = 0x02;  // FL, FR, BL, BR in bits 1-4
 constexpr uint8_t kStatusSelfTestOk = 0x20;
+constexpr uint8_t kStatusBatteryLow = 0x40;  // D45
+constexpr uint8_t kStatusImuStale = 0x80;    // D45
 
 enum class GaitMode : uint8_t { Stand = 0, Trot = 1, Joint = 2 };
 

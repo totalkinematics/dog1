@@ -27,6 +27,8 @@ FLAG_CLEAR_FAULT = 0x02
 STATUS_OBSTACLE_STOP = 0x01
 STATUS_CONTACT_FL = 0x02  # FL, FR, BL, BR in bits 1-4
 STATUS_SELF_TEST_OK = 0x20
+STATUS_BATTERY_LOW = 0x40  # D45
+STATUS_IMU_STALE = 0x80
 LEGS = ("FL", "FR", "BL", "BR")
 
 _COMMAND = struct.Struct("<4B3h12h")
@@ -52,6 +54,8 @@ class Fault(IntEnum):
     DRIVER_SILENT = 1
     DRIVER_ERROR = 2
     POSE = 3          # a leg too far outside its limits to arm from (D44)
+    TILT = 4          # the body tipped past TILT_FAULT_DEG (D45)
+    FOLLOWING = 5     # a joint stayed far from its target: jammed, stalled or at a stop (D45)
 
 
 def crc16(data: bytes) -> int:
@@ -161,6 +165,8 @@ class Telemetry:
             "obstacle_stop": bool(self.status & STATUS_OBSTACLE_STOP),
             "contact": {leg: bool(self.status & (STATUS_CONTACT_FL << i)) for i, leg in enumerate(LEGS)},
             "self_test_ok": bool(self.status & STATUS_SELF_TEST_OK),
+            "battery_low": bool(self.status & STATUS_BATTERY_LOW),
+            "imu_ok": not self.status & STATUS_IMU_STALE,
             "roll": self.roll_mrad / 1000.0,
             "pitch": self.pitch_mrad / 1000.0,
             "range_mm": self.range_mm,

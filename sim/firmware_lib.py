@@ -64,6 +64,8 @@ _SIGNATURES = {
     "dog1_sup_encoder": (None, [_v, _i, _u]),
     "dog1_sup_clear_fault": (None, [_v, _u]),
     "dog1_sup_arm_pose": (None, [_v, _i, _i]),
+    "dog1_sup_limits": (None, [_v, _f, _u, _f, _u]),
+    "dog1_sup_motion": (None, [_v, _u, _f, _f, _i]),
     "dog1_sup_update": (_i, [_v, _u]),
     "dog1_sup_fault": (_i, [_v]),
     "dog1_sup_fault_node": (_i, [_v]),
@@ -247,6 +249,12 @@ class Supervisor(_Handle):
 
     def arm_pose(self, allowed: bool, node: int = 0) -> None:
         self._lib.dog1_sup_arm_pose(self._h, int(allowed), node)
+
+    def limits(self, tilt_rad: float, tilt_ms: int, follow_rad: float, follow_ms: int) -> None:
+        self._lib.dog1_sup_limits(self._h, tilt_rad, tilt_ms, follow_rad, follow_ms)
+
+    def motion(self, now_ms: int, tilt_rad: float, follow_rad: float = 0.0, node: int = 0) -> None:
+        self._lib.dog1_sup_motion(self._h, now_ms & 0xFFFFFFFF, tilt_rad, follow_rad, node)
 
     def update(self, now_ms: int) -> int:
         return int(self._lib.dog1_sup_update(self._h, now_ms & 0xFFFFFFFF))

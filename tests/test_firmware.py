@@ -303,3 +303,56 @@ def test_link_codec_matches_cpp(tmp_path):
     assert tel.encode().hex() == out[1]
     pk = SlipDecoder().feed(bytes.fromhex(out[0]) + bytes.fromhex(out[1]))
     assert Command.decode(pk[0]) == cmd and Telemetry.decode(pk[1]) == tel
+
+def test_tilt_and_following_error_fault_after_their_hold_time():
+    """D45: a tipped body or a joint held far from its target faults; brief ones do not."""
+    import math
+
+    def armed():
+        s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+        s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS))
+        for node in range(1, 13):
+            s.heartbeat(node, 0)
+            s.encoder(node, 0)
+        s.command(0, True)
+        assert s.update(0) == 1
+        return s
+
+    def run(s, t0, t1, tilt=0.0, follow=0.0, node=0):
+        for t in range(t0, t1, 5):
+            for n in range(1, 13):
+                s.heartbeat(n, t)
+                s.encoder(n, t)
+            s.command(t, True)
+            s.motion(t, tilt, follow, node)
+            mode = s.update(t)
+        return mode
+
+    over = math.radians(P.TILT_FAULT_DEG) + 0.05
+    s = armed()
+    assert run(s, 5, 5 + int(P.TILT_FAULT_MS) - 20, tilt=over) == 1   # a stumble
+    assert run(s, 200, 400) == 1
+    assert run(s, 400, 400 + int(P.TILT_FAULT_MS) + 20, tilt=over) == 3
+    assert (s.fault(), s.fault_node()) == (4, 0)
+
+    s = armed()
+    big = P.FOLLOW_ERROR_MAX_RAD + 0.05
+    assert run(s, 5, 5 + int(P.FOLLOW_ERROR_MS) - 20, follow=big, node=7) == 1
+    assert run(s, 600, 700) == 1
+    assert run(s, 700, 700 + int(P.FOLLOW_ERROR_MS) + 20, follow=big, node=7) == 3
+    assert (s.fault(), s.fault_node()) == (5, 7)
+
+    s = armed()  # a NaN reading counts as past the limit
+    assert run(s, 5, 5 + int(P.TILT_FAULT_MS) + 20, tilt=float("nan")) == 3
+
+
+def test_battery_and_imu_status_reach_the_app():
+    from dog1_pi.link import STATUS_BATTERY_LOW, STATUS_IMU_STALE, Telemetry
+
+    assert Telemetry(status=STATUS_BATTERY_LOW).to_json()["battery_low"] is True
+    assert Telemetry(status=STATUS_IMU_STALE).to_json()["imu_ok"] is False
+    assert Telemetry(status=0).to_json()["imu_ok"] is True
+    src = (ROOT / "firmware" / "include" / "link.h").read_text()
+    assert f"kStatusBatteryLow = 0x{STATUS_BATTERY_LOW:02X}" in src
+    assert f"kStatusImuStale = 0x{STATUS_IMU_STALE:02X}" in src
+    assert "requestVbus(1)" in (ROOT / "firmware" / "src" / "main.cpp").read_text()

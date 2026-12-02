@@ -62,6 +62,23 @@ void Supervisor::requestClearFault(uint32_t now_ms) {
   for (uint32_t& e : axis_error_) e = 0u;  // the next heartbeat re-reports any error that stays
 }
 
+void Supervisor::setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms) {
+  tilt_max_rad_ = tilt_rad;
+  tilt_hold_ms_ = tilt_ms;
+  follow_max_rad_ = follow_rad;
+  follow_hold_ms_ = follow_ms;
+}
+
+void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad, uint8_t follow_node) {
+  const bool tilted = tilt_max_rad_ > 0.0f && !(tilt_rad <= tilt_max_rad_);
+  if (tilted && !tilted_) tilt_since_ms_ = now_ms;
+  tilted_ = tilted;
+  const bool following = follow_max_rad_ > 0.0f && !(follow_err_rad <= follow_max_rad_);
+  if (following && !following_) follow_since_ms_ = now_ms;
+  following_ = following;
+  follow_node_ = follow_node;
+}
+
 void Supervisor::setArmPose(bool allowed, uint8_t node) {
   pose_ok_ = allowed;
   pose_node_ = node;
@@ -94,6 +111,10 @@ Mode Supervisor::update(uint32_t now_ms) {
     case Mode::Active:
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
+      } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
+        enterFault(FaultCode::Tilt, 0);
+      } else if (following_ && now_ms - follow_since_ms_ >= follow_hold_ms_) {
+        enterFault(FaultCode::Following, follow_node_);
       } else if (!fresh) {
         mode_ = Mode::Holding;
       } else if (!enable_) {
@@ -103,6 +124,10 @@ Mode Supervisor::update(uint32_t now_ms) {
     case Mode::Holding:
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
+      } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
+        enterFault(FaultCode::Tilt, 0);
+      } else if (following_ && now_ms - follow_since_ms_ >= follow_hold_ms_) {
+        enterFault(FaultCode::Following, follow_node_);
       } else if (fresh && !enable_) {
         mode_ = Mode::Idle;
       } else if (fresh && enable_ && arm_request_) {

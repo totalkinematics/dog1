@@ -69,6 +69,10 @@ switch within reach during every test.
   there. A leg resting far outside its limits (folded under, crossed) cannot
   arm: the app shows fault `pose` and the leg's ab/ad node. Move it back by
   hand, clear the fault and arm again (D44).
+- **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or any
+  joint **0.25 rad** from its target for **500 ms** (a jammed rope, a hard
+  stop, a stalled motor), enters Fault and e-stops every driver: the app shows
+  fault `tilt`, or `following` with the node (D45). A short stumble does not.
 - **Torque.** The XDrive current limits set the joint torque; configure them
   for no more than **20.6 A**, 9.4 Nm at the joint (`docs/calibration.md`, D39).
 - **Forward motion near obstacles.** The range sensor blocks forward walking
@@ -87,6 +91,11 @@ switch within reach during every test.
   and the zeros only hold if the power-up pose was kept (section 5). An
   uncalibrated joint, or one started more than 18.75 deg from its zero, can
   be commanded through the crank spread or into the body.
+- **Notice a snapped rope.** The encoders are on the motors; a motor whose
+  rope broke follows its target with no load, and nothing reads the joint.
+- **Time out Holding.** With the link lost the robot holds its stance until
+  the pack runs down (D22). The app shows **Battery LOW** below 20.4 V
+  (3.4 V a cell, D45); nothing on the robot acts on it.
 - **Protect against every firmware fault.** A Teensy that stops talking to the
   drivers lets them go limp within 0.1 s (D38). A Teensy that hangs while it
   still sends frames is not caught. Use the main switch.

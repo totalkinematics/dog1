@@ -47,10 +47,12 @@ Frame requestIq(uint8_t node);  // remote frame; the driver answers with kGetIq
 // Remote frame; the driver answers with kEncoderEstimates. ODrive 0.5.1 (the
 // XDrive firmware) never sends encoder estimates unasked, only its heartbeat (D37).
 Frame requestEncoder(uint8_t node);
+Frame requestVbus(uint8_t node);  // remote frame; the driver answers with kGetVbus
 
 bool parseHeartbeat(const Frame& f, uint32_t& axis_error, uint8_t& axis_state);
 bool parseEncoder(const Frame& f, float& pos_turns, float& vel_turns_s);
 bool parseIq(const Frame& f, float& iq_setpoint, float& iq_measured);
+bool parseVbus(const Frame& f, float& vbus_v);
 bool parseSetInputPos(const Frame& f, float& pos_turns, float& vel_ff_turns_s, float& torque_ff_nm);
 
 }  // namespace odrive

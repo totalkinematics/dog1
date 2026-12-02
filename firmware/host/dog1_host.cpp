@@ -142,6 +142,13 @@ void dog1_sup_arm_pose(void* s, int allowed, int node) {
   if (node < 0 || node > 255) return;
   static_cast<dog1::Supervisor*>(s)->setArmPose(allowed != 0, static_cast<uint8_t>(node));
 }
+void dog1_sup_limits(void* s, float tilt_rad, unsigned int tilt_ms, float follow_rad, unsigned int follow_ms) {
+  static_cast<dog1::Supervisor*>(s)->setMotionLimits(tilt_rad, tilt_ms, follow_rad, follow_ms);
+}
+void dog1_sup_motion(void* s, unsigned int now_ms, float tilt_rad, float follow_rad, int node) {
+  if (node < 0 || node > 255) return;
+  static_cast<dog1::Supervisor*>(s)->onMotion(now_ms, tilt_rad, follow_rad, static_cast<uint8_t>(node));
+}
 void dog1_sup_clear_fault(void* s, unsigned int now_ms) {
   static_cast<dog1::Supervisor*>(s)->requestClearFault(now_ms);
 }

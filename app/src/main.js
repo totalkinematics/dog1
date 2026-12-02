@@ -131,7 +131,8 @@ function renderTelemetry() {
   const deg = (r) => (r * DEG_PER_RAD).toFixed(1);
   const dl = document.createElement("dl");
   row(dl, "Mode", t.mode === "holding" ? "holding (press Arm to resume)" : t.mode, { "data-mode": t.mode });
-  row(dl, "Fault", t.fault === "none" ? "none" : `${t.fault}, node ${t.fault_node}`);
+  row(dl, "Fault", t.fault === "none" ? "none" : t.fault_node ? `${t.fault}, node ${t.fault_node}` : t.fault);
+  row(dl, "Battery", t.battery_low ? "LOW: stop and change the pack" : "ok");
   row(dl, "Obstacle stop", t.obstacle_stop ? "yes: forward blocked" : "no");
   const contact = document.createElement("span");
   contact.className = "contact";
@@ -142,7 +143,7 @@ function renderTelemetry() {
     contact.append(s, " ");
   }
   row(dl, "Foot contact", contact);
-  row(dl, "Roll / pitch", `${deg(t.roll)}° / ${deg(t.pitch)}°`);
+  row(dl, "Roll / pitch", t.imu_ok === false ? "IMU stale" : `${deg(t.roll)}° / ${deg(t.pitch)}°`);
   row(dl, "Range", `${t.range_mm} mm`);
   row(dl, "Self-test", t.self_test_ok ? "ok" : "FAILED");
   $("telemetry").replaceChildren(dl);

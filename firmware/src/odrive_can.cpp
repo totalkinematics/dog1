@@ -84,6 +84,8 @@ Frame requestIq(uint8_t node) { return request(node, kGetIq); }
 
 Frame requestEncoder(uint8_t node) { return request(node, kEncoderEstimates); }
 
+Frame requestVbus(uint8_t node) { return request(node, kGetVbus); }
+
 bool parseHeartbeat(const Frame& f, uint32_t& axis_error, uint8_t& axis_state) {
   if (!isReply(f, kHeartbeat, 5)) return false;
   axis_error = getU32(f.data);
@@ -102,6 +104,12 @@ bool parseIq(const Frame& f, float& iq_setpoint, float& iq_measured) {
   if (!isReply(f, kGetIq, 8)) return false;
   iq_setpoint = getF32(f.data);
   iq_measured = getF32(f.data + 4);
+  return true;
+}
+
+bool parseVbus(const Frame& f, float& vbus_v) {
+  if (!isReply(f, kGetVbus, 4)) return false;
+  vbus_v = getF32(f.data);
   return true;
 }
 

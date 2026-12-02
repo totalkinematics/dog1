@@ -35,6 +35,8 @@ constexpr uint32_t kCtrlPeriodUs = 1000000u / pr::CONTROL_RATE_HZ;
 constexpr uint32_t kCmdPeriodUs = 1000000u / pr::CAN_COMMAND_RATE_HZ;
 constexpr uint32_t kIqPeriodUs = 1000000u / pr::IQ_POLL_RATE_HZ;
 constexpr uint32_t kEncoderPeriodUs = 1000000u / pr::ENCODER_FEEDBACK_RATE_HZ;
+constexpr uint32_t kVbusPeriodMs = 1000u / pr::VBUS_POLL_RATE_HZ;
+constexpr float kDeg = 0.017453292519943295f;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
 constexpr uint32_t kIdleRepeatMs = 100u;
@@ -66,6 +68,8 @@ float gRangeMm = 0.0f;
 uint32_t gImuMs = 0;
 bool gImuSeen = false;
 bool gImuReady = false;
+float gVbus = 0.0f;  // V, from node 1 (D45)
+bool gVbusSeen = false;
 bool gTofReady = false;
 
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
@@ -164,6 +168,9 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       if (od::parseIq(f, setpoint, measured)) gIqMeasured[indexOf(node)] = measured;
       break;
     }
+    case od::kGetVbus:
+      if (od::parseVbus(f, gVbus)) gVbusSeen = true;
+      break;
     default:
       break;
   }
@@ -193,6 +200,30 @@ void pollImu(uint32_t now_ms) {
   }
 }
 
+bool imuFresh(uint32_t now_ms) { return gImuReady && gImuSeen && (now_ms - gImuMs) < pr::IMU_STALE_MS; }
+
+// Every control tick, before the supervisor: body tilt and the largest joint
+// following error, which it turns into a fault (D45).
+void checkMotion(uint32_t now_ms) {
+  const float tilt = imuFresh(now_ms) ? fmaxf(fabsf(gRoll), fabsf(gPitchUp)) : 0.0f;
+  float worst = 0.0f;
+  uint8_t worst_node = 0;
+  if (gMode == Mode::Active || gMode == Mode::Holding) {
+    for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+      for (Joint j : kJoints) {
+        const uint8_t node = dog1::canNode(kLegs[l], j);
+        const uint8_t i = indexOf(node);
+        const float e = fabsf(dog1::jointValue(gTarget[l], j) - dog1::jointRad(gMotorPos[i], gCal[i]));
+        if (e > worst) {
+          worst = e;
+          worst_node = node;
+        }
+      }
+    }
+  }
+  gSupervisor.onMotion(now_ms, tilt, worst, worst_node);
+}
+
 void pollTof(uint32_t now_ms) {
   bool valid = false;
   float range = 0.0f;
@@ -204,8 +235,7 @@ void pollTof(uint32_t now_ms) {
 
 // Every control tick: CoM shift filter and foot contact.
 void senseTick(uint32_t now_ms) {
-  const bool imu_ok = gImuReady && gImuSeen && (now_ms - gImuMs) < pr::IMU_STALE_MS;
-  gBalance.update(kDt, imu_ok, gRoll, gPitchUp);
+  gBalance.update(kDt, imuFresh(now_ms), gRoll, gPitchUp);
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     const uint8_t ia = indexOf(dog1::canNode(kLegs[l], Joint::A));
     const uint8_t ib = indexOf(dog1::canNode(kLegs[l], Joint::B));
@@ -258,6 +288,8 @@ void sendTelemetry(uint32_t now_ms) {
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     if (gContact[l].inContact()) status = static_cast<uint8_t>(status | (lk::kStatusContactFL << l));
   }
+  if (gVbusSeen && gVbus < pr::BATTERY_LOW_V) status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
+  if (!imuFresh(now_ms)) status = static_cast<uint8_t>(status | lk::kStatusImuStale);
   t.status = status;
   t.roll_mrad = toMrad(gRoll);
   t.pitch_mrad = toMrad(gPitchUp);
@@ -369,6 +401,7 @@ void setup() {
     gIqMeasured[i] = 0.0f;
   }
   dog1::canhw::begin(pr::CAN_BAUD);
+  gSupervisor.setMotionLimits(pr::TILT_FAULT_DEG * kDeg, pr::TILT_FAULT_MS, pr::FOLLOW_ERROR_MAX_RAD, pr::FOLLOW_ERROR_MS);
   // A Teensy reset can find drivers in closed loop or tripped by their watchdog (D38).
   clearAll();
   setAllAxes(od::kIdle);
@@ -386,6 +419,7 @@ void loop() {
   static uint32_t lastEncoder = 0;
   static uint32_t lastEstop = 0;
   static uint32_t lastIdle = 0;
+  static uint32_t lastVbus = 0;
   static uint32_t lastTelemetry = 0;
   static uint32_t lastReport = 0;
   static uint32_t lastTof = 0;
@@ -399,6 +433,7 @@ void loop() {
   if (nowUs - lastCtrl >= kCtrlPeriodUs) {
     lastCtrl = nowUs;
     checkArmPose();
+    checkMotion(nowMs);
     const Mode m = gSupervisor.update(nowMs);
     if (m != gMode) {
       onModeChange(gMode, m);
@@ -423,6 +458,10 @@ void loop() {
   if (nowUs - lastIq >= kIqPeriodUs) {
     lastIq = nowUs;
     for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestIq(node));
+  }
+  if (nowMs - lastVbus >= kVbusPeriodMs) {
+    lastVbus = nowMs;
+    send(od::requestVbus(1));
   }
   // In Idle, repeat Idle and clear the drivers' latched errors (a watchdog trip, the
   // e-stop's own bit), so a lost frame leaves no joint powered and a stale error does

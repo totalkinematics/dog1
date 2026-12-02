@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import socket
 import sys
 import threading
@@ -108,6 +109,8 @@ class SimRobot(threading.Thread):
         M.reset_stand(self.model, self.data)
         self.ctl = Controller(self.model, self.data)
         self.sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+        self.sup.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD,
+                        int(P.FOLLOW_ERROR_MS))
         self.cam = CameraRenderer(self.model) if self.frame_period else None
         self.dec = SlipDecoder()
         self.cmd = Command()
@@ -164,6 +167,7 @@ class SimRobot(threading.Thread):
             for node in NODES:
                 self.sup.heartbeat(node, now, 0)
                 self.sup.encoder(node, now)
+        self._check_motion(now)
         mode = self.sup.update(now)
         if mode != self.mode:
             if mode == MODE_ACTIVE:
@@ -181,6 +185,16 @@ class SimRobot(threading.Thread):
         if now >= self.next_tel_ms:
             self.next_tel_ms = now + self.tel_period_ms
             self._send_telemetry()
+
+    def _check_motion(self, now: int) -> None:
+        """As the firmware's checkMotion (D45); joints are in CAN node order."""
+        ctl = self.ctl
+        err = np.zeros(len(self.qadr))
+        if self.mode in (MODE_ACTIVE, MODE_HOLDING):
+            targets = np.concatenate([ctl.targets[leg] for leg in M.LEGS])
+            err = np.abs(targets - self.data.qpos[self.qadr])
+        i = int(np.argmax(err))
+        self.sup.motion(now, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[i]), i + 1 if err[i] > 0 else 0)
 
     def _send_telemetry(self) -> None:
         ctl, d = self.ctl, self.data
