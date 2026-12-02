@@ -101,11 +101,17 @@ def build() -> Path:
     ext = ".dylib" if sys.platform == "darwin" else ".so"
     out = BUILD / h.hexdigest()[:16] / f"libdog1fw{ext}"
     if not out.exists():
-        if BUILD.exists():
-            shutil.rmtree(BUILD)
-        out.parent.mkdir(parents=True)
+        # Link to a private name and move it into place: wiping the folder first and linking to the final path
+        # broke a second build running at the same time, or one that met a leftover folder (Neon review
+        # 2026-12-02, M26 minor). Older builds are pruned after, and only if nothing holds them open.
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
         cxx = os.environ.get("CXX", "c++")
-        subprocess.run([cxx, *FLAGS, f"-I{FW / 'include'}", *map(str, SOURCES), "-o", str(out)], check=True)
+        subprocess.run([cxx, *FLAGS, f"-I{FW / 'include'}", *map(str, SOURCES), "-o", str(tmp)], check=True)
+        os.replace(tmp, out)
+        for old in BUILD.iterdir():
+            if old != out.parent and old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
     return out
 
 
