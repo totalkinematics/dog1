@@ -1947,3 +1947,20 @@ preload, near PETG's limit. The rim end is a 15 mm cantilever at about 10 MPa, a
 tensioner pocket and its lightening hole is 2.4 mm. Proof-pull one printed drum (`docs/rope_routing.md`
 section 5) before printing all twelve; if the cap groove dents, sleeve it or deepen the rim. Spanner reach past
 the cranks and plates on an assembled leg is not checked.
+
+## D50. Rope strength is tested, not quoted (review 2026-12-01, D1M-7)
+
+**Why.** The guide said the tight strand stays "well under the cord's 30 kg working load (spec 2)". Those are
+Mastrant DM20 figures; the BOM rope is Robline 1.0 mm Dyneema twine (D35), whose maker gives no breaking load
+(one retailer lists about 890 N, several list the white 1 mm twine as SK75). The ends were knots, which keep 40
+to 50% of the rope; a landing that back-drives a joint to 24 Nm puts about 345 N on one strand.
+
+**Now** (`docs/rope_routing.md` section 3). The ends are clamped, not knotted (D49). Before the 12 lengths are
+cut, three samples clamped as at the drums hang 600 N for 10 s; every large drum end is proof-pulled to 300 N
+with a spare piece before it is roped, which also tests the cap groove D49 flags. The small drum's cross hole
+has its edges broken. A 50 kg luggage scale is in the BOM for the tension and proof pulls: $2,277.19 as bought
+and $2,332.19 with the Pi 4 at replacement price (D46).
+
+The owner's call if the break test fails: 1.2 to 1.5 mm rope, which changes the grooves, the pitch and the core
+lengths of D47. Expect creep: at about 11% of break, of the order of 1% a year, so the preload falls by about a
+quarter in three months; the re-tension schedule in section 6 and the 8 mm of travel cover it.

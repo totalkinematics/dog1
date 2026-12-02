@@ -55,6 +55,25 @@ under **20 kg** for **24 hours** (spec 4.1): loop it over a smooth bar, hang
 the weight, keep people clear. Then cut 12 lengths of 700 mm, and heat-seal
 each end briefly with a lighter so it does not fray.
 
+**Break test, before cutting the 12 lengths (D50).** Nobody publishes this
+twine's breaking load: the 100 kg break and 30 kg working load in spec 2 are
+DM20 figures, one retailer lists about 890 N for the 1 mm Robline twine, and
+a clamped end keeps less than the straight rope. Take three 300 mm samples
+of the pre-stretched cord. Clamp each at both ends as the drums do (round a
+6 mm bar, as round a cap, then two turns round an M3 screw between two
+washers, clamped by a nut) and hang **61 kg (600 N)** from it for 10 s,
+people clear. A hard landing that back-drives a joint can put about 345 N on
+one strand. If all three hold, the 1.0 mm rope stays. If one breaks or slips,
+stop: the drives need 1.2 to 1.5 mm rope, which changes the grooves and the
+pitch (the owner's call, D50).
+
+**Proof pull, every large drum end, before roping it (D49, D50).** Clamp a
+spare 400 mm piece at that end as in section 4 step 4, lead it out along the
+groove, hold the drum and pull **300 N** (30.6 kg on the luggage scale) along
+the groove for 10 s. Mark the rope at the washer first: it must not move, and
+the cap groove must not dent. If the first drum's cap dents, stop before
+printing the others (D49).
+
 ---
 
 ## 4. Roping one drive
@@ -65,9 +84,11 @@ turn freely; tape the large drum in place so it stays there.
 
 1. **Small drum.** Pass the rope through the small drum's 1.4 mm cross hole
    at the middle of its rope core and pull it through to the middle of the
-   length. Wind 2.5 turns of each half, in opposite directions, outward from
+   length; break the hole's edges first with a 2 mm drill turned by hand. Wind 2.5 turns of each half, in opposite directions, outward from
    the hole, wraps lying side by side between the flanges. The 6.5 mm core
-   holds exactly 5 wraps at 1.3 mm pitch; no wrap may ride on another.
+   holds exactly 5 wraps at 1.3 mm pitch; no wrap may ride on another. It has
+   no room for the joint's travel, so wraps ride beyond about 28 deg of joint
+   angle until the core is lengthened (D47).
 2. **Strands.** Lead each half from the small drum to the large drum along
    the external tangents, into the rim groove.
 3. **Rim.** Lay each half along the groove toward its end of the sector.
@@ -105,7 +126,7 @@ cannot go in once those motors are on.
 the rope carries 135 N of torque load, split 68 N up on one strand and down
 on the other. A 100 N preload keeps the slack strand taut at peak torque, so
 the drive never loses contact or gains backlash, and the tight strand stays
-near 168 N, well under the cord's 30 kg working load (spec 2). The 100 N is a
+near 168 N, a third of the 600 N the break test in section 3 proves. The 100 N is a
 dog1 choice: the smallest round figure above 86 N.
 
 **Measuring it.** Push the middle of a free strand sideways with a 1 kg
