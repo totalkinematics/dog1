@@ -40,6 +40,9 @@ constexpr float kDeg = 0.017453292519943295f;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
 constexpr uint32_t kIdleRepeatMs = 100u;
+// After a mode change the polls wait this long: FlexCAN_T4 as begun holds 40 frames (8 transmit mailboxes and
+// can_hw's 32-frame queue), and the change's own 12 or 24 take about 3 ms to leave at 1 Mbit/s (M24).
+constexpr uint32_t kChangeQuietUs = 5000u;
 constexpr uint32_t kTofPollMs = 2u;
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 
@@ -302,7 +305,14 @@ void sendTelemetry(uint32_t now_ms) {
   if (n > 0) Serial1.write(buf, n);
 }
 
+// Repeat timers and the last mode change, stamped by onModeChange so a change pass queues only its own frames
+// (Neon review 2026-12-02, M24: 49 frames arming or faulting, 61 leaving Fault, against 40 held).
+uint32_t gLastEstopMs = 0;
+uint32_t gLastIdleMs = 0;
+uint32_t gChangeUs = 0;
+
 void onModeChange(Mode from, Mode to, uint32_t now_ms) {
+  gChangeUs = micros();
   switch (to) {
     case Mode::Active:
       if (from == Mode::Idle) {
@@ -319,9 +329,11 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
     case Mode::Idle:
       if (from == Mode::Fault) clearAll(now_ms);
       setAllAxes(od::kIdle);
+      gLastIdleMs = now_ms;
       break;
     case Mode::Fault:
       estopAll();
+      gLastEstopMs = now_ms;
       break;
     case Mode::Holding:
       break;
@@ -419,8 +431,6 @@ void loop() {
   static uint32_t lastCtrl = 0;
   static uint32_t lastIq = 0;
   static uint32_t lastEncoder = 0;
-  static uint32_t lastEstop = 0;
-  static uint32_t lastIdle = 0;
   static bool idleClear = false;
   static uint32_t lastVbus = 0;
   static uint32_t lastTelemetry = 0;
@@ -451,15 +461,16 @@ void loop() {
     pollTof(nowMs);
   }
   if ((gMode == Mode::Active || gMode == Mode::Holding) && nowUs - gLastCmdUs >= kCmdPeriodUs) sendTargets();
-  if (nowUs - lastEncoder >= kEncoderPeriodUs) {
+  const bool settled = nowUs - gChangeUs >= kChangeQuietUs;
+  if (settled && nowUs - lastEncoder >= kEncoderPeriodUs) {
     lastEncoder = nowUs;
     for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestEncoder(node));
   }
-  if (nowUs - lastIq >= kIqPeriodUs) {
+  if (settled && nowUs - lastIq >= kIqPeriodUs) {
     lastIq = nowUs;
     for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestIq(node));
   }
-  if (nowMs - lastVbus >= kVbusPeriodMs) {
+  if (settled && nowMs - lastVbus >= kVbusPeriodMs) {
     lastVbus = nowMs;
     send(od::requestVbus(1));
   }
@@ -468,8 +479,8 @@ void loop() {
   // not block arming. Arming still needs every driver error-free (D38). Each goes every
   // 100 ms, the two 50 ms apart: together with the polls they overran the 40 frames
   // the transmit queue holds.
-  if (gMode == Mode::Idle && nowMs - lastIdle >= kIdleRepeatMs / 2u) {
-    lastIdle = nowMs;
+  if (gMode == Mode::Idle && nowMs - gLastIdleMs >= kIdleRepeatMs / 2u) {
+    gLastIdleMs = nowMs;
     idleClear = !idleClear;
     if (idleClear) {
       clearAll(nowMs);
@@ -477,8 +488,8 @@ void loop() {
       setAllAxes(od::kIdle);
     }
   }
-  if (gMode == Mode::Fault && nowMs - lastEstop >= kEstopRepeatMs) {
-    lastEstop = nowMs;
+  if (gMode == Mode::Fault && nowMs - gLastEstopMs >= kEstopRepeatMs) {
+    gLastEstopMs = nowMs;
     estopAll();
   }
   if (nowMs - lastTelemetry >= kTelemetryPeriodMs) {

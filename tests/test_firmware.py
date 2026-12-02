@@ -296,6 +296,29 @@ def test_arming_sends_the_captured_targets_before_closed_loop():
     assert "nowUs - gLastCmdUs >= kCmdPeriodUs" in main and "static uint32_t lastCmd" not in main
 
 
+def test_a_mode_change_pass_queues_only_its_own_frames():
+    """Neon review 2026-12-02 M24. FlexCAN_T4 as set up by begin() has 8 transmit mailboxes (legacy layout, 8 RX and
+    8 TX) and can_hw.cpp gives it a 32-frame queue: 40 frames in all, refilled only from its transmit interrupt.
+    A mode change queued its own frames, then the encoder, Iq and Vbus polls, then a second e-stop or Idle burst
+    because those repeat timers were stale: 49 frames arming or faulting, 61 leaving Fault. Now onModeChange stamps
+    the repeat timers and the polls wait CAN_CHANGE_QUIET (5 ms; 24 frames take about 3 ms at 1 Mbit/s) after a
+    change, so a change queues 12 or 24 frames into an otherwise empty queue."""
+    assert "TX_SIZE_32" in (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text()
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    change = main.split("void onModeChange", 1)[1].split("\n}\n", 1)[0]
+    fault = re.search(r"case Mode::Fault:(.*?)break;", change, re.S).group(1)
+    idle = re.search(r"case Mode::Idle:(.*?)break;", change, re.S).group(1)
+    assert "gLastEstopMs = now_ms;" in fault and "gLastIdleMs = now_ms;" in idle
+    assert "gChangeUs = micros();" in change
+    loop = main.split("void loop()", 1)[1]
+    assert "const bool settled = nowUs - gChangeUs >= kChangeQuietUs;" in loop
+    assert "static uint32_t lastEstop" not in loop and "static uint32_t lastIdle" not in loop
+    assert "nowMs - gLastEstopMs >= kEstopRepeatMs" in loop and "nowMs - gLastIdleMs >=" in loop
+    for poll in ("requestEncoder", "requestIq", "requestVbus"):
+        guard = loop.split(f"od::{poll}(", 1)[0].rsplit("if (", 1)[1]
+        assert guard.startswith("settled && "), poll
+
+
 def test_main_converts_only_through_the_driver_joint():
     """C1: one conversion each way; main.cpp may not convert turns and radians on its own."""
     main = (ROOT / "firmware/src/main.cpp").read_text()

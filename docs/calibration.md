@@ -109,8 +109,12 @@ within +/-15 deg of the zero pose when the switch goes on.
 3. Connect the CAN bus and power the drivers. If any driver is silent the
    app shows the fault and its node id once you arm; fix wiring or the node
    id before going on. Reset the Teensy: `CAN frames dropped` must stay at
-   0, in Idle and armed. If it climbs, the transmit queue overflows: note how
-   fast, and do not trot until it is fixed (the check's C7).
+   0, in Idle and armed, and through ten cycles of arm, disarm, and a fault
+   (pull one driver's CAN lead) then Clear. The count shows only frames
+   refused with all 40 places full (8 transmit mailboxes and FlexCAN_T4's
+   32-frame queue); a frame that waits in the queue counts as sent. If it
+   climbs, the transmit queue overflows: note how fast, and do not trot until
+   it is fixed (the check's C7; Neon review 2026-12-02, M24).
 4. Restart detection (D51), robot on its stand, disarmed. A driver whose
    heartbeats stop for a second or more has lost its turn, because a
    restarted driver sends none for 1.5 s. Three trials on one driver. After
