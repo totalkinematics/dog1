@@ -103,7 +103,12 @@ bool DriverJoint::onHeartbeat(uint32_t axis_error, uint32_t now_ms) {
 }
 
 bool DriverJoint::mayClear(uint32_t now_ms) const {
-  return seen_ && !doubt_ && now_ms - heard_ms_ < param::DRIVER_FEEDBACK_TIMEOUT_MS / 2u;
+  // Never a lost turn (the error word is the evidence), never a driver whose heartbeats
+  // stopped while its readings go on or that has not heartbeat at all (Neon review
+  // 2026-12-02, M24).
+  return seen_ && !doubt_ && !lost_ && beat_seen_ &&
+         now_ms - heard_ms_ < param::DRIVER_FEEDBACK_TIMEOUT_MS / 2u &&
+         now_ms - beat_ms_ < param::DRIVER_FEEDBACK_TIMEOUT_MS;
 }
 
 float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }

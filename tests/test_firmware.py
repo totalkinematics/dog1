@@ -538,6 +538,38 @@ def test_driver_settings_read_back_catches_a_small_gain_error():
     assert not ok(board({"odrv0.axis0.motor.config.torque_constant": 0.04}))
 
 
+def test_no_clear_for_a_lost_or_heartbeat_silent_driver():
+    """Neon review 2026-12-02 M24 (cross-repo, a69ff84): mayClear() looked only at the last frame of either kind, so
+    Clear_Errors went to a driver already turn_lost (wiping the error word that showed what happened), to one
+    whose heartbeats had stopped while its encoder answers went on, and to one never heard to heartbeat at all.
+    A clear now needs a heartbeat within the feedback timeout and the turn not lost."""
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+    driver, dj, motor, t = _started_and_moved(1.0, np.radians(10.0))
+    assert dj.may_clear(t + 50)
+
+    # heartbeats stop at 1000, readings go on: no clear once the last heartbeat is a feedback timeout old
+    for t2 in range(t + 10, t + 600, 10):
+        dj.reading(driver.count(motor), t2)
+        if t2 - 1000 >= feedback:
+            assert not dj.may_clear(t2 + 1), t2
+
+    # readings only, no heartbeat ever
+    dj2 = fw.DriverJoint(0.0)
+    for t2 in range(0, 300, 10):
+        dj2.reading(0.0, t2)
+        assert not dj2.may_clear(t2 + 1), t2
+
+    # a lost turn is never cleared, however fresh the driver
+    driver, dj, motor, t = _started_and_moved(1.0, np.radians(30.0))
+    back = t + int(P.DRIVER_RESTART_GAP_MS)
+    assert not dj.heartbeat(0, back)
+    for t2 in range(back + 10, back + 500, 10):
+        dj.reading(driver.count(motor), t2)
+        if t2 % 100 == 0:
+            dj.heartbeat(0, t2)
+        assert dj.lost() and not dj.may_clear(t2 + 1), t2
+
+
 def test_first_reading_takes_the_turn_nearest_zero():
     """The AS5047P is absolute over one motor turn, 37.5 deg at the joint (D43). A driver that starts
     reports its angle within that turn, so the firmware takes the turn nearest the calibrated zero.

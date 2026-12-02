@@ -2057,7 +2057,10 @@ can be read back except errors and state (the heartbeat). But every axis error l
 restart clears them all, and a running driver that hears no frame addressed to it for `DRIVER_WATCHDOG_S` (0.1 s)
 latches `AXIS_ERROR_WATCHDOG_TIMER_EXPIRED` (0x800) itself, in any state (`axis.cpp` 213-230, `axis.hpp` 144-161).
 The Teensy clears errors on leaving Fault and every 100 ms in Idle (D38), but never a driver it has not heard
-for 100 ms or whose silence is not judged yet (`DriverJoint::mayClear`), so no clear wipes that evidence.
+for 100 ms, whose last heartbeat is 200 ms old or that has sent none, whose silence is not judged yet, or whose
+turn is lost (`DriverJoint::mayClear`), so no clear wipes that evidence (the last two added after the Neon
+review 2026-12-02, M24: a lost driver's error word was cleared, and so was one whose heartbeats had stopped while
+its encoder answers went on).
 
 **Now** (`DriverJoint` in `firmware/src/joints.cpp`).
 - The Teensy takes each driver's turn once, at the driver's first reading after the Teensy starts.
