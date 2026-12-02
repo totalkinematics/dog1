@@ -51,11 +51,16 @@ async def amain(args: argparse.Namespace) -> None:
     cls = PiCameraSource if args.source == "pi" else SyntheticSource
     source = cls(frames.publish, args.width, args.height, args.fps)
     fd = None
+    reopen = None
     if args.serial != "none":
         path = find_uart3() if args.serial == "auto" else args.serial
         fd = open_serial(path, config.LINK_BAUD)
         log.info("Teensy link on %s at %d baud", path, config.LINK_BAUD)
-    bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source}, token)
+
+        def reopen() -> int:  # after the link is lost (a USB lead out, a Teensy reset)
+            return open_serial(find_uart3() if args.serial == "auto" else args.serial, config.LINK_BAUD)
+
+    bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source}, token, reopen=reopen)
     source.start()
     server = await start_server(bridge, args.host, args.port)
     log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",

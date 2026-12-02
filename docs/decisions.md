@@ -1136,7 +1136,13 @@ server, port 8765:
   message. Continuous autofocus is on.
 - **`/control`.** JSON from the app becomes D23 link commands on UART3, and
   telemetry from the Teensy becomes JSON for every connected client. The
-  format is in `dog1_pi/protocol.py`.
+  format is in `dog1_pi/protocol.py`. The tty is non-blocking: commands queue
+  and go out as whole frames as it drains, and consecutive commands with the
+  same flags collapse to the newest, so every change of the enable or clear
+  bit, a disarm above all, reaches the Teensy in order. At end of file or a
+  read error (the lead out, a Teensy reset) the bridge drops the link and
+  reopens it with backoff instead of spinning on it (Neon review 2026-12-02,
+  C30).
 
 **Stream format (amends spec 4.1 "720p30 H.264/WebRTC" and D2).** JPEG frames
 over WebSocket instead of H.264 over WebRTC. A browser shows each frame

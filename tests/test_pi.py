@@ -80,6 +80,96 @@ def test_bridge_over_pty():
     asyncio.run(body())
 
 
+def test_bridge_never_drops_a_disarm_and_survives_a_lost_link(monkeypatch):
+    """Neon review 2026-12-02 C30 (2, 3). The tty is non-blocking: a write the UART could not take was dropped
+    (BlockingIOError swallowed) or cut short (the count ignored), so under a burst a disarm could be lost and SLIP
+    framing broken. And at end of file (the USB lead out, the Teensy reset) the reader stayed registered and was
+    called without end, starving /control. Now frames queue and drain as the tty takes them, consecutive commands
+    with the same flags collapse to the newest, and a lost link is dropped and reopened."""
+    from websockets.asyncio.client import connect
+
+    calls = [0]
+    real = Bridge._on_serial
+
+    def counting(self):
+        calls[0] += 1
+        return real(self)
+
+    monkeypatch.setattr(Bridge, "_on_serial", counting)
+
+    def pty():
+        m, s = os.openpty()
+        tty.setraw(s)
+        os.set_blocking(m, False)
+        return m, s, open_serial(os.ttyname(s), P.LINK_BAUD)
+
+    def drain(m):
+        out = b""
+        while True:
+            try:
+                chunk = os.read(m, 65536)
+            except OSError:
+                return out
+            if not chunk:
+                return out
+            out += chunk
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        m, s, fd = pty()
+        spare = []
+
+        def reopen():
+            p = pty()
+            spare.append(p)
+            return p[2]
+
+        bridge = Bridge(LatestFrame(loop), fd, {"robot": "dog1"})
+        bridge.reopen = reopen
+        bridge.reconnect_s = 0.05
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with connect(f"ws://127.0.0.1:{port}/control") as c:
+                await c.recv()
+                on = json.dumps({"type": "command", "enable": True, "gait": "trot", "vx": 100})
+                for _ in range(3000):
+                    await c.send(on)
+                await c.send(json.dumps({"type": "command", "enable": False}))
+                await asyncio.sleep(0.5)  # the Teensy reads nothing meanwhile: the tty fills
+                data, got, end = b"", [], time.monotonic() + 5
+                while time.monotonic() < end:
+                    data += drain(m)
+                    got = [Command.decode(p) for p in SlipDecoder().feed(data)]
+                    if got and got[-1] is not None and not got[-1].flags & 1:
+                        break
+                    await asyncio.sleep(0.02)
+                assert got and all(g is not None for g in got), "a frame was cut short"
+                assert got[-1].flags & 1 == 0, "the disarm was dropped"
+
+                os.close(m)
+                os.close(s)
+                await asyncio.sleep(0.01)
+                calls[0] = 0
+                await asyncio.sleep(0.03)
+                assert calls[0] <= 2, f"reader called {calls[0]} times in 30 ms after the link went"
+                await asyncio.sleep(0.3)
+                assert spare and bridge.fd == spare[0][2], "the link was not reopened"
+                await c.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.2)
+                back = [Command.decode(p) for p in SlipDecoder().feed(drain(spare[0][0]))]
+                assert back and back[-1] is not None and back[-1].gait == GaitMode.STAND
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+            for p in spare:
+                for f in p[:2]:
+                    os.close(f)
+
+    asyncio.run(body())
+
+
 def test_bridge_refuses_clients_without_the_token():
     """Anyone who can reach the port could otherwise arm the robot, from any device or web page on the
     network (D41)."""

@@ -6,6 +6,12 @@ until the driver disconnects. With a token set, a client that does not send it
 as ?token= is refused at the handshake, on both paths (D41). The bridge never makes commands of its own: if
 the app or the Wi-Fi drops, commands stop and the Teensy holds within its
 300 ms watchdog (D22).
+
+The tty is non-blocking. Commands queue and drain as it takes them, whole frames
+only; consecutive commands with the same flags collapse to the newest, so every
+change of the enable or clear bit reaches the Teensy in order and a disarm is
+never dropped. A lost link (end of file, a read error) is dropped and reopened
+(Neon review 2026-12-02, C30).
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ import hmac
 import json
 import logging
 import os
+from collections import deque
 from http import HTTPStatus
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,8 +36,13 @@ from .protocol import command_from_json
 log = logging.getLogger("dog1_pi")
 
 
+TX_MAX = 32          # queued commands; only alternating flags can fill it, and the newest is always kept
+RECONNECT_MAX_S = 5.0
+
+
 class Bridge:
-    def __init__(self, frames: LatestFrame, serial_fd: int | None, info: dict, token: str | None = None) -> None:
+    def __init__(self, frames: LatestFrame, serial_fd: int | None, info: dict, token: str | None = None,
+                 reopen=None) -> None:
         self.frames = frames
         self.token = token
         self.fd = serial_fd
@@ -39,15 +51,30 @@ class Bridge:
         self.controls: set[ServerConnection] = set()
         self.driver: ServerConnection | None = None
         self.seq = 0
-        self.stats = {"commands": 0, "rejected": 0, "telemetry": 0, "write_errors": 0}
+        self.stats = {"commands": 0, "rejected": 0, "telemetry": 0, "write_errors": 0, "collapsed": 0,
+                      "link_lost": 0}
+        self.reopen = reopen      # returns a new fd for the link after it is lost; None: stay down
+        self.reconnect_s = 0.5
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.tx: deque[tuple[int, bytes]] = deque()  # (flags, frame) not yet started
+        self.tx_buf = bytearray()                    # the rest of the frame being written
+        self._writer = False
+        self._retry: asyncio.TimerHandle | None = None
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
         if self.fd is not None:
             loop.add_reader(self.fd, self._on_serial)
 
     def detach(self, loop: asyncio.AbstractEventLoop) -> None:
+        if self._retry is not None:
+            self._retry.cancel()
+            self._retry = None
         if self.fd is not None:
             loop.remove_reader(self.fd)
+            if self._writer:
+                loop.remove_writer(self.fd)
+                self._writer = False
 
     def _on_serial(self) -> None:
         try:
@@ -55,7 +82,10 @@ class Bridge:
         except (BlockingIOError, InterruptedError):
             return
         except OSError as e:
-            log.warning("serial read failed: %s", e)
+            self._lost(f"read failed: {e}")
+            return
+        if not data:  # end of file: left registered, the reader would be called without end
+            self._lost("end of file")
             return
         for packet in self.decoder.feed(data):
             t = Telemetry.decode(packet)
@@ -64,13 +94,81 @@ class Bridge:
             self.stats["telemetry"] += 1
             broadcast(self.controls, json.dumps(t.to_json()))
 
-    def _write(self, data: bytes) -> None:
+    def _lost(self, why: str) -> None:
+        """Drop the link: no reader or writer left on it, nothing stale queued; reopen it if we can."""
+        log.warning("serial link lost (%s)", why)
+        self.stats["link_lost"] += 1
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            if self.loop is not None:
+                self.loop.remove_reader(fd)
+                if self._writer:
+                    self.loop.remove_writer(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self._writer = False
+        self.tx.clear()
+        self.tx_buf.clear()
+        self.decoder = SlipDecoder()
+        if self.reopen is not None and self.loop is not None and self._retry is None:
+            self._retry = self.loop.call_later(self.reconnect_s, self._try_reopen, self.reconnect_s)
+
+    def _try_reopen(self, delay: float) -> None:
+        self._retry = None
+        try:
+            fd = self.reopen()
+        except Exception as e:  # noqa: BLE001 - any failure to open (missing tty, termios) is retried
+            delay = min(2 * delay, RECONNECT_MAX_S)
+            log.warning("serial link still down (%s); again in %.1f s", e, delay)
+            self._retry = self.loop.call_later(delay, self._try_reopen, delay)
+            return
+        self.fd = fd
+        self.loop.add_reader(fd, self._on_serial)
+        log.info("serial link back")
+
+    def _write(self, data: bytes, flags: int) -> None:
+        if self.fd is None:
+            self.stats["write_errors"] += 1
+            return
+        if self.tx and self.tx[-1][0] == flags:
+            self.tx[-1] = (flags, data)  # same bits: only the newest command matters
+            self.stats["collapsed"] += 1
+        else:
+            self.tx.append((flags, data))
+            while len(self.tx) > TX_MAX:
+                self.tx.popleft()
+        self._flush()
+
+    def _flush(self) -> None:
+        """Write as much as the tty takes, whole frames in order; wait for it to drain for the rest."""
         if self.fd is None:
             return
         try:
-            os.write(self.fd, data)
-        except OSError:
-            self.stats["write_errors"] += 1
+            while True:
+                if not self.tx_buf:
+                    if not self.tx:
+                        break
+                    self.tx_buf += self.tx.popleft()[1]
+                n = os.write(self.fd, self.tx_buf)
+                if n <= 0:
+                    break
+                del self.tx_buf[:n]
+        except (BlockingIOError, InterruptedError):
+            pass
+        except OSError as e:
+            self._lost(f"write failed: {e}")
+            return
+        pending = bool(self.tx_buf or self.tx)
+        if self.loop is None:
+            return
+        if pending and not self._writer:
+            self.loop.add_writer(self.fd, self._flush)
+            self._writer = True
+        elif not pending and self._writer:
+            self.loop.remove_writer(self.fd)
+            self._writer = False
 
     def check_token(self, connection: ServerConnection, request):
         if self.token is None:
@@ -125,7 +223,7 @@ class Bridge:
                     self.stats["rejected"] += 1
                     continue
                 self.seq = (self.seq + 1) & 0xFF
-                self._write(cmd.encode())
+                self._write(cmd.encode(), cmd.flags)
                 self.stats["commands"] += 1
         finally:
             self.controls.discard(ws)
