@@ -59,9 +59,10 @@ blocks, both small drums and the eight pitch drums: the small drum's rope
 travel, its drive and where the drivers go are open (D36, D47), and each fix
 moves or redraws them. Buy two motors and two drivers first, not twelve.
 
-Print rope-loaded PETG parts with at least 4 perimeters and 40% infill, and
-links flat. Drums, carriers and hip blocks print as noted in D13, D16 and
-D17. Label the corner-specific parts as they come off the bed: the eight pitch
+Print rope-loaded PETG parts with at least 4 perimeters and 40% infill.
+`stl/manifest.csv` says how each loaded part goes on the bed
+(`print_orientation`: links flat, drums flat, carriers and hip blocks as in
+D16 and D17); `fits_bed_as` is only a fit test. Label the corner-specific parts as they come off the bed: the eight pitch
 drums and four carriers are all different.
 
 ---

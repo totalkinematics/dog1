@@ -61,6 +61,23 @@ MATERIAL = {
 MATERIAL.update({f"capstan_drum_{c}_{j}": "PETG" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")})
 
 
+# How each loaded part goes on the bed, for the layer direction (review 2026-12-01, D1M-11).
+# fits_bed_as in the manifest is only the first orientation that fits the bed.
+LINKS = ("leg_crank", "leg_distal_front", "leg_distal_rear_left", "leg_distal_rear_right")
+PRINT_ORIENTATION = {
+    "chassis_core_front": "standing on its splice face (D8)",
+    "chassis_core_rear": "standing on its splice face (D8)",
+    "hip_block_front": "standing on its end plate; supports under the motor plates and housings (D16)",
+    "hip_block_rear": "standing on its end plate; supports under the motor plates and housings (D16)",
+    **{f"carrier_{c}": "standing on its pitch motor plate; supports under the ab/ad drum and housings (D17)"
+       for c in ("fl", "fr", "bl", "br")},
+    **{n: "flat on a link face, layers along the link" for n in LINKS},
+    **{f"capstan_drum_{c}_{j}": "flat on a face" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
+    "capstan_small_drum_a": "axis vertical",
+    "capstan_small_drum_b": "axis vertical",
+}
+
+
 def collect() -> tuple[dict[str, cq.Workplane], dict[str, int]]:
     parts: dict[str, cq.Workplane] = {}
     qty: dict[str, int] = {}
@@ -160,7 +177,8 @@ def main(argv=None) -> int:
             "volume_cm3": round(vol / 1000.0, 2),
             "extents_mm": f"{ex[0]:.1f} x {ex[1]:.1f} x {ex[2]:.1f}",
             "watertight": watertight,
-            "bed_orientation": how,
+            "fits_bed_as": how,
+            "print_orientation": PRINT_ORIENTATION.get(name, "any that fits"),
         })
         print(
             f"{name:24s} qty={qty[name]:2d} {MATERIAL[name]:22s} vol={vol / 1000:7.2f} cm3 "
