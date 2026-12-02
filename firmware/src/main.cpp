@@ -92,14 +92,33 @@ int16_t toMrad(float rad) {
   return static_cast<int16_t>(lroundf(v));
 }
 
+// From arming until every leg has reached its first request: slow, and the
+// gait waits (D44).
+bool gSettling = false;
+
+dog1::LegJoints measuredLeg(uint8_t l) {
+  dog1::LegJoints q{};
+  for (Joint j : kJoints) {
+    const uint8_t i = indexOf(dog1::canNode(kLegs[l], j));
+    dog1::setJoint(q, j, dog1::jointRad(gMotorPos[i], gCal[i]));
+  }
+  return q;
+}
+
 // Hold where the legs are when the drivers are enabled, so nothing jumps.
 void captureTargets() {
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) gTarget[l] = measuredLeg(l);
+}
+
+// Whether the legs may arm from where they are (D44).
+void checkArmPose() {
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
-    for (Joint j : kJoints) {
-      const uint8_t i = indexOf(dog1::canNode(kLegs[l], j));
-      dog1::setJoint(gTarget[l], j, dog1::jointRad(gMotorPos[i], gCal[i]));
+    if (!dog1::armPoseAllowed(kLegs[l], measuredLeg(l))) {
+      gSupervisor.setArmPose(false, dog1::canNode(kLegs[l], Joint::Abad));
+      return;
     }
   }
+  gSupervisor.setArmPose(true, 0);
 }
 
 void sendTargets() {
@@ -200,7 +219,9 @@ void senseTick(uint32_t now_ms) {
 void controlTick(uint32_t now_ms) {
   const bool joint_mode = gCmd.gait == lk::GaitMode::Joint;
   dog1::Vec3 feet[dog1::kLegCount];
-  if (!joint_mode) {
+  if (!joint_mode && gSettling) {
+    for (uint8_t l = 0; l < dog1::kLegCount; ++l) feet[l] = dog1::neutralFoot(kLegs[l]);
+  } else if (!joint_mode) {
     float vx = static_cast<float>(gCmd.vx_mm_s);
     if (vx > 0.0f && gObstacle.blocked(now_ms)) vx = 0.0f;  // forward only; backing and turning stay free
     const dog1::GaitCommand gc{vx, static_cast<float>(gCmd.vy_mm_s), 0.001f * static_cast<float>(gCmd.wz_mrad_s),
@@ -208,19 +229,21 @@ void controlTick(uint32_t now_ms) {
     const dog1::Shift s = gBalance.shift();
     gGait.step(kDt, gc, s.x, s.y, feet);
   }
-  const float max_step = pr::JOINT_SPEED_MAX_RAD_S * kDt;
+  dog1::LegJoints req[dog1::kLegCount] = {};
+  bool have[dog1::kLegCount] = {};
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
-    dog1::LegJoints req{};
-    bool have = true;
+    have[l] = true;
     if (joint_mode) {
       const uint8_t base = static_cast<uint8_t>(dog1::kJointsPerLeg * l);
-      req = {0.001f * static_cast<float>(gCmd.joint_mrad[base]), 0.001f * static_cast<float>(gCmd.joint_mrad[base + 1]),
-             0.001f * static_cast<float>(gCmd.joint_mrad[base + 2])};
+      req[l] = {0.001f * static_cast<float>(gCmd.joint_mrad[base]),
+                0.001f * static_cast<float>(gCmd.joint_mrad[base + 1]),
+                0.001f * static_cast<float>(gCmd.joint_mrad[base + 2])};
     } else {
-      have = dog1::inverseKinematics(kLegs[l], feet[l], req);
+      have[l] = dog1::inverseKinematics(kLegs[l], feet[l], req[l]);
     }
-    if (!have || !dog1::guardTarget(kLegs[l], gTarget[l], req, max_step, gTarget[l])) ++gRejected;
   }
+  const float speed = gSettling ? pr::ARM_SPEED_MAX_RAD_S : pr::JOINT_SPEED_MAX_RAD_S;
+  if (dog1::stepTargets(gTarget, req, have, speed * kDt, gRejected)) gSettling = false;
 }
 
 void sendTelemetry(uint32_t now_ms) {
@@ -250,6 +273,7 @@ void onModeChange(Mode from, Mode to) {
     case Mode::Active:
       if (from == Mode::Idle) {
         captureTargets();
+        gSettling = true;
         setAllAxes(od::kClosedLoop);
       }
       gGait.reset();
@@ -374,6 +398,7 @@ void loop() {
 
   if (nowUs - lastCtrl >= kCtrlPeriodUs) {
     lastCtrl = nowUs;
+    checkArmPose();
     const Mode m = gSupervisor.update(nowMs);
     if (m != gMode) {
       onModeChange(gMode, m);

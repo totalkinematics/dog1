@@ -51,6 +51,7 @@ class Fault(IntEnum):
     NONE = 0
     DRIVER_SILENT = 1
     DRIVER_ERROR = 2
+    POSE = 3          # a leg too far outside its limits to arm from (D44)
 
 
 def crc16(data: bytes) -> int:

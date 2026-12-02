@@ -60,6 +60,27 @@ float dog1_turn_offset(float motor_turns, float zero_turns) {
   return dog1::turnOffset(motor_turns, {1.0f, zero_turns});
 }
 
+int dog1_arm_pose_allowed(int leg, const float* q) {
+  return validLeg(leg) && dog1::armPoseAllowed(legOf(leg), joints(q)) ? 1 : 0;
+}
+
+// targets and requests: 12 floats, leg-major; have: 4 ints.
+int dog1_step_targets(float* targets, const float* requests, const int* have, float max_step, unsigned int* rejected) {
+  dog1::LegJoints t[dog1::kLegCount];
+  dog1::LegJoints r[dog1::kLegCount];
+  bool h[dog1::kLegCount];
+  for (int l = 0; l < static_cast<int>(dog1::kLegCount); ++l) {
+    t[l] = joints(targets + 3 * l);
+    r[l] = joints(requests + 3 * l);
+    h[l] = have[l] != 0;
+  }
+  uint32_t n = *rejected;
+  const bool reached = dog1::stepTargets(t, r, h, max_step, n);
+  *rejected = n;
+  for (int l = 0; l < static_cast<int>(dog1::kLegCount); ++l) put(t[l], targets + 3 * l);
+  return reached ? 1 : 0;
+}
+
 int dog1_guard(int leg, const float* cur, const float* req, float max_step, float* next) {
   dog1::LegJoints n{};
   if (!validLeg(leg) || !dog1::guardTarget(legOf(leg), joints(cur), joints(req), max_step, n)) return 0;
@@ -116,6 +137,10 @@ void dog1_sup_heartbeat(void* s, int node, unsigned int now_ms, unsigned int axi
 void dog1_sup_encoder(void* s, int node, unsigned int now_ms) {
   if (node < 0 || node > 255) return;
   static_cast<dog1::Supervisor*>(s)->onEncoder(static_cast<uint8_t>(node), now_ms);
+}
+void dog1_sup_arm_pose(void* s, int allowed, int node) {
+  if (node < 0 || node > 255) return;
+  static_cast<dog1::Supervisor*>(s)->setArmPose(allowed != 0, static_cast<uint8_t>(node));
 }
 void dog1_sup_clear_fault(void* s, unsigned int now_ms) {
   static_cast<dog1::Supervisor*>(s)->requestClearFault(now_ms);

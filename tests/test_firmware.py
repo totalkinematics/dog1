@@ -188,6 +188,42 @@ def test_first_reading_takes_the_turn_nearest_zero():
     assert abs(0.6 + fw.turn_offset(0.6, 0.0)) == pytest.approx(0.4, abs=1e-6)
 
 
+def test_arming_settles_slowly_from_the_captured_pose():
+    """Arming used to drive every leg from wherever it hung to the stance at 15 rad/s in the same tick
+    (D44). Now the targets start at the measured pose and move at ARM_SPEED_MAX_RAD_S until every leg
+    has reached its first request, and a leg folded far outside its limits cannot arm."""
+    stance = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)])
+    captured = stance + np.radians([[5.0, -40.0, 35.0]] * 4)
+    assert all(fw.allowed(leg, captured[leg]) for leg in range(4))
+    step = P.ARM_SPEED_MAX_RAD_S * 0.001
+    t, ticks = captured.copy(), 0
+    while True:
+        prev = t
+        t, reached, rejected = fw.step_targets(t, stance, [True] * 4, step)
+        assert rejected == 0 and np.abs(t - prev).max() <= step + 1e-6
+        ticks += 1
+        if reached:
+            break
+        assert ticks < 5000
+    assert np.allclose(t, stance, atol=1e-5)
+    assert ticks >= np.abs(captured - stance).max() / step - 1   # about 0.7 s, not 47 ms at 15 rad/s
+    _, reached, rejected = fw.step_targets(captured, stance, [True, True, False, True], step)
+    assert not reached and rejected == 1
+
+    edge = np.radians([0.0, 62.0, 30.0])        # just past joint A's +60: may arm
+    folded = np.radians([0.0, 80.0, -70.0])     # far outside: may not
+    assert not fw.allowed(0, edge) and fw.arm_pose_allowed(0, edge) and not fw.arm_pose_allowed(0, folded)
+
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    for n in range(1, 13):
+        s.heartbeat(n, 0, 0)
+        s.encoder(n, 0)
+    s.arm_pose(False, 4)
+    s.command(0, False)
+    s.command(10, True)
+    assert s.update(10) == 3 and s.fault() == 3 and s.fault_node() == 4
+
+
 def test_driver_watchdog_is_fed_in_every_mode():
     """A driver whose watchdog trips goes idle (D38). The firmware addresses every node at the
     encoder poll rate in every mode, so the watchdog must outlast a few poll periods."""

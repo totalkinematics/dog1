@@ -64,6 +64,11 @@ switch within reach during every test.
   and the toward-centre limit (D19). A pose outside them is rejected and the
   leg holds its last allowed target.
 - **Joint speed.** Targets move at no more than **15 rad/s** at the joint.
+- **Arming.** The legs start from where they are and move to their first
+  target at no more than **1 rad/s**; the gait waits until every leg is
+  there. A leg resting far outside its limits (folded under, crossed) cannot
+  arm: the app shows fault `pose` and the leg's ab/ad node. Move it back by
+  hand, clear the fault and arm again (D44).
 - **Torque.** The XDrive current limits set the joint torque; configure them
   for no more than **20.6 A**, 9.4 Nm at the joint (`docs/calibration.md`, D39).
 - **Forward motion near obstacles.** The range sensor blocks forward walking

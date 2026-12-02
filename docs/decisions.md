@@ -1772,3 +1772,21 @@ firmware cannot detect it. Calibration is still not stored in the firmware (`doc
 |---|---|---|
 | Stall homing (the spec's) | A hard stop per joint for the leg to be driven into at about 3 A, and a homing sequence that moves each leg alone. dog1 has no hard stops today: the limits are software (D12, D19) | Firmware and CAD for 12 stops; no parts |
 | An absolute sensor on each joint's output | 12 magnetic angle sensors (AS5600-class boards) with magnets on the large drum axes, wired to the Teensy's analog inputs | About 40-80 dollars of parts, past the budget headroom, plus CAD in the carriers and hip blocks |
+
+## D44. Arming settles slowly and only from a sane pose (amends D22; review 2026-12-01, D1E-3)
+
+**Why.** On Idle to Active the targets were set to the measured pose and, in the same tick, every leg stepped
+toward the gait's stance (or the joint sliders) at the full 15 rad/s: a 60 deg move in 70 ms, the foot at about
+4 m/s. D22's convexity argument (every step between two allowed poses is allowed) holds only when the start is
+allowed, and a limp leg on the stand or folded under a robot lying down usually is not.
+
+**Now.**
+- From arming until every leg's target has reached its first request, the slew limit is
+  `ARM_SPEED_MAX_RAD_S` (1 rad/s) and the gait holds the neutral stance; then the gait runs at the usual
+  15 rad/s limit. A 40 deg move takes about 0.7 s.
+- An arm request whose measured pose is outside the allowed set dilated about the zero pose by
+  1 / `ARM_POSE_SCALE` (about 11%) enters Fault with the new code `pose` (3) and the leg's ab/ad node. A leg
+  resting just past a limit may arm; one folded far outside may not, and the operator moves it back by hand.
+- The per-leg stepping moved into pure code (`stepTargets`, `armPoseAllowed`), tested on the host.
+
+Not done: a "recover" mode that brings a folded leg back one joint at a time.

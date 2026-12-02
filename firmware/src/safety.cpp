@@ -62,6 +62,11 @@ void Supervisor::requestClearFault(uint32_t now_ms) {
   for (uint32_t& e : axis_error_) e = 0u;  // the next heartbeat re-reports any error that stays
 }
 
+void Supervisor::setArmPose(bool allowed, uint8_t node) {
+  pose_ok_ = allowed;
+  pose_node_ = node;
+}
+
 void Supervisor::enterFault(FaultCode code, uint8_t node) {
   mode_ = Mode::Fault;
   fault_ = code;
@@ -77,10 +82,12 @@ Mode Supervisor::update(uint32_t now_ms) {
     case Mode::Idle:
       if (fresh && enable_ && arm_request_) {
         arm_request_ = false;
-        if (drivers == FaultCode::None) {
-          mode_ = Mode::Active;
-        } else {
+        if (drivers != FaultCode::None) {
           enterFault(drivers, node);  // a refused arm says which node and why
+        } else if (!pose_ok_) {
+          enterFault(FaultCode::Pose, pose_node_);
+        } else {
+          mode_ = Mode::Active;
         }
       }
       break;

@@ -19,7 +19,7 @@
 namespace dog1 {
 
 enum class Mode : uint8_t { Idle = 0, Active = 1, Holding = 2, Fault = 3 };
-enum class FaultCode : uint8_t { None = 0, DriverSilent = 1, DriverError = 2 };
+enum class FaultCode : uint8_t { None = 0, DriverSilent = 1, DriverError = 2, Pose = 3 };
 
 class Supervisor {
  public:
@@ -30,6 +30,9 @@ class Supervisor {
   void onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error);
   void onEncoder(uint8_t node, uint32_t now_ms);
   void requestClearFault(uint32_t now_ms);
+  // Whether the legs, as measured, may arm (armPoseAllowed); node is the first
+  // node of a leg that may not. An arm request otherwise enters Fault (D44).
+  void setArmPose(bool allowed, uint8_t node);
 
   Mode update(uint32_t now_ms);
 
@@ -52,6 +55,8 @@ class Supervisor {
   bool command_seen_ = false;
   bool enable_ = false;
   bool arm_request_ = false;
+  bool pose_ok_ = true;
+  uint8_t pose_node_ = 0;
   uint32_t heartbeat_ms_[kNodeCount] = {};
   uint32_t encoder_ms_[kNodeCount] = {};
   uint32_t axis_error_[kNodeCount] = {};

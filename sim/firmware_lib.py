@@ -40,6 +40,8 @@ _SIGNATURES = {
     "dog1_neutral": (_i, [_i, _fp]),
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
     "dog1_turn_offset": (_f, [_f, _f]),
+    "dog1_arm_pose_allowed": (_i, [_i, _fp]),
+    "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, ctypes.POINTER(_u)]),
     "dog1_gait_new": (_v, []),
     "dog1_gait_free": (None, [_v]),
     "dog1_gait_reset": (None, [_v]),
@@ -61,6 +63,7 @@ _SIGNATURES = {
     "dog1_sup_heartbeat": (None, [_v, _i, _u, _u]),
     "dog1_sup_encoder": (None, [_v, _i, _u]),
     "dog1_sup_clear_fault": (None, [_v, _u]),
+    "dog1_sup_arm_pose": (None, [_v, _i, _i]),
     "dog1_sup_update": (_i, [_v, _u]),
     "dog1_sup_fault": (_i, [_v]),
     "dog1_sup_fault_node": (_i, [_v]),
@@ -145,6 +148,20 @@ def turn_offset(motor_turns: float, zero_turns: float) -> float:
     return float(lib().dog1_turn_offset(motor_turns, zero_turns))
 
 
+def arm_pose_allowed(leg: int, q) -> bool:
+    return bool(lib().dog1_arm_pose_allowed(leg, _p(_arr(q))))
+
+
+def step_targets(targets, requests, have, max_step: float) -> tuple[np.ndarray, bool, int]:
+    """One control tick for the four legs: (new targets 4x3, every leg reached, requests rejected)."""
+    t = np.ascontiguousarray(np.asarray(targets, dtype=np.float32).reshape(12))
+    r = np.ascontiguousarray(np.asarray(requests, dtype=np.float32).reshape(12))
+    h = (ctypes.c_int * 4)(*[int(bool(x)) for x in have])
+    n = ctypes.c_uint(0)
+    reached = lib().dog1_step_targets(_p(t), _p(r), h, max_step, ctypes.byref(n))
+    return t.reshape(4, 3).astype(float), bool(reached), int(n.value)
+
+
 def obstacle_threshold(pitch_up: float) -> float:
     return float(lib().dog1_obstacle_threshold(pitch_up))
 
@@ -227,6 +244,9 @@ class Supervisor(_Handle):
 
     def clear_fault(self, now_ms: int) -> None:
         self._lib.dog1_sup_clear_fault(self._h, now_ms & 0xFFFFFFFF)
+
+    def arm_pose(self, allowed: bool, node: int = 0) -> None:
+        self._lib.dog1_sup_arm_pose(self._h, int(allowed), node)
 
     def update(self, now_ms: int) -> int:
         return int(self._lib.dog1_sup_update(self._h, now_ms & 0xFFFFFFFF))

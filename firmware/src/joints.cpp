@@ -71,6 +71,26 @@ LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_
   return {from.abad + s * d0, from.a + s * d1, from.b + s * d2};
 }
 
+bool armPoseAllowed(Leg leg, const LegJoints& q) {
+  const float s = param::ARM_POSE_SCALE;
+  return jointPoseAllowed(leg, {s * q.abad, s * q.a, s * q.b});
+}
+
+bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],
+                 float max_step_rad, uint32_t& rejected) {
+  bool reached = true;
+  for (uint8_t l = 0; l < kLegCount; ++l) {
+    const LegJoints before = target[l];
+    if (!have[l] || !guardTarget(static_cast<Leg>(l), before, request[l], max_step_rad, target[l])) {
+      ++rejected;
+      reached = false;
+    } else if (target[l].abad != request[l].abad || target[l].a != request[l].a || target[l].b != request[l].b) {
+      reached = false;
+    }
+  }
+  return reached;
+}
+
 bool guardTarget(Leg leg, const LegJoints& current, const LegJoints& requested, float max_step_rad,
                  LegJoints& next) {
   if (!jointPoseAllowed(leg, requested)) return false;

@@ -61,6 +61,8 @@ DRIVER_UNDERVOLTAGE_V = 18.0   # 6 cells at 3.0 V (D40)
 DRIVER_OVERVOLTAGE_V = 26.5    # a full pack is 25.2 V; protects the two bucks (D40)
 DRIVER_REGEN_LIMIT_A = 10.0    # each driver's regenerated bus current into the pack; no brake resistor (D40)
 JOINT_SPEED_MAX_RAD_S = 15.0   # joint target slew limit
+ARM_SPEED_MAX_RAD_S = 1.0     # slew limit from arming until every leg reaches its first target (D44)
+ARM_POSE_SCALE = 0.9           # arm only from poses inside the allowed set dilated by 1/0.9 (D44)
 
 # Gait and command link (decisions D23).
 GAIT_PERIOD_S = 0.5            # 2 Hz trot

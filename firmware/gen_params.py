@@ -42,6 +42,8 @@ def entries(P):
         ("TOF_MOUNT_Z", P.TOF_MOUNT_Z, "range sensor z above the torso reference plane (mm, D4)"),
         ("TOF_PITCH_DEG", P.TOF_PITCH_DEG, "range sensor pitch (deg, D4)"),
         ("JOINT_SPEED_MAX_RAD_S", P.JOINT_SPEED_MAX_RAD_S, "joint target slew limit (rad/s, D22)"),
+        ("ARM_SPEED_MAX_RAD_S", P.ARM_SPEED_MAX_RAD_S, "slew limit while settling after arming (rad/s, D44)"),
+        ("ARM_POSE_SCALE", P.ARM_POSE_SCALE, "arm pose check: allowed set dilated by 1/scale (D44)"),
         ("CONTROL_RATE_HZ", P.CONTROL_RATE_HZ, "control loop rate (Hz, D22)"),
         ("CAN_BAUD", P.CAN_BAUD, "CAN bit rate (D22)"),
         ("CAN_COMMAND_RATE_HZ", P.CAN_COMMAND_RATE_HZ, "Set_Input_Pos rate per driver (Hz, D22)"),

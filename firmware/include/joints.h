@@ -42,6 +42,18 @@ float turnOffset(float motor_turns, const JointCal& cal);
 // D19) is convex, so every step between two allowed poses is allowed.
 LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_rad);
 
+// A pose to arm from: inside the allowed set dilated about the zero pose by
+// 1/ARM_POSE_SCALE, so a leg resting just past a limit may arm and one folded
+// far outside may not (D44).
+bool armPoseAllowed(Leg leg, const LegJoints& q);
+
+// One control tick for all four legs: each target steps toward its request by
+// at most max_step_rad; a request that is missing or fails the guard leaves its
+// target alone and counts in rejected. True when every leg's target is on an
+// accepted request.
+bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],
+                 float max_step_rad, uint32_t& rejected);
+
 // Accept a requested pose only if it is allowed for this leg; then write the
 // next rate-limited target to `next`. Returns false and leaves `next` alone
 // for a rejected request.
