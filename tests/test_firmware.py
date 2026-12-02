@@ -522,6 +522,38 @@ def test_a_blinded_range_sensor_blocks_forward_walking():
     assert o.blocked(t + int(P.OBSTACLE_CLEAR_MS) - period)
 
 
+def test_driver_settings_name_every_mode_and_order_the_watchdog():
+    """Neon review 2026-12-02 M24 (xdrive_config). A board left in velocity control, trap-trajectory input, another
+    CAN protocol or extended ids by earlier bench work passed every check, since the script neither set nor read
+    those settings; their 0.5.1 defaults are right, so setting them costs nothing. Stage 2 enabled the watchdog
+    before its timeout. The axis1 note came after the axis1 lines it tells the tester to skip, and the check
+    stage read axis1 unconditionally, which raises on a single-axis build. The encoder CS pin is read before it
+    is overwritten. Not changed: stage 2's reboot, since 0.5.1's save_configuration() does not reboot
+    (main.cpp 43-61; only erase_configuration() resets)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("xdrive_config", ROOT / "firmware" / "xdrive_config.py")
+    xc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(xc)
+    s = {n: v for n, v, _ in xc.settings(5)}
+    assert s["odrv0.axis0.motor.config.motor_type"] == "MOTOR_TYPE_HIGH_CURRENT"
+    assert s["odrv0.axis0.controller.config.control_mode"] == "CONTROL_MODE_POSITION_CONTROL"
+    assert s["odrv0.axis0.controller.config.input_mode"] == "INPUT_MODE_PASSTHROUGH"
+    assert s["odrv0.can.config.protocol"] == "PROTOCOL_SIMPLE"
+    assert s["odrv0.axis0.config.can_node_id_extended"] is False
+    w = [n for n, _, _ in xc.watchdog()]
+    assert w.index("odrv0.axis0.config.watchdog_timeout") < w.index("odrv0.axis0.config.enable_watchdog")
+    first = xc.render(5).splitlines()
+    note = next(i for i, ln in enumerate(first) if "no odrv0.axis1?" in ln)
+    assert note < min(i for i, ln in enumerate(first) if ln.startswith("odrv0.axis1."))
+    cs = next(i for i, ln in enumerate(first) if "abs_spi_cs_gpio_pin = " in ln)
+    assert first[cs - 1].split("#")[0].strip() == "odrv0.axis0.encoder.config.abs_spi_cs_gpio_pin"
+    assert "odrv0.reboot()" in xc.render(5, stage="watchdog")
+    for ln in xc.render(5, stage="check").splitlines()[1:]:
+        if "odrv0.axis1." in ln:
+            assert ln.startswith("not hasattr(odrv0, 'axis1') or "), ln
+
+
 def test_driver_settings_read_back_catches_a_small_gain_error():
     """Neon review 2026-12-02 C29 (2): stage 3 compared every float with an absolute 1e-3, which is 1.3% of
     vel_gain. A board holding each value as float32 must pass; one 1% off vel_gain, or left at the 0.5.1
@@ -680,7 +712,8 @@ def test_driver_settings():
     assert "odrv0.axis0.config.enable_watchdog = True" in xc.render(5, stage="watchdog")
     check = xc.render(5, stage="check").splitlines()[1:]
     assert "odrv0.axis0.config.enable_watchdog == True" in check
-    assert f"odrv0.can.config.baud_rate == {P.CAN_BAUD}" in check and "odrv0.axis1.config.can_node_id == 63" in check
+    assert f"odrv0.can.config.baud_rate == {P.CAN_BAUD}" in check
+    assert "not hasattr(odrv0, 'axis1') or odrv0.axis1.config.can_node_id == 63" in check
     assert "odrv0.axis0.encoder.config.pre_calibrated == True" in check
     assert len(check) == len(s) + len(w) + 3 and not any(" = " in line for line in check)
     slew_turns = P.JOINT_SPEED_MAX_RAD_S * P.CAPSTAN_RATIO / (2 * math.pi)

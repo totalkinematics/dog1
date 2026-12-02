@@ -53,8 +53,13 @@ the board, and recovering it needs an ST-Link.
    sets the full current. In 0.5.1 `can.config.baud_rate` is read-only: the rate is set by
    `odrv0.can.set_baud_rate(1000000)` (the default is 250 kbit/s). Stock 0.5.1 gives every board an axis1 with
    node id 1 and a heartbeat, which would answer for node 1 and silence it (a duplicate id): the script moves it
-   to id 63 with no heartbeat; skip those two lines only if `odrv0.axis1` does not exist. The watchdog is not in
-   this stage: it would stop the calibration in step 3, which nothing feeds (D38).
+   to id 63 with no heartbeat; skip those two lines only if `odrv0.axis1` does not exist (the check stage reads
+   axis1 only where it exists). The script also sets position control, passthrough input, CANSimple, 11-bit ids
+   and the high-current motor type: all 0.5.1 defaults, set so a board changed by earlier bench work cannot pass
+   the check. The line before the encoder CS pin prints the board's own value: if it is not 7, set that value
+   back after this stage and save. The watchdog is not in this stage: it would stop the calibration in step 3,
+   which nothing feeds (D38). In the watchdog stage the timeout is set before the watchdog is enabled; 0.5.1's
+   default timeout is 0 s, so the other order trips the axis at once.
 3. Reboot. Run the motor and encoder calibration with the motor unloaded (before the rope goes on):
    `odrv0.axis0.requested_state = AXIS_STATE_FULL_CALIBRATION_SEQUENCE`. Then set
    `odrv0.axis0.motor.config.pre_calibrated = True` and `odrv0.axis0.encoder.config.pre_calibrated = True`, save,

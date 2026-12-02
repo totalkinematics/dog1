@@ -50,12 +50,18 @@ def settings(node: int, commissioning: bool = False) -> list[tuple[str, object, 
         ("odrv0.axis0.config.startup_encoder_offset_calibration", False, ""),
         ("odrv0.axis0.config.startup_encoder_index_search", False, ""),
         ("odrv0.axis0.config.startup_closed_loop_control", False, "the Teensy arms"),
+        ("odrv0.axis0.config.can_node_id_extended", False, "11-bit ids; the 0.5.1 default, set in case of bench work"),
+        ("odrv0.can.config.protocol", "PROTOCOL_SIMPLE", "CANSimple; the 0.5.1 default"),
+        ("odrv0.axis0.motor.config.motor_type", "MOTOR_TYPE_HIGH_CURRENT", "the 0.5.1 default"),
         ("odrv0.axis0.motor.config.pole_pairs", P.MOTOR_POLE_PAIRS, "default 7"),
         ("odrv0.axis0.motor.config.torque_constant", round(P.MOTOR_KT_NM_PER_A, 4), "8.27 / KV; default 0.04"),
         ("odrv0.axis0.motor.config.current_lim", round(current, 1), "A; 8.7 to 9.4 Nm at the joint at full (D39)"),
         ("odrv0.axis0.encoder.config.mode", "ENCODER_MODE_SPI_ABS_AMS", "the on-board AS5047P"),
         ("odrv0.axis0.encoder.config.abs_spi_cs_gpio_pin", 7, "board community configs; read it first"),
         ("odrv0.axis0.encoder.config.cpr", 16384, "14 bit"),
+        ("odrv0.axis0.controller.config.control_mode", "CONTROL_MODE_POSITION_CONTROL",
+         "the Teensy streams Set_Input_Pos; the 0.5.1 default"),
+        ("odrv0.axis0.controller.config.input_mode", "INPUT_MODE_PASSTHROUGH", "no trajectory or filter; the 0.5.1 default"),
         ("odrv0.axis0.controller.config.vel_limit", P.DRIVER_VEL_LIMIT_TURN_S, "turn/s; default 2 faults the trot"),
         ("odrv0.axis0.controller.config.pos_gain", round(pos_gain, 3), "with vel_gain: the simulator's joint PD"),
         ("odrv0.axis0.controller.config.vel_gain", round(vel_gain, 5), "Nm/(turn/s)"),
@@ -71,8 +77,9 @@ def watchdog() -> list[tuple[str, object, str]]:
     """Set last, after the calibration: the watchdog idles the axis, and stops a calibration, 0.1 s after the
     last frame addressed to it, and nothing feeds it on the bench (axis.hpp 144-161)."""
     return [
-        ("odrv0.axis0.config.enable_watchdog", True, "idle by itself when the Teensy goes quiet (D38)"),
+        # the timeout first: 0.5.1's default is 0.0 s, so enabling first trips the axis at once (Neon review, M24)
         ("odrv0.axis0.config.watchdog_timeout", P.DRIVER_WATCHDOG_S, "s (D38)"),
+        ("odrv0.axis0.config.enable_watchdog", True, "idle by itself when the Teensy goes quiet (D38)"),
     ]
 
 
@@ -85,8 +92,12 @@ def _check(name: str, value: object) -> str:
         # float32 on the board holds a value to about 6e-8 of itself; 1e-4 of it (at least 1e-5) passes that
         # and fails a 1% gain error, which an absolute 1e-3 (1.3% of vel_gain) let through (Neon review 2026-12-02, C29)
         tol = max(1e-5, abs(value) * 1e-4)
-        return f"abs({name} - ({value})) <= {tol:.3g}"
-    return f"{name} == {value}"
+        expr = f"abs({name} - ({value})) <= {tol:.3g}"
+    else:
+        expr = f"{name} == {value}"
+    if name.startswith("odrv0.axis1."):  # a single-axis build has no axis1: True, not AttributeError (M24)
+        expr = f"not hasattr(odrv0, 'axis1') or {expr}"
+    return expr
 
 
 def render(node: int, commissioning: bool = False, stage: str = "settings") -> str:
@@ -94,9 +105,14 @@ def render(node: int, commissioning: bool = False, stage: str = "settings") -> s
     if stage == "settings":
         lines = [f"{head}; stage 1 of 3, before the calibration",
                  f"{BAUD_CALL}  # 1 Mbit/s (D22); the setting itself is read-only"]
-        lines += [_line(*s) for s in settings(node, commissioning)]
-        lines += ["# no odrv0.axis1? skip its two lines; Makerbase's build may have one axis",
-                  "odrv0.save_configuration()"]
+        for name, value, why in settings(node, commissioning):
+            if name.startswith("odrv0.axis1.") and not any("no odrv0.axis1?" in ln for ln in lines):
+                lines.append("# no odrv0.axis1? skip its two lines; Makerbase's build may have one axis")
+            if name.endswith("abs_spi_cs_gpio_pin"):
+                lines.append(f"{name}  # prints the board's pin before the next line sets {value}: "
+                             "if it printed another number, set that back after this stage and save")
+            lines.append(_line(name, value, why))
+        lines.append("odrv0.save_configuration()")
     elif stage == "watchdog":
         lines = [f"{head}; stage 2 of 3, after the calibration and pre_calibrated read back"]
         lines += [_line(*s) for s in watchdog()]

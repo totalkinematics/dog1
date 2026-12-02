@@ -1716,7 +1716,13 @@ Corrected after the check (2026-12-02): the CAN rate is set by `can.set_baud_rat
 `can.config.baud_rate` is read-only (C3); axis1, which stock 0.5.1 gives node id 1 and a 100 ms heartbeat on every
 board, goes to id 63 with no heartbeat whether or not the board is thought to have one (C3); the watchdog comes
 last because it stops a calibration that nothing feeds (C4); the read-back checks it on every board, and a stand
-test pulls the CAN lead on the robot (C6). Values and reasons:
+test pulls the CAN lead on the robot (C6). Corrected after the Neon review (2026-12-02, M24): the stage sets and
+the check reads `control_mode` (position), `input_mode` (passthrough), `can.config.protocol` (CANSimple),
+`can_node_id_extended` (False) and `motor_type` (high current), all 0.5.1 defaults, so a board left otherwise by
+bench work fails the check; the watchdog timeout goes before the enable (the default timeout is 0 s); the encoder
+CS pin is printed before it is written; the axis1 note precedes its lines and the check reads axis1 only where it
+exists. Stage 2 keeps its `reboot()`: 0.5.1's `save_configuration()` does not reboot (`main.cpp` 43-61; only
+`erase_configuration()` resets), contrary to the review. Values and reasons:
 
 | Setting | Value | Why |
 |---|---|---|
