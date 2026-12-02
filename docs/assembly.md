@@ -157,7 +157,11 @@ link's two MR106s, with six M6 washers (9.6 mm) between the links. The knee
 pin is **6 x 30 mm**: the span is 25.5 mm, so a 20 mm pin pressed flush
 outboard would never reach the inner bearing. Press it flush with the rear
 link's outboard face; it stands 4.5 mm proud inboard, where nothing passes at
-the knee (D11, D46).
+the knee (D11, D46). Build one knee before buying washers for all four: six
+1.6 mm washers make 9.6 mm in a 9.5 mm gap, and an M6 washer is 12 mm across
+against the bearing's 10 mm, so it presses on the outer race and the link
+face as well as the inner race. If the link does not swing freely, use
+6 x 8 mm shim washers against the bearing instead.
 
 Check each leg by hand through its range: the cranks must never cross and
 nothing may rub.
@@ -194,7 +198,8 @@ Rope all 12 drives and tension them as in `docs/rope_routing.md`.
    lead from the adapter through the 40 A fuse and the XT90-S loop key, both
    tied to the outside of the cradle's +X wall where the key can be pulled
    with the battery in place, then down through the cradle floor and the lid
-   hole (`docs/wiring.md` section 1, D47).
+   hole (`docs/wiring.md` section 1, D47). The wall has no tie slot yet: hold
+   the key's fixed half whenever you pull the key.
 
 ---
 

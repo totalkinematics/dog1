@@ -78,13 +78,15 @@ the board, and recovering it needs an ST-Link.
    no source for it. Label the board with its node id.
 
 **Current limit.** `current_lim` is `DRIVER_CURRENT_LIM_A` = **20.6 A**, the current the motor was tested to
-(1.09 Nm, D33). Through the capstan (motor torque x 9.6 x 0.9 rope efficiency) that is **9.4 Nm at the joint**,
-the limit the simulator also uses (`JOINT_TORQUE_MAX`, D39). The spec's 12 Nm would need 26.2 A (vendor Kt
+(1.09 Nm, D33). Through the capstan (motor torque x 9.6 x 0.9 rope efficiency) that is **9.4 Nm at the joint**
+by the vendor's test point, or **8.7 Nm** by the torque constant the driver is given (8.27 / 170 KV = 0.0486 Nm/A,
+1.00 Nm at 20.6 A) until D39's bench test settles it. 9.4 Nm is the limit the simulator also uses (`JOINT_TORQUE_MAX`, D39). The spec's 12 Nm would need 26.2 A (vendor Kt
 0.053) to 28.6 A (8.27/KV = 0.049): past the motor's listed maximum current, with 100-120 W of copper loss in a
 130 g motor that has no airflow (D39). Measure torque against current on a sample motor (D33).
 
 Never set it above the driver's own continuous rating (the manual in the box). Start commissioning at **half**
-(10.3 A, about 4.7 Nm at the joint): enough to stand (1.7 Nm), not enough for the trot's 7.1 Nm peaks.
+(10.3 A, 4.3 to 4.7 Nm at the joint): enough to stand (1.7 Nm), not enough for the trot's 7.1 Nm peaks, which
+are 75% of 9.4 Nm and 82% of 8.7 Nm.
 
 ---
 

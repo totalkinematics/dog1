@@ -22,7 +22,7 @@ structural.
 | Mass (model) | 7.53 kg (top-down; weigh parts as they arrive, D48) |
 | Hip-to-hip | 380 x 180 mm; overall about 571 x 405 mm |
 | Standing height | 300 mm (torso reference plane) |
-| Joint torque | 9.4 Nm peak (the motor's tested 20.6 A; the spec said 12, D39), 9.6:1 capstan, 1 mm Dyneema |
+| Joint torque | 9.4 Nm peak at the motor's tested 20.6 A (8.7 Nm by its torque constant; the spec said 12, D39), 9.6:1 capstan, 1 mm Dyneema |
 | Trot (simulated) | 2 Hz, 0.43 m/s at a 500 mm/s command |
 | BOM, as bought (owned Pi 4 at 0.00) | $2,277.19 (excludes spare motors and shipping, D35) |
 | BOM, with the Pi 4 at replacement price | $2,332.19 |

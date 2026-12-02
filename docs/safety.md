@@ -66,9 +66,12 @@ switch within reach during every test.
 - **Joint speed.** Targets move at no more than **15 rad/s** at the joint.
 - **Arming.** The legs start from where they are and move to their first
   target at no more than **1 rad/s**; the gait waits until every leg is
-  there. A leg resting far outside its limits (folded under, crossed) cannot
-  arm: the app shows fault `pose` and the leg's ab/ad node. Move it back by
-  hand, clear the fault and arm again (D44).
+  there. The same holds back from Holding. A leg resting far outside its
+  limits (folded under, crossed) cannot arm, but only once the drivers have
+  counted since the Teensy started: at a start every joint reads within
+  18.75 deg of its zero, so a leg folded then is not seen (the power-up rule,
+  section 5). The app shows fault `pose` and the leg's ab/ad node. Move it
+  back by hand, clear the fault and arm again (D44).
 - **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or a
   joint that is not moving (slower than 1 rad/s) **0.25 rad** from its target
   for **100 ms** in all within a second (a jammed rope, a hard stop, a stalled
@@ -77,7 +80,8 @@ switch within reach during every test.
   that does not. A joint stuck where the gait barely moves it (a slow trot) is
   not caught.
 - **Torque.** The XDrive current limits set the joint torque; configure them
-  for no more than **20.6 A**, 9.4 Nm at the joint (`docs/calibration.md`, D39).
+  for no more than **20.6 A**: 9.4 Nm at the joint by the motor's tested
+  torque, 8.7 Nm by its torque constant (`docs/calibration.md`, D39).
 - **Forward motion near obstacles.** The range sensor blocks forward walking
   while something is closer than the flat-ground return minus 100 mm, and for
   **500 ms** after it clears. It also blocks forward walking if the sensor is
@@ -99,6 +103,10 @@ switch within reach during every test.
 - **Time out Holding.** With the link lost the robot holds its stance until
   the pack runs down (D22). The app shows **Battery LOW** below 20.4 V
   (3.4 V a cell, D45); nothing on the robot acts on it.
+- **Catch a fall without the IMU.** The tilt fault reads the IMU; while its
+  data is stale or the IMU is missing (the self-test line says `imu
+  missing`, the app "IMU stale"), the robot still arms and trots with no
+  tilt fault (D45).
 - **Protect against every firmware fault.** A Teensy that stops talking to the
   drivers lets them go limp within 0.1 s (D38). A Teensy that hangs while it
   still sends frames is not caught. Use the main switch.

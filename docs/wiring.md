@@ -56,6 +56,8 @@ rated about 20 A at 12 V d.c. and does neither. Run **12 AWG** from the
 adapter through the fuse and the loop key to the star bus. The fuse and the
 key stay **outside** the e-box, tied to the cradle's +X wall beside the
 adapter, so the key can be pulled from above with the battery in place (D47).
+Nothing on the wall holds them yet: hold the key's fixed half while you pull
+it, so the pull does not land on the lead (temporary, D47).
 Thread the lead through the floor and lid holes before fitting the connector
 on its e-box end. The 40 A fuse
 protects that wire, not the robot: at the 20.6 A current limit a motor

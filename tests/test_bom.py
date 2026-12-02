@@ -27,6 +27,27 @@ def test_check3_both_totals_within_budget():
     assert T.BUDGET_USD == Decimal("2200.00")
 
 
+def test_link_pins_and_bearings_cover_every_joint():
+    """C13 (check 2026-12-02): the knee and elbow pins are longer than the link stacks they cross, and the BOM
+    buys what the links need: per leg an MR106 in each face of both crank elbows and the front distal knee
+    (cad/build_leg.py's pin plan), a pin pressed in each distal link's elbow and one at the knee (D46)."""
+    import re
+
+    from cad import parameters as P
+
+    legs = 4
+    knee = P.PITCH_STACK_Y1 - P.DISTAL_FRONT_Y0
+    elbows = (P.DISTAL_FRONT_Y0 + P.LINK_THICK - P.CRANK_A_Y0, P.DISTAL_REAR_Y0 + P.LINK_THICK - P.CRANK_B_Y0)
+    pins = {int(m.group(1)): r for r in ROWS if (m := re.match(r"Dowel pins 6 x (\d+) mm", r["part"]))}
+    needed = {length: int(re.search(r"(\d+) needed", r["note"]).group(1)) for length, r in pins.items()}
+    assert max(elbows) <= 20 < knee <= 30, (elbows, knee)
+    assert needed == {20: 2 * legs, 30: legs}
+    mr106 = next(r for r in ROWS if r["part"].startswith("MR106"))
+    assert int(re.search(r"(\d+) needed", mr106["note"]).group(1)) == legs * 3 * 2
+    assert int(mr106["qty"]) * 10 >= legs * 3 * 2
+    assert P.BEARING_MR106 == (6.0, 10.0, 3.0) and P.LINK_PIN_D == 6.0
+
+
 def test_owned_pi4_listed_at_zero():
     pi = [r for r in ROWS if r["part"].startswith("Raspberry Pi 4")]
     assert len(pi) == 1

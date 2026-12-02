@@ -1677,6 +1677,11 @@ firmware yet (review D1E-4). Bench test to add to D33's on the sample motors: to
 10 minutes at 9 A with no airflow with the motor plate's temperature logged. If the plate passes 60 C, print the
 carriers and hip blocks' motor plates in PET-CF, PC or PA-CF, or put a 3 mm aluminium disc under each motor.
 
+**Corrected after the check (2026-12-02, C11).** 9.4 Nm is the vendor's test point (1.09 Nm at 20.6 A). By the
+torque constant the driver is given, 8.27 / 170 KV = 0.0486 Nm/A, 20.6 A is 1.00 Nm at the motor and 8.7 Nm at the
+joint; half current is 4.3 to 4.7 Nm. The docs quote both until a torque-against-current bench test (D33) measures it. The enforced
+limit is the current, which is right either way.
+
 ## D40. Driver settings come from one script (review 2026-12-01, D1E-9)
 
 The driver table in `docs/calibration.md` had seven rows. ODrive 0.5.1's defaults for the rest stop the robot or
@@ -1802,6 +1807,11 @@ allowed, and a limp leg on the stand or folded under a robot lying down usually 
   1 / `ARM_POSE_SCALE` (about 11%) enters Fault with the new code `pose` (3) and the leg's ab/ad node. A leg
   resting just past a limit may arm; one folded far outside may not, and the operator moves it back by hand.
 - The per-leg stepping moved into pure code (`stepTargets`, `armPoseAllowed`), tested on the host.
+- **Corrected after the check (2026-12-02, C10, C12).** The pose check sees a folded leg only while the drivers
+  have counted since the Teensy started: at a start every joint reads within 18.75 deg of its zero (D43), and
+  every pose in that box passes `armPoseAllowed` (2,916 of 2,916 in the check), so a leg folded at a start is
+  the power-up rule's to prevent, not this check's. Back from Holding the gait restarts as well, so that entry
+  settles at 1 rad/s too.
 
 Not done: a "recover" mode that brings a folded leg back one joint at a time.
 
@@ -1855,8 +1865,13 @@ magnets. Two prices were stale (the Waveshare board at $4.99, the magnets at $0.
   the four knees, pressed flush with the rear distal link's outboard face; the 4.5 mm that stands proud inboard
   is in crank A's plane at the knee, which crank A's elbow (radius 128 mm) never reaches (D11).
 - Six M6 washers (9.6 mm) make each knee spacer; a 20 mm shaft collar and a 12 mm E-clip as the guide said.
+  After the check (2026-12-02, C13): the washers are 0.1 mm over the 9.5 mm gap, and a DIN 125 M6 washer (12 mm)
+  is wider than the MR106 (10 mm), so it bears on the outer race and the link face too: build one knee first;
+  6 x 8 mm shims against the bearing if it binds. `tests/test_bom.py` now checks the pin lengths against the
+  stacks and the bearing and pin counts against the seats.
 - The BOM lists every part above with a search link and an estimated price where none was fetched.
-- `bom/total.py`: $2,241.24 as bought and $2,296.24 with the Pi 4 at replacement price, against $2,200. The
+- `bom/total.py`: $2,241.24 as bought and $2,296.24 with the Pi 4 at replacement price when this was written,
+  $2,277.19 and $2,332.19 after D49 and D50 (README), against $2,200. The
   check fails honestly; the two budget tests are marked strict expected failures that name this entry, so the
   suite stays green and turns red the day the BOM fits again.
 
@@ -1909,7 +1924,10 @@ which the battery cradle's screws hold: reaching the switch meant removing the b
 and the lid. The fuse holder and the XT90-S loop key (D42) now sit in the adapter's lead before it drops
 through the cradle floor, tied to the outside of the cradle's +X wall beside the adapter, so the key can be
 pulled from above with the battery in place (`docs/wiring.md` section 1, `docs/assembly.md` section 9). No
-part changes. A panel cut-out in `cad/build_ebox.py` is the owner's alternative.
+part changes. A panel cut-out in `cad/build_ebox.py` is the owner's alternative. **Temporary** (check 2026-12-02,
+C14): nothing on the wall holds them yet, since `cad/build_battery.py` cuts only the adapter's slots there, so a
+pull on the key lands on the lead through the lid hole. Hold the key's fixed half while pulling it. Two tie slots
+or a clip in the wall, with a check on the wall's free area beside the adapter, are the fix.
 
 **What to print now** (`docs/assembly.md` section 1): the parts no option above changes. Hold the carriers
 (with the ab/ad drums), hip blocks, small drums and the eight pitch drums.
