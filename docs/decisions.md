@@ -1685,8 +1685,14 @@ with the overspeed error on, against the trot's 11.2 motor turns/s and the 22.9 
 (the MAD 5008 has 14); `torque_constant` 0.04; an incremental encoder; a 2 ohm brake resistor that is not fitted;
 an 8 V undervoltage and a 59.9 V overvoltage trip; no watchdog.
 
-`firmware/xdrive_config.py NODE [--commissioning]` prints the `odrivetool` lines for one board, every value from
-`cad/parameters.py`, and `docs/calibration.md` section 1 runs it. Values and reasons:
+`firmware/xdrive_config.py NODE [--commissioning] [--stage settings|watchdog|check]` prints the `odrivetool` lines
+for one board, every value from `cad/parameters.py`, in the three stages `docs/calibration.md` section 1 runs:
+the settings before the calibration, the watchdog after it, and a read-back in which every line must print True.
+Corrected after the check (2026-12-02): the CAN rate is set by `can.set_baud_rate()`, since 0.5.1's
+`can.config.baud_rate` is read-only (C3); axis1, which stock 0.5.1 gives node id 1 and a 100 ms heartbeat on every
+board, goes to id 63 with no heartbeat whether or not the board is thought to have one (C3); the watchdog comes
+last because it stops a calibration that nothing feeds (C4); the read-back checks it on every board, and a stand
+test pulls the CAN lead on the robot (C6). Values and reasons:
 
 | Setting | Value | Why |
 |---|---|---|

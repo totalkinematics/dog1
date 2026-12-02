@@ -1,9 +1,11 @@
 """Print the odrivetool commands that set up one XDrive Mini for dog1 (docs/calibration.md section 1, D40).
 
-    uv run python firmware/xdrive_config.py NODE [--commissioning]
+    uv run python firmware/xdrive_config.py NODE [--commissioning] [--stage settings|watchdog|check]
 
-Paste the output into odrivetool connected over USB to that one board. The names are ODrive 0.5.1's, the
-firmware the board ships with (D37); the values come from cad/parameters.py. --commissioning sets half the
+Paste the output into odrivetool connected over USB to that one board, one stage at a time: settings before
+the calibration, the watchdog after it (it would stop a calibration that nothing feeds), then the check, whose
+every line must print True. The names are ODrive 0.5.1's, the firmware the board ships with (D37), checked
+against its odrive-interface.yaml; the values come from cad/parameters.py. --commissioning sets half the
 current limit.
 """
 
@@ -29,17 +31,21 @@ def gains() -> tuple[float, float]:
     return P.SIM_JOINT_KP / P.SIM_JOINT_KV, vel_gain
 
 
+STAGES = ("settings", "watchdog", "check")
+BAUD_CALL = f"odrv0.can.set_baud_rate({P.CAN_BAUD})"  # can.config.baud_rate is read-only in 0.5.1
+
+
 def settings(node: int, commissioning: bool = False) -> list[tuple[str, object, str]]:
+    """Everything but the watchdog, set before the calibration."""
     if not 1 <= node <= 12:
         raise ValueError("node id is 1 to 12 (docs/wiring.md section 2)")
     pos_gain, vel_gain = gains()
     current = P.DRIVER_CURRENT_LIM_A / (2 if commissioning else 1)
     return [
-        ("odrv0.can.config.baud_rate", P.CAN_BAUD, "1 Mbit/s (D22)"),
         ("odrv0.axis0.config.can_node_id", node, "docs/wiring.md section 2"),
         ("odrv0.axis0.config.can_heartbeat_rate_ms", P.DRIVER_HEARTBEAT_MS, "D22"),
-        ("odrv0.axis0.config.enable_watchdog", True, "idle by itself when the Teensy goes quiet (D38)"),
-        ("odrv0.axis0.config.watchdog_timeout", P.DRIVER_WATCHDOG_S, "s (D38)"),
+        ("odrv0.axis1.config.can_node_id", 63, "0.5.1 gives axis1 id 1 on every board: a duplicate silences node 1"),
+        ("odrv0.axis1.config.can_heartbeat_rate_ms", 0, "no heartbeats from axis1"),
         ("odrv0.axis0.config.startup_motor_calibration", False, "the robot never moves on its own at power-up"),
         ("odrv0.axis0.config.startup_encoder_offset_calibration", False, ""),
         ("odrv0.axis0.config.startup_encoder_index_search", False, ""),
@@ -61,14 +67,45 @@ def settings(node: int, commissioning: bool = False) -> list[tuple[str, object, 
     ]
 
 
-def render(node: int, commissioning: bool = False) -> str:
-    lines = [f"# dog1 XDrive node {node}{' (commissioning current)' if commissioning else ''}; ODrive 0.5.1 names"]
-    for name, value, why in settings(node, commissioning):
-        lines.append(f"{name} = {value}" + (f"  # {why}" if why else ""))
-    lines += [
-        "# Only if this board has an axis1 (a duplicate node id silences both): odrv0.axis1.config.can_node_id = 63",
-        "odrv0.save_configuration()",
+def watchdog() -> list[tuple[str, object, str]]:
+    """Set last, after the calibration: the watchdog idles the axis, and stops a calibration, 0.1 s after the
+    last frame addressed to it, and nothing feeds it on the bench (axis.hpp 144-161)."""
+    return [
+        ("odrv0.axis0.config.enable_watchdog", True, "idle by itself when the Teensy goes quiet (D38)"),
+        ("odrv0.axis0.config.watchdog_timeout", P.DRIVER_WATCHDOG_S, "s (D38)"),
     ]
+
+
+def _line(name: str, value: object, why: str) -> str:
+    return f"{name} = {value}" + (f"  # {why}" if why else "")
+
+
+def _check(name: str, value: object) -> str:
+    if isinstance(value, float):
+        return f"abs({name} - ({value})) < 1e-3"  # float32 on the board
+    return f"{name} == {value}"
+
+
+def render(node: int, commissioning: bool = False, stage: str = "settings") -> str:
+    head = f"# dog1 XDrive node {node}{' (commissioning current)' if commissioning else ''}; ODrive 0.5.1 names"
+    if stage == "settings":
+        lines = [f"{head}; stage 1 of 3, before the calibration",
+                 f"{BAUD_CALL}  # 1 Mbit/s (D22); the setting itself is read-only"]
+        lines += [_line(*s) for s in settings(node, commissioning)]
+        lines += ["# no odrv0.axis1? skip its two lines; Makerbase's build may have one axis",
+                  "odrv0.save_configuration()"]
+    elif stage == "watchdog":
+        lines = [f"{head}; stage 2 of 3, after the calibration and pre_calibrated read back"]
+        lines += [_line(*s) for s in watchdog()]
+        lines += ["odrv0.save_configuration()", "odrv0.reboot()"]
+    elif stage == "check":
+        lines = [f"{head}; stage 3 of 3, after the reboot: every line must print True"]
+        lines.append(_check("odrv0.can.config.baud_rate", P.CAN_BAUD))
+        lines += [_check(n, v) for n, v, _ in settings(node, commissioning) + watchdog()]
+        lines += [_check("odrv0.axis0.motor.config.pre_calibrated", True),
+                  _check("odrv0.axis0.encoder.config.pre_calibrated", True)]
+    else:
+        raise ValueError(f"stage is one of {STAGES}")
     return "\n".join(lines)
 
 
@@ -76,8 +113,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("node", type=int)
     ap.add_argument("--commissioning", action="store_true", help="half the current limit")
+    ap.add_argument("--stage", choices=STAGES, default="settings")
     a = ap.parse_args(argv)
-    print(render(a.node, a.commissioning))
+    print(render(a.node, a.commissioning, a.stage))
     return 0
 
 

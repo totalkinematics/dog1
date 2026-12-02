@@ -46,11 +46,15 @@ the board, and recovering it needs an ST-Link.
    uv run python firmware/xdrive_config.py NODE --commissioning
    ```
 
-   The script sets every value from `cad/parameters.py` and says why on each line: CAN id and heartbeat, the
-   watchdog (D38), no start-up calibration or closed loop, 14 pole pairs, the AS5047P in absolute SPI mode, the
-   current limit, a velocity limit above the slew limit (the default 2 turn/s faults the trot), position gains
-   that match the simulator, no brake resistor, and bus voltage trips for a 6-cell pack (D40). If the board has
-   an axis1, set its node id to 63 so it never answers. Without `--commissioning` it sets the full current.
+   The script sets every value from `cad/parameters.py` and says why on each line: CAN rate, id and heartbeat,
+   no start-up calibration or closed loop, 14 pole pairs, the AS5047P in absolute SPI mode, the current limit, a
+   velocity limit above the slew limit (the default 2 turn/s faults the trot), position gains that match the
+   simulator, no brake resistor, and bus voltage trips for a 6-cell pack (D40). Without `--commissioning` it
+   sets the full current. In 0.5.1 `can.config.baud_rate` is read-only: the rate is set by
+   `odrv0.can.set_baud_rate(1000000)` (the default is 250 kbit/s). Stock 0.5.1 gives every board an axis1 with
+   node id 1 and a heartbeat, which would answer for node 1 and silence it (a duplicate id): the script moves it
+   to id 63 with no heartbeat; skip those two lines only if `odrv0.axis1` does not exist. The watchdog is not in
+   this stage: it would stop the calibration in step 3, which nothing feeds (D38).
 3. Reboot. Run the motor and encoder calibration with the motor unloaded (before the rope goes on):
    `odrv0.axis0.requested_state = AXIS_STATE_FULL_CALIBRATION_SEQUENCE`. Then set
    `odrv0.axis0.motor.config.pre_calibrated = True` and `odrv0.axis0.encoder.config.pre_calibrated = True`, save,
@@ -59,7 +63,17 @@ the board, and recovering it needs an ST-Link.
    Then check that the board starts at the encoder's absolute angle: note `odrv0.axis0.encoder.pos_estimate`,
    turn the shaft about half a turn by hand with the board off, power it, and read again: the two must differ
    by about 0.5. If it reads about 0 after every start, the power-up rule cannot work: stop (D43).
-4. Check on the bus that the board answers a `Get_Iq` (0x014) and an encoder estimates (0x009) remote frame and
+4. The watchdog, last, then the check. Paste the watchdog stage (it saves and reboots), reconnect, and paste
+   the check; every line must print `True`:
+
+   ```sh
+   uv run python firmware/xdrive_config.py NODE --commissioning --stage watchdog
+   uv run python firmware/xdrive_config.py NODE --commissioning --stage check
+   ```
+
+   A `False` is a setting that did not stick: fix it before the board goes on the robot. From here on the axis
+   goes idle 0.1 s after the last frame addressed to it.
+5. Check on the bus that the board answers a `Get_Iq` (0x014) and an encoder estimates (0x009) remote frame and
    follows `Set_Input_Pos`. If it doesn't, the CAN fix that CARA 2 used is needed (spec section 2), and dog1 has
    no source for it. Label the board with its node id.
 
@@ -95,6 +109,11 @@ within +/-15 deg of the zero pose when the switch goes on.
    `turn_lost` with its node, and Clear must do nothing. If it does not, the
    driver restarts faster than 200 ms or its watchdog is off: stop. Reset the
    Teensy in the zero pose and arm once to check every joint holds still.
+5. Every watchdog on the robot (D38). Arm on the stand, then unplug the CAN
+   lead at the Teensy for 2 s: every joint must go limp at once (about
+   0.1 s) and the app shows `driver_silent`. A joint that holds its pose has
+   its watchdog off: stop, and redo section 1 step 4 on that board. Plug the
+   lead back: no `turn_lost`; Clear, and every joint reads what it did.
 
 ---
 

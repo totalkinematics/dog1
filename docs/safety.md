@@ -158,6 +158,8 @@ Do not skip a step. Each one has its own checks in `docs/calibration.md`.
 2. Each driver alone on the bench: node id, encoder, direction.
 3. All drivers on CAN, robot **on its stand**, legs free: arm, check that
    commands stop within 300 ms of closing the app (mode Holding), disarm.
+   Arm again and unplug the CAN lead at the Teensy: every joint must go limp
+   at once, or a driver's watchdog is off (`docs/calibration.md` section 2).
 4. Joint mode on the stand: move one joint at a time with the sliders.
 5. Stand mode on the stand, then on the floor with someone holding the
    handle.

@@ -355,9 +355,24 @@ def test_driver_settings():
     spec.loader.exec_module(xc)
     s = {name.split(".", 1)[1]: value for name, value, _ in xc.settings(5)}
     assert not any(".config.can." in n for n in s), "0.5.2 names; the board runs 0.5.1 (D37)"
-    assert s["axis0.config.can_node_id"] == 5 and s["can.config.baud_rate"] == P.CAN_BAUD
+    assert s["axis0.config.can_node_id"] == 5
     assert 2 * s["axis0.config.can_heartbeat_rate_ms"] <= P.DRIVER_FEEDBACK_TIMEOUT_MS
-    assert s["axis0.config.enable_watchdog"] is True and s["axis0.config.watchdog_timeout"] == P.DRIVER_WATCHDOG_S
+    # C3 (check 2026-12-02): 0.5.1's can.config.baud_rate is read-only, set_baud_rate() sets it; axis1 exists on
+    # every stock 0.5.1 board with node id 1 and a heartbeat, so it is moved off the bus unconditionally
+    first = xc.render(5)
+    assert "baud_rate =" not in first and f"odrv0.can.set_baud_rate({P.CAN_BAUD})" in first.splitlines()[1]
+    assert s["axis1.config.can_node_id"] == 63 and s["axis1.config.can_heartbeat_rate_ms"] == 0
+    assert not any(line.lstrip().startswith("#") and "axis1.config.can_node_id" in line for line in first.splitlines())
+    # C4: the watchdog comes after the calibration, which it would stop; C6: the last stage reads it back
+    assert not any("watchdog" in n for n in s)
+    w = {name.split(".", 1)[1]: value for name, value, _ in xc.watchdog()}
+    assert w["axis0.config.enable_watchdog"] is True and w["axis0.config.watchdog_timeout"] == P.DRIVER_WATCHDOG_S
+    assert "odrv0.axis0.config.enable_watchdog = True" in xc.render(5, stage="watchdog")
+    check = xc.render(5, stage="check").splitlines()[1:]
+    assert "odrv0.axis0.config.enable_watchdog == True" in check
+    assert f"odrv0.can.config.baud_rate == {P.CAN_BAUD}" in check and "odrv0.axis1.config.can_node_id == 63" in check
+    assert "odrv0.axis0.encoder.config.pre_calibrated == True" in check
+    assert len(check) == len(s) + len(w) + 3 and not any(" = " in line for line in check)
     slew_turns = P.JOINT_SPEED_MAX_RAD_S * P.CAPSTAN_RATIO / (2 * math.pi)
     assert s["axis0.controller.config.vel_limit"] >= 1.25 * slew_turns
     assert s["axis0.controller.config.vel_limit"] * 1.2 < P.MOTOR_KV * P.DRIVER_UNDERVOLTAGE_V / 60
