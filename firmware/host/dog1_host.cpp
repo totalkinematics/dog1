@@ -56,6 +56,10 @@ int dog1_neutral(int leg, float* foot) {
   return 1;
 }
 
+float dog1_turn_offset(float motor_turns, float zero_turns) {
+  return dog1::turnOffset(motor_turns, {1.0f, zero_turns});
+}
+
 int dog1_guard(int leg, const float* cur, const float* req, float max_step, float* next) {
   dog1::LegJoints n{};
   if (!validLeg(leg) || !dog1::guardTarget(legOf(leg), joints(cur), joints(req), max_step, n)) return 0;

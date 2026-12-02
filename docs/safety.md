@@ -78,8 +78,10 @@ switch within reach during every test.
   objects close to the feet, glass, or thin legs of furniture, and backing and
   turning are never blocked. It is a convenience, not a safety system.
 - **Detect people.** Nothing on the robot detects a hand in a leg.
-- **Survive bad calibration.** The limits are only as good as the joint zeros.
-  An uncalibrated joint can be commanded into a hard stop.
+- **Survive bad calibration.** The limits are only as good as the joint zeros,
+  and the zeros only hold if the power-up pose was kept (section 5). An
+  uncalibrated joint, or one started more than 18.75 deg from its zero, can
+  be commanded through the crank spread or into the body.
 - **Protect against every firmware fault.** A Teensy that stops talking to the
   drivers lets them go limp within 0.1 s (D38). A Teensy that hangs while it
   still sends frames is not caught. Use the main switch.
@@ -109,6 +111,12 @@ as what the robot does when disarmed.
 ## 5. Working on the robot
 
 - **Main switch off** before touching ropes, drums, links or wiring.
+- **Power-up pose.** Switch on, and reflash or reset the Teensy, only with
+  every joint within +/-15 deg of the zero pose (the robot resting on a stand
+  at standing height, feet on the floor under the hips). The joint encoders
+  know their angle within 37.5 deg at the joint; a joint started further out
+  reads a whole turn wrong, and the joint limits then protect nothing
+  (`docs/calibration.md` section 0, D43).
 - **Tensioning ropes** (`docs/rope_routing.md`): motors unpowered, eye
   protection on, hands clear of the line the rope would whip along.
 - **Calibration** (`docs/calibration.md`): robot on its stand, legs free to

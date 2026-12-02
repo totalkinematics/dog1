@@ -176,6 +176,18 @@ def test_supervisor_clears_the_estop_it_caused():
     assert s.update(420) == 1         # error-free: armed
 
 
+def test_first_reading_takes_the_turn_nearest_zero():
+    """The AS5047P is absolute over one motor turn, 37.5 deg at the joint (D43). A driver that starts
+    reports its angle within that turn, so the firmware takes the turn nearest the calibrated zero.
+    Without it a zero near a turn boundary reads a leg 2 deg off zero as 35 deg off."""
+    for zero in (0.02, 0.5, 0.97, 3.3, -1.9):
+        for delta in np.linspace(-0.45, 0.45, 19):
+            raw = (zero + delta) % 1.0          # the driver's first reading: one turn's worth
+            assert abs(raw + fw.turn_offset(raw, zero) - zero - delta) < 1e-4, (zero, delta)
+    # past half a turn (18.75 deg at the joint) the wrong turn is taken: hence the power-up rule
+    assert abs(0.6 + fw.turn_offset(0.6, 0.0)) == pytest.approx(0.4, abs=1e-6)
+
+
 def test_driver_watchdog_is_fed_in_every_mode():
     """A driver whose watchdog trips goes idle (D38). The firmware addresses every node at the
     encoder poll rate in every mode, so the watchdog must outlast a few poll periods."""

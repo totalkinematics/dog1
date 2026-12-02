@@ -31,6 +31,12 @@ JointCal defaultCal();
 float motorTurns(float joint_rad, const JointCal& cal);
 float jointRad(float motor_turns, const JointCal& cal);
 
+// A driver that starts knows its motor angle only within one turn, 37.5 deg at
+// the joint. Whole turns to add to its first reading so the joint lands within
+// half a motor turn (+/-18.75 deg) of its calibrated zero: right only if the
+// joint was that close when the driver started (the power-up rule, D43).
+float turnOffset(float motor_turns, const JointCal& cal);
+
 // Move from `from` toward `to` by at most max_step_rad on every joint, along
 // the straight line between them. The allowed set (per-joint ranges, D12,
 // D19) is convex, so every step between two allowed poses is allowed.

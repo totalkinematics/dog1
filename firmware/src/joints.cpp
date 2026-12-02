@@ -59,6 +59,8 @@ float jointRad(float motor_turns, const JointCal& cal) {
   return (motor_turns - cal.zero_turns) * kTwoPi / (param::CAPSTAN_RATIO * cal.direction);
 }
 
+float turnOffset(float motor_turns, const JointCal& cal) { return roundf(cal.zero_turns - motor_turns); }
+
 LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_rad) {
   const float d0 = to.abad - from.abad;
   const float d1 = to.a - from.a;

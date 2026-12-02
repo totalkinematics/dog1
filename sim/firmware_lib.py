@@ -39,6 +39,7 @@ _SIGNATURES = {
     "dog1_allowed": (_i, [_i, _fp]),
     "dog1_neutral": (_i, [_i, _fp]),
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
+    "dog1_turn_offset": (_f, [_f, _f]),
     "dog1_gait_new": (_v, []),
     "dog1_gait_free": (None, [_v]),
     "dog1_gait_reset": (None, [_v]),
@@ -138,6 +139,10 @@ def guard(leg: int, current, requested, max_step: float) -> np.ndarray | None:
     """Next rate-limited target, or None if the requested pose is not allowed."""
     c, r, out = _arr(current), _arr(requested), np.zeros(3, np.float32)
     return out.astype(float) if lib().dog1_guard(leg, _p(c), _p(r), max_step, _p(out)) else None
+
+
+def turn_offset(motor_turns: float, zero_turns: float) -> float:
+    return float(lib().dog1_turn_offset(motor_turns, zero_turns))
 
 
 def obstacle_threshold(pitch_up: float) -> float:

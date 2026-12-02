@@ -150,7 +150,9 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
 - **Calibration is not stored.** The firmware boots with default joint zeros
   and directions and FSR zeros (`docs/calibration.md` section 0). Do not walk
   the robot on the floor until they are loaded.
-- **No homing routine** (spec's stall homing).
+- **No homing routine** (spec's stall homing). The joints read right only if
+  every joint is within +/-15 deg of the zero pose whenever the drivers or the
+  Teensy start (`docs/calibration.md` section 0, D43).
 - **Motor shaft.** The MAD 5008 EEE has no output shaft on the mount side.
   The plan is a longer 5 mm shaft, tried on 2 sample motors first (D36).
 - **XDrive placement.** Each board straight behind its motor clashes for 10

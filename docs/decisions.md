@@ -1740,3 +1740,35 @@ pack trip also cuts the Pi 4 mid-write and the Teensy. Feeding the bucks from be
 3 A fuse and a small switch (about 8 dollars) keeps the logic up when the motors are cut, but then the key no
 longer removes all power, and the guides' "main switch off" before working on the robot would have to name
 both switches.
+
+## D43. Power-up pose rule for the single-turn encoders (review 2026-12-01, D1E-8)
+
+**Why.** Each AS5047P is absolute over one motor turn. One motor turn is 360 / 9.6 = 37.5 deg at the joint, and
+the pitch joints travel +/-60 deg (3.2 motor turns), ab/ad +/-30 deg (1.6). When a driver starts, its position
+is within one turn, so it says nothing about which turn the joint is in. With one recorded `zero_turns` per
+joint and no homing, a leg switched on 20 deg or more from where it was zeroed read 37.5 or 75 deg wrong, and the
+joint guard (D12, D19) then passed poses past the crank spread.
+
+**Now.**
+- **Rule.** Every joint within +/-15 deg of the zero pose whenever the drivers or the Teensy start: main switch
+  on, Teensy reflashed or reset. The zero pose is the standing pose, so the simplest way to keep it is a stand
+  that holds the torso reference plane 300 mm above the floor with the feet resting on the floor under the hips
+  (`docs/calibration.md` section 0, `docs/safety.md` section 5).
+- **Firmware.** On a driver's first encoder reading, and on the first after a silence of
+  `DRIVER_FEEDBACK_TIMEOUT_MS` (it may have restarted), the Teensy adds the whole number of turns that puts the
+  joint within half a motor turn (+/-18.75 deg) of its zero (`turnOffset`, host-tested). Without it a zero that
+  happens to sit near a turn boundary reads a leg 2 deg off zero as 35 deg off.
+- **Bench, on the first board** (`docs/calibration.md` section 1): the board must start at the encoder's absolute
+  angle, and `pre_calibrated` must survive a reboot. One community report says the stock Makerbase build starts
+  at 0 and recalibrates the encoder at every boot; then the rule cannot work, and the fork's `encoder.cpp` change
+  needs an ST-Link (not in the BOM).
+
+**What the rule cannot do.** A joint started 20-37.5 deg from zero reads within +/-18.75 deg and looks fine; the
+firmware cannot detect it. Calibration is still not stored in the firmware (`docs/calibration.md` section 0).
+
+**The owner's call, if the rule is not enough:**
+
+| Option | What it needs | Cost |
+|---|---|---|
+| Stall homing (the spec's) | A hard stop per joint for the leg to be driven into at about 3 A, and a homing sequence that moves each leg alone. dog1 has no hard stops today: the limits are software (D12, D19) | Firmware and CAD for 12 stops; no parts |
+| An absolute sensor on each joint's output | 12 magnetic angle sensors (AS5600-class boards) with magnets on the large drum axes, wired to the Teensy's analog inputs | About 40-80 dollars of parts, past the budget headroom, plus CAD in the carriers and hip blocks |

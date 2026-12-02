@@ -14,8 +14,17 @@ legs free to swing. Read `docs/safety.md` first. Wiring is in
   tells you how to measure each value; loading them into the firmware (a
   calibration table in flash or a generated header) is still to do. **Do not
   arm on the floor until the joint zeros and directions are in the firmware.**
-- **No homing routine.** The spec mentions stall homing; the firmware has
-  none. Section 3 sets the zeros by hand instead.
+- **No homing routine, so a power-up rule.** The spec mentions stall homing;
+  the firmware has none. Each encoder is absolute over one **motor** turn,
+  which is 37.5 deg at the joint, so when a driver starts it cannot tell which
+  turn its joint is in. The firmware takes the turn nearest each joint's
+  calibrated zero (D43). That is right only if **every joint is within
+  +/-15 deg of the zero pose whenever the drivers or the Teensy start**: main
+  switch on, or the Teensy reflashed or reset. Rest the robot on a stand that
+  holds the torso reference plane 300 mm above the floor, feet on the floor
+  under the hips (within about 40 mm) and leg planes vertical: that is the zero
+  pose (section 3). A joint started further out reads a whole turn wrong, and
+  nothing in the firmware can tell. Section 3 sets the zeros by hand.
 
 ---
 
@@ -42,7 +51,11 @@ the board, and recovering it needs an ST-Link.
 3. Reboot. Run the motor and encoder calibration with the motor unloaded (before the rope goes on):
    `odrv0.axis0.requested_state = AXIS_STATE_FULL_CALIBRATION_SEQUENCE`. Then set
    `odrv0.axis0.motor.config.pre_calibrated = True` and `odrv0.axis0.encoder.config.pre_calibrated = True`, save,
-   reboot, and read both back: they must still be `True`.
+   reboot, and read both back: they must still be `True`. If the encoder's reads `False` after a reboot, the
+   board re-runs its offset calibration at every power-up, sweeping the motor with the leg on it: stop (D43).
+   Then check that the board starts at the encoder's absolute angle: note `odrv0.axis0.encoder.pos_estimate`,
+   turn the shaft about half a turn by hand with the board off, power it, and read again: the two must differ
+   by about 0.5. If it reads about 0 after every start, the power-up rule cannot work: stop (D43).
 4. Check on the bus that the board answers a `Get_Iq` (0x014) and an encoder estimates (0x009) remote frame and
    follows `Set_Input_Pos`. If it doesn't, the CAN fix that CARA 2 used is needed (spec section 2), and dog1 has
    no source for it. Label the board with its node id.
@@ -59,6 +72,9 @@ Never set it above the driver's own continuous rating (the manual in the box). S
 ---
 
 ## 2. First power on the stand
+
+Every power-up from here on follows the power-up rule (section 0): every joint
+within +/-15 deg of the zero pose when the switch goes on.
 
 1. Logic only (`docs/wiring.md` section 7). USB serial on the Teensy prints
    once a second: `dog1 self-test ok, mode idle, rejected targets 0, imu ok,

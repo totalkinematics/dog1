@@ -44,6 +44,9 @@ constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 dog1::Supervisor gSupervisor(pr::COMMAND_TIMEOUT_MS, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
 dog1::JointCal gCal[dog1::kNodeCount];
 float gMotorPos[dog1::kNodeCount];
+float gTurnOffset[dog1::kNodeCount];
+uint32_t gEncoderMs[dog1::kNodeCount];
+bool gEncoderSeen[dog1::kNodeCount];
 float gIqMeasured[dog1::kNodeCount];
 dog1::LegJoints gTarget[dog1::kLegCount];
 dog1::Gait gGait;
@@ -123,7 +126,15 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       float pos = 0.0f;
       float vel = 0.0f;
       if (od::parseEncoder(f, pos, vel)) {
-        gMotorPos[indexOf(node)] = pos;
+        const uint8_t i = indexOf(node);
+        // A driver seen for the first time, or again after a silence, may have
+        // restarted: take the motor turn nearest the joint's zero (D43).
+        if (!gEncoderSeen[i] || now_ms - gEncoderMs[i] >= pr::DRIVER_FEEDBACK_TIMEOUT_MS) {
+          gTurnOffset[i] = dog1::turnOffset(pos, gCal[i]);
+        }
+        gEncoderSeen[i] = true;
+        gEncoderMs[i] = now_ms;
+        gMotorPos[i] = pos + gTurnOffset[i];
         gSupervisor.onEncoder(node, now_ms);
       }
       break;
@@ -329,6 +340,8 @@ void setup() {
   for (uint8_t i = 0; i < dog1::kNodeCount; ++i) {
     gCal[i] = dog1::defaultCal();
     gMotorPos[i] = 0.0f;
+    gTurnOffset[i] = 0.0f;
+    gEncoderSeen[i] = false;
     gIqMeasured[i] = 0.0f;
   }
   dog1::canhw::begin(pr::CAN_BAUD);
