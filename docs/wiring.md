@@ -281,13 +281,13 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    battery load tester), load the pack through the adapter, fuse and loop
    key at about 20, 30 and 40 A for 2 s each. Note where the pack cuts out
    and whether it needs re-seating to recover; write it down. Kobalt
-   publishes no overcurrent figure (D42). Without such a load, leave this
-   for step 7: the motors are never loaded before step 6.
+   publishes no overcurrent figure (D42). Without such a load, skip it: the
+   motors are never used as the load (stalling them needs the full current
+   limit, which commissioning does not set, and the firmware's following
+   fault stops a held joint after 0.1 s), so the pack's cut-out stays
+   unmeasured. No load tester is on the BOM: the owner's call (D42).
 6. First battery power with the robot on its stand and the motors idle
    (`docs/safety.md`).
-7. If step 5 was left: after step 6, with the robot on its stand, hold the
-   pitch motors at their limit to draw about 20, 30 and 40 A for 2 s each,
-   and note the pack as in step 5.
 
 ---
 

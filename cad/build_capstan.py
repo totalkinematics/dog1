@@ -239,14 +239,13 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
         out[f"{tag}: screw hardware clear over the travel"] = clear(
             [(s0 + 0.05 + (s1 - s0 - 0.1) * i / 4, r_s + (rad - 0.1) * c, (rad - 0.1) * q)
              for s0, s1, rad in hardware_span(lay) for i in range(5) for c, q in ring])
-        # Rope: along the rim groove onto the cap, round it, over the head-side washer's rim and down between the
-        # washers, at full slack and full travel: the centre line of the turn next to the head. The stacked turn and
-        # the rope's surface cross the rim's inner corner off the cap, held for the owner (rope_surface_open(), D55).
+        # Rope: along the rim groove onto the cap. Off the cap, over the head-side washer's rim and into the clamp it
+        # crosses the rim's inner corner (its centre line by 0.005 mm at full travel, its surface by up to 0.5 mm):
+        # rope_surface_open() asks that, held for the owner (D55; Neon re-check 2026-12-02, dog1-hardware-4 R4-2: a
+        # coarse sampling of the centre line stepped over the crossing here).
         a_top = math.atan2(math.sqrt(r_c ** 2 - lay["head_top"] ** 2), lay["head_top"])
         rope = [(r_eff * math.cos(a_top - 0.02 * k), r_eff * math.sin(a_top - 0.02 * k), 0.0) for k in range(1, 10)]
-        for shift in (0.0, tr):
-            rope += [(s, n, 0.0) for s, n in rope_into_clamp(lay, 0, shift, 24)]
-        out[f"{tag}: rope path open from the groove round the cap to the clamp"] = clear(rope)
+        out[f"{tag}: rope path open along the groove onto the cap"] = clear(rope)
     # The rope's line into the clamp passes the screw's hex head: keep it off the head's corners, for the turn
     # next to the head and the one stacked on it, at full slack and full travel (Neon re-check 2026-12-02,
     # dog1-hardware-1 F3). In the block frame, the head spans head_top..head (moved by the travel), out to its
@@ -265,7 +264,9 @@ def rope_into_clamp(lay: dict, layer: int, shift: float, k: int = 100) -> list[t
     cs = lay["head_top"]
     cn = math.sqrt(r_c ** 2 - cs ** 2)                       # cap centre
     ks, kn = lay["head"] + P.TENSIONER_WASHER_T + shift, r_s + P.TENSIONER_WASHER_D / 2   # the washer rim's corner
-    r2 = d * (layer + 0.5)
+    # one strand comes off the cap whichever turn it becomes: it crosses on the rim's corner, then steps along the screw
+    # inside the gap to its turn (Neon re-check 2026-12-02, dog1-hardware-4 R4-2: the stacked turn was drawn 1 mm high)
+    r2 = d / 2
     th = math.atan2(kn - cn, ks - cs) + math.asin((rho + r2) / math.hypot(ks - cs, kn - cn))   # heading off the cap
     a_top, a_off = math.atan2(cn, cs), th - math.pi / 2 + 2 * math.pi
     path = [(cs + rho * math.cos(a), cn + rho * math.sin(a)) for a in (a_top + (a_off - a_top) * i / k for i in range(k + 1))]
@@ -273,15 +274,16 @@ def rope_into_clamp(lay: dict, layer: int, shift: float, k: int = 100) -> list[t
     qs, qn = ks + r2 * math.cos(th + math.pi / 2), kn + r2 * math.sin(th + math.pi / 2)
     path += [(ps + (qs - ps) * i / k, pn + (qn - pn) * i / k) for i in range(1, k + 1)]
     path += [(ks + r2 * math.cos(a), kn + r2 * math.sin(a)) for a in ((th + math.pi / 2) * (1 - i / k) for i in range(1, k + 1))]
-    bottom = r_s + P.TENSIONER_SCREW / 2 + r2
-    path += [(ks + r2, kn + (bottom - kn) * i / k) for i in range(1, k + 1)]
+    bottom = r_s + P.TENSIONER_SCREW / 2 + d / 2
+    s_turn = ks + d * (layer + 0.5)
+    path += [(ks + r2 + (s_turn - ks - r2) * i / k, kn + (bottom - kn) * i / k) for i in range(1, k + 1)]
     return path
 
 
 def rope_surface_open(inside, centre_deg: float, half: float, z_sign: float = 1.0) -> dict[str, bool]:
     """The rope's surface, 0.05 mm in, along rope_into_clamp() at both ends, both turns, full slack and full travel,
     asked against the drum point by point. It is not: off the cap the rope's straight run crosses the rim's inner
-    corner, 0.1 to 0.7 mm into it (the stacked turn's centre line by 0.2 mm), an owner's decision (D57; Neon re-check 2026-12-02, dog1-hardware-3 R3-1)."""
+    corner, an owner's decision (D55; Neon re-check 2026-12-02, dog1-hardware-3 R3-1, dog1-hardware-4 R4-2)."""
     lay = tensioner_layout()
     zm = z_sign * P.LARGE_DRUM_RIM_THICK / 2
     rr = P.ROPE_DIAMETER / 2 - 0.05
@@ -291,7 +293,7 @@ def rope_surface_open(inside, centre_deg: float, half: float, z_sign: float = 1.
         xy, _ = _end_frame(centre_deg, half, end)
         for shift in (0.0, P.TENSIONER_TRAVEL):
             for layer in range(P.TENSIONER_ROPE_LAYERS):
-                path = rope_into_clamp(lay, layer, shift, 24)
+                path = rope_into_clamp(lay, layer, shift, 100)
                 pts = [(s + rr * c, n + rr * q, 0.0) for s, n in path for c, q in ring]
                 pts += [(s, n, dz) for s, n in path for dz in (-rr, rr)]
                 out[f"end {end}, turn {layer + 1}, drawn in {shift:g} mm"] = not any(

@@ -86,39 +86,53 @@ why the other ends are pulled to 170 N only. The rope must still not move at
 the washer. If the cap cracks or the end block moves, stop before printing
 the others. If it only dents, the drums may be roped for the tests on the
 stand, but no floor test (a hard landing can put about 345 N on a strand,
-D50) until the caps are changed (the owner's call, D55).
+D50) until the caps are changed (the owner's call, D55). Then cut that
+rope out and look at it where it left the cap and where it crossed the
+head-side washer's rim into the clamp (it turns 74 to 85 deg over the rim
+and bears on the rim's inner corner, D55). A flattened, glazed or cut strand
+there means the end needs the change D55 lists before any rope is tensioned
+for use: stop and tell the owner.
 
-**Small drum friction, anchor and set screw (D56), on a spare printed small
-drum.** Never use a motor's shaft for these: at 345 N the drum turns its
-shaft with 2.3 Nm and pushes it sideways with 345 N. Slide the drum onto a
-5 mm steel rod with a flat filed along it and tighten its M3 set screw on
-the flat. For (1) and (2), clamp the hub, with the rod in it, between soft
-jaws in the vice, so the jaws hold the drum and the set screw carries
-nothing (at 345 N it would carry about 900 N at the flat, 1.8 times the
-motor's torque limit). Mark the drum and the rod; if the mark moves, tighten
-the jaws and start that test again. (1) Friction: wrap the pre-stretched
-cord two full turns round the core, hang 1 kg (9.8 N) from one end, and pull
-the other end with the luggage scale until the cord slips; note the force F.
-mu is ln(F / 9.8) / 12.6; at 0.9 turn friction holds e^(5.65 mu). (2) Anchor:
-thread the cord through the 1.4 mm cross hole as in section 4 step 1 and
-wind the halves in opposite directions as a pitch joint leaves them at the end
-of its travel: 0.9 turn on one, 4.1 on the other (they ride on each other
-until the core is lengthened, D47). Hang 3.3 kg (32 N, the slack strand at
-the torque limit) on the 4.1-turn half and pull the 0.9-turn half along its
-tangent to **170 N** (17.3 kg) for 10 s, the tight strand at the torque
-limit, then **345 N** (35.2 kg), the strand of a hard landing (D50): after
-the 0.9 turn's friction that puts 196 to 260 N on the hole (D56). The cord
-must not cut, and the hole's edges must not crack or tear. If it fails at
-170 N, do not rope the drives with these drums (the owner's call, D56); if
-only at 345 N, rope them for the stand tests and hold the floor tests.
-(3) Set screw: open the jaws, clamp the rod alone by its far end, and with
-the cord wound as in (2) pull the 0.9-turn half again to 170 N (1.0 Nm on
-the hub, under the motor's 1.25 Nm limit), then 345 N (2.3 Nm, a hard
-landing). The mark must not move at 170 N: if it does, the set screw cannot
+**Small drum friction, anchor and set screw (D56), on two spare printed
+small drums.** Never use a motor's shaft for these: at 345 N the drum turns
+its shaft with 2.3 Nm and pushes it sideways with 345 N.
+For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`): its hub
+is 22 mm long and its set screw sits 2 mm from the motor end. Leave the set
+screw out, put a 5 mm rod in the bore so the hub stays round, and clamp the
+hub between soft jaws from 6 mm past the set screw's hole to its end, so the
+jaws hold the drum and its set screw's thread is not squeezed. Mark the drum
+and a jaw; if that mark moves, tighten the jaws and start that test again.
+(1) Friction: wrap the pre-stretched cord two full turns round the core,
+hang 1 kg (9.8 N) from one end, and pull the other end with the luggage
+scale until the cord slips; note the force F. mu is ln(F / 9.8) / 12.6; at
+0.9 turn friction holds e^(5.65 mu). (2) Anchor: thread the cord through the
+1.4 mm cross hole as in section 4 step 1 and wind the halves in opposite
+directions as a pitch joint leaves them at the end of its travel: 0.9 turn
+on one, 4.1 on the other (they ride on each other until the core is
+lengthened, D47). Hang 3.3 kg (32 N, the slack strand at the torque limit)
+on the 4.1-turn half and pull the 0.9-turn half along its tangent to
+**170 N** (17.3 kg) for 10 s, the tight strand at the torque limit, then
+**345 N** (35.2 kg), the strand of a hard landing (D50): after the 0.9
+turn's friction that puts 196 to 260 N on the hole (D56). The cord must not
+cut, and the hole's edges must not crack or tear. If it fails at 170 N, do
+not rope the drives with these drums (the owner's call, D56); if only at
+345 N, rope them for the stand tests and hold the floor tests.
+(3) Set screw, on a second spare drum (`capstan_small_drum_a`, never one
+that has been in the jaws): slide it onto a 5 mm silver-steel (drill rod)
+rod with a flat filed along it, not mild steel, and tighten its M3 set screw
+on the flat. Clamp the rod in the vice with the drum's hub face against the
+jaws, so only the drum stands out: the rope pulls 9.25 mm from the jaws, and
+at 345 N the rod sees about 290 MPa there, more across the flat. Mark the
+drum and the rod. Wind the cord as in (2) and pull the 0.9-turn half to
+**185 N** with 32 N hanging (1.1 Nm on the hub, the motor's tested 1.09 Nm,
+D39), then **345 N** (2.3 Nm, a hard landing, 2.1 times the motor's
+torque). The mark must not move at 185 N: if it does, the set screw cannot
 hold the motor's torque, and the drums are not roped (D56). If it moves only
-between 170 and 345 N, a hard landing turns the drum on its shaft and the
-joint loses its zero: rope them for the stand tests, home again after any
-fall, and hold the floor tests (D56).
+between 185 and 345 N, a hard landing turns the drum on its shaft and the
+joint's zero moves with it: rope them for the stand tests, paint a mark
+across each drum and its motor's shaft, look at it after any fall, and if
+it has moved set that joint's zero again by hand (`docs/calibration.md`
+section 3; there is no homing routine), and hold the floor tests (D56).
 
 ---
 

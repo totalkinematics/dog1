@@ -76,7 +76,7 @@ PRINT_ORIENTATION = {
     # On its closed +Y wall, the one flat face (11 439 mm2): its +-X walls touch the bed only at the rails' ends, 36 mm
     # out, and with Z up the key's pull lifts each pad's bridge across its layers. With Y up the key's pull and the
     # ties' are both in the layers (Neon re-check 2026-12-02, dog1-hardware-3 R3-2).
-    "battery_cradle": "on its closed +Y wall; supports under the rails' ends; the key's and the ties' pulls lie in the layers (D53)",
+    "battery_cradle": "on its closed +Y wall; supports under both rails' full length and the tie pads; the key's and the ties' pulls lie in the layers, the -Y strap ears' across them (D53)",
     **{n: "flat on a link face, layers along the link" for n in LINKS},
     **{f"capstan_drum_{c}_{j}": "flat on a face" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
     "capstan_small_drum_a": "axis vertical",

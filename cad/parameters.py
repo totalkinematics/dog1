@@ -198,6 +198,7 @@ TENSIONER_NYLOCK_H = 4.0                   # DIN 985 M3 nylon-insert nut
 TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at full slack
 TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
 TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
+LARGE_DRUM_WEB_MIN = 2.4                   # PETG left between a tensioner pocket and a lightening hole (D49)
 TENSIONER_SCREW_LENGTHS = (16, 20, 25, 30, 35, 40)   # stocked M3 hex head lengths
 # The rope's two turns round the screw may lie on each other: a DIN 125 washer left a 1.9 mm ledge
 # round the 3.2 mm bore, under two rope diameters, and the clamped rope flattens wider (Neon review C33).

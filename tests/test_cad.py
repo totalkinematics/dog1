@@ -112,6 +112,16 @@ def test_the_battery_cradle_prints_on_a_flat_face():
     assert max(face(lo, -1), face(hi, 1)) > 5000.0
 
 
+def test_the_abad_drum_keeps_its_web_between_pockets_and_holes():
+    """Neon re-check 2026-12-02, dog1-hardware-4 R4-1: lowering the screw axis left 1.46 mm of PETG between an ab/ad
+    tensioner pocket and the outer lightening hole. The holes are sized from the pockets."""
+    from cad import build_carrier as K
+    from cad import parameters as P
+
+    for side in (1, -1):
+        assert K.abad_web_mm(side) >= P.LARGE_DRUM_WEB_MIN - 1e-9
+
+
 def test_rope_into_the_clamp_clears_the_jackscrew_head():
     """Neon re-check 2026-12-02, dog1-hardware-1 F3: the screw length counted both rope turns between the washers, but
     the layout still put the head one rope diameter closer, so the head the CAD checked was not the one that is fitted.
@@ -141,7 +151,7 @@ def test_rope_into_the_clamp_clears_the_jackscrew_head():
 
 
 @pytest.mark.xfail(strict=True, reason="owner's decision (D55, Neon re-check 2026-12-02, dog1-hardware-3 R3-1): off the "
-                   "cap the rope's straight run crosses the rim's inner corner by 0.1 to 0.7 mm; a relief in the rim or "
+                   "cap the rope's straight run crosses the rim's inner corner by 0.07 to 0.5 mm; a relief in the rim or "
                    "the steel pin in the cap changes the drums")
 def test_the_rope_surface_clears_the_drum_off_the_cap():
     import cadquery as cq
@@ -157,8 +167,8 @@ def test_the_rope_surface_clears_the_drum_off_the_cap():
 def test_large_drum_rope_terminations_open():
     """Review 2026-12-01, D1M-2: on a mirrored pitch drum and both ab/ad drums, asked point by
     point, the screw passes the block, the screw hardware is clear over the whole travel, the
-    rope's path from the rim groove round the cap into the clamp is open, and the stocked
-    jackscrew takes the stack."""
+    rope's path along the rim groove onto the cap is open, and the stocked jackscrew takes the
+    stack. Off the cap into the clamp the rope is held for the owner (rope_surface_open, D55)."""
     import cadquery as cq
 
     from cad import build_capstan as C

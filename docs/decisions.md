@@ -1818,6 +1818,12 @@ both switches.
 
 What the fuse does not protect, and the branch fuses and bus clamp the owner may add: D52.
 
+**The pack's cut-out: the owner's call** (Neon re-check 2026-12-02, dog1-hardware-4 R4-4). `docs/wiring.md` section 7
+step 5 loads the pack at 20, 30 and 40 A only through a resistive load. The motors cannot stand in: 20 to 40 A needs
+them stalled at the full 20.6 A limit, commissioning sets half that, and the firmware's following fault stops a held
+joint after 0.1 s. No load tester is on the BOM; a 24 V battery load tester rated for 1 kW for a few seconds is an
+estimated 30 to 60 USD. Without one the pack's behaviour at the walking currents is first seen on the stand.
+
 ## D43. Power-up pose rule for the single-turn encoders (review 2026-12-01, D1E-8)
 
 **Why.** Each AS5047P is absolute over one motor turn. One motor turn is 360 / 9.6 = 37.5 deg at the joint, and
@@ -2084,7 +2090,7 @@ preload, near PETG's limit. Corrected by D55 (Neon review 2026-12-02, C33): thos
 centreline (3.8 mm); at the groove root (3.3 mm) it is 30 MPa at the preload, 51 MPa at the torque limit, 91 MPa at
 the 300 N proof pull and 105 MPa at a 345 N landing, so the proof pull itself dents the cap. The jackscrew is now
 M3 x 30: the stack counts both rope turns (D55). The rim end is a 15 mm cantilever at about 10 MPa, and the web between the ab/ad
-tensioner pocket and its lightening hole is 2.4 mm. Proof-pull one printed drum (`docs/rope_routing.md`
+tensioner pocket and its lightening hole is 2.4 mm (`LARGE_DRUM_WEB_MIN`; the holes are sized to keep it, D55). Proof-pull one printed drum (`docs/rope_routing.md`
 section 5) before printing all twelve; if the cap groove dents, sleeve it or deepen the rim. Spanner reach past
 the cranks and plates on an assembled leg is not checked.
 
@@ -2224,10 +2230,12 @@ fuse pads (y = 37.6 to 49.6 mm, out 36 mm past the +X wall), so the lead also be
 | A shorter rule | Take the run as it is and write the guides' limit as 180 mm | none; a longer unfused lead |
 
 Until then `docs/wiring.md` section 1 says to measure the run and not put the pack on over 150 mm. The cradle
-prints on its closed +Y wall (`stl/manifest.csv`), with supports under the rails' ends: with Z up, the key's pull
+prints on its closed +Y wall (`stl/manifest.csv`), with supports under both rails' full length and the tie pads: with Z up, the key's pull
 lifts each pad's bridge across its layers, and a ±X wall, first chosen for that, touches the bed only at the
 rails' ends, 36 mm out from it (Neon re-check 2026-12-02, dog1-hardware-3 R3-2). With Y up the key's pull (+Z) and
-the ties' (+X) both lie in the layers, and the tunnels along Y print upright. The key is pulled straight up from above
+the ties' (+X) both lie in the layers, and the tunnels along Y print upright. The price: the two battery strap ears
+at the open -Y end bridge 22 mm over their slots, and a pack thrown forward in a fall pulls them across the layers
+(re-check dog1-hardware-4 R4-5); look at them after any fall. The key is pulled straight up from above
 the cradle. Checks: the
 tunnels are open end to end and closed on the outside, the pads stand on the wall clear of the adapter screws,
 and a box round the pads, the fixed half, the key with its loop and the fuse holder (`key_envelope`) is clear of
@@ -2297,7 +2305,8 @@ drum's thin web.
 so the second turn may lie on the first. Counting both (`TENSIONER_ROPE_LAYERS`) makes the stack 25.9 mm, past
 the M3 x 25 (which had 0.1 mm to spare with one layer), and `tensioner_screw_length()` picks M3 x 30 from the
 stocked lengths. The builders' checks pass with it: the screw passes the block, the hardware is clear over the
-travel, and the ab/ad fixed ends clear the pitch motors by 8.83 mm (left) and 5.37 mm (right) drawn fully in.
+travel, and the ab/ad fixed ends clear the pitch motors by 8.83 mm (left) and 5.37 mm (right) drawn fully in
+(with the screw axis then; once it came 0.6 mm lower, below, the re-check measured 8.54 and 4.93 mm).
 The BOM line is now M3 x 30 at the same price; `tests/test_bom.py` checks the line against the computed length.
 Larger washers (DIN 9021, 9 mm) would keep the turns side by side but add 0.6 mm and would need the pockets checked.
 After the re-check (2026-12-02, dog1-hardware-1 F3): the screw length counted both turns but `tensioner_layout()` did
@@ -2310,12 +2319,13 @@ The axis now keeps a rope diameter more there (0.6 mm lower), the washers are DI
 (7.0 x 0.5 mm: 0.37 mm from the rope to the head's corners on the real path, at full slack and full travel, over both
 turns; 1 mm in from both drum faces, where the 9 mm washer was flush), the DIN 9021 pack is off the BOM, and the
 tail's pocket is 1.3 mm longer for two turns lying side by side and flattened. The stack is 25.9 mm, M3 x 30.
-Drums and carriers are regenerated and the termination checks pass on the centre line of the turn next to the head.
-The stacked turn and the rope's surface do not: see the next paragraph.
+Drums and carriers are regenerated and the termination checks pass for the screw, the block and the hardware. The
+rope's path off the cap does not: see the next paragraph.
 
 **The rope off the cap and into the clamp: the owner's call, with the cap.** Asked over its surface, not only its
-centre line, the rope's straight run off the cap crosses the corner where the rim's inner face begins, 0.1 mm (the
-turn next to the head, at full slack) to 0.7 mm (the stacked turn, whose centre line is 0.2 mm in) into it, so the rope bears on that printed corner
+centre line, the rope's straight run off the cap crosses the corner where the rim's inner face begins, 0.07 mm at
+full slack to 0.5 mm with the screw drawn fully in (its centre line by 0.005 mm there; one strand comes off the cap
+whichever turn it becomes, re-check dog1-hardware-4 R4-2), so the rope bears on that printed corner
 as it leaves the cap. It then turns 74 to 85 deg over the head-side washer's stamped rim into the clamp. Neither is
 in any check that passes: `rope_surface_open()` is a strict expected failure (`tests/test_cad.py`). A relief along
 the rope's run in the rim's inner face (a CAD change, the 8 pitch drums and 4 carriers reprinted, all held under
@@ -2341,9 +2351,12 @@ proven only to their working peak, never above it, until the caps change.
 | A metal sleeve on each cap | D49's fallback: thin brass tube over the cap | about 5 dollars of tube; fitting by hand, no CAD |
 | Keep the PETG cap | Stand tests only stay under 170 N; walking and landings dent the caps; look at them every session | none |
 
-**The ab/ad web: already flagged** (D49): the web between the ab/ad tensioner pocket and the drum's outer lightening
-hole is 2.4 mm (the review says 2.48). Closing that hole is a change to the carriers, which D47 holds; the 170 N
-proof pull loads that end before roping.
+**The ab/ad web** (D49): the web between the ab/ad tensioner pocket and the drum's outer lightening hole was
+2.4 mm (the review says 2.48). Lowering the screw axis for the rope over the washer (above) took it to 1.46 mm
+(re-check 2026-12-02, dog1-hardware-4 R4-1). The lightening holes are now sized from the pockets (`abad_holes()`):
+the outer two shrink from 12.6 to 11.7 mm radius and every hole keeps `LARGE_DRUM_WEB_MIN`, 2.4 mm, to every pocket,
+a design check and a test. The carriers are regenerated, still held under D47; the 170 N proof pull loads that end
+before roping.
 
 **The ab/ad drum's layers: the owner's call, with the carriers.** The carriers print with Y up (D17), so the layers
 run across the ab/ad drum's plane. The drum's ends sit at 113 and 282 deg (left leg; mirrored on the right), so 92
@@ -2384,12 +2397,15 @@ hubs: M3 x 4 cup-point set screws are added (M27).
 
 **Bench, before any drive is roped** (`docs/rope_routing.md` section 3): measure mu on a printed small drum, and
 pull the rope through the cross hole of a spare printed drum with 0.9 turn wound, to 170 N and then 345 N, the
-strand of a hard landing (196 to 260 N on the hole after the turn's friction), with the hub held in soft vice jaws
-so the set screw carries nothing. Then pull again with only the set screw holding, on a 5 mm steel rod with a filed
-flat, never a motor's shaft: 170 N is 1.0 Nm on the hub, 345 N is 2.3 Nm, about 900 N at the flat, 1.8 times the
-motor's limit. Slipping below 170 N means the hub cannot carry the motor's torque; between 170 and 345 N, a hard
-landing loses the joint's zero (Neon re-check 2026-12-02, dog1-hardware-3 R3-3: the 345 N pull ran through the set
-screw, on a spare motor's shaft if one was used, and this paragraph still said 260 N).
+strand of a hard landing (196 to 260 N on the hole after the turn's friction), on a spare joint-B drum whose 22 mm
+hub is held in soft vice jaws clear of its set screw, so the set screw carries nothing. Then, on a second spare drum
+held only by its set screw on a 5 mm silver-steel rod with a filed flat (never a motor's shaft), clamped at the hub
+face: 185 N against 32 N is 1.1 Nm on the hub, the motor's tested 1.09 Nm (D39), and 345 N is 2.3 Nm, about 900 N at
+the flat, 2.1 times it. Slipping below 185 N means the hub cannot carry the motor's torque; between 185 and 345 N, a
+hard landing moves the joint's zero, which a mark across drum and shaft shows and calibration section 3 resets by
+hand (Neon re-check 2026-12-02, dog1-hardware-3 R3-3 and dog1-hardware-4 R4-3: the 345 N pull ran through the set
+screw, the jaws then crushed the 4 mm hub that test (3) used, a rod held by its far end bent, and the pull stopped
+under the motor's torque).
 
 ## D57. Electrical integration: CAN ground, the 5 V buck, the Teensy's USB, the Pi's supply, the FSR wires (Neon review 2026-12-02, M26 electrical half, dog1 minors)
 

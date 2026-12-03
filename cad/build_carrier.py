@@ -88,6 +88,52 @@ def pitch_motor_envelope(side: int, joint: str, margin: float = 0.0):
     return _ycyl(side * y0, side * P.PITCH_MOTOR_FACE_Y, cx, cz, P.MOTOR_DIA / 2 + margin)
 
 
+def _pocket_outline(centre: float, half: float) -> list[tuple[float, float]]:
+    """Points along the edges of the tensioner pockets at both ends of a large drum sector, in the drum's sketch frame,
+    as _terminate cuts them (inside the rim's inner face)."""
+    lay = tensioner_layout()
+    r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
+    pts = []
+    for end in (1, -1):
+        xy, _ = _end_frame(centre, half, end)
+        for s0, s1, depth in lay["pockets"]:
+            n0 = lay["axis_r"] - depth
+            for i in range(81):
+                f = i / 80
+                for s, n in ((s0 + (s1 - s0) * f, n0), (s0 + (s1 - s0) * f, r_in), (s0, n0 + (r_in - n0) * f),
+                             (s1, n0 + (r_in - n0) * f)):
+                    x, y = xy(s, n)
+                    if math.hypot(x, y) <= r_in:
+                        pts.append((x, y))
+    return pts
+
+
+def abad_holes(side: int) -> list[tuple[float, float, float]]:
+    """The ab/ad drum's three lightening holes (x, y, radius) in its sketch frame: each at most 0.55 of the web's span
+    across, and small enough to leave LARGE_DRUM_WEB_MIN to every tensioner pocket. The pockets moved when the screw
+    axis came down for the rope over the washer, and the outer holes left 1.46 mm (Neon re-check 2026-12-02,
+    dog1-hardware-4 R4-1)."""
+    centre, half = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2
+    r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
+    r_hc = (P.CARRIER_HUB_R + r_in) / 2
+    hole_r = 0.55 * (r_in - P.CARRIER_HUB_R) / 2
+    pts = _pocket_outline(centre, half)
+    out = []
+    for k in (-1, 0, 1):
+        a = math.radians(centre + k * half / 2)
+        x, y = r_hc * math.cos(a), r_hc * math.sin(a)
+        room = min(math.hypot(px - x, py - y) for px, py in pts) - P.LARGE_DRUM_WEB_MIN
+        out.append((x, y, min(hole_r, room)))
+    return out
+
+
+def abad_web_mm(side: int) -> float:
+    """Least PETG between a lightening hole and a tensioner pocket on the ab/ad drum."""
+    centre, half = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2
+    pts = _pocket_outline(centre, half)
+    return min(math.hypot(px - x, py - y) - r for x, y, r in abad_holes(side) for px, py in pts)
+
+
 def abad_drum(side: int):
     """Ab/ad large drum in the body frame (front end)."""
     centre = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
@@ -100,13 +146,8 @@ def abad_drum(side: int):
     web = _sector(r_in + 0.5, half, tw, (T - tw) / 2, centre)
     hub = cq.Workplane("XY").circle(P.CARRIER_HUB_R).extrude(T)
     drum = rim.union(web).union(hub)
-    r_hc = (P.CARRIER_HUB_R + r_in) / 2
-    hole_d = 0.55 * (r_in - P.CARRIER_HUB_R)
-    for k in (-1, 0, 1):
-        a = math.radians(centre + k * half / 2)
-        drum = drum.cut(
-            cq.Workplane("XY").center(r_hc * math.cos(a), r_hc * math.sin(a)).circle(hole_d / 2).extrude(T)
-        )
+    for x, y, r in abad_holes(side):
+        drum = drum.cut(cq.Workplane("XY").center(x, y).circle(r).extrude(T))
     drum = drum.cut(cq.Solid.makeTorus(r_eff, P.ROPE_DIAMETER / 2 + 0.1).translate(cq.Vector(0, 0, T / 2)))
     drum = _terminate(drum, centre, half)
     shape = drum.val().transformShape(abad_drum_plane(side).rG)
@@ -289,6 +330,8 @@ def design_checks(side: int, wp: cq.Workplane, hip) -> dict[str, bool]:
     checks["carrier clear of the ab/ad rope strands at every ab/ad angle"] = "strands" not in hit
     checks["carrier clear of the pitch drum and crank hub sweeps"] = not any(_hits(s, b) for b in pitch_drum_bands(side))
     checks["carrier clear of the pitch motors and small drums"] = not any(_hits(s, o) for _n, o in pitch_drive_solids(side))
+    checks[f"ab/ad drum keeps {P.LARGE_DRUM_WEB_MIN} mm between its pockets and lightening holes"] = (
+        abad_web_mm(side) >= P.LARGE_DRUM_WEB_MIN - 1e-9)
     return checks
 
 
