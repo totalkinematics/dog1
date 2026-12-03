@@ -66,7 +66,7 @@ MATERIAL.update({f"capstan_drum_{c}_{j}": "PETG" for c in ("fl", "fr", "bl", "br
 # fits_bed_as is the rotation on the bed in the orientation the part must print in.
 LINKS = ("leg_crank", "leg_distal_front", "leg_distal_rear_left", "leg_distal_rear_right")
 PRINT_ORIENTATION = {
-    "chassis_core_front": "standing on its splice face (D8)",
+    "chassis_core_front": "standing on its splice face (D8); supports under the four IMU standoffs",
     "chassis_core_rear": "standing on its splice face (D8)",
     "hip_block_front": "standing on its end plate; supports under the motor plates and housings (D16)",
     "hip_block_rear": "standing on its end plate; supports under the motor plates and housings (D16)",

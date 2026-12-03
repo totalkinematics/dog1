@@ -1,5 +1,5 @@
 part,qty,material,volume_cm3,extents_mm,watertight,fits_bed_as,print_orientation
-chassis_core_front,1,PLA+,335.76,160.0 x 100.0 x 110.0,True,x-up rot 0 deg,standing on its splice face (D8)
+chassis_core_front,1,PLA+,335.76,160.0 x 100.0 x 110.0,True,x-up rot 0 deg,standing on its splice face (D8); supports under the four IMU standoffs
 chassis_core_rear,1,PLA+,335.55,160.0 x 100.0 x 110.0,True,x-up rot 0 deg,standing on its splice face (D8)
 cam_mount,1,PLA+,25.1,75.6 x 100.0 x 31.7,True,x-up rot 0 deg,any that fits
 tof_mount,1,PLA+,11.57,39.9 x 40.0 x 40.0,True,x-up rot 0 deg,any that fits
