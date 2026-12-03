@@ -188,15 +188,19 @@ TENSIONER_TRAVEL = 8.0
 TENSIONER_BLOCK_W = LARGE_DRUM_RIM_THICK   # flush with both drum faces
 TENSIONER_BLOCK_L = 7.0                    # along the screw; the nylon-insert nut bears on it
 TENSIONER_HEAD_H = 2.0                     # ISO 4017 M3 hex head (5.5 AF, as the nuts)
-TENSIONER_WASHER_D = 7.0                   # DIN 125 M3 washer
-TENSIONER_WASHER_T = 0.5
+# DIN 9021 M3 large washer: with the 7 mm DIN 125 the rope's line from the cap into the clamp crossed the hex
+# head's corners by up to 0.5 mm once both turns were counted; the 9 mm face takes it 0.4 mm clear (Neon re-check
+# 2026-12-02, dog1-hardware-1 F3)
+TENSIONER_WASHER_D = 9.0
+TENSIONER_WASHER_T = 0.8
 TENSIONER_NYLOCK_H = 4.0                   # DIN 985 M3 nylon-insert nut
 TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at full slack
 TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
 TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
 TENSIONER_SCREW_LENGTHS = (16, 20, 25, 30, 35, 40)   # stocked M3 hex head lengths
-# The rope's two turns round the screw may lie on each other: a DIN 125 washer leaves a 1.9 mm ledge
+# The rope's two turns round the screw may lie on each other: a DIN 125 washer left a 1.9 mm ledge
 # round the 3.2 mm bore, under two rope diameters, and the clamped rope flattens wider (Neon review C33).
+# The DIN 9021's 2.9 mm ledge may take them side by side, but the stack still counts both.
 TENSIONER_ROPE_LAYERS = 2
 
 

@@ -119,7 +119,8 @@ turn freely; tape the large drum in place so it stays there.
 4. **Fixed end.** Both ends of every large drum are the same: the rim stops
    in a grooved half-round cap, and just inside it an end block carries an
    M3 x 30 hex head jackscrew (in order: head, washer, washer, clamp nut, the
-   block, washer, nylon-insert nut). On the ab/ad drums the fixed end is the
+   block, washer, nylon-insert nut). The washers are the 9 mm DIN 9021 ones,
+   not the 7 mm DIN 125: a small washer leaves the rope rubbing the screw head. On the ab/ad drums the fixed end is the
    one next to the pitch motors; on the pitch drums, either. Run its
    nylon-insert nut on until the clamp nut sits against the block: the fixed
    end uses none of the travel. Lead the rope along the groove to the end of

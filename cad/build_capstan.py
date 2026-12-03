@@ -121,7 +121,9 @@ def tensioner_layout() -> dict:
     the screw, its head and the clamp by up to +TENSIONER_TRAVEL."""
     L, w, tr = P.TENSIONER_BLOCK_L, P.TENSIONER_WASHER_T, P.TENSIONER_TRAVEL
     r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
-    head = -L / 2 - tr - P.M3_NUT_THICK - 2 * w - P.ROPE_DIAMETER   # under the head
+    # under the head: both rope turns may stack between the washers (TENSIONER_ROPE_LAYERS; Neon re-check
+    # 2026-12-02, dog1-hardware-1 F3: the layout kept one layer after the screw length counted two)
+    head = -L / 2 - tr - P.M3_NUT_THICK - 2 * w - P.TENSIONER_ROPE_LAYERS * P.ROPE_DIAMETER
     head_top = head - P.TENSIONER_HEAD_H
     nylock_end = L / 2 + w + P.TENSIONER_NYLOCK_H
     tail = head + P.tensioner_screw_length()
@@ -241,7 +243,7 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
         a_top = math.atan2(cn, cs)
         rope = [(r_eff * math.cos(a_top - 0.02 * k), r_eff * math.sin(a_top - 0.02 * k), 0.0) for k in range(1, 10)]
         for shift in (0.0, tr):
-            es = lay["head"] + P.TENSIONER_WASHER_T + P.ROPE_DIAMETER / 2 + shift
+            es = lay["head"] + P.TENSIONER_WASHER_T + P.ROPE_DIAMETER / 2 + shift   # the turn next to the head
             en = r_s + P.TENSIONER_WASHER_D / 2 - P.ROPE_DIAMETER / 2
             a_off = math.atan2(en - cn, es - cs) - math.acos(rho / math.hypot(es - cs, en - cn)) + 2 * math.pi
             rope += [(cs + rho * math.cos(a), cn + rho * math.sin(a), 0.0)
@@ -249,7 +251,39 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
             ps, pn = cs + rho * math.cos(a_off), cn + rho * math.sin(a_off)
             rope += [(ps + (es - ps) * k / 8, pn + (en - pn) * k / 8, 0.0) for k in range(1, 9)]
         out[f"{tag}: rope path open from the groove round the cap to the clamp"] = clear(rope)
+    # The rope's line into the clamp passes the screw's hex head: keep it off the head's corners, for the turn
+    # next to the head and the one stacked on it, at full slack and full travel (Neon re-check 2026-12-02,
+    # dog1-hardware-1 F3). In the block frame, the head spans head_top..head (moved by the travel), out to its
+    # corners' radius about the screw axis.
+    out["rope clears the screw head's corners"] = rope_head_clearance_mm() >= 0.3
     return out
+
+
+def rope_head_clearance_mm() -> float:
+    """Least gap from the rope's surface to the jackscrew's hex head corners, along the rope's path from the cap
+    into the washer gap, over both stacked turns and the whole travel (block frame, in the rope's plane)."""
+    lay = tensioner_layout()
+    r_s, r_c = lay["axis_r"], lay["cap_c"]
+    rho = P.CAPSTAN_LARGE_DRUM_D_EFF / 2 - r_c
+    cs = lay["head_top"]
+    cn = math.sqrt(r_c ** 2 - cs ** 2)
+    a_top = math.atan2(cn, cs)
+    corner = P.M3_NUT_AF / math.sqrt(3)
+    best = math.inf
+    for shift in (0.0, P.TENSIONER_TRAVEL):
+        for layer in range(P.TENSIONER_ROPE_LAYERS):
+            es = lay["head"] + P.TENSIONER_WASHER_T + P.ROPE_DIAMETER * (layer + 0.5) + shift
+            en = r_s + P.TENSIONER_WASHER_D / 2 - P.ROPE_DIAMETER / 2
+            a_off = math.atan2(en - cn, es - cs) - math.acos(rho / math.hypot(es - cs, en - cn)) + 2 * math.pi
+            path = [(cs + rho * math.cos(a), cn + rho * math.sin(a))
+                    for a in (a_top + (a_off - a_top) * k / 100 for k in range(101))]
+            ps, pn = path[-1]
+            path += [(ps + (es - ps) * k / 100, pn + (en - pn) * k / 100) for k in range(1, 101)]
+            h0, h1 = lay["head_top"] + shift, lay["head"] + shift
+            for s, n in path:
+                gap = math.hypot(max(h0 - s, 0.0, s - h1), max(abs(n - r_s) - corner, 0.0)) - P.ROPE_DIAMETER / 2
+                best = min(best, gap)
+    return best
 
 
 def crank_bolt_angles_deg() -> list[float]:

@@ -68,6 +68,24 @@ def test_main_switch_is_tied_to_the_cradle_wall():
     assert clear >= P.CRADLE_LEG_CLEARANCE_MIN, who
 
 
+def test_rope_into_the_clamp_clears_the_jackscrew_head(monkeypatch):
+    """Neon re-check 2026-12-02, dog1-hardware-1 F3: the screw length counted both rope turns between the washers, but
+    the layout still put the head one rope diameter closer, so the head the CAD checked was not the one that is
+    fitted, and with DIN 125 washers the rope's line from the cap into the clamp crossed the hex head's corners by up to
+    0.5 mm. The layout counts both turns, and the 9 mm DIN 9021 washers take the rope 0.4 mm clear."""
+    from cad import build_capstan as C
+    from cad import parameters as P
+
+    lay = C.tensioner_layout()
+    L = P.TENSIONER_BLOCK_L
+    under = -L / 2 - P.TENSIONER_TRAVEL - P.M3_NUT_THICK - 2 * P.TENSIONER_WASHER_T - lay["head"]
+    assert under == pytest.approx(P.TENSIONER_ROPE_LAYERS * P.ROPE_DIAMETER)
+    assert lay["tail"] - lay["head"] == P.tensioner_screw_length()
+    assert C.rope_head_clearance_mm() >= 0.3
+    monkeypatch.setattr(P, "TENSIONER_WASHER_D", 7.0)   # DIN 125
+    monkeypatch.setattr(P, "TENSIONER_WASHER_T", 0.5)
+    assert C.rope_head_clearance_mm() < 0.0
+
 def test_large_drum_rope_terminations_open():
     """Review 2026-12-01, D1M-2: on a mirrored pitch drum and both ab/ad drums, asked point by
     point, the screw passes the block, the screw hardware is clear over the whole travel, the

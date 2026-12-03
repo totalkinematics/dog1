@@ -2274,6 +2274,13 @@ stocked lengths. The builders' checks pass with it: the screw passes the block, 
 travel, and the ab/ad fixed ends clear the pitch motors by 8.83 mm (left) and 5.37 mm (right) drawn fully in.
 The BOM line is now M3 x 30 at the same price; `tests/test_bom.py` checks the line against the computed length.
 Larger washers (DIN 9021, 9 mm) would keep the turns side by side but add 0.6 mm and would need the pockets checked.
+After the re-check (2026-12-02, dog1-hardware-1 F3): the screw length counted both turns but `tensioner_layout()` did
+not, so the CAD's head sat one rope diameter nearer the block than the fitted one; counted, the rope's line from the
+cap into the clamp crossed the hex head's corners by up to 0.5 mm with DIN 125 washers. The jackscrews now take
+DIN 9021 washers (9.0 x 0.8 mm), which carry the rope's exit 1 mm further out: 0.42 mm clear of the corners at full
+slack and full travel, over both turns (`rope_head_clearance_mm()`, part of the termination checks). The stack is
+26.8 mm, still M3 x 30; the drums and carriers are regenerated and every termination check passes. The BOM keeps a
+DIN 125 pack for the foot clamps and adds a DIN 9021 pack (6.99 USD, estimate).
 
 **The cap: the owner's call.** The rope turns round a 3.9 mm half-round cap whose groove root is 3.3 mm from its
 centre (D/d 6.6). The line pressure T / (r d) is 30 MPa at the 100 N preload, 51 MPa at the torque limit's 168 N,
@@ -2375,7 +2382,7 @@ pull the rope through the cross hole of a spare printed drum with 0.9 turn wound
   against 5.99. `tests/test_bom.py` checks the tube against `MR106_INNER_LAND_D` and the knee gap.
 - **Set screws.** Nothing bought the small drums' grub screws (the M3 assortment is socket heads): M3 x 4 cup
   point set screws (DIN 916), 12 needed; the hub wall is 3.45 mm. 5.99 dollars.
-- Totals: **$2,289.18** as bought and **$2,344.18** with the Pi 4 at replacement price (README), against $2,200.
+- Totals: **$2,296.17** as bought and **$2,351.17** with the Pi 4 at replacement price (README), against $2,200.
 
 **The owner's call (your decision 6, with new numbers).**
 - **Knee pin.** The 6 x 30 pin is pressed into the rear distal link's 8 mm PETG hole and loaded 17.5 mm out, at
