@@ -1813,6 +1813,8 @@ pack trip also cuts the Pi 4 mid-write and the Teensy. Feeding the bucks from be
 longer removes all power, and the guides' "main switch off" before working on the robot would have to name
 both switches.
 
+What the fuse does not protect, and the branch fuses and bus clamp the owner may add: D52.
+
 ## D43. Power-up pose rule for the single-turn encoders (review 2026-12-01, D1E-8)
 
 **Why.** Each AS5047P is absolute over one motor turn. One motor turn is 360 / 9.6 = 37.5 deg at the joint, and
@@ -2137,3 +2139,38 @@ its encoder answers went on).
 - A one-way silence (the Teensy deaf, the driver not) costs a Teensy reset though the turn was right.
 - It needs the watchdog on and shorter than 200 ms. With it off every silence reads as a restart (safe, a reset
   each time); `firmware/xdrive_config.py` reads it back (the check's C6).
+
+## D52. What the 40 A fuse protects; branch fuses and a bus clamp are the owner's call (amends D42; Neon review 2026-12-02, C31 (1))
+
+**Why.** One 40 A blade fuse sits between the pack and a 12 AWG star bus that feeds twelve 16 AWG driver drops and
+both bucks. The review said a partial fault on a branch never opens it, that the fuse had no d.c. or interrupting
+rating, and that nothing clamps the bus when the pack is cut off while a driver brakes.
+
+**The numbers** (Littelfuse ATOF sheet, the 257 ATO series' successor, same ratings): a 35 or 40 A blade carries its
+rating for 100 h, opens in 0.75 to 600 s at 135% (54 A) and in 0.15 to 5 s at 200% (80 A); it is rated 32 V d.c. and
+1000 A interrupting. So a fault of 25 to 40 A on a 16 AWG drop or a buck feed never opens it, and one of 54 A may run
+for ten minutes: the fuse protects the 12 AWG trunk, not the branches. The first draft of D42 did not say so, and a
+buck fed from the wiring lot's 24 AWG would have had no protection at all.
+
+Regenerated energy: a full pack is 25.2 V and every driver trips at 26.5 V (D40) and goes idle, which stops it
+braking. A coasting motor cannot lift the bus by itself: at the 15 rad/s slew limit the motor turns 22.9 turn/s,
+1375 rpm, which at 170 KV is 8.1 V of back-EMF, under the pack. The bus rises only while a driver brakes with the
+pack cut off (key pulled, fuse open, the pack's own cut-out), into the drivers' own capacitors, until its 26.5 V trip.
+The LM2596 takes 40 V; a generic module's input capacitor may be rated 35 V or lower, and so may the Pi buck's.
+
+**Now** (`docs/wiring.md` section 1 and 7, `docs/safety.md` section 4, BOM): both bucks are fed with 16 AWG from the
+star bus; the fuse is a branded ATO or ATOF blade marked 32 V; the guides say what the fuse does not cover; the key
+is the e-stop, and an ordinary switch-off disarms first; before the bucks are powered their input capacitors and
+rated input are read (35 V or more); after each of the first powered sessions the drops, the buck feeds and the
+e-box walls are looked over for heat marks. D40's bench test (swing and stop a joint with the pack full, read
+`vbus_voltage`) stays the check on regeneration.
+
+**The owner's call** (each part adds to a BOM already over the ceiling, D46):
+
+| Option | What | Cost (estimates) |
+|---|---|---|
+| Buck branch fuses | An inline ATM or ATO holder with a 2 A fuse on each buck's 16 AWG feed, at the star bus | about 6 dollars |
+| Driver branch fuses | A 12-way ATO block at the star bus with a 15 A fuse per drop: a stalled driver at its limit draws about 6 A from the bus (D42), and a 15 A blade lets 20 A run for up to 10 min, which 16 AWG silicone carries. Needs floor space the e-box lacks until D36 places the drivers | about 20 to 25 dollars |
+| Bus clamp | A 5KP26A TVS (26 V stand-off, 28.9 V breakdown) and a 470 uF 50 V low-ESR capacitor across the star bus, for a driver that does not trip in time | about 3 to 5 dollars |
+
+All three: about 30 to 36 dollars.

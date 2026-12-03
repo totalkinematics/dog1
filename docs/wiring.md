@@ -17,13 +17,13 @@ Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
   -> 12 AWG lead down through the cradle floor and the e-box lid hole (x = 50 mm)
   -> 24 V star bus in the e-box (12 AWG)
        -> 12x XDrive Mini, 16 AWG drop each (motor and logic power)
-       -> LM2596 buck, set to 5.0 V  -> Teensy 4.1 VIN
-       -> 24 V to 5.1 V 5 A buck     -> plain USB-C lead -> Pi 4 USB-C input
+       -> 16 AWG feed -> LM2596 buck, set to 5.0 V  -> Teensy 4.1 VIN
+       -> 16 AWG feed -> 24 V to 5.1 V 5 A buck     -> plain USB-C lead -> Pi 4 USB-C input
 ```
 
 | Rail | Source | Loads | Notes |
 |---|---|---|---|
-| 24 V (18-25 V on the pack) | battery through the fuse and loop key | 12 XDrives | 12 AWG from the adapter to the star bus; 16 AWG drops, XT60 on each |
+| 24 V (18-25 V on the pack) | battery through the fuse and loop key | 12 XDrives, both bucks | 12 AWG from the adapter to the star bus; 16 AWG drops, XT60 on each; 16 AWG to each buck input, never the wiring lot's 24 AWG (D52) |
 | 5.0 V | LM2596 | Teensy 4.1 (VIN) | Set the output with a meter **before** connecting the Teensy |
 | 3.3 V | Teensy's own regulator | BNO086, VL53L1X, SN65HVD230 | Under 250 mA in total |
 | 5.1 V | dedicated 5 A buck | Pi 4, Camera Module 3, 30 mm fan | At least 3 A continuous (D2) |
@@ -64,6 +64,16 @@ protects that wire, not the robot: at the 20.6 A current limit a motor
 dissipates 62 W (124 W if the 195 mOhm is per phase), so eight pitch joints
 held at the limit draw 23-45 A and all twelve 34-68 A. A pile-up or a stall at
 the limit can blow the fuse or trip the pack, and the robot drops.
+
+**What the 40 A fuse does not cover (D52).** A blade fuse carries its rating
+for 100 h, may take 10 minutes to open at 54 A and opens within 5 s only at
+80 A. A partial short of 25 to 40 A on a 16 AWG drop or a buck feed never
+opens it. Branch fuses and a bus clamp are not fitted (the owner's call,
+D52). Until they are: feed both bucks with 16 AWG from the star bus, never
+the wiring lot's 24 AWG; buy a branded ATO or ATOF fuse marked 32 V (Littelfuse
+rates it 1000 A interrupting; a full pack is 25.2 V and the drivers trip at
+26.5 V, D40); and keep the key as the e-stop: for an ordinary switch-off,
+disarm first, so the key does not break the motors' current.
 
 ---
 
@@ -192,9 +202,12 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
 1. With the battery out, check for no short between 24 V and ground at the
    star bus.
 2. CANH to CANL: about 60 ohm.
-3. Power the bucks alone from a current-limited bench supply at 24 V (1 A
-   limit): LM2596 reads 5.0 V, Pi buck reads 5.1 V. Only then connect the
-   Teensy and the Pi.
+3. Read the voltage printed on each buck module's input capacitor, and the
+   module's rated input: 35 V or more on both (the LM2596 takes 40 V; the
+   drivers let the bus reach 26.5 V before they trip, D40, D52). Replace a
+   module with 25 V capacitors. Then power the bucks alone from a
+   current-limited bench supply at 24 V (1 A limit): LM2596 reads 5.0 V, Pi
+   buck reads 5.1 V. Only then connect the Teensy and the Pi.
 4. **Pack and adapter, before the legs are roped.** Load the pack through the
    adapter, fuse and loop key with a resistive load (or the motors held at
    their limit on the stand) at about 20, 30 and 40 A for 2 s each. Note
