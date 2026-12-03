@@ -99,9 +99,11 @@ def key_tunnel_boxes() -> list[tuple[tuple, tuple]]:
 
 def key_envelope() -> tuple[np.ndarray, np.ndarray]:
     """Box round the pads and what is tied to them (the fixed half with the key and its loop above it,
-    the fuse holder), for the clearance checks."""
+    the fuse holder), for the clearance checks. It starts on the rails' tops: the lowest pad's lower edge is
+    17 mm above them, and only the leads below it bend round the +Y rail (D53). From the sleeve's underside it
+    reached 1.5 mm into that rail, a clash no check asked about (Neon re-check 2026-12-02, dog1-hardware-3 R3-5)."""
     ys = [y for y, _h in P.KEY_TIE_PADS]
-    lo = np.array([CX + W, min(ys) - P.KEY_TIE_PAD_W / 2 - 2.0, Z_BOT])
+    lo = np.array([CX + W, min(ys) - P.KEY_TIE_PAD_W / 2 - 2.0, RAIL_Z1])
     hi = np.array([CX + W + P.KEY_TIE_PAD_T + P.KEY_PART_T, max(ys) + P.KEY_TIE_PAD_W / 2 + 2.0, Z_BOT + P.KEY_TOP_Z])
     return lo, hi
 
@@ -290,6 +292,9 @@ def design_checks(cradle: cq.Workplane) -> dict[str, bool]:
     for name, other in (("camera bracket", cam_mount().val()), ("front hip block", hip_block_front().val()),
                         ("front core half", core_half(front=True).val())):
         checks[f"main switch and fuse clear of the {name}"] = key_box.intersect(other).Volume() < TOL_MM3
+    rails = [_box(-RAIL_X, RAIL_X, sy * RAIL_Y - RAIL_HW, sy * RAIL_Y + RAIL_HW, Z_LID_TOP, RAIL_Z1).val() for sy in (1, -1)]
+    checks["main switch and fuse clear of the cradle's rails"] = all(key_box.intersect(r).Volume() < TOL_MM3 for r in rails)
+    checks["what is tied to the pads stays above the rails"] = min(h for _y, h in P.KEY_TIE_PADS) - P.KEY_TIE_PAD_H / 2 >= RAIL_Z1 - Z_BOT
     checks.update(key_pad_checks(cradle))
     checks[f"same-side front and rear legs clear by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm in x"] = (
         same_side_leg_gap() >= P.CRADLE_LEG_CLEARANCE_MIN

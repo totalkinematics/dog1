@@ -73,7 +73,10 @@ PRINT_ORIENTATION = {
     # Not settled (D55): nothing flat stands on the bed, and with Y up the ab/ad drum's ends pull across the layers.
     **{f"carrier_{c}": "not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
        for c in ("fl", "fr", "bl", "br")},
-    "battery_cradle": "on a side wall, never its floor: with Z up the key's pull lifts each tie pad's bridge across its layers (D53)",
+    # On its closed +Y wall, the one flat face (11 439 mm2): its +-X walls touch the bed only at the rails' ends, 36 mm
+    # out, and with Z up the key's pull lifts each pad's bridge across its layers. With Y up the key's pull and the
+    # ties' are both in the layers (Neon re-check 2026-12-02, dog1-hardware-3 R3-2).
+    "battery_cradle": "on its closed +Y wall; supports under the rails' ends; the key's and the ties' pulls lie in the layers (D53)",
     **{n: "flat on a link face, layers along the link" for n in LINKS},
     **{f"capstan_drum_{c}_{j}": "flat on a face" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
     "capstan_small_drum_a": "axis vertical",
@@ -83,7 +86,7 @@ PRINT_UP = {
     "chassis_core_front": "x", "chassis_core_rear": "x",          # the splice face at x = 0
     "hip_block_front": "x", "hip_block_rear": "x",                # the end plate
     **{f"carrier_{c}": "y" for c in ("fl", "fr", "bl", "br")},    # bed fit only (D55)
-    "battery_cradle": "x",                                        # layers along the key's pull
+    "battery_cradle": "y",                                        # the +Y wall on the bed
     **{n: "z" for n in LINKS},
     **{f"capstan_drum_{c}_{j}": "z" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
     "capstan_small_drum_a": "z", "capstan_small_drum_b": "z",

@@ -243,12 +243,16 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
 ## 7. Before first power
 
 1. With the battery out, check for no short between 24 V and ground at the
-   star bus. Before that, read what arrived (D52): the 12 and 16 AWG wire's
-   listing or jacket for its gauge and strand count (no figure for its
-   current is sourced: 12 AWG is taken as about 41 A, and the 40 A fuse lets
-   54 A run for ten minutes), the fuse's maker and its 32 V marking, and the
-   Power Wheels adapter's own lead: 12 AWG or heavier, or re-lead it with
-   the BOM's 12 AWG before it carries the trunk's current.
+   star bus. Before that, read what arrived (D52), and stop on any of these:
+   the 12 and 16 AWG wire's listing or jacket must give its gauge, and its
+   strands must be copper through (scrape one: silver-grey under the tin
+   means copper-clad aluminium; send it back). No figure for its current is
+   sourced: 12 AWG is taken as about 41 A, and the 40 A fuse lets 54 A run
+   for ten minutes. The fuse must carry a maker's name and a rating of 32 V
+   or more; an unmarked fuse is replaced by a branded ATO or ATOF one before
+   the pack goes on. The Power Wheels adapter's own lead must be 12 AWG or
+   heavier, or it is re-led with the BOM's 12 AWG before it carries the
+   trunk's current.
 2. CANH to CANL: about 60 ohm. Teensy VIN to the VUSB pad beside the cut
    trace: open circuit (the cut is made, section 1).
 3. Read the voltage printed on each buck module's input capacitor, and the
@@ -269,14 +273,21 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    together with a cable tie lengthwise (over the loop and between the fixed
    half's two leads), pull the loop with the scale at 2 F for 10 s, and cut
    the lash: no tie may slip. If one does, the ties are not enough; D53 lists
-   the fix.
-5. **Pack and adapter, before the legs are roped.** Load the pack through the
-   adapter, fuse and loop key with a resistive load (or the motors held at
-   their limit on the stand) at about 20, 30 and 40 A for 2 s each. Note
-   where the pack cuts out and whether it needs re-seating to recover; write
-   it down. Kobalt publishes no overcurrent figure (D42).
+   the fix. Then measure the positive along its route from where it leaves
+   the adapter to the fuse holder: over 150 mm, stop; the pack does not go on
+   until D53 is settled (section 1).
+5. **Pack and adapter, before the legs are roped.** With a resistive load
+   only (about 1.2, 0.8 and 0.6 ohm rated for 1 kW for 2 s, such as a
+   battery load tester), load the pack through the adapter, fuse and loop
+   key at about 20, 30 and 40 A for 2 s each. Note where the pack cuts out
+   and whether it needs re-seating to recover; write it down. Kobalt
+   publishes no overcurrent figure (D42). Without such a load, leave this
+   for step 7: the motors are never loaded before step 6.
 6. First battery power with the robot on its stand and the motors idle
    (`docs/safety.md`).
+7. If step 5 was left: after step 6, with the robot on its stand, hold the
+   pitch motors at their limit to draw about 20, 30 and 40 A for 2 s each,
+   and note the pack as in step 5.
 
 ---
 

@@ -88,13 +88,15 @@ the others. If it only dents, the drums may be roped for the tests on the
 stand, but no floor test (a hard landing can put about 345 N on a strand,
 D50) until the caps are changed (the owner's call, D55).
 
-**Small drum friction and anchor (D56), on a spare printed small drum.**
-Hold it so it cannot turn: slide it onto a spare motor shaft, or a 5 mm rod
-with a flat filed along it, tighten its M3 set screw on the flat, and clamp
-the shaft in the vice. Mark the drum and the shaft. If the mark moves during
-either test, the hub slipped, not the cord: stop, the result does not count,
-and the slip is a finding of its own (on the robot the set screw carries the
-same torque). (1) Friction: wrap the pre-stretched
+**Small drum friction, anchor and set screw (D56), on a spare printed small
+drum.** Never use a motor's shaft for these: at 345 N the drum turns its
+shaft with 2.3 Nm and pushes it sideways with 345 N. Slide the drum onto a
+5 mm steel rod with a flat filed along it and tighten its M3 set screw on
+the flat. For (1) and (2), clamp the hub, with the rod in it, between soft
+jaws in the vice, so the jaws hold the drum and the set screw carries
+nothing (at 345 N it would carry about 900 N at the flat, 1.8 times the
+motor's torque limit). Mark the drum and the rod; if the mark moves, tighten
+the jaws and start that test again. (1) Friction: wrap the pre-stretched
 cord two full turns round the core, hang 1 kg (9.8 N) from one end, and pull
 the other end with the luggage scale until the cord slips; note the force F.
 mu is ln(F / 9.8) / 12.6; at 0.9 turn friction holds e^(5.65 mu). (2) Anchor:
@@ -109,6 +111,14 @@ the 0.9 turn's friction that puts 196 to 260 N on the hole (D56). The cord
 must not cut, and the hole's edges must not crack or tear. If it fails at
 170 N, do not rope the drives with these drums (the owner's call, D56); if
 only at 345 N, rope them for the stand tests and hold the floor tests.
+(3) Set screw: open the jaws, clamp the rod alone by its far end, and with
+the cord wound as in (2) pull the 0.9-turn half again to 170 N (1.0 Nm on
+the hub, under the motor's 1.25 Nm limit), then 345 N (2.3 Nm, a hard
+landing). The mark must not move at 170 N: if it does, the set screw cannot
+hold the motor's torque, and the drums are not roped (D56). If it moves only
+between 170 and 345 N, a hard landing turns the drum on its shaft and the
+joint loses its zero: rope them for the stand tests, home again after any
+fall, and hold the floor tests (D56).
 
 ---
 
@@ -132,8 +142,7 @@ turn freely; tape the large drum in place so it stays there.
 4. **Fixed end.** Both ends of every large drum are the same: the rim stops
    in a grooved half-round cap, and just inside it an end block carries an
    M3 x 30 hex head jackscrew (in order: head, washer, washer, clamp nut, the
-   block, washer, nylon-insert nut). The washers are the 9 mm DIN 9021 ones,
-   not the 7 mm DIN 125: a small washer leaves the rope rubbing the screw head. On the ab/ad drums the fixed end is the
+   block, washer, nylon-insert nut); the washers are 7 mm DIN 125. On the ab/ad drums the fixed end is the
    one next to the pitch motors; on the pitch drums, either. Run its
    nylon-insert nut on until the clamp nut sits against the block: the fixed
    end uses none of the travel. Lead the rope along the groove to the end of

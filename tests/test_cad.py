@@ -77,25 +77,82 @@ def test_main_switch_is_tied_to_the_cradle_wall():
     assert len(P.KEY_TIE_PADS) >= 3   # two ties on the fixed half, one on its lead pair
     clear, who = B.leg_clearance(B.key_envelope())
     assert clear >= P.CRADLE_LEG_CLEARANCE_MIN, who
+    # Neon re-check 2026-12-02, dog1-hardware-3 R3-5: the box reached into the cradle's own +Y rail, unchecked
+    lo, hi = B.key_envelope()
+    key_box = B._box(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]).val()
+    for sy in (1, -1):
+        rail = B._box(-B.RAIL_X, B.RAIL_X, sy * B.RAIL_Y - B.RAIL_HW, sy * B.RAIL_Y + B.RAIL_HW, B.Z_LID_TOP, B.RAIL_Z1)
+        assert key_box.intersect(rail.val()).Volume() < 1e-3
+    assert min(h for _y, h in P.KEY_TIE_PADS) - P.KEY_TIE_PAD_H / 2 >= B.RAIL_Z1 - B.Z_BOT
 
 
-def test_rope_into_the_clamp_clears_the_jackscrew_head(monkeypatch):
+def test_the_battery_cradle_prints_on_a_flat_face():
+    """Neon re-check 2026-12-02, dog1-hardware-3 R3-2: with X up the cradle stood on its rails' two ends, its side wall
+    36 mm off the bed. Whichever end of its print axis goes down must give a broad flat face, with the key's pull (Z)
+    in the layers."""
+    import cadquery as cq
+
+    from cad import build_battery as B
+    from cad.export_all import PRINT_UP
+
+    axis = PRINT_UP["battery_cradle"]
+    assert axis != "z"
+    c = B.battery_cradle().val()
+    bb = c.BoundingBox()
+    lo, hi = {"x": (bb.xmin, bb.xmax), "y": (bb.ymin, bb.ymax)}[axis]
+    eps, big = 0.3, 1000.0
+
+    def face(v, side):
+        o = [-big / 2] * 3
+        size = [big] * 3
+        i = "xy".index(axis)
+        o[i], size[i] = (v - eps if side > 0 else v), eps
+        return c.intersect(cq.Solid.makeBox(*size, cq.Vector(*o))).Volume() / eps
+
+    assert max(face(lo, -1), face(hi, 1)) > 5000.0
+
+
+def test_rope_into_the_clamp_clears_the_jackscrew_head():
     """Neon re-check 2026-12-02, dog1-hardware-1 F3: the screw length counted both rope turns between the washers, but
-    the layout still put the head one rope diameter closer, so the head the CAD checked was not the one that is
-    fitted, and with DIN 125 washers the rope's line from the cap into the clamp crossed the hex head's corners by up to
-    0.5 mm. The layout counts both turns, and the 9 mm DIN 9021 washers take the rope 0.4 mm clear."""
+    the layout still put the head one rope diameter closer, so the head the CAD checked was not the one that is fitted.
+    dog1-hardware-3 R3-1: the rope's line then ended inside the washer's rim, through its steel, and the screw axis
+    left half a rope between that rim and the rim's inner face. On the rope's real path over the washer's rim, both
+    turns, full slack and full travel: a rope diameter and TENSIONER_CLEAR between the rope over the washer and the
+    rim's inner face, the hex head's corners 0.3 mm or more off the rope, and the tail's pocket long enough for the
+    turns side by side and flattened."""
+    import math
+
     from cad import build_capstan as C
     from cad import parameters as P
 
     lay = C.tensioner_layout()
-    L = P.TENSIONER_BLOCK_L
-    under = -L / 2 - P.TENSIONER_TRAVEL - P.M3_NUT_THICK - 2 * P.TENSIONER_WASHER_T - lay["head"]
+    L, tr = P.TENSIONER_BLOCK_L, P.TENSIONER_TRAVEL
+    under = -L / 2 - tr - P.M3_NUT_THICK - 2 * P.TENSIONER_WASHER_T - lay["head"]
     assert under == pytest.approx(P.TENSIONER_ROPE_LAYERS * P.ROPE_DIAMETER)
     assert lay["tail"] - lay["head"] == P.tensioner_screw_length()
+    r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
+    over_washer = math.hypot(lay["head"], lay["axis_r"] + P.TENSIONER_WASHER_D / 2 + P.ROPE_DIAMETER)
+    assert over_washer <= r_in - P.TENSIONER_CLEAR + 1e-9
     assert C.rope_head_clearance_mm() >= 0.3
-    monkeypatch.setattr(P, "TENSIONER_WASHER_D", 7.0)   # DIN 125
-    monkeypatch.setattr(P, "TENSIONER_WASHER_T", 0.5)
-    assert C.rope_head_clearance_mm() < 0.0
+    for layer in range(P.TENSIONER_ROPE_LAYERS):     # the path ends between the washers, not in one
+        s, _ = C.rope_into_clamp(lay, layer, 0.0)[-1]
+        assert lay["head"] + P.TENSIONER_WASHER_T < s < -L / 2 - tr - P.M3_NUT_THICK - P.TENSIONER_WASHER_T
+    assert lay["pockets"][2][1] >= lay["tail"] + tr + P.tensioner_thin_stack_shift()
+
+
+@pytest.mark.xfail(strict=True, reason="owner's decision (D55, Neon re-check 2026-12-02, dog1-hardware-3 R3-1): off the "
+                   "cap the rope's straight run crosses the rim's inner corner by 0.1 to 0.7 mm; a relief in the rim or "
+                   "the steel pin in the cap changes the drums")
+def test_the_rope_surface_clears_the_drum_off_the_cap():
+    import cadquery as cq
+
+    from cad import build_capstan as C
+    from cad import parameters as P
+
+    drum = C.pitch_drum("FR", "B").val()
+    ends = C.rope_surface_open(lambda x, y, z: drum.isInside(cq.Vector(x, y, z)),
+                               C.pitch_drum_centre_deg("FR", "B"), P.PITCH_DRUM_SECTOR_DEG / 2, -1.0)
+    assert all(ends.values()), [k for k, ok in ends.items() if not ok]
 
 def test_large_drum_rope_terminations_open():
     """Review 2026-12-01, D1M-2: on a mirrored pitch drum and both ab/ad drums, asked point by

@@ -64,8 +64,8 @@ moves or redraws them. Buy two motors and two drivers first, not twelve.
 Print rope-loaded PETG parts with at least 4 perimeters and 40% infill.
 `stl/manifest.csv` says how each loaded part goes on the bed
 (`print_orientation`: links flat, drums flat, hip blocks as in D16; the
-carriers' orientation is not settled, D55, and the battery cradle prints on a
-side wall), and `fits_bed_as` the turn on the bed in that orientation:
+carriers' orientation is not settled, D55, and the battery cradle prints on its
+closed +Y wall, supports under the rails' ends), and `fits_bed_as` the turn on the bed in that orientation:
 the 228 mm rear distal links lie flat at 26 deg across a 220 mm bed, inboard
 face down for the foot spigot. At 26 deg they leave 1 mm of the bed: with a
 skirt or brim, turn them to 45 deg instead, which leaves 36 mm. The core halves stand on their splice faces
