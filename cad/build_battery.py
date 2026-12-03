@@ -106,6 +106,18 @@ def key_envelope() -> tuple[np.ndarray, np.ndarray]:
     return lo, hi
 
 
+def fuse_lead_mm() -> float:
+    """Unfused positive from the cradle floor hole to the fuse holder's centre, as straight runs along the route in
+    docs/wiring.md section 1: down through the floor to the middle of the gap over the lid, out to the holder in
+    front of its pads, up to the pads' mean height and along the wall to them (D53)."""
+    fuse = [(y, h) for y, h in P.KEY_TIE_PADS if y > 0]
+    down = P.CRADLE_FLOOR + P.CRADLE_RAIL_H / 2
+    out = CX + W + P.KEY_TIE_PAD_T + P.KEY_PART_T / 2 - P.BATTERY_CABLE_HOLE_X
+    up = P.CRADLE_RAIL_H / 2 + sum(h for _y, h in fuse) / len(fuse)
+    along = max(y for y, _h in fuse)
+    return down + out + up + along
+
+
 def key_pad_checks(cradle: cq.Workplane) -> dict[str, bool]:
     """The pads stand on the wall clear of the adapter screws, each tunnel is open from end to end, and
     pad material closes it on the outside, so a tie through it holds."""
@@ -132,6 +144,7 @@ def key_pad_checks(cradle: cq.Workplane) -> dict[str, bool]:
         "main switch tie pads clear of the adapter screw heads (>= 3 mm)": screws,
         "main switch tie tunnels open end to end": open_,
         "main switch tie tunnels closed on the outside by the pad": closed,
+        "40 A fuse within FUSE_LEAD_MAX of the floor hole": fuse_lead_mm() <= P.FUSE_LEAD_MAX,
     }
 
 

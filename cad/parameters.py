@@ -756,6 +756,7 @@ KEY_TIE_SLOT_T = 2.0              # tunnel depth, against the wall's outer face
 KEY_TIE_PADS = ((0.0, 64.0), (0.0, 50.0), (0.0, 22.0), (45.0, 50.0), (45.0, 22.0))
 KEY_PART_T = 14.0                 # fixed half or fuse holder in front of a pad, for the clearance checks
 KEY_TOP_Z = 130.0                 # the key's loop above the sleeve underside: fixed half, male half, loop
+FUSE_LEAD_MAX = 150.0             # unfused positive, adapter to the 40 A fuse (docs/wiring.md section 1, D53)
 
 
 def rad(deg):

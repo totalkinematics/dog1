@@ -34,8 +34,11 @@ In order of preference:
    must disarm and arm again (a fresh enable edge, D22).
 3. **Main switch** (the XT90-S loop key after the 40 A fuse, D42). Pull the
    key straight up with one hand: it removes all power. Its fixed half is
-   tied to the cradle's +X wall (D53), so the pull lands on the wall. This is the hard stop, and the only one that
-   does not depend on the Teensy firmware or the drivers' own watchdog.
+   tied to the cradle's +X wall (D53). The ties hold by friction, so the
+   one-handed pull counts only once the tie test in `docs/wiring.md` section
+   7 step 5 has passed; if a tie has slipped since, hold the fixed half with
+   the other hand. This is the hard stop, and the only one that does not
+   depend on the Teensy firmware or the drivers' own watchdog.
 4. **Pull the battery** off its adapter if the switch can't be reached.
 
 The firmware also e-stops every driver on its own when a driver stops

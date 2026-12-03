@@ -2195,10 +2195,12 @@ and no leg pose comes within 99 mm of the cradle or of the key (`leg_clearance`)
 **Now** (`cad/build_battery.py`, `KEY_TIE_*` in `cad/parameters.py`). Five pads on the wall's outer face, 24 x 10
 mm and 4.5 mm proud, each with a 5.5 x 2 mm tunnel along Y against the wall for a 4.8 mm cable tie (the adapter
 covers the wall's inside, so a tie cannot pass through the wall itself). Two at y = 0 take the fixed half,
-mating face up, the third below them its two leads, the two at y = +45 mm the fuse holder; all are 10 mm or more
-from the adapter screw heads. The route: the adapter's leads drop through the cradle floor hole into the 15 mm gap
+mating face up, the third below them its two leads, the two at y = +45 mm the fuse holder. The pads at y = 0
+clear the adapter screw heads by 10.2 mm, those at y = +45 mm by 5.2 mm (the check asks 3 mm). The route: the adapter's leads drop through the cradle floor hole into the 15 mm gap
 over the lid; the positive comes out at the gap's +X end, rises through the fuse and the key and goes back under the
-cradle and down the lid hole with the negative. The key is pulled straight up from above the cradle. Checks: the
+cradle and down the lid hole with the negative; its unfused run from the floor hole to the fuse holder is 122 mm
+as straight runs (`fuse_lead_mm()`, checked against the guides' 150 mm). The key is pulled straight up from above
+the cradle. Checks: the
 tunnels are open end to end and closed on the outside, the pads stand on the wall clear of the adapter screws,
 and a box round the pads, the fixed half, the key with its loop and the fuse holder (`key_envelope`) is clear of
 the legs over the workspace, the camera bracket, the front hip block and the front core half

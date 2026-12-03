@@ -77,9 +77,13 @@ Five tie pads on the outside of that wall hold them (D53): the key's fixed
 half stands mating face up on the two pads at y = 0, a 4.8 mm cable tie
 through each pad's tunnel and round its body; its two leads run down through
 the tie on the third pad; the fuse holder takes the two pads at y = +45 mm.
-Pull the key straight up with one hand; the ties put the pull on the wall,
-not on the lead through the lid hole. Section 7 proves the ties before the
-pack goes on.
+The unfused positive runs about 122 mm from the floor hole to the fuse
+holder (10.5 mm down into the gap, 23 out, 43.5 up and 45 along the wall,
+`fuse_lead_mm()`): cut it and the holder's input lead so the fuse sits
+within 150 mm of the adapter. Pull the key straight up with one hand; the
+ties are there to put the pull on the wall, not on the lead through the lid
+hole, but they hold by friction, so section 7 proves them before the pack
+goes on.
 Thread the lead through the floor and lid holes before fitting the connector
 on its e-box end. The 40 A fuse
 protects that wire, not the robot: at the 20.6 A current limit a motor
