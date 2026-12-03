@@ -2161,6 +2161,11 @@ rating for 100 h, opens in 0.75 to 600 s at 135% (54 A) and in 0.15 to 5 s at 20
 for ten minutes: the fuse protects the 12 AWG trunk, not the branches. The first draft of D42 did not say so, and a
 buck fed from the wiring lot's 24 AWG would have had no protection at all.
 
+The wire figures are assumed, not sourced. The BOM buys the 12 and 16 AWG silicone wire by search link and no maker's
+sheet gives its current: listings for 16 AWG silicone hook-up wire say 12 to 20 A, and none found for 12 AWG gives
+one. A 40 A fuse on the trunk takes 12 AWG to carry about 40 A, as the common chassis-wiring tables have it (about
+41 A), unconfirmed for the wire bought. Read the figure on the wire that arrives before choosing branch fuses.
+
 Regenerated energy: a full pack is 25.2 V and every driver trips at 26.5 V (D40) and goes idle, which stops it
 braking. A coasting motor cannot lift the bus by itself: at the 15 rad/s slew limit the motor turns 22.9 turn/s,
 1375 rpm, which at 170 KV is 8.1 V of back-EMF, under the pack. The bus rises only while a driver brakes with the
@@ -2179,7 +2184,7 @@ e-box walls are looked over for heat marks. D40's bench test (swing and stop a j
 | Option | What | Cost (estimates) |
 |---|---|---|
 | Buck branch fuses | An inline ATM or ATO holder with a 2 A fuse on each buck's 16 AWG feed, at the star bus | about 6 dollars |
-| Driver branch fuses | A 12-way ATO block at the star bus with a 15 A fuse per drop: a stalled driver at its limit draws about 6 A from the bus (D42), and a 15 A blade lets 20 A run for up to 10 min, which 16 AWG silicone carries. Needs floor space the e-box lacks until D36 places the drivers | about 20 to 25 dollars |
+| Driver branch fuses | A 12-way ATO block at the star bus with a 15 A fuse per drop: a stalled driver at its limit draws about 6 A from the bus (D42), and a 15 A blade lets 20 A run for up to 10 min, which a 16 AWG wire listed at 20 A carries; on wire listed lower, a 10 A blade. Needs floor space the e-box lacks until D36 places the drivers | about 20 to 25 dollars |
 | Bus clamp | A 5KP26A TVS (26 V stand-off, 28.9 V breakdown, up to 42.1 V clamping at its rated pulse current) and a 470 uF 50 V low-ESR capacitor across the star bus, for a driver that does not trip in time. At full pulse current it clamps above the LM2596's 40 V and the 35 V capacitor floor, so it takes a spike's energy rather than holding the bus under them; the drivers' 26.5 V trip stays the first line | about 3 to 5 dollars |
 
 All three: about 30 to 36 dollars.
