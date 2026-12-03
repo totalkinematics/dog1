@@ -2280,6 +2280,8 @@ centre (D/d 6.6). The line pressure T / (r d) is 30 MPa at the 100 N preload, 51
 about 50 MPa in compression, so the torque limit is at the yield and the proof pull and a hard landing are past it.
 The 600 N break test runs round a 6 mm steel bar and never loads the cap. The proof pull now goes to 170 N on every
 end and to 300 N on the first drum only, as a test that is expected to dent it (`docs/rope_routing.md` section 3).
+That lowers D50's proof: 170 N is 1% over the 168 N tight strand at the torque limit, so 23 of the 24 ends are
+proven only to their working peak, never above it, until the caps change.
 
 | Option | What | Cost (estimates) |
 |---|---|---|
@@ -2291,6 +2293,15 @@ end and to 300 N on the first drum only, as a test that is expected to dent it (
 **The ab/ad web: already flagged** (D49): the web between the ab/ad tensioner pocket and the drum's outer lightening
 hole is 2.4 mm (the review says 2.48). Closing that hole is a change to the carriers, which D47 holds; the 170 N
 proof pull loads that end before roping.
+
+**The ab/ad drum's layers: the owner's call, with the carriers.** The carriers print with Y up (D17), so the layers
+run across the ab/ad drum's plane. The drum's ends sit at 113 and 282 deg (left leg; mirrored on the right), so 92
+to 98% of the rope's pull at each end acts across the layers, where printed PETG is weakest. The 170 N proof pull
+loads each ab/ad end that way before roping. A print direction with the drum's plane in the layers, or a metal end
+piece, goes with the carrier changes D47 holds. D17's "standing on its pitch motor plate" does not match the solid
+either: the plate (y = 98.75 to 102.75 mm) lies between the hub and drum (down to y = 20.3) and the 693 housings
+(out to 145.75), so with Y up the only flat at an end is the two housings' backs, 241 mm2 under a part 125 mm tall.
+Settle the print direction with the carrier redraw.
 
 ## D56. Small drum: the turns left at full travel, the rope's anchor and the set screw (amends D47; Neon review 2026-12-02, C32)
 
