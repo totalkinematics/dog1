@@ -62,7 +62,9 @@ moves or redraws them. Buy two motors and two drivers first, not twelve.
 Print rope-loaded PETG parts with at least 4 perimeters and 40% infill.
 `stl/manifest.csv` says how each loaded part goes on the bed
 (`print_orientation`: links flat, drums flat, carriers and hip blocks as in
-D16 and D17); `fits_bed_as` is only a fit test. Label the corner-specific parts as they come off the bed: the eight pitch
+D16 and D17), and `fits_bed_as` the turn on the bed in that orientation:
+the 228 mm rear distal links lie flat at 26 deg across a 220 mm bed, inboard
+face down for the foot spigot. Label the corner-specific parts as they come off the bed: the eight pitch
 drums and four carriers are all different.
 
 ---

@@ -61,8 +61,9 @@ MATERIAL = {
 MATERIAL.update({f"capstan_drum_{c}_{j}": "PETG" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")})
 
 
-# How each loaded part goes on the bed, for the layer direction (review 2026-12-01, D1M-11).
-# fits_bed_as in the manifest is only the first orientation that fits the bed.
+# How each loaded part goes on the bed, for the layer direction (review 2026-12-01, D1M-11), and the axis that
+# points up in it (Neon review 2026-12-02, M27): the bed check tries only that axis for these parts, so
+# fits_bed_as is the rotation on the bed in the orientation the part must print in.
 LINKS = ("leg_crank", "leg_distal_front", "leg_distal_rear_left", "leg_distal_rear_right")
 PRINT_ORIENTATION = {
     "chassis_core_front": "standing on its splice face (D8)",
@@ -75,6 +76,14 @@ PRINT_ORIENTATION = {
     **{f"capstan_drum_{c}_{j}": "flat on a face" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
     "capstan_small_drum_a": "axis vertical",
     "capstan_small_drum_b": "axis vertical",
+}
+PRINT_UP = {
+    "chassis_core_front": "x", "chassis_core_rear": "x",          # the splice face at x = 0
+    "hip_block_front": "x", "hip_block_rear": "x",                # the end plate
+    **{f"carrier_{c}": "y" for c in ("fl", "fr", "bl", "br")},    # the pitch motor plate
+    **{n: "z" for n in LINKS},
+    **{f"capstan_drum_{c}_{j}": "z" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
+    "capstan_small_drum_a": "z", "capstan_small_drum_b": "z",
 }
 
 
@@ -90,10 +99,10 @@ def collect() -> tuple[dict[str, cq.Workplane], dict[str, int]]:
     return parts, qty
 
 
-def fits_bed(extents) -> tuple[bool, str]:
-    """Try each axis up and in-plane rotations of the bounding rectangle."""
+def fits_bed(extents, up: str | None = None) -> tuple[bool, str]:
+    """Try each axis up (only `up` when given) and in-plane rotations of the bounding rectangle."""
     e = [float(v) for v in extents]
-    for up in range(3):
+    for up in (range(3) if up is None else ("xyz".index(up),)):
         if e[up] > P.PRINT_BED_Z:
             continue
         a, b = (e[i] for i in range(3) if i != up)
@@ -161,7 +170,7 @@ def main(argv=None) -> int:
         vol = float(mesh.volume)
         cad_vol = float(solid.Volume())
         vol_ok = vol > 0 and abs(vol - cad_vol) <= VOLUME_TOL * cad_vol
-        bed_ok, how = fits_bed(mesh.extents)
+        bed_ok, how = fits_bed(mesh.extents, PRINT_UP.get(name))
         if not watertight:
             failures.append(f"{name}: not watertight")
         if not vol_ok:

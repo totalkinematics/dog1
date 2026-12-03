@@ -7,7 +7,7 @@ import pytest
 import trimesh
 
 from conftest import PY, ROOT, run, tail
-from cad.export_all import fits_bed
+from cad.export_all import PRINT_UP, fits_bed
 
 STLS = sorted((ROOT / "stl").glob("*.stl"))
 
@@ -48,7 +48,7 @@ def test_check2_stl_watertight_positive_volume_fits_bed(path):
     mesh = trimesh.load(path, force="mesh")
     assert mesh.is_watertight, "not watertight"
     assert mesh.volume > 0, f"volume {mesh.volume}"
-    ok, how = fits_bed(mesh.extents)
+    ok, how = fits_bed(mesh.extents, PRINT_UP.get(path.stem))
     assert ok, f"extents {mesh.extents} do not fit 220 x 220 x 250 mm ({how})"
 
 
