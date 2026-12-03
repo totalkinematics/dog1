@@ -245,6 +245,10 @@ class Bridge:
                 viewer = self.driver is not ws
                 if viewer and cmd.flags & FLAG_ENABLE:
                     continue  # a viewer cannot drive
+                if not viewer and cmd.flags & FLAG_ENABLE:
+                    # Once the new driver arms, the old one's stop must take over again, or the new driver's next
+                    # enable re-arms on the supervisor's edge (Neon re-check 2026-12-02, dog1-code-7 R1).
+                    self._demoted = (None, 0.0)
                 # Any client can stop. The stop reaches the tty before anything awaits, so a driver that stopped
                 # reading cannot hold it up (Neon re-check 2026-12-02, dog1-code-4 F2).
                 self.seq = (self.seq + 1) & 0xFF

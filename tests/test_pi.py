@@ -305,6 +305,63 @@ def test_a_stop_reaches_the_teensy_before_a_stalled_driver_hears_of_it(monkeypat
     asyncio.run(body())
 
 
+def test_a_stop_after_the_new_driver_arms_takes_the_link_back(monkeypatch):
+    """Neon re-check 2026-12-02, dog1-code-7 R1. Inside the grace after a takeover, the old driver's stop reached the
+    Teensy but left the new driver in charge; if that driver had armed meanwhile, its next enable met the supervisor's
+    edge and re-armed the legs. The grace now ends when the new driver enables, so a stop from then on takes over."""
+    from dog1_pi import server as srv
+
+    monkeypatch.setattr(srv, "broadcast", lambda cs, m: None)
+    stop = json.dumps({"type": "command", "enable": False})
+    arm = json.dumps({"type": "command", "enable": True})
+
+    class Client:
+        def __init__(self):
+            self.q = asyncio.Queue()
+
+        async def send(self, m):
+            pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            m = await self.q.get()
+            if m is None:
+                raise StopAsyncIteration
+            return m
+
+    async def body():
+        b = Bridge(None, None, {})
+        written = []
+        b._write = lambda data, flags: written.append(flags)
+        c1, c2 = Client(), Client()
+        t1 = asyncio.create_task(b._control(c1))
+        await asyncio.sleep(0.02)
+        assert b.driver is c1
+        t2 = asyncio.create_task(b._control(c2))
+        c2.q.put_nowait(stop)                 # c2 stops the dog and takes the link
+        await asyncio.sleep(0.02)
+        assert b.driver is c2
+        c1.q.put_nowait(stop)                 # c1's keepalive in flight: reaches the Teensy, no takeover
+        await asyncio.sleep(0.02)
+        assert b.driver is c2 and written == [0, 0]
+        c2.q.put_nowait(arm)                  # c2 arms well inside the grace
+        await asyncio.sleep(0.02)
+        assert written[-1] & 1
+        c1.q.put_nowait(stop)                 # operator 1 presses Disarm, still inside the grace
+        await asyncio.sleep(0.02)
+        assert not written[-1] & 1 and b.driver is c1
+        n = len(written)
+        c2.q.put_nowait(arm)                  # c2's next enable is dropped, so nothing re-arms
+        await asyncio.sleep(0.02)
+        assert len(written) == n
+        for c in (c1, c2):
+            c.q.put_nowait(None)
+        await asyncio.wait_for(asyncio.gather(t1, t2), 2)
+
+    asyncio.run(body())
+
 def test_frames_wait_in_one_slot_not_a_queue():
     """Neon review 2026-12-02 dog1 minor (camera.py:28-33). Every camera frame scheduled its own wakeup on the event
     loop, so a stalled loop held one JPEG per frame toward the 512 MB limit. Now the newest frame waits in one slot
