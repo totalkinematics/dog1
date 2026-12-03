@@ -195,11 +195,12 @@ Rope all 12 drives and tension them as in `docs/rope_routing.md`.
 4. Fan in `ebox_lid`. Do not fit the lid screws yet.
 5. `battery_cradle` on the lid: **M3 x 25** screws through the rail ends and
    the lid into the corner posts, in place of the lid screws (D29). Battery
-   lead from the adapter through the 40 A fuse and the XT90-S loop key, both
-   tied to the outside of the cradle's +X wall where the key can be pulled
-   with the battery in place, then down through the cradle floor and the lid
-   hole (`docs/wiring.md` section 1, D47). The wall has no tie slot yet: hold
-   the key's fixed half whenever you pull the key.
+   leads from the adapter down through the cradle floor hole; the positive
+   out under the cradle's +X end, up through the 40 A fuse and the XT90-S
+   loop key, both tied to the pads on the outside of the cradle's +X wall
+   where the key can be pulled with the battery in place, then back under the
+   cradle and down the lid hole (`docs/wiring.md` section 1, D47, D53). Do
+   the tie test in `docs/wiring.md` section 7 before the pack goes on.
 
 ---
 

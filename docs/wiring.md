@@ -12,9 +12,11 @@ Read `docs/safety.md` before connecting the battery.
 ```
 Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
   -> Power Wheels adapter (screwed to the cradle's +X wall)
-  -> 40 A blade fuse, within 150 mm of the adapter      } outside the e-box, tied to
-  -> XT90-S anti-spark loop key (main switch, D42)      } the cradle's +X wall (D47)
-  -> 12 AWG lead down through the cradle floor and the e-box lid hole (x = 50 mm)
+  -> adapter leads down through the cradle floor hole (x = 50 mm) into the gap over the lid
+  -> positive out at the gap's +X end and up the outside of the cradle's +X wall:
+  -> 40 A blade fuse, within 150 mm of the adapter      } tied to the pads on the
+  -> XT90-S anti-spark loop key (main switch, D42)      } cradle's +X wall (D47, D53)
+  -> back under the cradle, down the e-box lid hole with the negative (12 AWG)
   -> 24 V star bus in the e-box (12 AWG)
        -> 12x XDrive Mini, 16 AWG drop each (motor and logic power)
        -> 16 AWG feed -> LM2596 buck, set to 5.0 V  -> Teensy 4.1 VIN
@@ -56,8 +58,13 @@ rated about 20 A at 12 V d.c. and does neither. Run **12 AWG** from the
 adapter through the fuse and the loop key to the star bus. The fuse and the
 key stay **outside** the e-box, tied to the cradle's +X wall beside the
 adapter, so the key can be pulled from above with the battery in place (D47).
-Nothing on the wall holds them yet: hold the key's fixed half while you pull
-it, so the pull does not land on the lead (temporary, D47).
+Five tie pads on the outside of that wall hold them (D53): the key's fixed
+half stands mating face up on the two pads at y = 0, a 4.8 mm cable tie
+through each pad's tunnel and round its body; its two leads run down through
+the tie on the third pad; the fuse holder takes the two pads at y = +45 mm.
+Pull the key straight up with one hand; the ties put the pull on the wall,
+not on the lead through the lid hole. Section 7 proves the ties before the
+pack goes on.
 Thread the lead through the floor and lid holes before fitting the connector
 on its e-box end. The 40 A fuse
 protects that wire, not the robot: at the 20.6 A current limit a motor
@@ -213,5 +220,15 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    their limit on the stand) at about 20, 30 and 40 A for 2 s each. Note
    where the pack cuts out and whether it needs re-seating to recover; write
    it down. Kobalt publishes no overcurrent figure (D42).
-5. First battery power with the robot on its stand and the motors idle
+5. **Main switch ties (D53), before the pack goes on.** Hook the luggage
+   scale through the key's loop and pull the key out of the pair held loose
+   in your hand: note the force F (expect about 60 N). Tie the pair and the
+   fuse holder on as in section 1. Pull the key out by its loop with one
+   hand ten times: the fixed half must not move more than 2 mm on the wall,
+   and the leads below the third pad must stay slack. Then lash the mated pair
+   together with a cable tie lengthwise (over the loop and between the fixed
+   half's two leads), pull the loop with the scale at 2 F for 10 s, and cut
+   the lash: no tie may slip. If one does, the ties are not enough; D53 lists
+   the fix.
+6. First battery power with the robot on its stand and the motors idle
    (`docs/safety.md`).

@@ -2012,9 +2012,8 @@ and the lid. The fuse holder and the XT90-S loop key (D42) now sit in the adapte
 through the cradle floor, tied to the outside of the cradle's +X wall beside the adapter, so the key can be
 pulled from above with the battery in place (`docs/wiring.md` section 1, `docs/assembly.md` section 9). No
 part changes. A panel cut-out in `cad/build_ebox.py` is the owner's alternative. **Temporary** (check 2026-12-02,
-C14): nothing on the wall holds them yet, since `cad/build_battery.py` cuts only the adapter's slots there, so a
-pull on the key lands on the lead through the lid hole. Hold the key's fixed half while pulling it. Two tie slots
-or a clip in the wall, with a check on the wall's free area beside the adapter, are the fix.
+C14): nothing on the wall held them, since `cad/build_battery.py` cut only the adapter's slots there, so a
+pull on the key landed on the lead through the lid hole. Tie pads on the wall's outer face now hold them (D53).
 
 **What to print now** (`docs/assembly.md` section 1): the parts no option above changes. Hold the carriers
 (with the ab/ad drums), hip blocks, small drums and the eight pitch drums.
@@ -2174,3 +2173,33 @@ e-box walls are looked over for heat marks. D40's bench test (swing and stop a j
 | Bus clamp | A 5KP26A TVS (26 V stand-off, 28.9 V breakdown) and a 470 uF 50 V low-ESR capacitor across the star bus, for a driver that does not trip in time | about 3 to 5 dollars |
 
 All three: about 30 to 36 dollars.
+
+## D53. The main switch is tied to the cradle wall (amends D47; Neon review 2026-12-02, C31 (2))
+
+**Why.** D47 put the 40 A fuse and the XT90-S loop key outside the cradle's +X wall but nothing held them, and the
+guides said to hold the key's fixed half while pulling it: two hands for the one stop that needs neither the
+Teensy nor the drivers, or a one-handed yank on the lead through the lid hole. The review also placed the key
+"above the front hips": it is not. The wall's outer face is at x = 61.5 mm, the front hip blocks start at 160 mm,
+and no leg pose comes within 99 mm of the cradle or of the key (`leg_clearance`).
+
+**Now** (`cad/build_battery.py`, `KEY_TIE_*` in `cad/parameters.py`). Five pads on the wall's outer face, 24 x 10
+mm and 4.5 mm proud, each with a 5.5 x 2 mm tunnel along Y against the wall for a 4.8 mm cable tie (the adapter
+covers the wall's inside, so a tie cannot pass through the wall itself). Two at y = 0 take the fixed half,
+mating face up, the third below them its two leads, the two at y = +45 mm the fuse holder; all are 10 mm or more
+from the adapter screw heads. The route: the adapter's leads drop through the cradle floor hole into the 15 mm gap
+over the lid; the positive comes out at the gap's +X end, rises through the fuse and the key and goes back under the
+cradle and down the lid hole with the negative. The key is pulled straight up from above the cradle. Checks: the
+tunnels are open end to end and closed on the outside, the pads stand on the wall clear of the adapter screws,
+and a box round the pads, the fixed half, the key with its loop and the fuse holder (`key_envelope`) is clear of
+the legs over the workspace, the camera bracket, the front hip block and the front core half
+(`tests/test_cad.py`). The cradle grows from 291.2 to 294.9 cm3; nothing else moves.
+
+**What it does not do.** A tie round the housing holds it by friction: there is no positive stop on the housing
+along the pull, because the XT90-S's outline is not drawn. Two cinched ties should hold more than the key's
+pull-off force (about 60 N by one seller's figure); `docs/wiring.md` section 7 step 5 measures that force with the
+luggage scale and proves the ties at twice it before the pack goes on. Pull the key under load only to stop
+the robot: disarm first for an ordinary switch-off (D52).
+
+**If the tie test fails, the owner's call:** a printed clamp drawn from the measured housing (a block on the wall
+and a cap pulled down by two M3 screws into heat-set inserts, both in the BOM; about an hour of CAD and a reprint
+of the cradle), or decision 7's panel opening in the e-box.

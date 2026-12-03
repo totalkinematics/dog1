@@ -472,6 +472,7 @@ FSR_WIRE_GROOVE_Y = -5.5       # groove offset from the link centreline (foot si
 # --------------------------------------------------------------------------
 M2_CLEAR = 2.4
 M3_CLEAR = 3.4
+M3_HEAD_D = 5.5                # ISO 4762 socket head
 M4_CLEAR = 4.5
 M3_TAP_D = 2.5                 # M3 tapped (self-threading) hole
 M3_INSERT_D = 4.0              # heat-set insert pilot hole
@@ -736,6 +737,19 @@ TORSO_GROUND_CLEARANCE_MIN = 150.0   # spec acceptance check 6
 CRADLE_LEG_CLEARANCE_MIN = 2.0
 CRADLE_Z_BOTTOM = BODY_HEIGHT / 2 + EBOX_HEIGHT + EBOX_LID_THICK + CRADLE_RAIL_H   # sleeve underside (D29)
 CRADLE_Z_TOP = CRADLE_Z_BOTTOM + CRADLE_FLOOR + BATTERY_ENVELOPE_Z + BATTERY_FIT_CLEAR + CRADLE_TOP_T
+# Tie pads on the outside of the +X wall for the main switch (D42, D47, D53): cable ties through a tunnel
+# along Y hold the XT90-S fixed half, its lead pair and the fuse holder, so a pull on the key lands on the
+# wall and not on the lead through the lid hole.
+KEY_TIE_PAD_W = 24.0              # along Y; an XT90-S housing is about 21 mm wide
+KEY_TIE_PAD_H = 10.0              # along Z
+KEY_TIE_PAD_T = 4.5               # proud of the wall
+KEY_TIE_SLOT_W = 5.5              # tunnel for a 4.8 mm cable tie
+KEY_TIE_SLOT_T = 2.0              # tunnel depth, against the wall's outer face
+# Pad centres (y, height above the sleeve underside): the fixed half (two ties), its lead pair, the fuse
+# holder (two ties).
+KEY_TIE_PADS = ((0.0, 64.0), (0.0, 50.0), (0.0, 22.0), (45.0, 50.0), (45.0, 22.0))
+KEY_PART_T = 14.0                 # fixed half or fuse holder in front of a pad, for the clearance checks
+KEY_TOP_Z = 130.0                 # the key's loop above the sleeve underside: fixed half, male half, loop
 
 
 def rad(deg):

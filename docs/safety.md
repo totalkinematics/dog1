@@ -33,7 +33,8 @@ In order of preference:
    the gait stops. A returning link does **not** restart motion; the operator
    must disarm and arm again (a fresh enable edge, D22).
 3. **Main switch** (the XT90-S loop key after the 40 A fuse, D42). Pull the
-   key: it removes all power. This is the hard stop, and the only one that
+   key straight up with one hand: it removes all power. Its fixed half is
+   tied to the cradle's +X wall (D53), so the pull lands on the wall. This is the hard stop, and the only one that
    does not depend on the Teensy firmware or the drivers' own watchdog.
 4. **Pull the battery** off its adapter if the switch can't be reached.
 

@@ -63,11 +63,76 @@ def battery_cradle() -> cq.Workplane:
         y = sy * P.CRADLE_ADAPTER_SLOT_Y
         body = body.cut(_box(CX - 1, CX + W + 1, y - P.M3_CLEAR / 2, y + P.M3_CLEAR / 2,
                              Z_MID - P.CRADLE_ADAPTER_SLOT_L / 2, Z_MID + P.CRADLE_ADAPTER_SLOT_L / 2))
+    # Tie pads for the main switch on the outside of the +X wall (D53).
+    for lo, hi in key_pad_boxes():
+        body = body.union(_box(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]))
+    for lo, hi in key_tunnel_boxes():
+        body = body.cut(_box(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]))
     # M3 through the rail ends into the e-box corner posts; battery lead hole.
     for x, y in POSTS:
         body = body.cut(_zrod(x, y, Z_LID_TOP - 1, RAIL_Z1 + 1, P.M3_CLEAR))
     body = body.cut(_zrod(P.BATTERY_CABLE_HOLE_X, 0.0, Z_BOT - 1, Z_CAV0 + 1, P.BATTERY_CABLE_HOLE_D))
     return body
+
+
+def key_pad_boxes() -> list[tuple[tuple, tuple]]:
+    """(lo, hi) corners of each main switch tie pad, body frame; it runs 0.5 mm into the wall."""
+    x0 = CX + W
+    out = []
+    for y, h in P.KEY_TIE_PADS:
+        z = Z_BOT + h
+        out.append(((x0 - 0.5, y - P.KEY_TIE_PAD_W / 2, z - P.KEY_TIE_PAD_H / 2),
+                    (x0 + P.KEY_TIE_PAD_T, y + P.KEY_TIE_PAD_W / 2, z + P.KEY_TIE_PAD_H / 2)))
+    return out
+
+
+def key_tunnel_boxes() -> list[tuple[tuple, tuple]]:
+    """(lo, hi) corners of each pad's cable tie tunnel: along Y, through the whole pad, against the wall."""
+    x0 = CX + W
+    out = []
+    for y, h in P.KEY_TIE_PADS:
+        z = Z_BOT + h
+        out.append(((x0 - 0.5, y - P.KEY_TIE_PAD_W / 2 - 1, z - P.KEY_TIE_SLOT_W / 2),
+                    (x0 + P.KEY_TIE_SLOT_T, y + P.KEY_TIE_PAD_W / 2 + 1, z + P.KEY_TIE_SLOT_W / 2)))
+    return out
+
+
+def key_envelope() -> tuple[np.ndarray, np.ndarray]:
+    """Box round the pads and what is tied to them (the fixed half with the key and its loop above it,
+    the fuse holder), for the clearance checks."""
+    ys = [y for y, _h in P.KEY_TIE_PADS]
+    lo = np.array([CX + W, min(ys) - P.KEY_TIE_PAD_W / 2 - 2.0, Z_BOT])
+    hi = np.array([CX + W + P.KEY_TIE_PAD_T + P.KEY_PART_T, max(ys) + P.KEY_TIE_PAD_W / 2 + 2.0, Z_BOT + P.KEY_TOP_Z])
+    return lo, hi
+
+
+def key_pad_checks(cradle: cq.Workplane) -> dict[str, bool]:
+    """The pads stand on the wall clear of the adapter screws, each tunnel is open from end to end, and
+    pad material closes it on the outside, so a tie through it holds."""
+    s = cradle.val()
+    x0 = CX + W
+    head = P.M3_HEAD_D / 2
+    on_wall = all(Y0 + 2.0 <= y - P.KEY_TIE_PAD_W / 2 and y + P.KEY_TIE_PAD_W / 2 <= Y1 - 2.0
+                  and Z_BOT <= Z_BOT + h - P.KEY_TIE_PAD_H / 2 and Z_BOT + h + P.KEY_TIE_PAD_H / 2 <= Z_TOP
+                  for y, h in P.KEY_TIE_PADS)
+    screws = all(abs(abs(y) - P.CRADLE_ADAPTER_SLOT_Y) - P.KEY_TIE_PAD_W / 2 - head >= 3.0
+                 for y, _h in P.KEY_TIE_PADS)
+    open_, closed = True, True
+    for y, h in P.KEY_TIE_PADS:
+        z = Z_BOT + h
+        xt = x0 + P.KEY_TIE_SLOT_T / 2
+        for yy in np.linspace(y - P.KEY_TIE_PAD_W / 2 - 0.5, y + P.KEY_TIE_PAD_W / 2 + 0.5, 13):
+            open_ &= not s.isInside(cq.Vector(xt, float(yy), z))
+        xs = (x0 + P.KEY_TIE_SLOT_T + x0 + P.KEY_TIE_PAD_T) / 2
+        for yy in np.linspace(y - P.KEY_TIE_PAD_W / 2 + 0.5, y + P.KEY_TIE_PAD_W / 2 - 0.5, 9):
+            for zz in (z - P.KEY_TIE_SLOT_W / 2 + 0.3, z, z + P.KEY_TIE_SLOT_W / 2 - 0.3):
+                closed &= s.isInside(cq.Vector(xs, float(yy), zz))
+    return {
+        "main switch tie pads on the +X wall": on_wall,
+        "main switch tie pads clear of the adapter screw heads (>= 3 mm)": screws,
+        "main switch tie tunnels open end to end": open_,
+        "main switch tie tunnels closed on the outside by the pad": closed,
+    }
 
 
 PART_QTY = {"battery_cradle": 1}
@@ -110,10 +175,10 @@ def _leg_groups(end: str) -> list:
     return groups
 
 
-def leg_clearance() -> tuple[float, str]:
-    """Closest approach of links and feet to the cradle bounding box, every pose
+def leg_clearance(box=None) -> tuple[float, str]:
+    """Closest approach of links and feet to a box (the cradle's bounding box unless given), every pose
     allowed at each end (D12 + D19) x ab/ad +/-30 deg, both ends, both sides."""
-    lo, hi = cradle_box()
+    lo, hi = box if box is not None else cradle_box()
     za = P.ABAD_AXIS_Z
     best = (99.0, "none")
     for end, xh in (("front", P.BODY_LENGTH / 2), ("rear", -P.BODY_LENGTH / 2)):
@@ -200,6 +265,16 @@ def design_checks(cradle: cq.Workplane) -> dict[str, bool]:
     checks[f"legs and feet clear by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm over the workspace"] = (
         clear >= P.CRADLE_LEG_CLEARANCE_MIN
     )
+    key_clear, _who = leg_clearance(key_envelope())
+    checks[f"main switch and fuse clear of the legs by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm over the workspace"] = (
+        key_clear >= P.CRADLE_LEG_CLEARANCE_MIN
+    )
+    klo, khi = key_envelope()
+    key_box = _box(klo[0], khi[0], klo[1], khi[1], klo[2], khi[2]).val()
+    for name, other in (("camera bracket", cam_mount().val()), ("front hip block", hip_block_front().val()),
+                        ("front core half", core_half(front=True).val())):
+        checks[f"main switch and fuse clear of the {name}"] = key_box.intersect(other).Volume() < TOL_MM3
+    checks.update(key_pad_checks(cradle))
     checks[f"same-side front and rear legs clear by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm in x"] = (
         same_side_leg_gap() >= P.CRADLE_LEG_CLEARANCE_MIN
     )

@@ -5,7 +5,7 @@ cam_mount,1,PLA+,25.1,75.6 x 100.0 x 31.7,True,x-up rot 0 deg,any that fits
 tof_mount,1,PLA+,11.57,39.9 x 40.0 x 40.0,True,x-up rot 0 deg,any that fits
 ebox,1,PLA+,122.26,200.0 x 100.0 x 45.0,True,x-up rot 0 deg,any that fits
 ebox_lid,1,PLA+,57.93,200.0 x 100.0 x 3.0,True,x-up rot 0 deg,any that fits
-battery_cradle,1,PETG,291.22,195.2 x 143.0 x 108.0,True,x-up rot 0 deg,any that fits
+battery_cradle,1,PETG,294.94,195.2 x 143.0 x 108.0,True,x-up rot 0 deg,any that fits
 hip_block_front,1,PETG,170.23,83.8 x 210.0 x 131.3,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
 hip_block_rear,1,PETG,170.23,83.8 x 210.0 x 131.3,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
 carrier_fl,1,PETG,87.4,101.8 x 125.4 x 171.4,True,x-up rot 0 deg,standing on its pitch motor plate; supports under the ab/ad drum and housings (D17)

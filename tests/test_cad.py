@@ -52,6 +52,22 @@ def test_check2_stl_watertight_positive_volume_fits_bed(path):
     assert ok, f"extents {mesh.extents} do not fit 220 x 220 x 250 mm ({how})"
 
 
+def test_main_switch_is_tied_to_the_cradle_wall():
+    """Neon review 2026-12-02, C31 (2): nothing on the cradle held the XT90-S loop key, so a one-handed pull
+    landed on the lead through the lid hole. The +X wall now carries tie pads whose tunnels are open end to
+    end and closed on the outside, clear of the adapter screws, and the key and fuse tied to them stay clear
+    of the legs over the workspace."""
+    from cad import build_battery as B
+    from cad import parameters as P
+
+    cradle = B.battery_cradle()
+    checks = B.key_pad_checks(cradle)
+    assert all(checks.values()), [k for k, ok in checks.items() if not ok]
+    assert len(P.KEY_TIE_PADS) >= 3   # two ties on the fixed half, one on its lead pair
+    clear, who = B.leg_clearance(B.key_envelope())
+    assert clear >= P.CRADLE_LEG_CLEARANCE_MIN, who
+
+
 def test_large_drum_rope_terminations_open():
     """Review 2026-12-01, D1M-2: on a mirrored pitch drum and both ab/ad drums, asked point by
     point, the screw passes the block, the screw hardware is clear over the whole travel, the
