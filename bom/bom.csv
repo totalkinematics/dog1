@@ -51,7 +51,7 @@ Medium-strength threadlocker 10 ml,1,Amazon,https://www.amazon.com/s?k=medium+st
 10 kohm resistors (kit),1,Amazon,https://www.amazon.com/s?k=10k+ohm+resistor+1/4w,5.99,search link; price est.; 4 needed: FSR dividers (review D1E-15),
 SparkFun Qwiic cable breadboard jumper 150 mm (PRT-14425),1,SparkFun,https://www.sparkfun.com/products/14425,1.50,price est.; the IMU and range sensor to Teensy pins (review D1E-15),
 Male pin headers 2.54 mm (strip pack),1,Amazon,https://www.amazon.com/s?k=2.54mm+male+pin+header+strip,5.99,search link; price est.; Teensy 4.1 headers (review D1E-15),
-Two-part epoxy 5 minute,1,Amazon,https://www.amazon.com/s?k=5+minute+epoxy,5.99,search link; price est.; magnets onto the motor shafts (review D1E-15),
+Two-part epoxy 5 minute,1,Amazon,https://www.amazon.com/s?k=5+minute+epoxy,5.99,search link; price est.; magnets onto the motor shafts (review D1E-15); locks the LM2596 trimmer (decisions D57),
 M3 x 30 hex head screws ISO 4017 (pack),1,Amazon,https://www.amazon.com/s?k=m3+x+30mm+hex+head+bolt+iso+4017,7.99,"search link; price est.; 24 needed: the large drum jackscrews, length computed in cad/parameters.py with both rope turns stacked (decisions D49 D55)",
 M3 flat washers DIN 125 (100 pack),1,Amazon,https://www.amazon.com/s?k=m3+flat+washer+din+125+stainless,5.99,search link; price est.; 72 for the jackscrews (decisions D49) and 8 for the foot clamps,
 M3 hex nuts DIN 934 (100 pack),1,Amazon,https://www.amazon.com/s?k=m3+hex+nut+din+934+stainless,4.99,search link; price est.; 24 jackscrew clamp nuts (decisions D49),

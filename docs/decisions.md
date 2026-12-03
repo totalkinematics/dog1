@@ -2322,7 +2322,9 @@ pull the rope through the cross hole of a spare printed drum with 0.9 turn wound
   return behind the 40 A fuse that does not protect it (D52). Now: the guide says why there is none, stubs under
   0.3 m and fine-stranded wire across the ab/ad hinges, and section 8 measures the ground offset under load.
 - **The LM2596's trimmer.** Real: an adjustable module can creep, and an open wiper sends the input to the output;
-  the Teensy 4.1 takes 5.5 V at VIN. Now: lock the trimmer and read the output again after the first session.
+  the Teensy 4.1 takes 5.5 V at VIN. Now: lock the trimmer with a dab of epoxy (not threadlocker: an anaerobic one
+  stays liquid on plastic and can run into the trimmer), and read the output again before the Teensy goes on and
+  after the first session.
 - **The Teensy's VUSB-VIN trace.** The guide allowed a cut USB cable instead of cutting the pads; the pad cut is
   now required and section 7 checks it with a meter.
 - **The Pi's supply.** Its 0.3 m USB-C lead drops about 0.26 V at 2 A on 28 AWG conductors, leaving 4.84 V from the 5.1 V buck; section 8

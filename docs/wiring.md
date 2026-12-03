@@ -41,9 +41,12 @@ the cut.
 **The 5 V buck's trimmer.** The LM2596 module is adjustable: a trimmer that
 creeps under vibration moves VIN, and one whose wiper opens can send the
 pack's 24 V to a board rated 5.5 V at VIN. After setting 5.0 V (section 7),
-put a drop of threadlocker on the trimmer screw, and read the output again
-after the first session on the stand (section 8). A fixed-output regulator
-is the owner's option (D57).
+lock it with a dab of the BOM's 5-minute epoxy across the screw's head and
+the trimmer's body. Not threadlocker: an anaerobic threadlocker is made for
+metal threads, stays liquid on plastic and can run into the trimmer and open
+its wiper. Read the output again once the epoxy has set, before the Teensy
+goes on (section 7), and after the first session on the stand (section 8).
+A fixed-output regulator is the owner's option (D57).
 
 **Grounds.** All grounds are common: battery negative, both buck outputs, the
 Teensy, the Pi 4 and the CAN transceiver. The serial link needs it.
@@ -240,7 +243,8 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    drivers let the bus reach 26.5 V before they trip, D40, D52). Replace a
    module with 25 V capacitors. Then power the bucks alone from a
    current-limited bench supply at 24 V (1 A limit): LM2596 reads 5.0 V, Pi
-   buck reads 5.1 V. Only then connect the Teensy and the Pi.
+   buck reads 5.1 V. Lock the LM2596's trimmer (section 1), let the epoxy
+   set and read 5.0 V again. Only then connect the Teensy and the Pi.
 4. **Pack and adapter, before the legs are roped.** Load the pack through the
    adapter, fuse and loop key with a resistive load (or the motors held at
    their limit on the stand) at about 20, 30 and 40 A for 2 s each. Note
