@@ -118,8 +118,18 @@ def test_the_abad_drum_keeps_its_web_between_pockets_and_holes():
     from cad import build_carrier as K
     from cad import parameters as P
 
+    holes = K.abad_holes
+
     for side in (1, -1):
-        assert K.abad_web_mm(side) >= P.LARGE_DRUM_WEB_MIN - 1e-9
+        assert K.abad_web_missing_mm3(side) < K.TOL_MM3, side
+
+    # dog1-hardware-5 R5-1: asked of the built solid, full-size holes break the web
+    full = 0.55 * (P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND - P.CARRIER_HUB_R) / 2
+    K.abad_holes = lambda side: [(x, y, full) for x, y, _r in holes(side)]
+    try:
+        assert K.abad_web_missing_mm3(1) > K.TOL_MM3
+    finally:
+        K.abad_holes = holes
 
 
 def test_rope_into_the_clamp_clears_the_jackscrew_head():
@@ -150,9 +160,37 @@ def test_rope_into_the_clamp_clears_the_jackscrew_head():
     assert lay["pockets"][2][1] >= lay["tail"] + tr + P.tensioner_thin_stack_shift()
 
 
+def _drums():
+    import cadquery as cq
+
+    from cad import build_capstan as C
+    from cad import build_carrier as K
+    from cad import parameters as P
+    from cad.build_hip import side_clock
+
+    drum = C.pitch_drum("FR", "B").val()
+    yield (lambda x, y, z: drum.isInside(cq.Vector(x, y, z)), C.pitch_drum_centre_deg("FR", "B"),
+           P.PITCH_DRUM_SECTOR_DEG / 2, -1.0)
+    for side in (1, -1):
+        ab, plane = K.abad_drum(side), K.abad_drum_plane(side)
+        yield ((lambda ab, plane: lambda x, y, z: ab.isInside(plane.toWorldCoords((x, y, z))))(ab, plane),
+               side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2, 1.0)
+
+
+def test_the_rope_overlaps_the_rim_corner_by_a_bounded_amount():
+    """Neon re-check 2026-12-02, dog1-hardware-5 R5-2: the held crossing (D55) had no bound, and only a pitch drum was
+    asked. On the pitch drum and both ab/ad drums the rope's surface overlaps the rim's corner by no more than
+    ROPE_CORNER_BOUND."""
+    from cad import build_capstan as C
+    from cad import parameters as P
+
+    for args in _drums():
+        assert C.rope_corner_overlap_mm(*args) <= P.ROPE_CORNER_BOUND
+
+
 @pytest.mark.xfail(strict=True, reason="owner's decision (D55, Neon re-check 2026-12-02, dog1-hardware-3 R3-1): off the "
-                   "cap the rope's straight run crosses the rim's inner corner by 0.07 to 0.5 mm; a relief in the rim or "
-                   "the steel pin in the cap changes the drums")
+                   "cap the rope's straight run crosses the rim's inner corner, its surface by up to 0.505 mm toward the "
+                   "axis at full travel; a relief in the rim or the steel pin in the cap changes the drums")
 def test_the_rope_surface_clears_the_drum_off_the_cap():
     import cadquery as cq
 

@@ -299,6 +299,6 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    `CAN frames dropped` still reads 0 and no `driver_silent` fault came.
 2. **Logic supplies.** Read the LM2596 output again (5.0 V; the trimmer is
    locked, section 1) and run `vcgencmd get_throttled` on the Pi after 10
-   minutes of camera streaming and the load steps of section 7: `0x0`
+   minutes of camera streaming and joint moves on the stand: `0x0`
    means no under-voltage. Anything else: a shorter or heavier USB-C lead, or
    the Pi buck set nearer 5.2 V.

@@ -198,7 +198,11 @@ TENSIONER_NYLOCK_H = 4.0                   # DIN 985 M3 nylon-insert nut
 TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at full slack
 TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
 TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
-LARGE_DRUM_WEB_MIN = 2.4                   # PETG left between a tensioner pocket and a lightening hole (D49)
+LARGE_DRUM_WEB_MIN = 2.4
+ROPE_CORNER_BOUND = 0.6
+"""mm the rope's surface may overlap the rim's inner corner off the cap, measured toward the drum's axis, while D55
+holds it: 0.505 mm at worst (full travel, where the centre line reaches the corner) on the pitch and both ab/ad drums
+(rope_corner_overlap_mm; Neon re-check 2026-12-02, dog1-hardware-5 R5-2). A change that pushes it further fails test_the_rope_overlaps_the_rim_corner_by_a_bounded_amount."""                   # PETG left between a tensioner pocket and a lightening hole (D49)
 TENSIONER_SCREW_LENGTHS = (16, 20, 25, 30, 35, 40)   # stocked M3 hex head lengths
 # The rope's two turns round the screw may lie on each other: a DIN 125 washer left a 1.9 mm ledge
 # round the 3.2 mm bore, under two rope diameters, and the clamped rope flattens wider (Neon review C33).

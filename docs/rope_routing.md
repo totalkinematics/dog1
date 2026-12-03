@@ -84,14 +84,14 @@ On the **first printed drum only**, then pull the same end to **300 N**
 groove, past PETG's yield of about 50 MPa, so expect a dent (D55): that is
 why the other ends are pulled to 170 N only. The rope must still not move at
 the washer. If the cap cracks or the end block moves, stop before printing
-the others. If it only dents, the drums may be roped for the tests on the
-stand, but no floor test (a hard landing can put about 345 N on a strand,
-D50) until the caps are changed (the owner's call, D55). Then cut that
-rope out and look at it where it left the cap and where it crossed the
-head-side washer's rim into the clamp (it turns 74 to 85 deg over the rim
-and bears on the rim's inner corner, D55). A flattened, glazed or cut strand
-there means the end needs the change D55 lists before any rope is tensioned
-for use: stop and tell the owner.
+the others. First cut that rope out and look at it where it left the cap
+and where it crossed the head-side washer's rim into the clamp (it turns
+74 to 85 deg over the rim and bears on the rim's inner corner, D55). A
+flattened, glazed or cut strand there means the end needs the change D55
+lists before any rope is tensioned for use: stop and tell the owner. If the
+strand is sound and the cap only dents, the drums may be roped for the
+tests on the stand, but no floor test (a hard landing can put about 345 N
+on a strand, D50) until the caps are changed (the owner's call, D55).
 
 **Small drum friction, anchor and set screw (D56), on two spare printed
 small drums.** Never use a motor's shaft for these: at 345 N the drum turns
@@ -119,7 +119,7 @@ not rope the drives with these drums (the owner's call, D56); if only at
 345 N, rope them for the stand tests and hold the floor tests.
 (3) Set screw, on a second spare drum (`capstan_small_drum_a`, never one
 that has been in the jaws): slide it onto a 5 mm silver-steel (drill rod)
-rod with a flat filed along it, not mild steel, and tighten its M3 set screw
+rod with a flat filed only over the drum's bore length, not mild steel, and tighten its M3 set screw
 on the flat. Clamp the rod in the vice with the drum's hub face against the
 jaws, so only the drum stands out: the rope pulls 9.25 mm from the jaws, and
 at 345 N the rod sees about 290 MPa there, more across the flat. Mark the

@@ -216,8 +216,9 @@ def _terminate(drum: cq.Workplane, centre_deg: float, half: float) -> cq.Workpla
 def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1.0) -> dict[str, bool]:
     """Both rope ends of a finished large drum, asked point by point (`inside(x, y, z)`):
     the screw passes the block, the block is solid round the bore, the screw hardware and a
-    spanner on the nut are clear over the whole travel, and the rope's path from the rim
-    groove round the cap into the clamp is open at full slack and full travel."""
+    spanner on the nut are clear over the whole travel, and the rope's path along the rim
+    groove onto the cap is open at full slack and full travel. Off the cap into the clamp the
+    rope is asked by rope_surface_open (held, D55)."""
     lay = tensioner_layout()
     L, tr, r_s, r_c = P.TENSIONER_BLOCK_L, P.TENSIONER_TRAVEL, lay["axis_r"], lay["cap_c"]
     r_eff = P.CAPSTAN_LARGE_DRUM_D_EFF / 2
@@ -256,9 +257,10 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
 
 def rope_into_clamp(lay: dict, layer: int, shift: float, k: int = 100) -> list[tuple[float, float]]:
     """The rope's centre line in the block frame from the top of the cap into the clamp, the screw drawn in by shift:
-    round the cap, straight over the hex head to the head-side washer, over that washer's rim (the turn next to the
-    head on the rim's corner, the stacked turn on the first) and down between the washers to the screw. Neon re-check
-    2026-12-02, dog1-hardware-3 R3-1: the line used to end 0.5 mm inside the washer's rim, through its steel."""
+    round the cap, straight over the hex head to the head-side washer, over that washer's rim's corner, then a step
+    along the screw to the turn's own layer and down between the washers to the screw. Neon re-check 2026-12-02,
+    dog1-hardware-3 R3-1: the line used to end 0.5 mm inside the washer's rim, through its steel; dog1-hardware-4
+    R4-2: one strand comes in, so both turns cross the rim's corner and step inside the gap."""
     d, r_c, r_s = P.ROPE_DIAMETER, lay["cap_c"], lay["axis_r"]
     rho = P.CAPSTAN_LARGE_DRUM_D_EFF / 2 - r_c              # rope centre line round the cap
     cs = lay["head_top"]
@@ -280,13 +282,16 @@ def rope_into_clamp(lay: dict, layer: int, shift: float, k: int = 100) -> list[t
     return path
 
 
-def rope_surface_open(inside, centre_deg: float, half: float, z_sign: float = 1.0) -> dict[str, bool]:
-    """The rope's surface, 0.05 mm in, along rope_into_clamp() at both ends, both turns, full slack and full travel,
-    asked against the drum point by point. It is not: off the cap the rope's straight run crosses the rim's inner
-    corner, an owner's decision (D55; Neon re-check 2026-12-02, dog1-hardware-3 R3-1, dog1-hardware-4 R4-2)."""
+def rope_surface_open(
+    inside, centre_deg: float, half: float, z_sign: float = 1.0, inset: float = 0.05
+) -> dict[str, bool]:
+    """The rope's surface, `inset` mm in, along rope_into_clamp() at both ends, both turns, full slack and full
+    travel, asked against the drum point by point. At 0.05 mm it is not open: off the cap the rope's straight run
+    crosses the rim's inner corner, an owner's decision (D55; Neon re-check 2026-12-02, dog1-hardware-3 R3-1,
+    dog1-hardware-4 R4-2). ROPE_CORNER_BOUND bounds how far (dog1-hardware-5 R5-2)."""
     lay = tensioner_layout()
     zm = z_sign * P.LARGE_DRUM_RIM_THICK / 2
-    rr = P.ROPE_DIAMETER / 2 - 0.05
+    rr = P.ROPE_DIAMETER / 2 - inset
     ring = [(math.cos(2 * math.pi * k / 8), math.sin(2 * math.pi * k / 8)) for k in range(8)]
     out = {}
     for end in (1, -1):
@@ -299,6 +304,32 @@ def rope_surface_open(inside, centre_deg: float, half: float, z_sign: float = 1.
                 out[f"end {end}, turn {layer + 1}, drawn in {shift:g} mm"] = not any(
                     inside(*xy(s, n), zm + z_sign * dz) for s, n, dz in pts)
     return out
+
+
+def rope_corner_overlap_mm(inside, centre_deg: float, half: float, z_sign: float = 1.0) -> float:
+    """How far, radially toward the drum's axis, the rope's surface along rope_into_clamp() must move to leave the
+    drum, at worst over both ends, both turns, full slack and full travel: the bound on rope_surface_open's held
+    crossing of the rim's inner corner (Neon re-check 2026-12-02, dog1-hardware-5 R5-2)."""
+    lay = tensioner_layout()
+    zm = z_sign * P.LARGE_DRUM_RIM_THICK / 2
+    rr = P.ROPE_DIAMETER / 2
+    ring = [(math.cos(2 * math.pi * k / 16), math.sin(2 * math.pi * k / 16)) for k in range(16)]
+    worst = 0.0
+    for end in (1, -1):
+        xy, _ = _end_frame(centre_deg, half, end)
+        for shift in (0.0, P.TENSIONER_TRAVEL):
+            for layer in range(P.TENSIONER_ROPE_LAYERS):
+                for s, n in rope_into_clamp(lay, layer, shift, 100):
+                    for c, q in ring:
+                        ps, pn, dz = s + rr * c, n + rr * q, 0.0
+                        if not inside(*xy(ps, pn), zm + z_sign * dz):
+                            continue
+                        lo, hi = 0.0, 2.0 * rr
+                        for _ in range(14):
+                            mid = (lo + hi) / 2
+                            lo, hi = (mid, hi) if inside(*xy(ps, pn - mid), zm) else (lo, mid)
+                        worst = max(worst, hi)
+    return worst
 
 
 def rope_washer_bend_deg(shift: float = 0.0) -> float:

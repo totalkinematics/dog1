@@ -123,15 +123,26 @@ def abad_holes(side: int) -> list[tuple[float, float, float]]:
         a = math.radians(centre + k * half / 2)
         x, y = r_hc * math.cos(a), r_hc * math.sin(a)
         room = min(math.hypot(px - x, py - y) for px, py in pts) - P.LARGE_DRUM_WEB_MIN
-        out.append((x, y, min(hole_r, room)))
+        r = min(hole_r, room)
+        if r < 1.0:  # pockets too close for a hole: a negative radius built nothing and passed (dog1-hardware-5 R5-1)
+            raise ValueError(f"no room for an ab/ad lightening hole at {x:.1f}, {y:.1f}: {r:.2f} mm")
+        out.append((x, y, r))
     return out
 
 
-def abad_web_mm(side: int) -> float:
-    """Least PETG between a lightening hole and a tensioner pocket on the ab/ad drum."""
-    centre, half = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2
-    pts = _pocket_outline(centre, half)
-    return min(math.hypot(px - x, py - y) - r for x, y, r in abad_holes(side) for px, py in pts)
+def abad_web_missing_mm3(side: int, drum=None) -> float:
+    """PETG missing from a LARGE_DRUM_WEB_MIN band round each lightening hole, through the web, in the built ab/ad
+    drum: 0 when every pocket, groove and motor cut stands that far off the holes. Measured on the solid, so a cut
+    from any feature counts (Neon re-check 2026-12-02, dog1-hardware-5 R5-1; abad_holes sizes the holes)."""
+    drum = abad_drum(side) if drum is None else drum
+    tw = P.LARGE_DRUM_WEB_THICK
+    rG = abad_drum_plane(side).rG
+    missing = 0.0
+    for x, y, r in abad_holes(side):
+        band = (cq.Workplane("XY").workplane(offset=(T - tw) / 2 + 0.05).center(x, y)
+                .circle(r + P.LARGE_DRUM_WEB_MIN).circle(r + 0.05).extrude(tw - 0.1)).val().transformShape(rG)
+        missing += band.cut(drum).Volume()
+    return missing
 
 
 def abad_drum(side: int):
@@ -331,7 +342,7 @@ def design_checks(side: int, wp: cq.Workplane, hip) -> dict[str, bool]:
     checks["carrier clear of the pitch drum and crank hub sweeps"] = not any(_hits(s, b) for b in pitch_drum_bands(side))
     checks["carrier clear of the pitch motors and small drums"] = not any(_hits(s, o) for _n, o in pitch_drive_solids(side))
     checks[f"ab/ad drum keeps {P.LARGE_DRUM_WEB_MIN} mm between its pockets and lightening holes"] = (
-        abad_web_mm(side) >= P.LARGE_DRUM_WEB_MIN - 1e-9)
+        abad_web_missing_mm3(side) < TOL_MM3)
     return checks
 
 

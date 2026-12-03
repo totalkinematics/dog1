@@ -1822,7 +1822,8 @@ What the fuse does not protect, and the branch fuses and bus clamp the owner may
 step 5 loads the pack at 20, 30 and 40 A only through a resistive load. The motors cannot stand in: 20 to 40 A needs
 them stalled at the full 20.6 A limit, commissioning sets half that, and the firmware's following fault stops a held
 joint after 0.1 s. No load tester is on the BOM; a 24 V battery load tester rated for 1 kW for a few seconds is an
-estimated 30 to 60 USD. Without one the pack's behaviour at the walking currents is first seen on the stand.
+estimated 30 to 60 USD. Without one the pack's cut-out at 20 to 40 A, which only a stall or a pile-up of landings
+draws (trotting takes 4 to 6.5 A), stays unmeasured until the robot first works that hard.
 
 ## D43. Power-up pose rule for the single-turn encoders (review 2026-12-01, D1E-8)
 
@@ -2323,11 +2324,14 @@ Drums and carriers are regenerated and the termination checks pass for the screw
 rope's path off the cap does not: see the next paragraph.
 
 **The rope off the cap and into the clamp: the owner's call, with the cap.** Asked over its surface, not only its
-centre line, the rope's straight run off the cap crosses the corner where the rim's inner face begins, 0.07 mm at
-full slack to 0.5 mm with the screw drawn fully in (its centre line by 0.005 mm there; one strand comes off the cap
-whichever turn it becomes, re-check dog1-hardware-4 R4-2), so the rope bears on that printed corner
-as it leaves the cap. It then turns 74 to 85 deg over the head-side washer's stamped rim into the clamp. Neither is
-in any check that passes: `rope_surface_open()` is a strict expected failure (`tests/test_cad.py`). A relief along
+centre line, the rope's straight run off the cap crosses the corner where the rim's inner face begins: at full slack
+its surface overlaps the corner by less than 0.15 mm, and with the screw drawn fully in the centre line reaches it
+and the surface overlaps it by 0.505 mm, measured toward the drum's axis (`rope_corner_overlap_mm()`, the same on
+the pitch drum and both ab/ad drums; one strand comes off the cap whichever turn it becomes, re-check
+dog1-hardware-4 R4-2). So the rope bears on that printed corner as it leaves the cap. A test holds the overlap to
+`ROPE_CORNER_BOUND`, 0.6 mm, so a change cannot deepen it unseen (re-check dog1-hardware-5 R5-2). It then turns 74 to 85 deg over the head-side washer's stamped rim into the clamp. Neither is
+in any check that passes: `rope_surface_open()` is a strict expected failure (`tests/test_cad.py`), and only the
+overlap's bound passes. A relief along
 the rope's run in the rim's inner face (a CAD change, the 8 pitch drums and 4 carriers reprinted, all held under
 D47) or the steel pin below, with the rope led off the pin clear of the rim, would take the first; a washer with a
 rolled rim or a printed saddle over the head-side washer would take the second. Until then, after the 300 N pull on
@@ -2354,8 +2358,8 @@ proven only to their working peak, never above it, until the caps change.
 **The ab/ad web** (D49): the web between the ab/ad tensioner pocket and the drum's outer lightening hole was
 2.4 mm (the review says 2.48). Lowering the screw axis for the rope over the washer (above) took it to 1.46 mm
 (re-check 2026-12-02, dog1-hardware-4 R4-1). The lightening holes are now sized from the pockets (`abad_holes()`):
-the outer two shrink from 12.6 to 11.7 mm radius and every hole keeps `LARGE_DRUM_WEB_MIN`, 2.4 mm, to every pocket,
-a design check and a test. The carriers are regenerated, still held under D47; the 170 N proof pull loads that end
+the outer two shrink from 12.57 to 11.65 mm radius and every hole keeps `LARGE_DRUM_WEB_MIN`, 2.4 mm, to every pocket.
+The design check and its test ask the built drum, with a negative (re-check dog1-hardware-5 R5-1). The carriers are regenerated, still held under D47; the 170 N proof pull loads that end
 before roping.
 
 **The ab/ad drum's layers: the owner's call, with the carriers.** The carriers print with Y up (D17), so the layers
