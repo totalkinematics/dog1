@@ -317,6 +317,8 @@ def test_arming_sends_the_captured_targets_before_closed_loop():
     assert after >= 2 * 12 * 130  # 12 eight-byte frames of at most 130 bits at 1 Mbit/s, twice over
     loop = main.split("void loop()", 1)[1]
     assert "static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0" in loop and "setAllAxes(od::kClosedLoop);" in loop
+    assert "gOutCount == 0 && gPacer.queued(micros()) <= 0.0f" in loop  # every target has left (dog1-code-6 F2)
+    assert "if (to == Mode::Idle || to == Mode::Fault) gClosedLoopPending = false;" in main  # Holding keeps it (F4)
     assert "gLastCmdUs" not in main and "gChangeUs" not in main
     send = re.search(r"void sendTargets\(uint32_t now_us\) \{(.*?)\n\}", main, re.S).group(1)
     assert "gPacer.targetsSent(now_us);" in send
@@ -331,20 +333,18 @@ def _tx_constants():
 
 
 def test_a_mode_change_always_fits_beside_the_periodic_frames():
-    """Neon review 2026-12-02 M24 and its re-check (dog1-code-3 F1, F2). FlexCAN_T4 as begun has 8 transmit
-    mailboxes and can_hw.cpp a 32-frame queue: 40 frames in all, and a frame that does not fit is dropped. Every
-    periodic frame due at once (12 targets, 12 encoder and 12 Iq requests, the bus voltage) queued 37, so an e-stop
-    or a disarm in the next millisecond lost up to 9 of its 12 frames. The periodic frames now go through a
-    host-tested pacer that keeps kTxReserve places for everything else.
+    """Neon review 2026-12-02 M24 and its re-checks (dog1-code-3 F1, F2; dog1-code-6 F1, F2, F4). FlexCAN_T4 as begun
+    has 8 transmit mailboxes and can_hw.cpp a 32-frame queue: 40 frames in all, and a frame that does not fit is
+    dropped. Every periodic frame due at once queued 37, and two mode changes a millisecond apart (a fault cleared,
+    or leaving Fault beside an e-stop repeat) queued up to 48, so e-stop and Idle frames were lost. Now every frame
+    outside the pacer waits in an outbox and goes out only as the pacer's room() allows; the periodic frames and
+    the repeats wait for it to empty; entering Fault drops what waits, so nothing follows the e-stops; and the
+    closed-loop requests go only once every target has left the transmit path.
 
-    Here the transmit path is simulated as a 40-frame queue that drains no faster than the pacer assumes, with the
-    largest change (24 frames, leaving Fault) and an e-stop (12) thrown in at every phase of the periodic cycle:
-    nothing is ever dropped, and every node still gets its targets, encoder and Iq requests at their rates."""
+    Here main.cpp's loop is simulated against a 40-frame queue that drains no faster than the pacer assumes, with
+    the changes thrown in 50 us and 1 ms apart at every phase of the periodic cycle."""
     main, held, reserve, drain = _tx_constants()
-    after = int(re.search(r"kClosedLoopAfterUs = (\d+)u;", main).group(1))
-    assert after % 50 == 0
     assert "TX_SIZE_32" in (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text() and held == 8 + 32
-    assert reserve >= 24 + 2  # leaving Fault: a clear and an idle request to each of 12 drivers, and a margin
     # the bus drains more than the pacer assumes: 1 Mbit/s, 130-bit frames, replies and heartbeats take their share
     others = 12 * (P.ENCODER_FEEDBACK_RATE_HZ + P.IQ_POLL_RATE_HZ) * 130 + 12 * 1000 / P.DRIVER_HEARTBEAT_MS * 130
     assert drain <= (1e6 - others) / 130 / 1000
@@ -352,33 +352,86 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
                                          P.VBUS_POLL_RATE_HZ)]
     demand = 12 * (P.CAN_COMMAND_RATE_HZ + P.ENCODER_FEEDBACK_RATE_HZ + P.IQ_POLL_RATE_HZ) / 1000
     assert demand < 0.85 * drain  # the pacer keeps up with room to spare
+    after = int(re.search(r"kClosedLoopAfterUs = (\d+)u;", main).group(1))
+    size = int(re.search(r"kOutboxSize = (\d+);", main).group(1))
 
-    step_us, total_us = 50, 1_200_000
-    for burst_at in range(0, 10_000, 730):  # the change at every phase of the 5, 10 and 40 ms cycles
+    # (time in the 500 ms cycle, event): the operator's commands and the supervisor's faults as close as one control
+    # pass, 50 us, or one millisecond apart, beside the repeats
+    cycle = [(0, "fault"), (100_050, "leave"), (101_050, "fault"), (201_000, "leave"), (250_050, "arm"),
+             (251_000, "fault"), (300_000, "leave"), (301_000, "arm"), (302_000, "hold"), (350_000, "fault"),
+             (350_050, "leave"), (351_050, "fault"), (400_000, "leave"), (450_000, "arm")]
+    step_us, total_us = 50, 1_500_000
+    superseded_all = 0
+    for shift in range(0, 10_000, 750):  # on the 50 us step, at every phase of the 5, 10 and 40 ms cycles
         tx = fw.TxPacer(held, reserve, drain, *periods, 12)
-        queue, worst, dropped = 0.0, 0.0, 0
+        queue, dropped, mode = 0.0, 0, "idle"
+        outbox, written, pending, at, last_rep, superseded = [], [], False, 0, 0, 0
         sent = np.zeros((4, 13), int)
+        events = {200_000 + shift + c * 500_000 + t: e for c in range(2) for t, e in cycle}
         for now in range(0, total_us, step_us):
             queue = max(0.0, queue - drain * step_us / 1000)
-            phase = (now - 200_000 - burst_at) % 100_000 if now >= 200_000 + burst_at else -1
-            # leaving Fault (a clear and an idle request to each driver); 50 ms on, arming: the targets, and the
-            # closed-loop requests kClosedLoopAfterUs later. The firmware sends no two of these closer: a fault is
-            # cleared and re-armed only on the operator's commands, 50 ms apart, and repeats come every 50-100 ms.
-            burst = {0: 24, 50_000: 12, 50_000 + after: 12}.get(phase, 0)
-            if burst:
-                tx.wrote(now, burst)
-                queue += burst
-            for kind, node in tx.next(now, True):
-                sent[kind, node] += 1
-                queue += 1
+
+            def flush():
+                nonlocal queue
+                k = min(len(outbox), tx.room(now))
+                for kind in outbox[:k]:
+                    written.append((now, kind))
+                del outbox[:k]
+                tx.wrote(now, k) if k else None
+                queue += k
+
+            def push(kind, n=12):
+                outbox.extend([kind] * n)
+                assert len(outbox) <= size
+                flush()
+
+            e = events.get(now)
+            if e == "fault":
+                mode, pending = "fault", False
+                superseded += sum(k != "estop" for k in outbox)
+                outbox.clear()
+                push("estop")
+                last_rep = now
+            elif e == "leave" and mode == "fault":
+                mode, pending = "idle", False
+                push("clear")
+                push("idle")
+                last_rep = now
+            elif e == "arm" and mode == "idle":
+                mode, pending, at = "active", True, now + after
+                push("target")
+                tx.targets_sent(now)
+            elif e == "hold" and mode == "active":
+                mode = "holding"
+            flush()
+            if pending and mode in ("active", "holding") and now >= at and not outbox and tx.queued(now) <= 0.0:
+                assert queue < 1e-6, "a closed-loop request went beside a target still queued"
+                pending = False
+                push("closed")
+            if not outbox and not pending:
+                for kind, node in tx.next(now, mode in ("active", "holding")):
+                    sent[kind, node] += 1
+                    queue += 1
+            if mode == "idle" and not outbox and now - last_rep >= 50_000:
+                last_rep = now
+                push("idle")
+            if mode == "fault" and not outbox and now - last_rep >= 100_000:
+                last_rep = now
+                push("estop")
             dropped += max(0, int(np.ceil(queue - held - 1e-9)))
             queue = min(queue, held)
-            worst = max(worst, queue)
-        assert dropped == 0, (burst_at, worst)
+        assert dropped == 0, shift
+        superseded_all += superseded
+        faults = [t for t, e in events.items() if e == "fault"]
+        for t in faults:  # nothing queued before a fault goes out after its e-stops
+            later = [k for w, k in written if w >= t and w < t + 100_000]
+            assert later[:12] == ["estop"] * 12, (shift, t, later[:14])  # the e-stops first, nothing stale before them
+        armed = [k for _, k in written].count("closed")
+        assert armed >= 12 * 4, (shift, armed)  # every arming, the one held at once included, gets closed loop
         seconds = total_us / 1e6
-        for kind, rate in ((0, P.CAN_COMMAND_RATE_HZ), (1, P.ENCODER_FEEDBACK_RATE_HZ), (2, P.IQ_POLL_RATE_HZ)):
-            assert sent[kind, 1:].min() >= 0.95 * rate * seconds, (kind, sent[kind, 1:].min())
-        assert sent[3, 1] >= P.VBUS_POLL_RATE_HZ * seconds - 1 and sent[3, 2:].sum() == 0
+        for kind, rate in ((1, P.ENCODER_FEEDBACK_RATE_HZ), (2, P.IQ_POLL_RATE_HZ)):
+            assert sent[kind, 1:].min() >= 0.9 * rate * seconds, (kind, sent[kind, 1:].min())
+    assert superseded_all > 0  # at some phases a fault did find a change still waiting, and dropped it
 
     # a stamp older than the last one drains nothing (dog1-code-3 F1's wrap made a later stamp look 4e9 us old)
     tx = fw.TxPacer(held, reserve, drain, *periods, 12)
@@ -391,8 +444,14 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
     assert "gPacer.next(micros()," in loop
     for poll in ("od::requestEncoder(", "od::requestIq(", "od::requestVbus("):
         assert poll not in loop
-    send = re.search(r"void send\(const od::Frame& f\) \{(.*?)\n\}", main, re.S).group(1)
-    assert "gPacer.wrote(micros(), 1);" in send
+    flush = re.search(r"void flushOutbox\(\) \{(.*?)\n\}", main, re.S).group(1)
+    assert "gPacer.room(now_us)" in flush and "gPacer.wrote(now_us, 1);" in flush
+    assert "gOutCount = 0;" in main.split("case Mode::Fault:", 1)[1].split("break;", 1)[0]
+    assert "gOutCount == 0 && !gClosedLoopPending" in loop
+    assert loop.count("gOutCount == 0 && nowMs - gLast") == 2  # the Idle and e-stop repeats wait for the outbox
+    room = fw.TxPacer(held, reserve, drain, *periods, 12)
+    room.wrote(0, held - 5)
+    assert room.room(0) == 5 - 2 and room.room(1000) == 5 - 2 + int(drain)
 
 
 def test_a_runaway_or_unreadable_joint_counts_as_following_error():
@@ -790,7 +849,7 @@ def test_the_idle_repeat_clears_only_watchdog_and_estop():
         assert dj.may_clear(t + 1)
         assert dj.idle_clearable(t + 1) is ok, hex(err)
     main = (ROOT / "firmware/src/main.cpp").read_text()
-    idle = main.split("if (gMode == Mode::Idle && nowMs - gLastIdleMs", 1)[1].split("\n  }\n", 1)[0]
+    idle = main.split("if (gMode == Mode::Idle && gOutCount == 0 && nowMs - gLastIdleMs", 1)[1].split("\n  }\n", 1)[0]
     assert "idleClearAll(nowMs);" in idle and "clearAll(nowMs);" not in idle.replace("idleClearAll(nowMs);", "")
 
 
@@ -1133,6 +1192,11 @@ def test_nothing_moves_until_every_driver_reports_closed_loop():
     assert not s.closed_loop_confirmed()
     s.heartbeat(12, 60, 0, closed)
     assert s.closed_loop_confirmed()
+    for n in range(1, 13):
+        s.encoder(n, 80)
+    assert s.update(80) == 1
+    s.heartbeat(5, 100, 0, idle)  # drops to idle after it confirmed: a fault at once, not 200 ms after arming (dog1-code-6 F3)
+    assert s.update(100) == 3 and s.fault_node() == 5
     main = (ROOT / "firmware/src/main.cpp").read_text()
     tick = main.split("void controlTick(uint32_t now_ms) {", 1)[1]
     assert tick.lstrip().split("\n")[0].startswith("//") and "if (!gSupervisor.closedLoopConfirmed()) return;" in tick.split("const bool joint_mode", 1)[0]
@@ -1187,6 +1251,9 @@ def test_no_arming_or_walking_without_the_imu():
     main = (ROOT / "firmware/src/main.cpp").read_text()
     check = main.split("void checkMotion", 1)[1].split("\n}", 1)[0]
     assert ": NAN" in check and ": 0.0f" not in check   # an unknown tilt is unknown, not level
+    # one NaN axis is unknown too, and the simulator names an unreadable joint's node (dog1-code-6 F5)
+    assert "imuFresh(now_ms) && gRoll == gRoll && gPitchUp == gPitchUp" in main
+    assert "node = i + 1 if np.isnan(err[i]) or err[i] > 0 else 0" in (ROOT / "sim/sim_server.py").read_text()
 
 
 def test_the_peak_counted_following_error_is_kept_for_commissioning():

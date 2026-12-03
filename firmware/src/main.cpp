@@ -93,10 +93,32 @@ dog1::TxPacer gPacer(kTxHeld, kTxReserve, kTxDrainPerMs, kCmdPeriodUs, kEncoderP
 void writeFrame(const od::Frame& f) {
   if (!dog1::canhw::write(f)) ++gTxDropped;
 }
-// Every frame outside the pacer: the pacer counts it against the room the periodic frames may take.
+// Every frame outside the pacer waits here, in order, and goes out as the transmit path has room: two mode changes
+// or a change beside a repeat, a millisecond apart, overfilled the 40 places when they went straight out (Neon
+// re-check 2026-12-02, dog1-code-6 F1). The periodic frames wait until it is empty.
+constexpr uint16_t kOutboxSize = 64;
+od::Frame gOutbox[kOutboxSize];
+uint16_t gOutHead = 0;
+uint16_t gOutCount = 0;
+
+void flushOutbox() {
+  const uint32_t now_us = micros();
+  for (uint16_t room = gPacer.room(now_us); gOutCount > 0 && room > 0; --room) {
+    writeFrame(gOutbox[gOutHead]);
+    gPacer.wrote(now_us, 1);
+    gOutHead = static_cast<uint16_t>((gOutHead + 1u) % kOutboxSize);
+    --gOutCount;
+  }
+}
+
 void send(const od::Frame& f) {
-  gPacer.wrote(micros(), 1);
-  writeFrame(f);
+  if (gOutCount >= kOutboxSize) {
+    ++gTxDropped;
+    return;
+  }
+  gOutbox[(gOutHead + gOutCount) % kOutboxSize] = f;
+  ++gOutCount;
+  flushOutbox();
 }
 
 void setAllAxes(uint32_t state) {
@@ -378,7 +400,8 @@ uint32_t gClosedLoopAtUs = 0;
 
 void onModeChange(Mode from, Mode to, uint32_t now_ms) {
   const uint32_t now_us = micros();
-  gClosedLoopPending = false;
+  // Holding keeps a pending closed-loop request: it goes once the targets are out (dog1-code-6 F4).
+  if (to == Mode::Idle || to == Mode::Fault) gClosedLoopPending = false;
   switch (to) {
     case Mode::Active:
       if (from == Mode::Idle) {
@@ -387,7 +410,7 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
         // also takes its own estimate on entry (axis.cpp:319-338); a build that does not would run on
         // its last target from before Idle (Neon review 2026-12-02, C27; calibration section 2 step 6).
         sendTargets(now_us);
-        gClosedLoopPending = true;  // after kClosedLoopAfterUs, in loop(), so no request overtakes its target
+        gClosedLoopPending = true;  // in loop(), once the targets have left, so no request overtakes its target
         gClosedLoopAtUs = now_us + kClosedLoopAfterUs;
       }
       gSettling = true;  // from Idle or Holding: to the first targets at the arming rate (D44)
@@ -399,6 +422,7 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
       gLastIdleMs = now_ms;
       break;
     case Mode::Fault:
+      gOutCount = 0;  // what still waits (a clear, Idle, targets) is superseded: nothing may follow the e-stops
       estopAll();
       gLastEstopMs = now_ms;
       break;
@@ -524,21 +548,29 @@ void loop() {
     lastTof = nowMs;
     pollTof(nowMs);
   }
-  if (gClosedLoopPending && gMode == Mode::Active && static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0) {
+  flushOutbox();
+  // Closed loop goes once every target has left the transmit path, not at a fixed delay: frames queued before the
+  // arming could hold the targets past it, and a request in a mailbox beside its node's target overtakes it (CAN
+  // arbitration: 0x07 before 0x0C; dog1-code-6 F2).
+  if (gClosedLoopPending && (gMode == Mode::Active || gMode == Mode::Holding) &&
+      static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0 && gOutCount == 0 && gPacer.queued(micros()) <= 0.0f) {
     gClosedLoopPending = false;
     setAllAxes(od::kClosedLoop);
   }
   // Targets, encoder, Iq and bus voltage requests, as the bus takes them (dog1-code-3 F2). The time is read here,
   // after this pass's mode change, never the pass's earlier nowUs (dog1-code-3 F1).
   uint16_t due[kTxHeld];
-  const uint16_t paced = gPacer.next(micros(), gMode == Mode::Active || gMode == Mode::Holding, due, kTxHeld);
+  const uint16_t paced = gOutCount == 0 && !gClosedLoopPending
+                             ? gPacer.next(micros(), gMode == Mode::Active || gMode == Mode::Holding, due, kTxHeld)
+                             : 0u;
   for (uint16_t i = 0; i < paced; ++i) writeFrame(pacedFrame(due[i]));
   // In Idle, repeat Idle and clear the drivers' latched errors (a watchdog trip, the
   // e-stop's own bit), so a lost frame leaves no joint powered and a stale error does
   // not block arming. Arming still needs every driver error-free (D38). Each goes every
   // 100 ms, the two 50 ms apart: together with the polls they overran the 40 frames
   // the transmit queue holds.
-  if (gMode == Mode::Idle && nowMs - gLastIdleMs >= kIdleRepeatMs / 2u) {
+  // A repeat waits for the outbox to empty, so it never stacks on a change.
+  if (gMode == Mode::Idle && gOutCount == 0 && nowMs - gLastIdleMs >= kIdleRepeatMs / 2u) {
     gLastIdleMs = nowMs;
     idleClear = !idleClear;
     if (idleClear) {
@@ -547,7 +579,7 @@ void loop() {
       setAllAxes(od::kIdle);
     }
   }
-  if (gMode == Mode::Fault && nowMs - gLastEstopMs >= kEstopRepeatMs) {
+  if (gMode == Mode::Fault && gOutCount == 0 && nowMs - gLastEstopMs >= kEstopRepeatMs) {
     gLastEstopMs = nowMs;
     estopAll();
   }

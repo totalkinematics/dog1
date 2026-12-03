@@ -7,8 +7,10 @@
 //
 // The pacer keeps a model of the frames still in the transmit path, drained at a floor of what the bus carries,
 // and lets a periodic frame go only while the model stays under capacity - reserve. Every other frame (a mode
-// change, the e-stop and Idle repeats, a clear) goes straight out and is counted with wrote(). Periodic frames
-// that come due again before they went out are not queued twice: a target goes out with the newest value.
+// change, the e-stop and Idle repeats, a clear) waits in the firmware's outbox and goes out, in order, only as
+// room() allows, counted with wrote(): two changes a millisecond apart overfilled the path when they went straight
+// out (Neon re-check 2026-12-02, dog1-code-6 F1). Periodic frames that come due again before they went out are
+// not queued twice: a target goes out with the newest value.
 #include <stdint.h>
 
 namespace dog1 {
@@ -32,11 +34,16 @@ class TxPacer {
   void targetsSent(uint32_t now_us);
   // The model's frames still in the transmit path.
   float queued(uint32_t now_us);
+  // Frames that may be written now without filling the transmit path, kTxMargin short of capacity for the model's
+  // error.
+  uint16_t room(uint32_t now_us);
+  static constexpr uint16_t kTxMargin = 2;
 
  private:
   void drain(uint32_t now_us);
   void markDue(uint32_t now_us, bool targets);
 
+  float capacity_;
   float limit_;
   float drain_per_us_;
   uint32_t period_us_[kTxKinds];

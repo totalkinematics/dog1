@@ -214,5 +214,6 @@ int dog1_tx_next(void* t, unsigned int now_us, int targets, unsigned short* out,
 }
 void dog1_tx_targets_sent(void* t, unsigned int now_us) { static_cast<dog1::TxPacer*>(t)->targetsSent(now_us); }
 float dog1_tx_queued(void* t, unsigned int now_us) { return static_cast<dog1::TxPacer*>(t)->queued(now_us); }
+int dog1_tx_room(void* t, unsigned int now_us) { return static_cast<dog1::TxPacer*>(t)->room(now_us); }
 
 }  // extern "C"

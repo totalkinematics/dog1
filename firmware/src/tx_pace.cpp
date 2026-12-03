@@ -4,7 +4,8 @@ namespace dog1 {
 
 TxPacer::TxPacer(uint16_t capacity, uint16_t reserve, float drain_per_ms, uint32_t target_us, uint32_t encoder_us,
                  uint32_t iq_us, uint32_t vbus_us, uint8_t nodes)
-    : limit_(static_cast<float>(capacity) - static_cast<float>(reserve)),
+    : capacity_(static_cast<float>(capacity)),
+      limit_(static_cast<float>(capacity) - static_cast<float>(reserve)),
       drain_per_us_(drain_per_ms / 1000.0f),
       period_us_{target_us, encoder_us, iq_us, vbus_us},
       all_(nodes >= 32u ? 0xFFFFFFFFu : (1u << nodes) - 1u) {}
@@ -71,6 +72,12 @@ void TxPacer::targetsSent(uint32_t now_us) {
 float TxPacer::queued(uint32_t now_us) {
   drain(now_us);
   return queued_;
+}
+
+uint16_t TxPacer::room(uint32_t now_us) {
+  drain(now_us);
+  const float free = capacity_ - static_cast<float>(kTxMargin) - queued_;
+  return free < 1.0f ? 0u : static_cast<uint16_t>(free);
 }
 
 }  // namespace dog1

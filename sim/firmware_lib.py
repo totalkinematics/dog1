@@ -47,6 +47,7 @@ _SIGNATURES = {
     "dog1_tx_next": (_i, [_v, _u, _i, ctypes.POINTER(ctypes.c_ushort), _i]),
     "dog1_tx_targets_sent": (None, [_v, _u]),
     "dog1_tx_queued": (_f, [_v, _u]),
+    "dog1_tx_room": (_i, [_v, _u]),
     "dog1_dj_new": (_v, [_f, _f]),
     "dog1_dj_free": (None, [_v]),
     "dog1_dj_reading": (_i, [_v, _f, _f, _u]),
@@ -393,3 +394,6 @@ class TxPacer(_Handle):
 
     def queued(self, now_us: int) -> float:
         return float(self._lib.dog1_tx_queued(self._h, now_us & 0xFFFFFFFF))
+
+    def room(self, now_us: int) -> int:
+        return int(self._lib.dog1_tx_room(self._h, now_us & 0xFFFFFFFF))

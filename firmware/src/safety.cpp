@@ -39,11 +39,13 @@ bool Supervisor::closedLoopConfirmed() const {
 
 // A driver out of closed loop with no error (its closed-loop request lost, or it dropped to
 // idle by itself) is one limp joint the error word does not show. Heartbeats sent within a
-// feedback timeout of arming may predate the request taking effect (C28).
+// feedback timeout of arming may predate the request taking effect (C28), but not once the driver has reported
+// closed loop since arming: a drop after that is at once a fault (Neon re-check 2026-12-02, dog1-code-6 F3).
 FaultCode Supervisor::checkClosedLoop(uint8_t& node) const {
   for (uint8_t i = 0; i < kNodeCount; ++i) {
     if (axis_state_[i] != kAxisClosedLoop &&
-        static_cast<int32_t>(heartbeat_ms_[i] - armed_ms_) >= static_cast<int32_t>(feedback_timeout_ms_)) {
+        (closed_loop_seen_[i] ||
+         static_cast<int32_t>(heartbeat_ms_[i] - armed_ms_) >= static_cast<int32_t>(feedback_timeout_ms_))) {
       node = static_cast<uint8_t>(i + 1u);
       return FaultCode::DriverIdle;
     }
