@@ -52,19 +52,23 @@ is checked watertight and fits a 220 x 220 x 250 mm bed.
 | Feet | `leg_foot_cup` (4) | TPU 95A |
 
 **Safe to print now:** `chassis_core_front`, `chassis_core_rear`, `cam_mount`,
-`tof_mount`, `ebox`, `ebox_lid`, `battery_cradle`, the links (`leg_crank`,
-`leg_distal_front`, `leg_distal_rear_left`, `leg_distal_rear_right`) and
-`leg_foot_cup`. **Hold** the carriers (they carry the ab/ad drums), both hip
+`tof_mount`, `ebox`, `ebox_lid`, `leg_crank` and `leg_foot_cup`. **Hold** the
+distal links (`leg_distal_front`, `leg_distal_rear_left`, `leg_distal_rear_right`):
+the knee pin's edge pressure and the rear links' bending at the FSR groove are
+the owner's call (D58, decision 6), and either fix redraws them. **Hold**
+`battery_cradle` while where the fuse goes is open (D53). **Hold** the carriers (they carry the ab/ad drums), both hip
 blocks, both small drums and the eight pitch drums: the small drum's rope
 travel, its drive and where the drivers go are open (D36, D47), and each fix
 moves or redraws them. Buy two motors and two drivers first, not twelve.
 
 Print rope-loaded PETG parts with at least 4 perimeters and 40% infill.
 `stl/manifest.csv` says how each loaded part goes on the bed
-(`print_orientation`: links flat, drums flat, carriers and hip blocks as in
-D16 and D17), and `fits_bed_as` the turn on the bed in that orientation:
+(`print_orientation`: links flat, drums flat, hip blocks as in D16; the
+carriers' orientation is not settled, D55, and the battery cradle prints on a
+side wall), and `fits_bed_as` the turn on the bed in that orientation:
 the 228 mm rear distal links lie flat at 26 deg across a 220 mm bed, inboard
-face down for the foot spigot. The core halves stand on their splice faces
+face down for the foot spigot. At 26 deg they leave 1 mm of the bed: with a
+skirt or brim, turn them to 45 deg instead, which leaves 36 mm. The core halves stand on their splice faces
 (D8), so the four IMU standoffs on the front half's floor print as sideways
 pegs: turn on supports under them, and check the IMU sits flat on all four
 before fitting it. Label the corner-specific parts as they come off the bed: the eight pitch
@@ -158,7 +162,7 @@ on crank B's elbow (6 x 20 mm pins pressed into the distal links run in the
 two MR106s in each crank elbow). Use `leg_distal_rear_left` on FL and BL and
 `leg_distal_rear_right` on FR and BR; the foot spigot always points outboard.
 At the knee, the rear distal link's pressed pin runs in the front distal
-link's two MR106s, with a 9.4 mm spacer cut from the 7 mm brass tube between
+link's two MR106s, with a 9.4 mm spacer cut from the 7 mm brass tube (deburr both ends, and file a small chamfer on the outer rim if the cut flared it: the tube is as wide as the bearing's inner land and must not touch its shield) between
 the links (D58). The knee
 pin is **6 x 30 mm**: the span is 25.5 mm, so a 20 mm pin pressed flush
 outboard would never reach the inner bearing. Press it flush with the rear

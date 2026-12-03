@@ -2165,7 +2165,12 @@ buck fed from the wiring lot's 24 AWG would have had no protection at all.
 The wire figures are assumed, not sourced. The BOM buys the 12 and 16 AWG silicone wire by search link and no maker's
 sheet gives its current: listings for 16 AWG silicone hook-up wire say 12 to 20 A, and none found for 12 AWG gives
 one. A 40 A fuse on the trunk takes 12 AWG to carry about 40 A, as the common chassis-wiring tables have it (about
-41 A), unconfirmed for the wire bought. Read the figure on the wire that arrives before choosing branch fuses.
+41 A), unconfirmed for the wire bought, and the fuse lets 54 A run for up to ten minutes, a third over that figure
+(Neon re-check 2026-12-02, dog1-hardware-2 R2-2). So the trunk is protected only against a fault well past 54 A.
+`docs/wiring.md` section 7 now reads the wire's listing and strand count before first power; a 30 A or 35 A blade
+would cover the 12 AWG figure but sits under the 34 to 68 A of joints held at their limit (section 1), so the
+rating stays the owner's call with the branch fuses below. Read the figure on the wire that arrives before choosing
+branch fuses.
 
 Regenerated energy: a full pack is 25.2 V and every driver trips at 26.5 V (D40) and goes idle, which stops it
 braking. A coasting motor cannot lift the bus by itself: at the 15 rad/s slew limit the motor turns 22.9 turn/s,
@@ -2205,7 +2210,22 @@ mating face up, the third below them its two leads, the two at y = +45 mm the fu
 clear the adapter screw heads by 10.2 mm, those at y = +45 mm by 5.2 mm (the check asks 3 mm). The route: the adapter's leads drop through the cradle floor hole into the 15 mm gap
 over the lid; the positive comes out at the gap's +X end, rises through the fuse and the key and goes back under the
 cradle and down the lid hole with the negative; its unfused run from the floor hole to the fuse holder is 122 mm
-as straight runs (`fuse_lead_mm()`, checked against the guides' 150 mm). The key is pulled straight up from above
+as straight runs.
+After the re-check (2026-12-02, dog1-hardware-1 F2, dog1-hardware-2 R2-1): that sum started at the floor hole,
+but the guides keep the fuse within 150 mm of the adapter. Counted from the adapter (taken at the middle of its
+slots; no drawing gives where its lead leaves), `fuse_lead_mm()` is 173.5 mm, and the +Y rail runs under the
+fuse pads (y = 37.6 to 49.6 mm, out 36 mm past the +X wall), so the lead also bends round it.
+`test_the_fuse_sits_within_150_mm_of_the_adapter` is a strict expected failure until the owner chooses:
+
+| Option | What | Cost |
+|---|---|---|
+| A wall pass-through | A slot in the +X wall beside the adapter, so the positive leaves the cradle there and reaches the fuse in about 60 to 80 mm; checked against the pads and the adapter screws once the adapter's lead exit is measured | cradle reprint (PETG, about 295 cm3) |
+| The fuse on the y = 0 pads | The fuse holder where the key's lead pad is, the key's fixed half on the y = +45 pads: about 128 mm; the key envelope and leg clearance checked again | CAD hours, cradle reprint |
+| A shorter rule | Take the run as it is and write the guides' limit as 180 mm | none; a longer unfused lead |
+
+Until then `docs/wiring.md` section 1 says to measure the run and not put the pack on over 150 mm. The cradle
+now prints on a side wall (`stl/manifest.csv`): with Z up, the key's pull lifts each pad's bridge across its
+layers. The key is pulled straight up from above
 the cradle. Checks: the
 tunnels are open end to end and closed on the outside, the pads stand on the wall clear of the adapter screws,
 and a box round the pads, the fixed half, the key with its loop and the fuse holder (`key_envelope`) is clear of
@@ -2239,8 +2259,12 @@ shaft is a beam on the two bearings, so the front one takes the pull times (rope
 | Front 6801, torque limit | 854 N | 1003 N |
 
 A 6801's static rating C0 is 0.67 kN (FBJ), 0.915 kN (SKF) or 1.04 kN (NSK, NTN); the BOM's unbranded 10-pack could be
-any of them. So the preload alone is 64 to 116% of C0 and the torque limit 82 to 150%, before a foot load (a
-vertical load F at the foot adds about 2.5 F on the front bearing, roughly across the rope's pull). A static
+any of them. So the preload alone is 64 to 116% of C0 and the torque limit 82 to 150%, before a foot load. A
+vertical load F at the foot, at x along the body, turns about the aft 6801 (x = 162.5 mm) and puts about
+(x - 162.5) / 11 times F on the front one 11 mm ahead (x = 173.5 mm), roughly across the rope's pull: 2.5 F with the foot under
+the hip at zero pose (x = 190 mm), 6.1 F at the gait's neutral point (230 mm) and 15.2 F at full forward stride
+(330 mm). A 75 N stance load there adds 460 to 1140 N, a 160 N landing 980 to 2440 N (Neon re-check 2026-12-02,
+dog1-hardware-1 F5: this said 2.5 F, the zero pose only). A static
 safety factor of 1 or more is the usual floor for a ball bearing, more under shock. The PETG seat sees about
 10 MPa over the bearing's 21 x 5 mm. The review's "3 mm PETG stub" is not real: the shaft ends 3 mm short of the
 drum inside the carrier hub, a 32 mm PETG cylinder that runs to the drum face (D17). Probed on both carriers'
@@ -2252,9 +2276,9 @@ and 225 mm) are inside the part. That section carries the 164.7 N pull 7.5 mm fr
 
 | Option | What it changes | Front bearing, right side (preload / limit) | Cost |
 |---|---|---|---|
-| 6901-2RS (12x24x6, C0 1.46 kN NSK, NTN) | Boss bore 21 to 24 mm in both hip blocks, 3 mm wall; seats 6 mm, span 10 mm | 849 / 1095 N, 58 / 75% of C0 | about 15 dollars for a 10-pack (estimate), hip block reprints |
+| 6901-2RS (12x24x6, C0 1.46 kN NSK, NTN) | Boss bore 21 to 24 mm in both hip blocks, 3 mm wall; seats 6 mm, span 10 mm | 849 / 1095 N, 58 / 75% of C0 from the rope alone; a walking foot load adds more than that again, past C0 | about 15 dollars for a 10-pack (estimate), hip block reprints |
 | Branded 6801 (NSK, NTN, SKF) | Nothing in the CAD | 777 / 1003 N, 75 / 96 to 110% of C0 | about 40 to 60 dollars for 8 (estimate) |
-| A third bearing ahead of the drum | The shaft through the drum to a bearing in a bracket off the hip block frame; the front 6801 then carries a fraction | not computed | CAD days, hip block and carrier reprints |
+| A third bearing ahead of the drum | The shaft through the drum to a bearing in a bracket off the hip block frame; the front 6801 then carries a fraction. With the foot loads above, this or a wider bearing span is the only option here that keeps a walking robot's bearing inside C0 | not computed | CAD days, hip block and carrier reprints |
 | A longer boss | Blocked: the 20 mm pitch shaft at x = 180-200 sets where the carrier grips the shaft (D17) | - | - |
 
 **Until then** (`docs/rope_routing.md` sections 5 and 6): after roping each ab/ad drive, and before every session,
@@ -2382,7 +2406,7 @@ pull the rope through the cross hole of a spare printed drum with 0.9 turn wound
   against 5.99. `tests/test_bom.py` checks the tube against `MR106_INNER_LAND_D` and the knee gap.
 - **Set screws.** Nothing bought the small drums' grub screws (the M3 assortment is socket heads): M3 x 4 cup
   point set screws (DIN 916), 12 needed; the hub wall is 3.45 mm. 5.99 dollars.
-- Totals: **$2,296.17** as bought and **$2,351.17** with the Pi 4 at replacement price (README), against $2,200.
+- Totals: **$2,311.15** as bought and **$2,366.15** with the Pi 4 at replacement price (README), against $2,200.
 
 **The owner's call (your decision 6, with new numbers).**
 - **Knee pin.** The 6 x 30 pin is pressed into the rear distal link's 8 mm PETG hole and loaded 17.5 mm out, at

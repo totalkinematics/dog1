@@ -52,6 +52,17 @@ def test_check2_stl_watertight_positive_volume_fits_bed(path):
     assert ok, f"extents {mesh.extents} do not fit 220 x 220 x 250 mm ({how})"
 
 
+@pytest.mark.xfail(strict=True, reason="owner's call (Neon re-check 2026-12-02, dog1-hardware-1 F2, dog1-hardware-2 R2-1; "
+                   "D53): counted from the adapter, the unfused positive runs about 174 mm to the fuse, over the guides' "
+                   "150 mm, and the +Y rail under the fuse pads bends it further")
+def test_the_fuse_sits_within_150_mm_of_the_adapter():
+    """The guides keep the 40 A fuse within 150 mm of the adapter. fuse_lead_mm() counted from the cradle's floor hole
+    and left out the run inside the cradle from the adapter down to that hole."""
+    from cad import build_battery as B
+    from cad import parameters as P
+
+    assert B.fuse_lead_mm() <= P.FUSE_LEAD_MAX
+
 def test_main_switch_is_tied_to_the_cradle_wall():
     """Neon review 2026-12-02, C31 (2): nothing on the cradle held the XT90-S loop key, so a one-handed pull
     landed on the lead through the lid hole. The +X wall now carries tie pads whose tunnels are open end to

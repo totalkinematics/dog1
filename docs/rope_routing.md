@@ -72,6 +72,12 @@ a spare 400 mm piece at that end as in section 4 step 4, lead it out along
 the groove, hold the drum and pull **170 N** (17.3 kg on the luggage scale,
 the tight strand at the torque limit) along the groove for 10 s. Mark the
 rope at the washer first: it must not move, and the cap groove must not dent.
+170 N is only 1% over that working peak (168 N), so it proves an end to the
+torque limit, not past it, and nothing short of the 300 N pull below proves
+a landing (D55). The ab/ad drums print as part of the carriers, whose ends
+are pulled across the print layers (D55): a pitch drum that passes 300 N
+says nothing about them, so pull one ab/ad drum end of the first carrier to
+300 N too, under the same rules.
 
 On the **first printed drum only**, then pull the same end to **300 N**
 (30.6 kg) for 10 s. The rope then presses about 91 MPa on the cap's 3.3 mm
@@ -83,7 +89,12 @@ stand, but no floor test (a hard landing can put about 345 N on a strand,
 D50) until the caps are changed (the owner's call, D55).
 
 **Small drum friction and anchor (D56), on a spare printed small drum.**
-Slide it onto a 5 mm rod held in a vice. (1) Friction: wrap the pre-stretched
+Hold it so it cannot turn: slide it onto a spare motor shaft, or a 5 mm rod
+with a flat filed along it, tighten its M3 set screw on the flat, and clamp
+the shaft in the vice. Mark the drum and the shaft. If the mark moves during
+either test, the hub slipped, not the cord: stop, the result does not count,
+and the slip is a finding of its own (on the robot the set screw carries the
+same torque). (1) Friction: wrap the pre-stretched
 cord two full turns round the core, hang 1 kg (9.8 N) from one end, and pull
 the other end with the luggage scale until the cord slips; note the force F.
 mu is ln(F / 9.8) / 12.6; at 0.9 turn friction holds e^(5.65 mu). (2) Anchor:
@@ -92,10 +103,12 @@ wind the halves in opposite directions as a pitch joint leaves them at the end
 of its travel: 0.9 turn on one, 4.1 on the other (they ride on each other
 until the core is lengthened, D47). Hang 3.3 kg (32 N, the slack strand at
 the torque limit) on the 4.1-turn half and pull the 0.9-turn half along its
-tangent to **170 N** for 10 s, then **260 N**. The cord must not cut, and the hole's edges must not crack or
-tear. If it fails at 170 N, do not rope the drives with these drums (the
-owner's call, D56); if only at 260 N, rope them for the stand tests and hold
-the floor tests.
+tangent to **170 N** (17.3 kg) for 10 s, the tight strand at the torque
+limit, then **345 N** (35.2 kg), the strand of a hard landing (D50): after
+the 0.9 turn's friction that puts 196 to 260 N on the hole (D56). The cord
+must not cut, and the hole's edges must not crack or tear. If it fails at
+170 N, do not rope the drives with these drums (the owner's call, D56); if
+only at 345 N, rope them for the stand tests and hold the floor tests.
 
 ---
 

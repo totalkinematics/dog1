@@ -77,10 +77,14 @@ Five tie pads on the outside of that wall hold them (D53): the key's fixed
 half stands mating face up on the two pads at y = 0, a 4.8 mm cable tie
 through each pad's tunnel and round its body; its two leads run down through
 the tie on the third pad; the fuse holder takes the two pads at y = +45 mm.
-The unfused positive runs about 122 mm from the floor hole to the fuse
-holder (10.5 mm down into the gap, 23 out, 43.5 up and 45 along the wall,
-`fuse_lead_mm()`): cut it and the holder's input lead so the fuse sits
-within 150 mm of the adapter. Pull the key straight up with one hand; the
+The unfused positive runs about 174 mm from the adapter to the fuse holder
+(about 51.5 mm inside the cradle from the adapter down to the floor hole,
+taken from the middle of its slots, then 10.5 mm down into the gap, 23 out,
+43.5 up and 45 along the wall, `fuse_lead_mm()`), and the cradle's +Y rail
+sits under the fuse pads, so the lead bends round it. That is over the
+150 mm this guide keeps the fuse within: where the fuse goes is the owner's
+call (D53). Until it is settled, measure the run on the parts you have, and
+do not put the pack on with more than 150 mm of unfused lead. Pull the key straight up with one hand; the
 ties are there to put the pull on the wall, not on the lead through the lid
 hole, but they hold by friction, so section 7 proves them before the pack
 goes on.
@@ -239,7 +243,12 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
 ## 7. Before first power
 
 1. With the battery out, check for no short between 24 V and ground at the
-   star bus.
+   star bus. Before that, read what arrived (D52): the 12 and 16 AWG wire's
+   listing or jacket for its gauge and strand count (no figure for its
+   current is sourced: 12 AWG is taken as about 41 A, and the 40 A fuse lets
+   54 A run for ten minutes), the fuse's maker and its 32 V marking, and the
+   Power Wheels adapter's own lead: 12 AWG or heavier, or re-lead it with
+   the BOM's 12 AWG before it carries the trunk's current.
 2. CANH to CANL: about 60 ohm. Teensy VIN to the VUSB pad beside the cut
    trace: open circuit (the cut is made, section 1).
 3. Read the voltage printed on each buck module's input capacitor, and the
@@ -247,14 +256,11 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    drivers let the bus reach 26.5 V before they trip, D40, D52). Replace a
    module with 25 V capacitors. Then power the bucks alone from a
    current-limited bench supply at 24 V (1 A limit): LM2596 reads 5.0 V, Pi
-   buck reads 5.1 V. Lock the LM2596's trimmer (section 1), let the epoxy
-   set and read 5.0 V again. Only then connect the Teensy and the Pi.
-4. **Pack and adapter, before the legs are roped.** Load the pack through the
-   adapter, fuse and loop key with a resistive load (or the motors held at
-   their limit on the stand) at about 20, 30 and 40 A for 2 s each. Note
-   where the pack cuts out and whether it needs re-seating to recover; write
-   it down. Kobalt publishes no overcurrent figure (D42).
-5. **Main switch ties (D53), before the pack goes on.** Hook the luggage
+   buck reads 5.1 V. Switch the bench supply off, lock the LM2596's trimmer
+   (section 1), and the Pi buck's too if the module that came has one, let
+   the epoxy set, switch on and read 5.0 V and 5.1 V again. Only then
+   connect the Teensy and the Pi.
+4. **Main switch ties (D53), before the pack goes on.** Hook the luggage
    scale through the key's loop and pull the key out of the pair held loose
    in your hand: note the force F (expect about 60 N). Tie the pair and the
    fuse holder on as in section 1. Pull the key out by its loop with one
@@ -264,6 +270,11 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    half's two leads), pull the loop with the scale at 2 F for 10 s, and cut
    the lash: no tie may slip. If one does, the ties are not enough; D53 lists
    the fix.
+5. **Pack and adapter, before the legs are roped.** Load the pack through the
+   adapter, fuse and loop key with a resistive load (or the motors held at
+   their limit on the stand) at about 20, 30 and 40 A for 2 s each. Note
+   where the pack cuts out and whether it needs re-seating to recover; write
+   it down. Kobalt publishes no overcurrent figure (D42).
 6. First battery power with the robot on its stand and the motors idle
    (`docs/safety.md`).
 

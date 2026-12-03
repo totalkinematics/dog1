@@ -5,8 +5,8 @@ Usage:
 
 Writes <out>/<part>.stl, <out>/step/<part>.step and <out>/manifest.csv, then
 checks that every STL is a watertight mesh whose volume matches the CAD solid
-and that it fits the print bed (PRINT_BED_* in cad/parameters.py, any axis up,
-in-plane rotation allowed). STL/STEP files in <out> that no builder produces
+and that it fits the print bed (PRINT_BED_* in cad/parameters.py, in its PRINT_UP
+axis where it has one and any axis up otherwise, in-plane rotation allowed). STL/STEP files in <out> that no builder produces
 any more are deleted. Exits non-zero on any failure or if the run exceeds the
 spec's 180 s budget.
 """
@@ -70,8 +70,10 @@ PRINT_ORIENTATION = {
     "chassis_core_rear": "standing on its splice face (D8)",
     "hip_block_front": "standing on its end plate; supports under the motor plates and housings (D16)",
     "hip_block_rear": "standing on its end plate; supports under the motor plates and housings (D16)",
-    **{f"carrier_{c}": "standing on its pitch motor plate; supports under the ab/ad drum and housings (D17)"
+    # Not settled (D55): nothing flat stands on the bed, and with Y up the ab/ad drum's ends pull across the layers.
+    **{f"carrier_{c}": "not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
        for c in ("fl", "fr", "bl", "br")},
+    "battery_cradle": "on a side wall, never its floor: with Z up the key's pull lifts each tie pad's bridge across its layers (D53)",
     **{n: "flat on a link face, layers along the link" for n in LINKS},
     **{f"capstan_drum_{c}_{j}": "flat on a face" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
     "capstan_small_drum_a": "axis vertical",
@@ -80,7 +82,8 @@ PRINT_ORIENTATION = {
 PRINT_UP = {
     "chassis_core_front": "x", "chassis_core_rear": "x",          # the splice face at x = 0
     "hip_block_front": "x", "hip_block_rear": "x",                # the end plate
-    **{f"carrier_{c}": "y" for c in ("fl", "fr", "bl", "br")},    # the pitch motor plate
+    **{f"carrier_{c}": "y" for c in ("fl", "fr", "bl", "br")},    # bed fit only (D55)
+    "battery_cradle": "x",                                        # layers along the key's pull
     **{n: "z" for n in LINKS},
     **{f"capstan_drum_{c}_{j}": "z" for c in ("fl", "fr", "bl", "br") for j in ("a", "b")},
     "capstan_small_drum_a": "z", "capstan_small_drum_b": "z",

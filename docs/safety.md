@@ -138,7 +138,8 @@ as what the robot does when disarmed.
   bridge it. Several joints held at their current limit at once can blow it
   (`docs/wiring.md` section 1). It protects the 12 AWG trunk only: a fault
   of 25 to 40 A on a 16 AWG drop or a buck feed never opens it, one of 54 A
-  may run for ten minutes, and no branch fuses are fitted yet (D52). Look over the drops, the buck feeds and
+  may run for ten minutes, which is a third over the about 41 A taken for
+  the 12 AWG trunk (unconfirmed for the wire bought, D52), and no branch fuses are fitted yet. Look over the drops, the buck feeds and
   the e-box walls for heat marks after each of the first powered sessions.
 - Remove the pack for storage and transport. Store it part-charged, cool and
   dry.
