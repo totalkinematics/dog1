@@ -2076,7 +2076,10 @@ the ab/ad hardware clears the pitch motors (8.9 mm left, 5.5 mm right with the s
 right one would touch the motor, so that end is the fixed one). A refilled bore or a blocked rope path fails them.
 
 **Risk.** The rope bears on a 3.2 mm groove radius at the cap: about 50 MPa at 190 N and 26 MPa at the 100 N
-preload, near PETG's limit. The rim end is a 15 mm cantilever at about 10 MPa, and the web between the ab/ad
+preload, near PETG's limit. Corrected by D55 (Neon review 2026-12-02, C33): those figures used the rope's
+centreline (3.8 mm); at the groove root (3.3 mm) it is 30 MPa at the preload, 51 MPa at the torque limit, 91 MPa at
+the 300 N proof pull and 105 MPa at a 345 N landing, so the proof pull itself dents the cap. The jackscrew is now
+M3 x 30: the stack counts both rope turns (D55). The rim end is a 15 mm cantilever at about 10 MPa, and the web between the ab/ad
 tensioner pocket and its lightening hole is 2.4 mm. Proof-pull one printed drum (`docs/rope_routing.md`
 section 5) before printing all twelve; if the cap groove dents, sleeve it or deepen the rim. Spanner reach past
 the cranks and plates on an assembled leg is not checked.
@@ -2090,7 +2093,8 @@ to 50% of the rope; a landing that back-drives a joint to 24 Nm puts about 345 N
 
 **Now** (`docs/rope_routing.md` section 3). The ends are clamped, not knotted (D49). Before the 12 lengths are
 cut, three samples clamped as at the drums hang 600 N for 10 s; every large drum end is proof-pulled to 300 N
-with a spare piece before it is roped, which also tests the cap groove D49 flags. The small drum's cross hole
+with a spare piece before it is roped, which also tests the cap groove D49 flags (now 170 N on every end and
+300 N on the first drum only, since 300 N dents the PETG cap, D55). The small drum's cross hole
 has its edges broken. A 50 kg luggage scale is in the BOM for the tension and proof pulls: $2,277.19 as bought
 and $2,332.19 with the Pi 4 at replacement price (D46).
 
@@ -2242,3 +2246,35 @@ drum inside the carrier hub, a 32 mm PETG cylinder that runs to the drum face (D
 **Until then** (`docs/rope_routing.md` sections 5 and 6): after roping each ab/ad drive, and before every session,
 turn the ab/ad joint by hand through its range and rock the carrier on its shaft. A notch, roughness or play means
 the front 6801 has dented its races or crept in its PETG seat: stop and replace it, and take one of the options above.
+
+## D55. Large drum ends: both rope turns in the stack, the cap's pressure, the proof pull (amends D49, D50; Neon review 2026-12-02, C33)
+
+**Why.** The review found three weaknesses at every large drum end: the jackscrew stack, the PETG cap and the ab/ad
+drum's thin web.
+
+**The stack: fixed.** `tensioner_stack_mm()` counted one rope thickness between the washers. A DIN 125 M3 washer
+(7.0 mm across, 3.2 mm bore) leaves a 1.9 mm ledge, under two rope diameters, and the clamped rope flattens wider,
+so the second turn may lie on the first. Counting both (`TENSIONER_ROPE_LAYERS`) makes the stack 25.9 mm, past
+the M3 x 25 (which had 0.1 mm to spare with one layer), and `tensioner_screw_length()` picks M3 x 30 from the
+stocked lengths. The builders' checks pass with it: the screw passes the block, the hardware is clear over the
+travel, and the ab/ad fixed ends clear the pitch motors by 8.83 mm (left) and 5.37 mm (right) drawn fully in.
+The BOM line is now M3 x 30 at the same price; `tests/test_bom.py` checks the line against the computed length.
+Larger washers (DIN 9021, 9 mm) would keep the turns side by side but add 0.6 mm and would need the pockets checked.
+
+**The cap: the owner's call.** The rope turns round a 3.9 mm half-round cap whose groove root is 3.3 mm from its
+centre (D/d 6.6). The line pressure T / (r d) is 30 MPa at the 100 N preload, 51 MPa at the torque limit's 168 N,
+58 MPa at 190 N, 91 MPa at the 300 N proof pull of D50 and 105 MPa at a 345 N landing (D50). Printed PETG yields at
+about 50 MPa in compression, so the torque limit is at the yield and the proof pull and a hard landing are past it.
+The 600 N break test runs round a 6 mm steel bar and never loads the cap. The proof pull now goes to 170 N on every
+end and to 300 N on the first drum only, as a test that is expected to dent it (`docs/rope_routing.md` section 3).
+
+| Option | What | Cost (estimates) |
+|---|---|---|
+| Steel pin in each cap | A 6 mm hardened dowel pin pressed across each rim end so the rope turns on steel, as in the break test; the rim band (8 mm) leaves 1 mm round the pin, so the end grows | about 8 dollars for 24 pins; CAD and reprints of the 8 pitch drums and 4 carriers (all held under D47) |
+| Spliced eyes on steel pins | The review's: a locked Brummel eye round a steel pin at each rope end, no washer clamp; the jackscrew pulls the pin | CAD for a new end, splicing 24 eyes; reprints as above |
+| A metal sleeve on each cap | D49's fallback: thin brass tube over the cap | about 5 dollars of tube; fitting by hand, no CAD |
+| Keep the PETG cap | Stand tests only stay under 170 N; walking and landings dent the caps; look at them every session | none |
+
+**The ab/ad web: already flagged** (D49): the web between the ab/ad tensioner pocket and the drum's outer lightening
+hole is 2.4 mm (the review says 2.48). Closing that hole is a change to the carriers, which D47 holds; the 170 N
+proof pull loads that end before roping.

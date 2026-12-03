@@ -67,12 +67,20 @@ one strand. If all three hold, the 1.0 mm rope stays. If one breaks or slips,
 stop: the drives need 1.2 to 1.5 mm rope, which changes the grooves and the
 pitch (the owner's call, D50).
 
-**Proof pull, every large drum end, before roping it (D49, D50).** Clamp a
-spare 400 mm piece at that end as in section 4 step 4, lead it out along the
-groove, hold the drum and pull **300 N** (30.6 kg on the luggage scale) along
-the groove for 10 s. Mark the rope at the washer first: it must not move, and
-the cap groove must not dent. If the first drum's cap dents, stop before
-printing the others (D49).
+**Proof pull, every large drum end, before roping it (D49, D50, D55).** Clamp
+a spare 400 mm piece at that end as in section 4 step 4, lead it out along
+the groove, hold the drum and pull **170 N** (17.3 kg on the luggage scale,
+the tight strand at the torque limit) along the groove for 10 s. Mark the
+rope at the washer first: it must not move, and the cap groove must not dent.
+
+On the **first printed drum only**, then pull the same end to **300 N**
+(30.6 kg) for 10 s. The rope then presses about 91 MPa on the cap's 3.3 mm
+groove, past PETG's yield of about 50 MPa, so expect a dent (D55): that is
+why the other ends are pulled to 170 N only. The rope must still not move at
+the washer. If the cap cracks or the end block moves, stop before printing
+the others. If it only dents, the drums may be roped for the tests on the
+stand, but no floor test (a hard landing can put about 345 N on a strand,
+D50) until the caps are changed (the owner's call, D55).
 
 ---
 
@@ -95,14 +103,16 @@ turn freely; tape the large drum in place so it stays there.
    Keep it in the groove; it must not cross itself.
 4. **Fixed end.** Both ends of every large drum are the same: the rim stops
    in a grooved half-round cap, and just inside it an end block carries an
-   M3 x 25 hex head jackscrew (in order: head, washer, washer, clamp nut, the
+   M3 x 30 hex head jackscrew (in order: head, washer, washer, clamp nut, the
    block, washer, nylon-insert nut). On the ab/ad drums the fixed end is the
    one next to the pitch motors; on the pitch drums, either. Run its
    nylon-insert nut on until the clamp nut sits against the block: the fixed
    end uses none of the travel. Lead the rope along the groove to the end of
    the rim, round the cap in its groove, and back inside the rim to the screw.
    Slacken the clamp nut, lay the rope two turns round the screw between the
-   two washers, clockwise seen from the block, pull it snug and tighten the
+   two washers, clockwise seen from the block (the washers are too small for
+   both turns side by side, so the second may lie on the first; the screw is
+   long enough for that, D55), pull it snug and tighten the
    clamp nut with a 5.5 mm spanner while a second one holds the head. Cut the
    tail to 10 mm and heat-seal it.
 5. **Jackscrew end.** At the other end start at full slack: the nylon-insert

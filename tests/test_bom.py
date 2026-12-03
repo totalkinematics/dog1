@@ -66,3 +66,19 @@ def test_total_script_passes():
 def test_supplier_links_not_dead():
     r = run([PY, "bom/total.py", "--check-links"], timeout=300)
     assert r.returncode == 0, tail(r)
+
+
+def test_jackscrew_line_takes_both_rope_turns():
+    """Neon review 2026-12-02, C33: the stack counted one rope thickness between the washers, but a DIN 125 M3
+    washer's ledge is narrower than two rope diameters, so the second turn may lie on the first. The stack
+    counts both, and the BOM buys the screw length cad/parameters.py computes from it (D55)."""
+    from cad import parameters as P
+
+    ledge = (P.TENSIONER_WASHER_D - P.M3_CLEAR + 0.2) / 2      # DIN 125 M3: 3.2 mm bore
+    layers = 1 if ledge >= 2 * P.ROPE_DIAMETER else 2
+    rest = 3 * P.TENSIONER_WASHER_T + P.M3_NUT_THICK + P.TENSIONER_TRAVEL + P.TENSIONER_BLOCK_L \
+        + P.TENSIONER_NYLOCK_H + P.TENSIONER_THREAD_OUT
+    assert P.tensioner_stack_mm() >= rest + layers * P.ROPE_DIAMETER - 1e-9
+    assert P.tensioner_screw_length() >= P.tensioner_stack_mm()
+    lines = [r for r in ROWS if "hex head screws ISO 4017" in r["part"]]
+    assert len(lines) == 1 and f"M3 x {P.tensioner_screw_length()} " in lines[0]["part"], lines

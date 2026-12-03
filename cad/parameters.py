@@ -195,12 +195,15 @@ TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at
 TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
 TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
 TENSIONER_SCREW_LENGTHS = (16, 20, 25, 30, 35, 40)   # stocked M3 hex head lengths
+# The rope's two turns round the screw may lie on each other: a DIN 125 washer leaves a 1.9 mm ledge
+# round the 3.2 mm bore, under two rope diameters, and the clamped rope flattens wider (Neon review C33).
+TENSIONER_ROPE_LAYERS = 2
 
 
 def tensioner_stack_mm():
-    """Screw needed under the head at full slack: washer, rope, washer, clamp nut, travel,
-    block, washer, nylon-insert nut, thread out (M3_NUT_THICK is defined below)."""
-    return (3 * TENSIONER_WASHER_T + ROPE_DIAMETER + M3_NUT_THICK + TENSIONER_TRAVEL
+    """Screw needed under the head at full slack: washer, rope (both turns, stacked), washer, clamp nut,
+    travel, block, washer, nylon-insert nut, thread out (M3_NUT_THICK is defined below)."""
+    return (3 * TENSIONER_WASHER_T + TENSIONER_ROPE_LAYERS * ROPE_DIAMETER + M3_NUT_THICK + TENSIONER_TRAVEL
             + TENSIONER_BLOCK_L + TENSIONER_NYLOCK_H + TENSIONER_THREAD_OUT)
 
 
