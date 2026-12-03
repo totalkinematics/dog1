@@ -2311,3 +2311,31 @@ hubs: M3 x 4 cup-point set screws are added (M27).
 
 **Bench, before any drive is roped** (`docs/rope_routing.md` section 3): measure mu on a printed small drum, and
 pull the rope through the cross hole of a spare printed drum with 0.9 turn wound, to 170 N and then 260 N.
+
+## D57. Electrical integration: CAN ground, the 5 V buck, the Teensy's USB, the Pi's supply, the FSR wires (Neon review 2026-12-02, M26 electrical half, dog1 minors)
+
+**What the review found, and what holds.**
+- **CAN ground.** There is no signal ground in the CAN cable. The drivers' grounds are their 16 AWG returns to the
+  star bus; at 20 A a 0.3 m drop lifts a driver's ground about 80 mV, against the SN65HVD230's -2 to +7 V. A plain
+  ground wire in the CAN cable is not the fix: if a driver's XT60 negative came loose, that wire would carry its
+  return behind the 40 A fuse that does not protect it (D52). Now: the guide says why there is none, stubs under
+  0.3 m and fine-stranded wire across the ab/ad hinges, and section 8 measures the ground offset under load.
+- **The LM2596's trimmer.** Real: an adjustable module can creep, and an open wiper sends the input to the output;
+  the Teensy 4.1 takes 5.5 V at VIN. Now: lock the trimmer and read the output again after the first session.
+- **The Teensy's VUSB-VIN trace.** The guide allowed a cut USB cable instead of cutting the pads; the pad cut is
+  now required and section 7 checks it with a meter.
+- **The Pi's supply.** Its 0.3 m USB-C lead drops about 0.26 V at 2 A on 28 AWG conductors, leaving 4.84 V from the 5.1 V buck; section 8
+  reads `vcgencmd get_throttled` to confirm. The bucks on the switched bus are D42's owner's call, unchanged. The
+  header fallback shared pins 4 and 6 with the fan; it is now pin 2 and pin 14. The review's "a 3 A fuse will
+  nuisance-blow" is not real: the Pi, camera and fan draw about 2 A, and a blade fuse carries its rating.
+- **The FSR wires.** Real: each foot's two wires run down the leg near the 24 V drops, and a chafe would put 24 V
+  on the Teensy's 3.3 V rail (the divider's feed) or an analog pin. Now: the tails go in their own bundle,
+  sleeved across the ab/ad hinge.
+
+**The owner's call.**
+
+| Option | What | Cost (estimates) |
+|---|---|---|
+| Fixed 5 V regulator for the Teensy | A fixed-output buck rated 36 V in (for example Pololu D24V22F5) instead of the adjustable LM2596 | about 12 to 15 dollars against 7.99 |
+| Series resistors on the FSR and UART wires | 10 kohm in each FSR signal at the Teensy pin (a 100 nF capacitor there keeps the ADC settled), 1 kohm in each foot's 3.3 V feed, 1 kohm in the Pi-Teensy TX and RX; a resistor assortment instead of the 10 kohm kit. The feed resistor moves the counts `FSR_CONTACT_ON_COUNTS` and `_OFF_COUNTS` (D24) are set against: recheck them in calibration section 5 | about 7 to 10 dollars |
+| An isolated CAN transceiver at the Teensy | Removes the Teensy from the drivers' ground path | about 10 to 20 dollars, plus an isolated 3.3 V supply |

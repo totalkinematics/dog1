@@ -33,8 +33,17 @@ Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
 **Teensy VIN and USB.** The Teensy 4.1 joins VIN and VUSB with a trace. With
 the LM2596 on VIN, plugging in USB ties the buck to the computer's 5 V. Cut
 the VUSB-VIN pads on the underside before the first USB connection (USB alone
-then no longer powers the board; power the logic from the buck), or use a USB
-cable with its 5 V wire cut.
+then no longer powers the board; power the logic from the buck). Cut them
+even if you keep a USB cable with its 5 V wire cut: any ordinary cable
+plugged in later for flashing would join the two supplies. Section 7 checks
+the cut.
+
+**The 5 V buck's trimmer.** The LM2596 module is adjustable: a trimmer that
+creeps under vibration moves VIN, and one whose wiper opens can send the
+pack's 24 V to a board rated 5.5 V at VIN. After setting 5.0 V (section 7),
+put a drop of threadlocker on the trimmer screw, and read the output again
+after the first session on the stand (section 8). A fixed-output regulator
+is the owner's option (D57).
 
 **Grounds.** All grounds are common: battery negative, both buck outputs, the
 Teensy, the Pi 4 and the CAN transceiver. The serial link needs it.
@@ -42,8 +51,11 @@ Teensy, the Pi 4 and the CAN transceiver. The serial link needs it.
 **Pi 4 power (2019 board, revision 1.1).** Use a **plain, non-e-marked**
 USB-C cable from the 5.1 V buck. An e-marked cable makes a revision 1.1
 board read as an audio accessory, and it gets no power. The fallback is 5.1 V
-into header pin 2 or 4 and ground on pin 6. That path bypasses the board's
-input protection, so put a 3 A inline fuse at the buck output if you use it.
+into header pin 2 and ground on pin 14 (pins 4 and 6 carry the fan, section
+6). That path bypasses the board's input protection, so put a 3 A blade fuse
+at the buck output if you use it: the Pi 4, the camera and the fan draw about
+2 A with nothing on the Pi's USB ports, and a blade fuse carries its rating
+indefinitely. Section 8 reads the Pi's under-voltage flag either way.
 
 **Budget.** Logic 18.3 W, about 88 W trotting, about 59 min of continuous
 trot on the 86 Wh pack (6 cells, 21.6 V nominal x 4 Ah; D2). If the motor's
@@ -110,7 +122,15 @@ disarm first, so the key does not break the motors' current.
 | BR | 10 | 11 | 12 |
 
 - **Route** the pair along the chassis core and keep it away from the motor
-  phase leads. Label each XDrive with its node id.
+  phase leads. Label each XDrive with its node id. Where the bus crosses an
+  ab/ad hinge, use fine-stranded silicone wire with a loose loop, and keep
+  any stub off the daisy chain under 0.3 m (1 Mbit/s).
+- **No CAN ground wire.** Each XDrive's ground is its 16 AWG power return to
+  the star bus, and the transceivers tolerate -2 to +7 V between grounds; at
+  20 A a 0.3 m 16 AWG drop lifts a driver's ground by about 80 mV. A
+  signal-gauge ground in the CAN cable would carry a driver's whole return
+  if its XT60's negative came loose, behind a fuse that does not protect it
+  (D52). Section 8 measures the ground offset under load (D57).
 
 ---
 
@@ -193,7 +213,12 @@ The Teensy's analog inputs take **3.3 V at most**; never feed a divider from
 5 V. Each FSR tail leaves its foot cup through the slot, runs in the groove on
 the rear distal link's inboard face, and up the leg to the core, with a loose
 service loop at every joint so ab/ad and pitch never pull on it. Put the
-10 kohm resistors at the Teensy end.
+10 kohm resistors at the Teensy end. Keep the FSR tails in their own bundle,
+apart from the 24 V driver drops, and sleeve each tail (heat-shrink or
+braided sleeve) where it crosses the ab/ad hinge: a 24 V drop chafed onto a
+tail would reach the Teensy's 3.3 V rail or an analog pin, neither of which
+takes more than 3.3 V. Series resistors at the Teensy end are the owner's
+option (D57).
 
 ---
 
@@ -208,7 +233,8 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
 
 1. With the battery out, check for no short between 24 V and ground at the
    star bus.
-2. CANH to CANL: about 60 ohm.
+2. CANH to CANL: about 60 ohm. Teensy VIN to the VUSB pad beside the cut
+   trace: open circuit (the cut is made, section 1).
 3. Read the voltage printed on each buck module's input capacitor, and the
    module's rated input: 35 V or more on both (the LM2596 takes 40 V; the
    drivers let the bus reach 26.5 V before they trip, D40, D52). Replace a
@@ -232,3 +258,17 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    the fix.
 6. First battery power with the robot on its stand and the motors idle
    (`docs/safety.md`).
+
+---
+
+## 8. First powered session on the stand
+
+1. **Ground offset (D57).** With one joint held at its current limit,
+   read the d.c. voltage between the Teensy's GND and the negative of the
+   driver farthest along the CAN chain: under 1 V. Then check that
+   `CAN frames dropped` still reads 0 and no `driver_silent` fault came.
+2. **Logic supplies.** Read the LM2596 output again (5.0 V; the trimmer is
+   locked, section 1) and run `vcgencmd get_throttled` on the Pi after 10
+   minutes of camera streaming and the load steps of section 7: `0x0`
+   means no under-voltage. Anything else: a shorter or heavier USB-C lead, or
+   the Pi buck set nearer 5.2 V.
