@@ -359,7 +359,7 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
     # pass, 50 us, or one millisecond apart, beside the repeats
     cycle = [(0, "fault"), (100_050, "leave"), (101_050, "fault"), (201_000, "leave"), (250_050, "arm"),
              (251_000, "fault"), (300_000, "leave"), (301_000, "arm"), (302_000, "hold"), (350_000, "fault"),
-             (350_050, "leave"), (351_050, "fault"), (400_000, "leave"), (450_000, "arm")]
+             (350_050, "leave"), (351_050, "fault"), (400_000, "leave"), (450_050, "arm")]
     step_us, total_us = 50, 1_500_000
     superseded_all = 0
     for shift in range(0, 10_000, 750):  # on the 50 us step, at every phase of the 5, 10 and 40 ms cycles
@@ -427,7 +427,7 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
             later = [k for w, k in written if w >= t and w < t + 100_000]
             assert later[:12] == ["estop"] * 12, (shift, t, later[:14])  # the e-stops first, nothing stale before them
         armed = [k for _, k in written].count("closed")
-        assert armed >= 12 * 4, (shift, armed)  # every arming, the one held at once included, gets closed loop
+        assert armed == 12 * 4, (shift, armed)  # every arming, the one held at once included, gets closed loop
         seconds = total_us / 1e6
         for kind, rate in ((1, P.ENCODER_FEEDBACK_RATE_HZ), (2, P.IQ_POLL_RATE_HZ)):
             assert sent[kind, 1:].min() >= 0.9 * rate * seconds, (kind, sent[kind, 1:].min())
