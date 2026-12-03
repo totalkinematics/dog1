@@ -66,10 +66,10 @@ ARM_SPEED_MAX_RAD_S = 1.0     # slew limit from arming until every leg reaches i
 ARM_POSE_SCALE = 0.9           # arm only from poses inside the allowed set dilated by 1/0.9 (D44)
 TILT_FAULT_DEG = 45.0          # roll or pitch past this for TILT_FAULT_MS: fault, drivers off (D45)
 TILT_FAULT_MS = 200
-FOLLOW_ERROR_MAX_RAD = 0.15    # a still joint this far from its target for FOLLOW_ERROR_MS: fault (D45); a stalled joint saturates at 0.108, the sim trot's counted error peaks at 0.098
+FOLLOW_ERROR_MAX_RAD = 0.15    # a counted joint this far from its target for FOLLOW_ERROR_MS: fault (D45); a stalled joint saturates at 0.108, the sim trot's counted error peaks at 0.098
 FOLLOW_ERROR_MS = 100          # in total within FOLLOW_ERROR_WINDOW_MS: a jam in a trot is past the limit 12-70% of the time (D45)
 FOLLOW_ERROR_WINDOW_MS = 1000
-FOLLOW_STALL_RAD_S = 1.0       # only a joint slower than this counts: a healthy one lags a fast target while it moves (D45)
+FOLLOW_STALL_RAD_S = 1.0       # a joint faster than this counts only while moving away from its target: a healthy one lags a fast target (D45)
 BATTERY_LOW_V = 20.4           # 6 cells at 3.4 V: telemetry warns (D45); the drivers stop at DRIVER_UNDERVOLTAGE_V
 VBUS_POLL_RATE_HZ = 2          # Get_Vbus_Voltage requests to node 1; every driver is on the same bus (D45)
 

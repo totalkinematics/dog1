@@ -1905,8 +1905,9 @@ the IMU stopped.
   unknown tilt for `TILT_FAULT_MS` does the same. An arm request with the body already past `TILT_FAULT_DEG`
   enters Fault `tilt` instead of energising every joint for a tick first.
 - **Runaways count (Neon review 2026-12-02, M24).** The speed gate skipped every joint at 1 rad/s or more, so a
-  joint running away from its target (a reversed motor, a slipping rope, a limp leg falling) never counted, nor did
-  a NaN rate or position. One host-tested rule, `countedFollowError` in `joints.cpp`, now serves the firmware, the
+  joint running away from its target (a reversed motor, a limp leg falling) never counted, nor did
+  a NaN rate or position. A slipping or broken rope is not among them: the encoder is on the motor, which keeps
+  following its target while the joint slips (Neon re-check 2026-12-02, dog1-code-3). One host-tested rule, `countedFollowError` in `joints.cpp`, now serves the firmware, the
   simulator server and the sim test: a slow joint counts as before, a fast one counts unless it moves toward its
   target, and an unreadable one is NaN, which counts as past the limit. The healthy trot and the fast slider moves
   still do not fault. The window stays one sum over all twelve joints (a per-joint window is not needed for the

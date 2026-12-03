@@ -89,9 +89,10 @@ class DriverJoint {
 };
 
 // The following error a joint counts toward the D45 fault: |target - measured| for a joint slower than
-// FOLLOW_STALL_RAD_S, or for a faster one moving away from its target (a runaway, a slipping rope, a
+// FOLLOW_STALL_RAD_S, or for a faster one moving away from its target (a runaway, a reversed motor, a
 // falling limp leg); 0 for a fast joint moving toward its target (a healthy lag); NaN if any input is
-// not finite, which the supervisor counts as past the limit (Neon review 2026-12-02, M24).
+// not finite, which the supervisor counts as past the limit (Neon review 2026-12-02, M24). The encoder is on
+// the motor, so a rope that slips or breaks is not seen here: the motor still follows its target.
 float countedFollowError(float target_rad, float measured_rad, float rate_rad_s);
 
 // Move from `from` toward `to` by at most max_step_rad on every joint, along

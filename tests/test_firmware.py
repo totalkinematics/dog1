@@ -456,7 +456,7 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
 
 def test_a_runaway_or_unreadable_joint_counts_as_following_error():
     """Neon review 2026-12-02 M24 (following-error gate). checkMotion skipped every joint at 1 rad/s or more, so a
-    joint running away from its target (a reversed motor, a slipping rope, a limp leg falling) never counted, and a
+    joint running away from its target (a reversed motor, a limp leg falling) never counted, and a
     NaN rate or position was skipped too. The rule now lives in one host-tested function: a slow joint counts as
     before; a fast joint counts unless it is moving toward its target (a healthy one lags a fast target); anything
     not finite is NaN, which the supervisor counts as past the limit."""
