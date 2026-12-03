@@ -82,3 +82,23 @@ def test_jackscrew_line_takes_both_rope_turns():
     assert P.tensioner_screw_length() >= P.tensioner_stack_mm()
     lines = [r for r in ROWS if "hex head screws ISO 4017" in r["part"]]
     assert len(lines) == 1 and f"M3 x {P.tensioner_screw_length()} " in lines[0]["part"], lines
+
+
+def test_knee_spacer_bears_only_on_the_inner_ring_and_set_screws_are_bought():
+    """Neon review 2026-12-02, M27: the BOM bought DIN 125 M6 washers (12 mm across) for the knee spacer, wider than
+    the MR106 (10 mm), so they pressed on its outer race and the link face; and nothing bought the small drums'
+    grub screws. The spacer is now a tube no wider than the MR106's inner ring land, over the pin, no longer than
+    the knee gap, and M3 set screws are listed (D58)."""
+    import re
+
+    from cad import parameters as P
+
+    assert not any(r["part"].startswith("M6 flat washers") for r in ROWS)
+    assert P.LINK_PIN_D < P.KNEE_SPACER_ID and P.KNEE_SPACER_OD <= P.MR106_INNER_LAND_D < P.BEARING_MR106[1]
+    tube = [r for r in ROWS if f"{P.KNEE_SPACER_OD:g} mm OD" in r["part"] and "tube" in r["part"].lower()]
+    assert len(tube) == 1, tube
+    cut = float(re.search(r"cut 4x ([\d.]+) mm", tube[0]["note"]).group(1))
+    total = float(re.search(r"x (\d+) mm", tube[0]["part"]).group(1)) * int(re.search(r"(\d+) pieces", tube[0]["part"]).group(1))
+    assert cut <= P.KNEE_SPACER_L and 4 * (cut + 1.0) <= total * int(tube[0]["qty"])
+    screws = [r for r in ROWS if "set screws" in r["part"] and r["part"].startswith("M3")]
+    assert len(screws) == 1 and int(re.search(r"(\d+) needed", screws[0]["note"]).group(1)) == 12

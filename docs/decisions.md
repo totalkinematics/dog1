@@ -1957,7 +1957,8 @@ magnets. Two prices were stale (the Waveshare board at $4.99, the magnets at $0.
 - Six M6 washers (9.6 mm) make each knee spacer; a 20 mm shaft collar and a 12 mm E-clip as the guide said.
   After the check (2026-12-02, C13): the washers are 0.1 mm over the 9.5 mm gap, and a DIN 125 M6 washer (12 mm)
   is wider than the MR106 (10 mm), so it bears on the outer race and the link face too: build one knee first;
-  6 x 8 mm shims against the bearing if it binds. `tests/test_bom.py` now checks the pin lengths against the
+  6 x 8 mm shims against the bearing if it binds. (Replaced by D58: a 7 mm brass tube spacer; an 8 mm shim
+  also reaches past the inner ring's 7 mm land.) `tests/test_bom.py` now checks the pin lengths against the
   stacks and the bearing and pin counts against the seats.
 - The BOM lists every part above with a search link and an estimated price where none was fetched.
 - `bom/total.py`: $2,241.24 as bought and $2,296.24 with the Pi 4 at replacement price when this was written,
@@ -2339,3 +2340,30 @@ pull the rope through the cross hole of a spare printed drum with 0.9 turn wound
 | Fixed 5 V regulator for the Teensy | A fixed-output buck rated 36 V in (for example Pololu D24V22F5) instead of the adjustable LM2596 | about 12 to 15 dollars against 7.99 |
 | Series resistors on the FSR and UART wires | 10 kohm in each FSR signal at the Teensy pin (a 100 nF capacitor there keeps the ADC settled), 1 kohm in each foot's 3.3 V feed, 1 kohm in the Pi-Teensy TX and RX; a resistor assortment instead of the 10 kohm kit. The feed resistor moves the counts `FSR_CONTACT_ON_COUNTS` and `_OFF_COUNTS` (D24) are set against: recheck them in calibration section 5 | about 7 to 10 dollars |
 | An isolated CAN transceiver at the Teensy | Removes the Teensy from the drivers' ground path | about 10 to 20 dollars, plus an isolated 3.3 V supply |
+
+## D58. BOM fixes and the link joints' numbers (amends D46; Neon review 2026-12-02, M27)
+
+**Fixed.**
+- **Knee spacer.** The BOM still bought DIN 125 M6 washers, 12 mm across, for a spacer that must bear on the MR106's
+  inner ring only; D46's fallback, 6 x 8 mm shims, also reaches past the ring's land (about 7 mm, Chenghui's MR106ZZ
+  sheet; the ZZ shield starts there). Now a 9.4 mm length of K&S 9825 brass tube, 7 mm across with a 6.1 mm bore,
+  cut four times from a 300 mm piece: it slides on the 6 mm pin and touches only the inner ring. 11.99 dollars
+  against 5.99. `tests/test_bom.py` checks the tube against `MR106_INNER_LAND_D` and the knee gap.
+- **Set screws.** Nothing bought the small drums' grub screws (the M3 assortment is socket heads): M3 x 4 cup
+  point set screws (DIN 916), 12 needed; the hub wall is 3.45 mm. 5.99 dollars.
+- Totals: **$2,289.18** as bought and **$2,344.18** with the Pi 4 at replacement price (README), against $2,200.
+
+**The owner's call (your decision 6, with new numbers).**
+- **Knee pin.** The 6 x 30 pin is pressed into the rear distal link's 8 mm PETG hole and loaded 17.5 mm out, at
+  the front distal link's midplane. At 160 N at the knee that is 2.8 Nm, and the edge pressure in the hole,
+  6 M / (d L^2) + F / (d L), is about 47 MPa, near PETG's yield: the hole ovalises into play. A steel or brass
+  bushing in a wider boss, or the two-bearing span of decision 6, is the fix.
+- **Foot offset.** The foot ball sits 34 mm outboard of the rear distal link's plane. At 160 N that bends the
+  16 x 8 mm link out of its plane with 5.44 Nm, 32 MPa in the solid section; the 1.5 mm FSR wire groove is on the
+  inboard face, where that stress peaks, and a square groove raises it further. A shorter spigot, the groove
+  moved to the link's edge or replaced by clips, or a thicker link near the foot (reprints of the four rear
+  distal links, which no hold covers) are the options.
+- **Shafts.** D48 stands: try the bearings on the bought bar before cutting. A ground 20 mm h6 shaft is steel,
+  about 460 g more across the four pitch shafts than 6061.
+- **Motor price.** MAD's own store lists the 5008 EEE V2.0 at 76 dollars; resellers ask up to 107. D35's two
+  samples first stands; the 2 spares are outside the totals.

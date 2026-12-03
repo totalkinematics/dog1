@@ -19,8 +19,8 @@ FL, FR, BL, BR (front/back, left/right).
   motors, or bolt the small drum to the bell (path (b)). The small drum's
   core is also too short for the rope's travel (D47). D47 lists the options
   and costs; print nothing that depends on them yet (section 1).
-- **Small hardware that has no STL:** the knee spacer is six M6 washers
-  (9.6 mm), the collar outboard of crank B on each pitch shaft is a 20 mm
+- **Small hardware that has no STL:** the knee spacer is a 9.4 mm length of
+  7 mm brass tube (D58), the collar outboard of crank B on each pitch shaft is a 20 mm
   shaft collar, and the clip behind each ab/ad shaft is a 12 mm E-clip (groove
   the shaft). All three are in the BOM (D46).
 - **Not in the BOM; buy only if needed:** an ST-Link V2 to recover a driver
@@ -153,15 +153,16 @@ on crank B's elbow (6 x 20 mm pins pressed into the distal links run in the
 two MR106s in each crank elbow). Use `leg_distal_rear_left` on FL and BL and
 `leg_distal_rear_right` on FR and BR; the foot spigot always points outboard.
 At the knee, the rear distal link's pressed pin runs in the front distal
-link's two MR106s, with six M6 washers (9.6 mm) between the links. The knee
+link's two MR106s, with a 9.4 mm spacer cut from the 7 mm brass tube between
+the links (D58). The knee
 pin is **6 x 30 mm**: the span is 25.5 mm, so a 20 mm pin pressed flush
 outboard would never reach the inner bearing. Press it flush with the rear
 link's outboard face; it stands 4.5 mm proud inboard, where nothing passes at
-the knee (D11, D46). Build one knee before buying washers for all four: six
-1.6 mm washers make 9.6 mm in a 9.5 mm gap, and an M6 washer is 12 mm across
-against the bearing's 10 mm, so it presses on the outer race and the link
-face as well as the inner race. If the link does not swing freely, use
-6 x 8 mm shim washers against the bearing instead.
+the knee (D11, D46). Cut each spacer square with a tube cutter, deburr both
+ends and check it slides on the pin: 7 mm across, it touches only the
+bearing's inner ring (the ring's land is about 7 mm; a wider washer presses on
+the shield, the outer race or the link face, D58). The gap is 9.5 mm; the
+link must swing freely with 0.1 mm of end play.
 
 Check each leg by hand through its range: the cranks must never cross and
 nothing may rub.

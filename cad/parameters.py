@@ -434,6 +434,9 @@ ENCODER_MAGNET_H = 2.5         # 8 x 2.5 mm magnet on the bell stub, beyond MOTO
 # --------------------------------------------------------------------------
 BEARING_693 = (3.0, 8.0, 4.0)       # idlers, small drum outboard support
 BEARING_MR106 = (6.0, 10.0, 3.0)    # link pins
+MR106_INNER_LAND_D = 7.0             # inner ring shoulder (Chenghui MR106ZZ sheet): a spacer wider than this rubs the shield
+KNEE_SPACER_OD = 7.0                 # K&S 9825 brass tube, 0.45 mm wall (Neon review M27, D58)
+KNEE_SPACER_ID = 6.1
 BEARING_6801 = (12.0, 21.0, 5.0)    # ab/ad axle
 BEARING_6704 = (20.0, 27.0, 4.0)    # hip pitch coaxial drums
 BEARING_6705 = (25.0, 32.0, 4.0)    # hip pitch shaft in leg core
