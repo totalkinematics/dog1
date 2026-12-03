@@ -57,3 +57,43 @@ test("connects, streams video, arms and moves a joint", { skip: !url && "set DOG
     link.close();
   }
 });
+
+// Neon re-check 2026-12-02, dog1-code-4 F1: a second operator's Disarm returned before it left the page, because
+// only the driver sent anything. A viewer now sends its stop, which disarms the robot and makes it the driver.
+test("a second operator's Disarm stops the robot", { skip: !url && "set DOG1_ROBOT_URL", timeout: 60000 }, async () => {
+  const arm = new ArmSequencer();
+  let tel = null;
+  let viewerEnable = true;
+  const first = new RobotLink(url, () => buildCommand(L, { enable: arm.next(), gait: "stand" }), L.command_period_ms);
+  const second = new RobotLink(url, () => buildCommand(L, { enable: viewerEnable, gait: "stand" }), L.command_period_ms);
+  first.addEventListener("telemetry", (e) => { tel = e.detail; });
+  const until = async (pred, ms, what) => {
+    const t0 = Date.now();
+    while (!pred()) {
+      if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+      await sleep(20);
+    }
+  };
+  first.connect();
+  try {
+    await until(() => first.connected, 15000, "the first link");
+    if (!first.driver) first.sendNow();  // the last test's link may not have closed yet: a stop takes over from it
+    await until(() => first.driver && tel, 15000, "the first link to drive");
+    second.connect();
+    await until(() => second.connected, 15000, "the second link");
+    await sleep(200);
+    assert.equal(second.driver, false);
+    arm.arm();
+    await until(() => tel.mode === "active", 3000, "active after arming");
+    second.sendNow();                      // a viewer's enable goes nowhere
+    assert.equal(second.sent, 0);
+    viewerEnable = false;
+    second.sendNow();                      // its stop goes out
+    assert.equal(second.sent, 1);
+    await until(() => tel.mode === "idle", 3000, "idle after the second operator's Disarm");
+    await until(() => second.driver && !first.driver, 3000, "the second link to take over");
+  } finally {
+    first.close();
+    second.close();
+  }
+});

@@ -21,6 +21,7 @@ import hmac
 import json
 import logging
 import os
+import time
 from collections import deque
 from http import HTTPStatus
 from urllib.parse import parse_qs, urlsplit
@@ -38,6 +39,7 @@ log = logging.getLogger("dog1_pi")
 
 TX_MAX = 32          # queued commands; only alternating flags can fill it, and the newest is always kept
 RECONNECT_MAX_S = 5.0
+DEMOTED_GRACE_S = 0.5  # ten command periods: a demoted app stops sending once its hello arrives
 WRITE_BUFFER_MAX = 256 * 1024  # a client with this much telemetry unsent is skipped until it catches up (M25)
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -62,6 +64,7 @@ class Bridge:
         self.tx_buf = bytearray()                    # the rest of the frame being written
         self._writer = False
         self._retry: asyncio.TimerHandle | None = None
+        self._demoted: tuple[ServerConnection | None, float] = (None, 0.0)
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
@@ -239,29 +242,36 @@ class Bridge:
                 except ValueError:
                     self.stats["rejected"] += 1
                     continue
-                if self.driver is not ws:
-                    if cmd.flags & FLAG_ENABLE:
-                        continue  # a viewer cannot drive
-                    # but any client can stop, and the stop makes it the driver, so the old driver's next enable
-                    # cannot re-arm on the edge the supervisor arms on (Neon review 2026-12-02, M25)
-                    await self._take_over(ws)
+                viewer = self.driver is not ws
+                if viewer and cmd.flags & FLAG_ENABLE:
+                    continue  # a viewer cannot drive
+                # Any client can stop. The stop reaches the tty before anything awaits, so a driver that stopped
+                # reading cannot hold it up (Neon re-check 2026-12-02, dog1-code-4 F2).
                 self.seq = (self.seq + 1) & 0xFF
                 self._write(cmd.encode(), cmd.flags)
                 self.stats["commands"] += 1
+                if viewer and not self._just_demoted(ws):
+                    # The stop makes it the driver, so the old driver's next enable cannot re-arm on the edge the
+                    # supervisor arms on (Neon review 2026-12-02, M25).
+                    self._take_over(ws)
         finally:
             self.controls.discard(ws)
             if self.driver is ws:
                 self.driver = None
 
-    async def _take_over(self, ws: ServerConnection) -> None:
+    def _just_demoted(self, ws: ServerConnection) -> bool:
+        """A driver that has just lost the link to another client's stop still has its own disarmed commands in
+        flight; they reach the Teensy but do not take the link back (Neon re-check 2026-12-02, dog1-code-4 F5)."""
+        old, at = self._demoted
+        return old is ws and time.monotonic() - at < DEMOTED_GRACE_S
+
+    def _take_over(self, ws: ServerConnection) -> None:
+        """Make ws the driver and tell both. broadcast queues without waiting for either to read it."""
         old, self.driver = self.driver, ws
+        self._demoted = (old, time.monotonic())
         for c, driving in ((old, False), (ws, True)):
-            if c is None:
-                continue
-            try:
-                await c.send(json.dumps({"type": "hello", **self.info, "driver": driving}))
-            except ConnectionClosed:
-                pass
+            if c is not None:
+                broadcast([c], json.dumps({"type": "hello", **self.info, "driver": driving}))
 
 
 async def start_server(bridge: Bridge, host: str, port: int):

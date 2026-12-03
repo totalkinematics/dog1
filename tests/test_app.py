@@ -74,7 +74,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 8" in r.stdout, tail(r)
+    assert "# pass 9" in r.stdout, tail(r)
 
 
 class CDP:
@@ -283,6 +283,11 @@ def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(app_url,
         focus("disarm")
         _key(cdp, "Enter", 13, "\r")
         assert cdp.eval(state) == "off", "Enter on Disarm did not disarm"
+        cdp.eval("window.dog1.arm.arm()")
+        focus("disarm")
+        _key_event(cdp, "keyDown", " ", "Space", 32, " ")
+        _key_event(cdp, "keyUp", " ", "Space", 32)  # Space presses a focused button too (Neon re-check 2026-12-02, dog1-code-4 F4)
+        assert cdp.eval(state) == "off", "Space on Disarm did not disarm"
         focus("arm")
         _key(cdp, "Enter", 13, "\r")
         assert cdp.eval(state) != "off", "Enter on Arm did not arm"

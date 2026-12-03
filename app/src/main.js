@@ -84,6 +84,7 @@ function connect() {
   // Nothing from the last link carries over: old readings, or joint mode from them (M25).
   state.telemetry = null;
   state.telemetryAt = 0;
+  $("telemetry").replaceChildren();  // no readings from the last link left on screen without a STALE mark
   setGait("stand");
   const link = new RobotLink($("robot-url").value.trim(), currentCommand, state.limits.command_period_ms, state.token);
   link.addEventListener("hello", (e) => {
@@ -113,7 +114,7 @@ function renderStatus(s) {
     pill.textContent = "disconnected";
     pill.className = "pill";
   } else if (!s.driver) {
-    pill.textContent = "read-only: another client is driving";
+    pill.textContent = "watching: another client is driving (Disarm still stops it)";
     pill.className = "pill warn";
   } else {
     const src = state.hello?.source ?? "robot";
@@ -295,6 +296,10 @@ function disarmNow() {
 
 // Enter arms only with no control focused: on a focused button it presses that button
 // (Neon review 2026-12-02, C30: Enter on Disarm used to arm).
+function onButton(target) {
+  return target.tagName === "BUTTON";
+}
+
 function nothingFocused(target) {
   return target === document.body || target === document.documentElement;
 }
@@ -320,7 +325,7 @@ function wireInput() {
     }
     if (typingIn(e.target)) return;
     if (DRIVE_KEYS.has(k)) state.keys.add(k);
-    else if (k === " ") setGait("stand");
+    else if (k === " " && !onButton(e.target)) setGait("stand");  // Space on a button presses it
     else if (k === "t") setGait("trot");
     else if (k === "enter" && nothingFocused(e.target)) armIfNeutral();
     else return;

@@ -94,6 +94,7 @@ def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch
     for n in range(1, 13):
         s.heartbeat(n, 0)
         s.encoder(n, 0)
+    s.command(0, False)  # enable off first: a reset supervisor arms only on an edge it saw
     s.command(0, True)
     s.motion(0, 0.0)
     assert s.update(0) == 1
@@ -178,6 +179,7 @@ def test_healthy_trot_and_fast_slider_moves_do_not_fault():
     for n in range(1, 13):
         s.heartbeat(n, 0)
         s.encoder(n, 0)
+    s.command(0, False)  # enable off first: a reset supervisor arms only on an edge it saw
     s.command(0, True)
     assert s.update(0) == 1
     for _ in range(500):

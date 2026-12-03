@@ -250,6 +250,61 @@ def test_any_client_can_stop_and_a_web_page_cannot_drive_the_loopback_bridge():
     assert b._readers() == [fast]
 
 
+def test_a_stop_reaches_the_teensy_before_a_stalled_driver_hears_of_it(monkeypatch):
+    """Neon re-check 2026-12-02, dog1-code-4 F2 and F5. A second operator's stop waited on telling the old driver
+    it had lost the link, and that send waits for a client that stopped reading: the stop could hang before it
+    reached the Teensy. Now the stop is written first and both clients are told without waiting. The demoted
+    driver's own disarmed commands still in flight reach the Teensy but do not take the link straight back."""
+    from dog1_pi import server as srv
+
+    told = []
+    monkeypatch.setattr(srv, "broadcast", lambda cs, m: told.append((cs[0], json.loads(m)["driver"])))
+    stop = json.dumps({"type": "command", "enable": False})
+
+    class Client:
+        def __init__(self, stalled=False):
+            self.q, self.stalled = asyncio.Queue(), stalled
+
+        async def send(self, m):
+            if self.stalled:
+                await asyncio.Event().wait()
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            m = await self.q.get()
+            if m is None:
+                raise StopAsyncIteration
+            return m
+
+    async def body():
+        b = Bridge(None, None, {})
+        written = []
+        b._write = lambda data, flags: written.append(flags)
+        c1, c2 = Client(stalled=True), Client()
+        b.driver = c1
+        t2 = asyncio.create_task(b._control(c2))
+        c2.q.put_nowait(stop)
+        await asyncio.sleep(0.05)
+        assert len(written) == 1 and not written[0] & 1
+        assert b.driver is c2 and told == [(c1, False), (c2, True)]
+        c1.stalled = False
+        t1 = asyncio.create_task(b._control(c1))
+        c1.q.put_nowait(stop)                 # the demoted driver's keepalive, already in flight
+        await asyncio.sleep(0.05)
+        assert len(written) == 2 and b.driver is c2
+        b._demoted = (c1, b._demoted[1] - 1.0)
+        c1.q.put_nowait(stop)                 # a deliberate stop after the grace takes over as before
+        await asyncio.sleep(0.05)
+        assert len(written) == 3 and b.driver is c1
+        for c in (c1, c2):
+            c.q.put_nowait(None)
+        await asyncio.wait_for(asyncio.gather(t1, t2), 2)
+
+    asyncio.run(body())
+
+
 def test_frames_wait_in_one_slot_not_a_queue():
     """Neon review 2026-12-02 dog1 minor (camera.py:28-33). Every camera frame scheduled its own wakeup on the event
     loop, so a stalled loop held one JPEG per frame toward the 512 MB limit. Now the newest frame waits in one slot

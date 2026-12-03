@@ -8,7 +8,7 @@ import { parseMessage } from "./protocol.js";
 
 export class RobotLink extends EventTarget {
   // commandSource() returns the next command message; it is called every periodMs
-  // while this client is the driver. token is the Pi's access token (D41), if any.
+  // while this client is the driver, and by sendNow() for a stop from any client. token is the Pi's access token (D41), if any.
   constructor(baseUrl, commandSource, periodMs, token = "") {
     super();
     this.base = baseUrl.replace(/\/+$/, "");
@@ -70,10 +70,12 @@ export class RobotLink extends EventTarget {
     return this.video !== null && this.video.readyState === WebSocket.OPEN;
   }
 
+  // A client that is not the driver still sends a stop: the bridge forwards it and makes this client the
+  // driver (Neon re-check 2026-12-02, dog1-code-4 F1: a second operator's Disarm never left the page).
   sendNow() {
-    if (!this.connected || !this.driver) return;
+    if (!this.connected) return;
     const cmd = this.commandSource();
-    if (!cmd) return;
+    if (!cmd || (!this.driver && cmd.enable)) return;
     this.control.send(JSON.stringify(cmd));
     this.sent += 1;
   }

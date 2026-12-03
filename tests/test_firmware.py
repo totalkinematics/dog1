@@ -72,6 +72,24 @@ def test_gait_trots_inside_the_limits():
     assert not g.moving
 
 
+def test_a_reset_teensy_does_not_arm_on_an_app_that_was_armed():
+    """Neon re-check 2026-12-02, dog1-code-4 F3. The supervisor started with enable off, so the first enabled
+    command after a reset was an edge and armed it. An app armed before a USB lead came out, or a Teensy reset
+    behind a UART that never reports it, keeps sending enable on: the reset Teensy walked off with no operator
+    action. Now a reset Teensy arms only after it has seen enable off."""
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    for t in range(0, 500, 50):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0)
+            s.encoder(n, t)
+        s.command(t, True)
+        assert s.update(t) == 0, t
+    s.command(500, False)
+    assert s.update(500) == 0
+    s.command(510, True)
+    assert s.update(510) == 1
+
+
 def test_supervisor_watchdog_rearm_and_faults():
     s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
 
@@ -400,6 +418,7 @@ def test_a_runaway_or_unreadable_joint_counts_as_following_error():
     for n in range(1, 13):
         s.heartbeat(n, 0)
         s.encoder(n, 0)
+    s.command(0, False)  # enable off first: a reset supervisor arms only on an edge it saw
     s.command(0, True)
     s.motion(0, 0.0)
     assert s.update(0) == 1
@@ -491,6 +510,7 @@ def test_a_restarted_driver_loses_its_turn():
     for node in range(1, 13):
         s.heartbeat(node, 0)
         s.encoder(node, 0)
+    s.command(0, False)  # enable off first: a reset supervisor arms only on an edge it saw
     s.command(0, True)
     assert s.update(0) == 1
     s.turn_lost(5)
@@ -775,6 +795,7 @@ def test_the_following_window_survives_the_millisecond_counter_wrap():
     for n in range(1, 13):
         s.heartbeat(n, base)
         s.encoder(n, base)
+    s.command(base, False)  # enable off first: a reset supervisor arms only on an edge it saw
     s.command(base, True)
     s.motion(base, 0.0)
     assert s.update(base) == 1
@@ -972,6 +993,7 @@ def test_a_jammed_joint_faults_in_a_trot():
                     node = 1 + 3 * leg + js[-1]
                     s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
                     s.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), lim, int(P.FOLLOW_ERROR_MS), int(P.FOLLOW_ERROR_WINDOW_MS))
+                    s.command(0, False)  # enable off first: a reset supervisor arms only on an edge it saw
                     mode = None
                     for t in range(0, 2500, tick):
                         if t % 50 == 0:
@@ -1000,6 +1022,7 @@ def test_tilt_and_following_error_fault_after_their_hold_time():
         for node in range(1, 13):
             s.heartbeat(node, 0)
             s.encoder(node, 0)
+        s.command(0, False)  # enable off first: a reset supervisor arms only on an edge it saw
         s.command(0, True)
         assert s.update(0) == 1
         return s
@@ -1046,6 +1069,7 @@ def test_a_tipped_robot_faults_even_when_its_imu_comes_and_goes():
     for n in range(1, 13):
         s.heartbeat(n, 0)
         s.encoder(n, 0)
+    s.command(0, False)  # enable off first: a reset supervisor arms only on an edge it saw
     s.command(0, True)
     s.motion(0, 0.0)
     assert s.update(0) == 1

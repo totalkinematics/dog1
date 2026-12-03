@@ -90,7 +90,10 @@ class Supervisor {
   bool clear_requested_ = false;  // latched by requestClearFault, done in update()
   uint32_t last_command_ms_ = 0;
   bool command_seen_ = false;
-  bool enable_ = false;
+  // Starts as if enable were already on: a reset Teensy arms only on an off-to-on edge it saw, never on the
+  // first enabled command after boot, which a still-armed app keeps sending (Neon re-check 2026-12-02,
+  // dog1-code-4 F3).
+  bool enable_ = true;
   bool arm_request_ = false;
   bool pose_ok_ = true;
   float tilt_max_rad_ = 0.0f;
