@@ -82,6 +82,21 @@ the others. If it only dents, the drums may be roped for the tests on the
 stand, but no floor test (a hard landing can put about 345 N on a strand,
 D50) until the caps are changed (the owner's call, D55).
 
+**Small drum friction and anchor (D56), on a spare printed small drum.**
+Slide it onto a 5 mm rod held in a vice. (1) Friction: wrap the pre-stretched
+cord two full turns round the core, hang 1 kg (9.8 N) from one end, and pull
+the other end with the luggage scale until the cord slips; note the force F.
+mu is ln(F / 9.8) / 12.6; at 0.9 turn friction holds e^(5.65 mu). (2) Anchor:
+thread the cord through the 1.4 mm cross hole as in section 4 step 1 and
+wind the halves in opposite directions as a pitch joint leaves them at the end
+of its travel: 0.9 turn on one, 4.1 on the other (they ride on each other
+until the core is lengthened, D47). Hang 3.3 kg (32 N, the slack strand at
+the torque limit) on the 4.1-turn half and pull the 0.9-turn half along its
+tangent to **170 N** for 10 s, then **260 N**. The cord must not cut, and the hole's edges must not crack or
+tear. If it fails at 170 N, do not rope the drives with these drums (the
+owner's call, D56); if only at 260 N, rope them for the stand tests and hold
+the floor tests.
+
 ---
 
 ## 4. Roping one drive

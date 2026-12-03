@@ -1984,7 +1984,9 @@ way. A pitch joint's +/-60 deg is +/-1.6 motor turns (ab/ad +/-0.8), and each tu
 to the other, so a half must hold 4.1 turns where 3.25 mm of core holds 2.5 at the 1.3 mm pitch: the winding
 strand reaches the flange at once and rides on itself. The core is also a plain cylinder; the groove pitch is
 never cut. `tests/test_rope_travel.py` checks core >= (wraps + 2 x travel + 1) x pitch and is a strict
-expected failure until fixed: pitch joints need 12.0 mm with 5 wraps or 10.7 mm with 4; ab/ad 9.9 mm. Three
+expected failure until fixed: pitch joints need 12.0 mm with 5 wraps or 10.7 mm with 4; ab/ad 9.9 mm. (Corrected
+by D56, Neon review 2026-12-02, C32: 4 wraps leave 0.4 turn on the unwinding half at full pitch travel, under the
+0.5 turn the same test file asks, so the 4-wrap option fails it.) Three
 wraps (9.4 mm) do not work: the unwinding half would run out of turns at 1.6 turns of travel. Lengthening the
 core moves `PITCH_MOTOR_PLATE_Y1` inboard about 2 to 2.75 mm, which fails the rim axial gap in
 `cad/check_motor_clearance.py` (2.03 mm today), and moves the 693 housings, both small drums, all four
@@ -2278,3 +2280,34 @@ end and to 300 N on the first drum only, as a test that is expected to dent it (
 **The ab/ad web: already flagged** (D49): the web between the ab/ad tensioner pocket and the drum's outer lightening
 hole is 2.4 mm (the review says 2.48). Closing that hole is a change to the carriers, which D47 holds; the 170 N
 proof pull loads that end before roping.
+
+## D56. Small drum: the turns left at full travel, the rope's anchor and the set screw (amends D47; Neon review 2026-12-02, C32)
+
+**Why.** The review found that the unwinding half of a pitch small drum has 0.9 turn left at full travel, too few
+for friction to hold the rope, so the 1.4 mm cross hole takes the load, and that the set-screw hub is thin.
+
+**The numbers** (`cad/parameters.py`). A pitch joint's +/-60 deg is 1.6 motor turns at 9.6:1, ab/ad's +/-30 deg 0.8.
+With 5 wraps centred on the cross hole, the unwinding half keeps 2.5 - 1.6 = 0.9 turn (pitch) and 1.7 (ab/ad);
+D47's 4-wrap option keeps 0.4, 6 wraps 1.4, 7 wraps 1.9 (cores 10.7, 13.3 and 14.6 mm by D47's formula). Friction
+holds a tension ratio of e^(mu 2 pi n). Nobody gives mu for SK78 on printed PET-CF; at 0.05 to 0.10 (Dyneema on
+smooth polymer) 0.9 turn holds 1.33 to 1.76, 1.9 turns 1.82 to 3.30, against 5.2 at the torque limit (strands of
+167.7 and 32.3 N, `docs/rope_routing.md` section 5). So with the joint at the end of its travel the cross hole
+carries 95 to 126 N of the tight strand at the torque limit and 196 to 260 N in a 345 N landing (D50). The rope
+bends through a 1.4 mm hole in PET-CF there, and neither the break test nor the proof pulls load it.
+
+The hub: 4 mm long and 12 mm across, the M3 tapped hole at its middle leaves 0.75 mm of PET-CF on each side, and
+printed axis vertical the layers run across the screw (D47 already gives 500 to 556 N at the shaft flat on one M3
+in 3.5 mm of printed thread). The 5.1 mm bore is `SMALL_DRUM_BORE_D + 2 * PRESS_FIT`, a bearing-seat parameter used
+as clearance; printed holes come out small, so it is not a fault by itself. The BOM had no grub screws for the
+hubs: M3 x 4 cup-point set screws are added (M27).
+
+**The owner's call, with D36 and D47** (the small drums, motor plates and carriers are held):
+
+| Option | What | Cost (estimates) |
+|---|---|---|
+| Turned 6061 small drums | A cut helical groove, a core for 7 wraps (1.9 turns left at full travel), the rope clamped by a screw instead of the cross hole, two set screws on a D-flat | about 60 to 150 dollars for 12 from an online turning service (quote needed); drops the PET-CF and hardened nozzle lines (49.98 dollars); the motor plates move with D36 |
+| Printed, longer core and hub | 6 or 7 wraps, a hub 8 mm or longer with a captive nut or a cross pin (D47) | CAD with D36, no parts |
+| As drawn | 0.9 turn left; the cross hole carries the rope at the ends of travel | none; the bench test below decides |
+
+**Bench, before any drive is roped** (`docs/rope_routing.md` section 3): measure mu on a printed small drum, and
+pull the rope through the cross hole of a spare printed drum with 0.9 turn wound, to 170 N and then 260 N.
