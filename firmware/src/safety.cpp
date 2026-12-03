@@ -26,6 +26,15 @@ void Supervisor::onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error,
   beat_after_clear_[i] = true;
   axis_error_[i] = axis_error;
   axis_state_[i] = axis_state;
+  if ((mode_ == Mode::Active || mode_ == Mode::Holding) && axis_state == kAxisClosedLoop) closed_loop_seen_[i] = true;
+}
+
+bool Supervisor::closedLoopConfirmed() const {
+  if (mode_ != Mode::Active && mode_ != Mode::Holding) return true;
+  for (bool b : closed_loop_seen_) {
+    if (!b) return false;
+  }
+  return true;
 }
 
 // A driver out of closed loop with no error (its closed-loop request lost, or it dropped to
@@ -99,11 +108,16 @@ uint32_t Supervisor::followOverMs() const {
 void Supervisor::onMotion(uint32_t now_ms, float tilt_rad, float follow_err_rad, uint8_t follow_node) {
   // An unknown tilt is not a level one (C31): it refuses arming, and armed it faults after the hold time.
   const bool unknown = tilt_max_rad_ > 0.0f && !(tilt_rad == tilt_rad);
-  if (unknown && !tilt_unknown_) unknown_since_ms_ = now_ms;
   tilt_unknown_ = unknown;
   const bool tilted = tilt_max_rad_ > 0.0f && !unknown && tilt_rad > tilt_max_rad_;
-  if (tilted && !tilted_) tilt_since_ms_ = now_ms;
   tilted_ = tilted;
+  const bool not_level = unknown || tilted;
+  if (not_level && !not_level_) {
+    not_level_since_ms_ = now_ms;
+    tipped_ = false;
+  }
+  not_level_ = not_level;
+  if (tilted) tipped_ = true;
   if ((mode_ == Mode::Active || mode_ == Mode::Holding) && follow_err_rad > follow_peak_) {
     follow_peak_ = follow_err_rad;  // NaN never compares greater: it faults below, it is not a peak
     follow_peak_node_ = follow_node;
@@ -172,6 +186,7 @@ Mode Supervisor::update(uint32_t now_ms) {
       } else {
         mode_ = Mode::Active;
         armed_ms_ = now_ms;
+        for (bool& b : closed_loop_seen_) b = false;  // heartbeats from before the closed-loop request do not count
         for (uint32_t& ms : follow_over_ms_) ms = 0;  // nothing from before arming counts
         follow_peak_ = 0.0f;
         follow_peak_node_ = 0;
@@ -182,10 +197,8 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(drivers, node);
       } else if (idle != FaultCode::None) {
         enterFault(idle, idle_node);
-      } else if (tilt_unknown_ && now_ms - unknown_since_ms_ >= tilt_hold_ms_) {
-        enterFault(FaultCode::ImuStale, 0);
-      } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
-        enterFault(FaultCode::Tilt, 0);
+      } else if (not_level_ && now_ms - not_level_since_ms_ >= tilt_hold_ms_) {
+        enterFault(tipped_ ? FaultCode::Tilt : FaultCode::ImuStale, 0);  // tipped at any reading: Tilt
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (!fresh) {
@@ -199,10 +212,8 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(drivers, node);
       } else if (idle != FaultCode::None) {
         enterFault(idle, idle_node);
-      } else if (tilt_unknown_ && now_ms - unknown_since_ms_ >= tilt_hold_ms_) {
-        enterFault(FaultCode::ImuStale, 0);
-      } else if (tilted_ && now_ms - tilt_since_ms_ >= tilt_hold_ms_) {
-        enterFault(FaultCode::Tilt, 0);
+      } else if (not_level_ && now_ms - not_level_since_ms_ >= tilt_hold_ms_) {
+        enterFault(tipped_ ? FaultCode::Tilt : FaultCode::ImuStale, 0);  // tipped at any reading: Tilt
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (fresh && !enable_) {

@@ -17,6 +17,7 @@
 #include "safety.h"
 #include "sensing.h"
 #include "sensors_hw.h"
+#include "tx_pace.h"
 
 namespace {
 
@@ -35,14 +36,23 @@ constexpr uint32_t kCtrlPeriodUs = 1000000u / pr::CONTROL_RATE_HZ;
 constexpr uint32_t kCmdPeriodUs = 1000000u / pr::CAN_COMMAND_RATE_HZ;
 constexpr uint32_t kIqPeriodUs = 1000000u / pr::IQ_POLL_RATE_HZ;
 constexpr uint32_t kEncoderPeriodUs = 1000000u / pr::ENCODER_FEEDBACK_RATE_HZ;
-constexpr uint32_t kVbusPeriodMs = 1000u / pr::VBUS_POLL_RATE_HZ;
+constexpr uint32_t kVbusPeriodUs = 1000000u / pr::VBUS_POLL_RATE_HZ;
 constexpr float kDeg = 0.017453292519943295f;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
 constexpr uint32_t kIdleRepeatMs = 100u;
-// After a mode change the polls wait this long: FlexCAN_T4 as begun holds 40 frames (8 transmit mailboxes and
-// can_hw's 32-frame queue), and the change's own 12 or 24 take about 3 ms to leave at 1 Mbit/s (M24).
-constexpr uint32_t kChangeQuietUs = 5000u;
+// The periodic frames go through a pacer (tx_pace.h) that keeps room for every other frame: the transmit path
+// FlexCAN_T4 holds as begun (8 mailboxes and can_hw's 32-frame queue); the room kept for frames sent outside the
+// pacer, the most of which is leaving Fault's 24 (clear and Idle), with a margin; and the least the bus is taken to
+// drain: 1 Mbit/s carries about 7.7 eight-byte frames a millisecond, of which the drivers' replies and heartbeats
+// take about a fifth (M24; Neon re-check 2026-12-02, dog1-code-3 F2). The periodic demand is 3.9 frames a ms.
+constexpr uint16_t kTxHeld = 40;
+constexpr uint16_t kTxReserve = 28;
+constexpr float kTxDrainPerMs = 5.0f;
+// Arming sends the targets first and the closed-loop requests this long after, once the targets have left: the
+// mailboxes send the lowest id first, and on each node Set_Axis_State (0x07) outranks Set_Input_Pos (0x0C)
+// (Neon re-check 2026-12-02, dog1-code-1 F4). 12 targets take under 2 ms at 1 Mbit/s: this is twice that.
+constexpr uint32_t kClosedLoopAfterUs = 4000u;
 // A flood on either link cannot hold off the supervisor and the e-stop repeat: each pass reads at most this many
 // (Neon review 2026-12-02, minor). Normal traffic is about 3 CAN frames and 50 link bytes a millisecond.
 constexpr uint16_t kCanReadsPerPass = 64;
@@ -78,8 +88,15 @@ bool gTofReady = false;
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
 
 uint32_t gTxDropped = 0;  // frames the transmit queue refused, on the self-test line
-void send(const od::Frame& f) {
+dog1::TxPacer gPacer(kTxHeld, kTxReserve, kTxDrainPerMs, kCmdPeriodUs, kEncoderPeriodUs, kIqPeriodUs, kVbusPeriodUs,
+                     dog1::kNodeCount);
+void writeFrame(const od::Frame& f) {
   if (!dog1::canhw::write(f)) ++gTxDropped;
+}
+// Every frame outside the pacer: the pacer counts it against the room the periodic frames may take.
+void send(const od::Frame& f) {
+  gPacer.wrote(micros(), 1);
+  writeFrame(f);
 }
 
 void setAllAxes(uint32_t state) {
@@ -141,17 +158,35 @@ void checkArmPose() {
   gSupervisor.setArmPose(true, 0);
 }
 
-// When the targets last went out (micros); arming sends them early and restarts the period.
-uint32_t gLastCmdUs = 0;
-
-void sendTargets() {
-  gLastCmdUs = micros();
+od::Frame targetFrame(uint8_t node) {
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     for (Joint j : kJoints) {
-      const uint8_t node = dog1::canNode(kLegs[l], j);
-      send(od::setInputPos(node, gJoint[indexOf(node)].command(dog1::jointValue(gTarget[l], j)), 0.0f, 0.0f));
+      if (dog1::canNode(kLegs[l], j) == node)
+        return od::setInputPos(node, gJoint[indexOf(node)].command(dog1::jointValue(gTarget[l], j)), 0.0f, 0.0f);
     }
   }
+  return od::setInputPos(node, 0.0f, 0.0f, 0.0f);  // not reached: every node is a leg's joint
+}
+
+// Arming sends every target at once, outside the pacer, and restarts their period.
+void sendTargets(uint32_t now_us) {
+  for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(targetFrame(node));
+  gPacer.targetsSent(now_us);
+}
+
+od::Frame pacedFrame(uint16_t due) {
+  const uint8_t node = static_cast<uint8_t>(due & 0xFFu);
+  switch (static_cast<dog1::TxKind>(due >> 8)) {
+    case dog1::TxKind::Target:
+      return targetFrame(node);
+    case dog1::TxKind::Encoder:
+      return od::requestEncoder(node);
+    case dog1::TxKind::Iq:
+      return od::requestIq(node);
+    case dog1::TxKind::Vbus:
+      break;
+  }
+  return od::requestVbus(node);
 }
 
 void handleFrame(const od::Frame& f, uint32_t now_ms) {
@@ -220,7 +255,10 @@ bool imuFresh(uint32_t now_ms) { return gImuReady && gImuSeen && (now_ms - gImuM
 // following error, which it turns into a fault (D45).
 void checkMotion(uint32_t now_ms) {
   // Stale or missing IMU: the tilt is unknown, not level (Neon review 2026-12-02, C31).
-  const float tilt = imuFresh(now_ms) ? fmaxf(fabsf(gRoll), fabsf(gPitchUp)) : NAN;
+  // fmaxf hands back the other operand when one is NaN: an axis that is not a number makes the tilt unknown
+  // (Neon re-check 2026-12-02, dog1-code-2 F3).
+  const bool readable = imuFresh(now_ms) && gRoll == gRoll && gPitchUp == gPitchUp;
+  const float tilt = readable ? fmaxf(fabsf(gRoll), fabsf(gPitchUp)) : NAN;
   float worst = 0.0f;
   uint8_t worst_node = 0;
   if (gMode == Mode::Active || gMode == Mode::Holding) {
@@ -268,6 +306,10 @@ void senseTick(uint32_t now_ms) {
 
 // One control step in Active mode: gait or joint command, IK, then the guard.
 void controlTick(uint32_t now_ms) {
+  // Nothing moves until every driver has said it is in closed loop: the targets stay the pose captured at arming,
+  // so a driver whose request was lost is one still joint, not one limp joint among eleven moving ones (Neon
+  // re-check 2026-12-02, dog1-code-1 F2). One that never says so faults DriverIdle.
+  if (!gSupervisor.closedLoopConfirmed()) return;
   const bool joint_mode = gCmd.gait == lk::GaitMode::Joint;
   // Out of joint mode the gait restarts from wherever the sliders left the legs: settle as on arming (minor).
   if (gLastGait == lk::GaitMode::Joint && !joint_mode) {
@@ -327,14 +369,16 @@ void sendTelemetry(uint32_t now_ms) {
   if (n > 0) Serial1.write(buf, n);
 }
 
-// Repeat timers and the last mode change, stamped by onModeChange so a change pass queues only its own frames
-// (Neon review 2026-12-02, M24: 49 frames arming or faulting, 61 leaving Fault, against 40 held).
+// Repeat timers, stamped by onModeChange so a change pass does not repeat its own frames (Neon review 2026-12-02,
+// M24: 49 frames arming or faulting, 61 leaving Fault, against 40 held). The periodic frames wait in the pacer.
 uint32_t gLastEstopMs = 0;
 uint32_t gLastIdleMs = 0;
-uint32_t gChangeUs = 0;
+bool gClosedLoopPending = false;  // armed: the closed-loop requests wait for the targets to leave
+uint32_t gClosedLoopAtUs = 0;
 
 void onModeChange(Mode from, Mode to, uint32_t now_ms) {
-  gChangeUs = micros();
+  const uint32_t now_us = micros();
+  gClosedLoopPending = false;
   switch (to) {
     case Mode::Active:
       if (from == Mode::Idle) {
@@ -342,8 +386,9 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
         // Each driver holds the measured pose as its input before it enters closed loop. Stock 0.5.1
         // also takes its own estimate on entry (axis.cpp:319-338); a build that does not would run on
         // its last target from before Idle (Neon review 2026-12-02, C27; calibration section 2 step 6).
-        sendTargets();
-        setAllAxes(od::kClosedLoop);
+        sendTargets(now_us);
+        gClosedLoopPending = true;  // after kClosedLoopAfterUs, in loop(), so no request overtakes its target
+        gClosedLoopAtUs = now_us + kClosedLoopAfterUs;
       }
       gSettling = true;  // from Idle or Holding: to the first targets at the arming rate (D44)
       gGait.reset();
@@ -451,10 +496,7 @@ void setup() {
 
 void loop() {
   static uint32_t lastCtrl = 0;
-  static uint32_t lastIq = 0;
-  static uint32_t lastEncoder = 0;
   static bool idleClear = false;
-  static uint32_t lastVbus = 0;
   static uint32_t lastTelemetry = 0;
   static uint32_t lastReport = 0;
   static uint32_t lastTof = 0;
@@ -482,20 +524,15 @@ void loop() {
     lastTof = nowMs;
     pollTof(nowMs);
   }
-  if ((gMode == Mode::Active || gMode == Mode::Holding) && nowUs - gLastCmdUs >= kCmdPeriodUs) sendTargets();
-  const bool settled = nowUs - gChangeUs >= kChangeQuietUs;
-  if (settled && nowUs - lastEncoder >= kEncoderPeriodUs) {
-    lastEncoder = nowUs;
-    for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestEncoder(node));
+  if (gClosedLoopPending && gMode == Mode::Active && static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0) {
+    gClosedLoopPending = false;
+    setAllAxes(od::kClosedLoop);
   }
-  if (settled && nowUs - lastIq >= kIqPeriodUs) {
-    lastIq = nowUs;
-    for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) send(od::requestIq(node));
-  }
-  if (settled && nowMs - lastVbus >= kVbusPeriodMs) {
-    lastVbus = nowMs;
-    send(od::requestVbus(1));
-  }
+  // Targets, encoder, Iq and bus voltage requests, as the bus takes them (dog1-code-3 F2). The time is read here,
+  // after this pass's mode change, never the pass's earlier nowUs (dog1-code-3 F1).
+  uint16_t due[kTxHeld];
+  const uint16_t paced = gPacer.next(micros(), gMode == Mode::Active || gMode == Mode::Holding, due, kTxHeld);
+  for (uint16_t i = 0; i < paced; ++i) writeFrame(pacedFrame(due[i]));
   // In Idle, repeat Idle and clear the drivers' latched errors (a watchdog trip, the
   // e-stop's own bit), so a lost frame leaves no joint powered and a stale error does
   // not block arming. Arming still needs every driver error-free (D38). Each goes every

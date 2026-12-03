@@ -67,6 +67,9 @@ class Supervisor {
   // The largest counted following error since the last arming, and its node: what
   // commissioning reads to judge FOLLOW_ERROR_MAX_RAD's margin (Neon review 2026-12-02, C31).
   float followPeak() const { return follow_peak_; }
+  // Armed, every driver has sent a heartbeat in closed loop since the arming; until then nothing moves
+  // (Neon re-check 2026-12-02, dog1-code-1 F2). True outside Active and Holding.
+  bool closedLoopConfirmed() const;
   uint8_t followPeakNode() const { return follow_peak_node_; }
   bool commandsFresh(uint32_t now_ms) const;
   // with_errors false checks only that every driver answers.
@@ -95,9 +98,12 @@ class Supervisor {
   float follow_max_rad_ = 0.0f;
   uint32_t follow_hold_ms_ = 0;
   bool tilted_ = false;
-  uint32_t tilt_since_ms_ = 0;
   bool tilt_unknown_ = false;  // the last onMotion had no tilt (the IMU stale or missing)
-  uint32_t unknown_since_ms_ = 0;
+  // Tipped or unknown, one hold timer for both, reset only by a level reading: two timers reset each other when
+  // a tipped robot's IMU came and went, and neither ever ran out (Neon re-check 2026-12-02, dog1-code-2 F2).
+  bool not_level_ = false;
+  bool tipped_ = false;  // a reading past the limit since the last level one
+  uint32_t not_level_since_ms_ = 0;
   static constexpr uint8_t kFollowSlots = 10;
   uint32_t follow_window_ms_ = 0;
   uint32_t follow_over_ms_[kFollowSlots] = {};  // time past the limit in each tenth of the window
@@ -113,6 +119,7 @@ class Supervisor {
   uint32_t encoder_ms_[kNodeCount] = {};
   uint32_t axis_error_[kNodeCount] = {};
   uint8_t axis_state_[kNodeCount] = {};
+  bool closed_loop_seen_[kNodeCount] = {};  // a closed-loop heartbeat since the last arming
   uint32_t armed_ms_ = 0;  // the last Idle -> Active
   bool heartbeat_seen_[kNodeCount] = {};
   bool beat_after_clear_[kNodeCount] = {};  // a heartbeat since the last clear

@@ -24,7 +24,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 FW = ROOT / "firmware"
-SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "sensing", "safety")] + [
+SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "sensing", "safety", "tx_pace")] + [
     FW / "host" / "dog1_host.cpp"
 ]
 BUILD = ROOT / "sim" / ".build"
@@ -40,6 +40,13 @@ _SIGNATURES = {
     "dog1_allowed": (_i, [_i, _fp]),
     "dog1_neutral": (_i, [_i, _fp]),
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
+    "dog1_sup_closed_loop_confirmed": (_i, [_v]),
+    "dog1_tx_new": (_v, [_u, _u, _f, _u, _u, _u, _u, _i]),
+    "dog1_tx_free": (None, [_v]),
+    "dog1_tx_wrote": (None, [_v, _u, _i]),
+    "dog1_tx_next": (_i, [_v, _u, _i, ctypes.POINTER(ctypes.c_ushort), _i]),
+    "dog1_tx_targets_sent": (None, [_v, _u]),
+    "dog1_tx_queued": (_f, [_v, _u]),
     "dog1_dj_new": (_v, [_f, _f]),
     "dog1_dj_free": (None, [_v]),
     "dog1_dj_reading": (_i, [_v, _f, _f, _u]),
@@ -353,3 +360,32 @@ class Supervisor(_Handle):
 
     def follow_peak_node(self) -> int:
         return int(self._lib.dog1_sup_follow_peak_node(self._h))
+
+    def closed_loop_confirmed(self) -> bool:
+        """Armed, every driver has reported closed loop since the arming; until then the firmware moves nothing."""
+        return bool(self._lib.dog1_sup_closed_loop_confirmed(self._h))
+
+
+class TxPacer(_Handle):
+    """The firmware's CAN transmit pacer (tx_pace.h). next() returns (kind, node) pairs: kind 0 target, 1 encoder
+    request, 2 Iq request, 3 bus voltage request."""
+
+    _prefix = "dog1_tx"
+
+    def __init__(self, capacity: int, reserve: int, drain_per_ms: float, target_us: int, encoder_us: int, iq_us: int,
+                 vbus_us: int, nodes: int) -> None:
+        super().__init__(capacity, reserve, drain_per_ms, target_us, encoder_us, iq_us, vbus_us, nodes)
+
+    def wrote(self, now_us: int, frames: int) -> None:
+        self._lib.dog1_tx_wrote(self._h, now_us & 0xFFFFFFFF, frames)
+
+    def next(self, now_us: int, targets: bool, max_frames: int = 40) -> list[tuple[int, int]]:
+        out = (ctypes.c_ushort * max_frames)()
+        n = self._lib.dog1_tx_next(self._h, now_us & 0xFFFFFFFF, int(bool(targets)), out, max_frames)
+        return [(out[i] >> 8, out[i] & 0xFF) for i in range(n)]
+
+    def targets_sent(self, now_us: int) -> None:
+        self._lib.dog1_tx_targets_sent(self._h, now_us & 0xFFFFFFFF)
+
+    def queued(self, now_us: int) -> float:
+        return float(self._lib.dog1_tx_queued(self._h, now_us & 0xFFFFFFFF))

@@ -259,4 +259,9 @@ stall check are his call.
 Follow the test order in `docs/safety.md` section 6: stand, then trot at 20%
 speed with someone ready on the main switch. Watch the app's `rejected
 targets` (USB serial) and the joint readings; a leg that keeps rejecting
-targets has a zero or direction wrong.
+targets has a zero or direction wrong. `CAN frames dropped` must still read 0
+after each trot and after a disarm mid-trot: the Teensy paces its feedback
+requests so that arming, disarming or a fault always finds 24 free places in
+the transmit queue (`firmware/src/tx_pace.cpp`), and a count above 0 means
+the drivers take frames more slowly than the 5 per ms it assumes. Stop and
+note the count and the moment it climbed.

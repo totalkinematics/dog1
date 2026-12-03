@@ -135,7 +135,7 @@ def test_feedback_is_requested(tmp_path):
     out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
     assert out == ["e9", "1", "8", "f4", "1", "8"]
     main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
-    assert "send(od::requestEncoder(node))" in main and "send(od::requestIq(node))" in main
+    assert "return od::requestEncoder(node);" in main and "return od::requestIq(node);" in main  # through the pacer
 
 
 def test_supervisor_clears_the_estop_it_caused():
@@ -284,39 +284,97 @@ def test_every_entry_to_active_settles():
 def test_arming_sends_the_captured_targets_before_closed_loop():
     """Neon review 2026-12-02 C27: a driver entering closed loop must already hold the captured pose as its
     input. Stock 0.5.1 resets input_pos to its own estimate on entry (axis.cpp:319-338); a build that does not
-    would run on its last target from before Idle. So the targets go out first, and the target timer restarts
-    there so the loop does not send the same twelve frames again in the arming pass."""
+    would run on its last target from before Idle. So the targets go out first and their period restarts there.
+    Neon re-check 2026-12-02 dog1-code-1 F4: written in the same pass, the mailboxes send the lowest id first and
+    Set_Axis_State (0x07) outranks Set_Input_Pos (0x0C) on each node, so the closed-loop requests now wait
+    kClosedLoopAfterUs, past the 12 targets' time on the bus. dog1-code-1 F1 / dog1-code-3 F1: a later micros()
+    taken from the pass's earlier one wrapped to 4e9 and sent the targets twice; nothing compares the two now."""
     main = (ROOT / "firmware/src/main.cpp").read_text()
     active = re.search(r"case Mode::Active:(.*?)break;", main.split("void onModeChange", 1)[1], re.S).group(1)
     entry = active.split("if (from == Mode::Idle)", 1)[1].split("}", 1)[0]
-    order = [entry.find(s) for s in ("captureTargets();", "sendTargets();", "setAllAxes(od::kClosedLoop);")]
+    order = [entry.find(s) for s in ("captureTargets();", "sendTargets(now_us);", "gClosedLoopPending = true;")]
     assert -1 not in order and order == sorted(order), order
-    send = re.search(r"void sendTargets\(\) \{(.*?)\n\}", main, re.S).group(1)
-    assert "gLastCmdUs = micros();" in send
-    assert "nowUs - gLastCmdUs >= kCmdPeriodUs" in main and "static uint32_t lastCmd" not in main
-
-
-def test_a_mode_change_pass_queues_only_its_own_frames():
-    """Neon review 2026-12-02 M24. FlexCAN_T4 as set up by begin() has 8 transmit mailboxes (legacy layout, 8 RX and
-    8 TX) and can_hw.cpp gives it a 32-frame queue: 40 frames in all, refilled only from its transmit interrupt.
-    A mode change queued its own frames, then the encoder, Iq and Vbus polls, then a second e-stop or Idle burst
-    because those repeat timers were stale: 49 frames arming or faulting, 61 leaving Fault. Now onModeChange stamps
-    the repeat timers and the polls wait CAN_CHANGE_QUIET (5 ms; 24 frames take about 3 ms at 1 Mbit/s) after a
-    change, so a change queues 12 or 24 frames into an otherwise empty queue."""
-    assert "TX_SIZE_32" in (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text()
-    main = (ROOT / "firmware/src/main.cpp").read_text()
-    change = main.split("void onModeChange", 1)[1].split("\n}\n", 1)[0]
-    fault = re.search(r"case Mode::Fault:(.*?)break;", change, re.S).group(1)
-    idle = re.search(r"case Mode::Idle:(.*?)break;", change, re.S).group(1)
-    assert "gLastEstopMs = now_ms;" in fault and "gLastIdleMs = now_ms;" in idle
-    assert "gChangeUs = micros();" in change
+    assert "setAllAxes(od::kClosedLoop)" not in entry
+    after = int(re.search(r"kClosedLoopAfterUs = (\d+)u;", main).group(1))
+    assert after >= 2 * 12 * 130  # 12 eight-byte frames of at most 130 bits at 1 Mbit/s, twice over
     loop = main.split("void loop()", 1)[1]
-    assert "const bool settled = nowUs - gChangeUs >= kChangeQuietUs;" in loop
-    assert "static uint32_t lastEstop" not in loop and "static uint32_t lastIdle" not in loop
-    assert "nowMs - gLastEstopMs >= kEstopRepeatMs" in loop and "nowMs - gLastIdleMs >=" in loop
-    for poll in ("requestEncoder", "requestIq", "requestVbus"):
-        guard = loop.split(f"od::{poll}(", 1)[0].rsplit("if (", 1)[1]
-        assert guard.startswith("settled && "), poll
+    assert "static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0" in loop and "setAllAxes(od::kClosedLoop);" in loop
+    assert "gLastCmdUs" not in main and "gChangeUs" not in main
+    send = re.search(r"void sendTargets\(uint32_t now_us\) \{(.*?)\n\}", main, re.S).group(1)
+    assert "gPacer.targetsSent(now_us);" in send
+
+
+def _tx_constants():
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    held = int(re.search(r"kTxHeld = (\d+);", main).group(1))
+    reserve = int(re.search(r"kTxReserve = (\d+);", main).group(1))
+    drain = float(re.search(r"kTxDrainPerMs = ([\d.]+)f;", main).group(1))
+    return main, held, reserve, drain
+
+
+def test_a_mode_change_always_fits_beside_the_periodic_frames():
+    """Neon review 2026-12-02 M24 and its re-check (dog1-code-3 F1, F2). FlexCAN_T4 as begun has 8 transmit
+    mailboxes and can_hw.cpp a 32-frame queue: 40 frames in all, and a frame that does not fit is dropped. Every
+    periodic frame due at once (12 targets, 12 encoder and 12 Iq requests, the bus voltage) queued 37, so an e-stop
+    or a disarm in the next millisecond lost up to 9 of its 12 frames. The periodic frames now go through a
+    host-tested pacer that keeps kTxReserve places for everything else.
+
+    Here the transmit path is simulated as a 40-frame queue that drains no faster than the pacer assumes, with the
+    largest change (24 frames, leaving Fault) and an e-stop (12) thrown in at every phase of the periodic cycle:
+    nothing is ever dropped, and every node still gets its targets, encoder and Iq requests at their rates."""
+    main, held, reserve, drain = _tx_constants()
+    after = int(re.search(r"kClosedLoopAfterUs = (\d+)u;", main).group(1))
+    assert after % 50 == 0
+    assert "TX_SIZE_32" in (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text() and held == 8 + 32
+    assert reserve >= 24 + 2  # leaving Fault: a clear and an idle request to each of 12 drivers, and a margin
+    # the bus drains more than the pacer assumes: 1 Mbit/s, 130-bit frames, replies and heartbeats take their share
+    others = 12 * (P.ENCODER_FEEDBACK_RATE_HZ + P.IQ_POLL_RATE_HZ) * 130 + 12 * 1000 / P.DRIVER_HEARTBEAT_MS * 130
+    assert drain <= (1e6 - others) / 130 / 1000
+    periods = [round(1e6 / r) for r in (P.CAN_COMMAND_RATE_HZ, P.ENCODER_FEEDBACK_RATE_HZ, P.IQ_POLL_RATE_HZ,
+                                         P.VBUS_POLL_RATE_HZ)]
+    demand = 12 * (P.CAN_COMMAND_RATE_HZ + P.ENCODER_FEEDBACK_RATE_HZ + P.IQ_POLL_RATE_HZ) / 1000
+    assert demand < 0.85 * drain  # the pacer keeps up with room to spare
+
+    step_us, total_us = 50, 1_200_000
+    for burst_at in range(0, 10_000, 730):  # the change at every phase of the 5, 10 and 40 ms cycles
+        tx = fw.TxPacer(held, reserve, drain, *periods, 12)
+        queue, worst, dropped = 0.0, 0.0, 0
+        sent = np.zeros((4, 13), int)
+        for now in range(0, total_us, step_us):
+            queue = max(0.0, queue - drain * step_us / 1000)
+            phase = (now - 200_000 - burst_at) % 100_000 if now >= 200_000 + burst_at else -1
+            # leaving Fault (a clear and an idle request to each driver); 50 ms on, arming: the targets, and the
+            # closed-loop requests kClosedLoopAfterUs later. The firmware sends no two of these closer: a fault is
+            # cleared and re-armed only on the operator's commands, 50 ms apart, and repeats come every 50-100 ms.
+            burst = {0: 24, 50_000: 12, 50_000 + after: 12}.get(phase, 0)
+            if burst:
+                tx.wrote(now, burst)
+                queue += burst
+            for kind, node in tx.next(now, True):
+                sent[kind, node] += 1
+                queue += 1
+            dropped += max(0, int(np.ceil(queue - held - 1e-9)))
+            queue = min(queue, held)
+            worst = max(worst, queue)
+        assert dropped == 0, (burst_at, worst)
+        seconds = total_us / 1e6
+        for kind, rate in ((0, P.CAN_COMMAND_RATE_HZ), (1, P.ENCODER_FEEDBACK_RATE_HZ), (2, P.IQ_POLL_RATE_HZ)):
+            assert sent[kind, 1:].min() >= 0.95 * rate * seconds, (kind, sent[kind, 1:].min())
+        assert sent[3, 1] >= P.VBUS_POLL_RATE_HZ * seconds - 1 and sent[3, 2:].sum() == 0
+
+    # a stamp older than the last one drains nothing (dog1-code-3 F1's wrap made a later stamp look 4e9 us old)
+    tx = fw.TxPacer(held, reserve, drain, *periods, 12)
+    tx.next(1000, True)
+    tx.wrote(50_000, 10)
+    assert tx.queued(49_000) == pytest.approx(10.0)
+    assert tx.queued(51_000) == pytest.approx(10.0 - drain)
+    # the firmware sends its periodic frames only through the pacer, and counts every other frame in it
+    loop = main.split("void loop()", 1)[1]
+    assert "gPacer.next(micros()," in loop
+    for poll in ("od::requestEncoder(", "od::requestIq(", "od::requestVbus("):
+        assert poll not in loop
+    send = re.search(r"void send\(const od::Frame& f\) \{(.*?)\n\}", main, re.S).group(1)
+    assert "gPacer.wrote(micros(), 1);" in send
 
 
 def test_a_runaway_or_unreadable_joint_counts_as_following_error():
@@ -677,7 +735,8 @@ def test_the_idle_repeat_clears_only_watchdog_and_estop():
     saw it. The repeat now clears only what a driver latches by itself: its watchdog (0x800) and the e-stop (0x4000).
     A real fault stays, refuses the arm with its node, and goes only with the operator's Clear fault."""
     driver, dj, motor, t = _started_and_moved(1.0, np.radians(5.0))
-    for err, ok in ((0, True), (WATCHDOG_EXPIRED, True), (0x4000, True), (0x4800, True), (0x40000, False),
+    # 0 is False since the re-check (dog1-code-2 F1): a clear sent on a word of 0 wipes a fault latched since
+    for err, ok in ((0, False), (WATCHDOG_EXPIRED, True), (0x4000, True), (0x4800, True), (0x40000, False),
                     (0x100, False), (0x4000 | 0x40000, False)):
         t += 10
         dj.heartbeat(err, t)
@@ -973,6 +1032,62 @@ def test_tilt_and_following_error_fault_after_their_hold_time():
     assert run(s, 5, 5 + int(P.TILT_FAULT_MS) + 20, tilt=float("nan")) == 3 and s.fault() == 8
 
 
+def test_a_tipped_robot_faults_even_when_its_imu_comes_and_goes():
+    """Neon re-check 2026-12-02 dog1-code-2 F2. Tipped and unknown each had a hold timer, and each reset the other:
+    a robot tipped past the limit whose IMU answered every 100 ms (fresh for 50 ms, stale for 50 ms) never faulted.
+    One timer now runs while the body is tipped or its tilt unknown, reset only by a level reading, and the fault
+    is Tilt if any reading in that time was tipped."""
+    import math
+
+    hold = int(P.TILT_FAULT_MS)
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    s.limits(math.radians(P.TILT_FAULT_DEG), hold, P.FOLLOW_ERROR_MAX_RAD, int(P.FOLLOW_ERROR_MS),
+             int(P.FOLLOW_ERROR_WINDOW_MS))
+    for n in range(1, 13):
+        s.heartbeat(n, 0)
+        s.encoder(n, 0)
+    s.command(0, True)
+    s.motion(0, 0.0)
+    assert s.update(0) == 1
+    tipped = math.radians(P.TILT_FAULT_DEG) + 0.2
+    mode, t = 1, 0
+    while mode == 1 and t < 2000:
+        t += 5
+        for n in range(1, 13):
+            s.heartbeat(n, t)
+            s.encoder(n, t)
+        s.command(t, True)
+        s.motion(t, tipped if (t // 50) % 2 == 0 else float("nan"))
+        mode = s.update(t)
+    assert mode == 3 and s.fault() == 4 and t <= hold + 10, (mode, s.fault(), t)
+
+
+def test_nothing_moves_until_every_driver_reports_closed_loop():
+    """Neon re-check 2026-12-02 dog1-code-1 F2. Armed, controlTick ran at once while a driver whose closed-loop
+    request was lost stayed limp for the 200 ms before DriverIdle: eleven joints walking beside one limp one. The
+    supervisor now says when every driver has sent a closed-loop heartbeat since the arming, and controlTick (and
+    the simulator) move nothing before."""
+    closed, idle = 8, 1
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    for n in range(1, 13):
+        s.heartbeat(n, 0, 0, idle)
+        s.encoder(n, 0)
+    assert s.closed_loop_confirmed()  # not armed: nothing to wait for
+    s.command(0, False)
+    s.command(10, True)
+    assert s.update(10) == 1 and not s.closed_loop_confirmed()
+    for n in range(1, 12):
+        s.heartbeat(n, 20 + n, 0, closed)
+    s.heartbeat(12, 40, 0, idle)
+    assert not s.closed_loop_confirmed()
+    s.heartbeat(12, 60, 0, closed)
+    assert s.closed_loop_confirmed()
+    main = (ROOT / "firmware/src/main.cpp").read_text()
+    tick = main.split("void controlTick(uint32_t now_ms) {", 1)[1]
+    assert tick.lstrip().split("\n")[0].startswith("//") and "if (!gSupervisor.closedLoopConfirmed()) return;" in tick.split("const bool joint_mode", 1)[0]
+    assert "self.sup.closed_loop_confirmed()" in (ROOT / "sim/sim_server.py").read_text()
+
+
 def test_no_arming_or_walking_without_the_imu():
     """Neon review 2026-12-02 C31 (3) and the safety-joints report's #7. The tilt fault reads the IMU; with its data
     stale or missing, main.cpp passed a tilt of 0, so the robot armed and trotted with tilt protection off and a
@@ -1153,4 +1268,4 @@ def test_battery_and_imu_status_reach_the_app():
     src = (ROOT / "firmware" / "include" / "link.h").read_text()
     assert f"kStatusBatteryLow = 0x{STATUS_BATTERY_LOW:02X}" in src
     assert f"kStatusImuStale = 0x{STATUS_IMU_STALE:02X}" in src
-    assert "requestVbus(1)" in (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    assert "return od::requestVbus(node);" in (ROOT / "firmware" / "src" / "main.cpp").read_text()  # node 1: the pacer

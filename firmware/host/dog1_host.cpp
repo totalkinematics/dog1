@@ -11,6 +11,7 @@
 #include "kinematics.h"
 #include "safety.h"
 #include "sensing.h"
+#include "tx_pace.h"
 
 namespace {
 
@@ -193,5 +194,24 @@ int dog1_sup_fault(void* s) { return static_cast<int>(static_cast<dog1::Supervis
 int dog1_sup_fault_node(void* s) { return static_cast<dog1::Supervisor*>(s)->faultNode(); }
 float dog1_sup_follow_peak(void* s) { return static_cast<dog1::Supervisor*>(s)->followPeak(); }
 int dog1_sup_follow_peak_node(void* s) { return static_cast<dog1::Supervisor*>(s)->followPeakNode(); }
+int dog1_sup_closed_loop_confirmed(void* s) {
+  return static_cast<dog1::Supervisor*>(s)->closedLoopConfirmed() ? 1 : 0;
+}
+
+void* dog1_tx_new(unsigned int capacity, unsigned int reserve, float drain_per_ms, unsigned int target_us,
+                  unsigned int encoder_us, unsigned int iq_us, unsigned int vbus_us, int nodes) {
+  return new (std::nothrow)
+      dog1::TxPacer(static_cast<uint16_t>(capacity), static_cast<uint16_t>(reserve), drain_per_ms, target_us,
+                    encoder_us, iq_us, vbus_us, static_cast<uint8_t>(nodes));
+}
+void dog1_tx_free(void* t) { delete static_cast<dog1::TxPacer*>(t); }
+void dog1_tx_wrote(void* t, unsigned int now_us, int frames) {
+  static_cast<dog1::TxPacer*>(t)->wrote(now_us, static_cast<uint16_t>(frames));
+}
+int dog1_tx_next(void* t, unsigned int now_us, int targets, unsigned short* out, int max) {
+  return static_cast<dog1::TxPacer*>(t)->next(now_us, targets != 0, out, static_cast<uint16_t>(max));
+}
+void dog1_tx_targets_sent(void* t, unsigned int now_us) { static_cast<dog1::TxPacer*>(t)->targetsSent(now_us); }
+float dog1_tx_queued(void* t, unsigned int now_us) { return static_cast<dog1::TxPacer*>(t)->queued(now_us); }
 
 }  // extern "C"

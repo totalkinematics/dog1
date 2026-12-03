@@ -115,8 +115,10 @@ bool DriverJoint::mayClear(uint32_t now_ms) const {
 
 bool DriverJoint::idleClearable(uint32_t now_ms) const {
   // Only what a driver latches by itself; a real fault (over-temperature, encoder) stays until the operator's
-  // Clear fault (Neon review 2026-12-02, minor).
-  return mayClear(now_ms) && (error_ & ~(kWatchdogExpired | kEstopRequested)) == 0u;
+  // Clear fault (Neon review 2026-12-02, minor). And only once the driver has reported it: a clear sent to a
+  // driver whose last word was 0 would wipe a fault it latched since, before the Teensy ever saw it (Neon
+  // re-check 2026-12-02, dog1-code-2 F1).
+  return mayClear(now_ms) && error_ != 0u && (error_ & ~(kWatchdogExpired | kEstopRequested)) == 0u;
 }
 
 float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }

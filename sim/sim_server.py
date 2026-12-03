@@ -175,7 +175,7 @@ class SimRobot(threading.Thread):
             if mode == MODE_ACTIVE:
                 self.ctl.gait.reset()  # as the firmware does on every entry to Active
             self.mode = mode
-        if mode == MODE_ACTIVE:
+        if mode == MODE_ACTIVE and self.sup.closed_loop_confirmed():  # as controlTick: nothing moves before (dog1-code-1 F2)
             c = self.cmd
             if c.gait == GaitMode.JOINT:
                 j = np.asarray(c.joint_mrad, dtype=float) / 1000.0
@@ -197,7 +197,8 @@ class SimRobot(threading.Thread):
             err = fw.follow_errors(targets, self.data.qpos[self.qadr], self.data.qvel[self.dadr])
         nan = np.isnan(err)
         i = int(np.argmax(nan)) if nan.any() else int(np.argmax(err))
-        self.sup.motion(now, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[i]), i + 1 if err[i] > 0 else 0)
+        node = i + 1 if np.isnan(err[i]) or err[i] > 0 else 0  # nan > 0 is False: an unreadable joint names its node
+        self.sup.motion(now, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[i]), node)
 
     def _send_telemetry(self) -> None:
         ctl, d = self.ctl, self.data
