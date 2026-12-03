@@ -2180,7 +2180,7 @@ e-box walls are looked over for heat marks. D40's bench test (swing and stop a j
 |---|---|---|
 | Buck branch fuses | An inline ATM or ATO holder with a 2 A fuse on each buck's 16 AWG feed, at the star bus | about 6 dollars |
 | Driver branch fuses | A 12-way ATO block at the star bus with a 15 A fuse per drop: a stalled driver at its limit draws about 6 A from the bus (D42), and a 15 A blade lets 20 A run for up to 10 min, which 16 AWG silicone carries. Needs floor space the e-box lacks until D36 places the drivers | about 20 to 25 dollars |
-| Bus clamp | A 5KP26A TVS (26 V stand-off, 28.9 V breakdown) and a 470 uF 50 V low-ESR capacitor across the star bus, for a driver that does not trip in time | about 3 to 5 dollars |
+| Bus clamp | A 5KP26A TVS (26 V stand-off, 28.9 V breakdown, up to 42.1 V clamping at its rated pulse current) and a 470 uF 50 V low-ESR capacitor across the star bus, for a driver that does not trip in time. At full pulse current it clamps above the LM2596's 40 V and the 35 V capacitor floor, so it takes a spike's energy rather than holding the bus under them; the drivers' 26.5 V trip stays the first line | about 3 to 5 dollars |
 
 All three: about 30 to 36 dollars.
 
