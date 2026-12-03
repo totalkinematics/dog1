@@ -651,7 +651,8 @@ block parts.
 **Ab/ad shaft overhang.** The ab/ad drums sit 31 mm (left) and 41 mm (right)
 ahead of the hip boss end (x = 184). At the 12 Nm peak, rope tension of about
 170 N at that overhang puts roughly 8 Nm of moment through the shaft and the
-two 6801s, which sit 24 mm apart. That is well inside a 6801's rating. The
+two 6801s, which sit 24 mm apart. That is well inside a 6801's rating (no longer: D17 shortened the span to
+11 mm, and the rope's own pull loads the front 6801 to 0.66-1.0 kN, D54). The
 carrier hub carries the drum on the shaft. The ab/ad motors and their 693
 supports hang from the hip block, which the rework builds and checks with
 boolean sweeps.
@@ -790,10 +791,12 @@ share an X range (215-224 against 225-234), and their other parts sit more
 than 140 mm apart.
 
 **Load risk.** With the shorter boss, the two 6801s sit 11 mm apart, centre to
-centre. A peak foot load well ahead of the hip can put about 1 kN on them,
-which is near a 6801's static rating (about 1.0 kN). Watch for play in
-commissioning. The upgrade is a 6901 (12x24x6), which fits the same boss with
-a 3 mm wall.
+centre. Corrected by D54 (Neon review 2026-12-02, C34): the rope's own pull,
+not a foot load, puts 0.66 to 0.78 kN on the front 6801 at the 100 N preload
+and up to 1.0 kN at the torque limit, against static ratings of 0.67 to
+1.04 kN by maker; a foot load adds to it. The options and the bench check are
+in D54. The upgrade is a 6901 (12x24x6), which fits the same boss with a 3 mm
+wall.
 
 **Printing.** Print each carrier standing on its pitch motor plate, with
 supports under the ab/ad drum and the housings.
@@ -2203,3 +2206,39 @@ the robot: disarm first for an ordinary switch-off (D52).
 **If the tie test fails, the owner's call:** a printed clamp drawn from the measured housing (a block on the wall
 and a cap pulled down by two M3 screws into heat-set inserts, both in the BOM; about an hour of CAD and a reprint
 of the cradle), or decision 7's panel opening in the e-box.
+
+## D54. The ab/ad bearings carry the rope's pull (amends D15, D17; Neon review 2026-12-02, C34)
+
+**Why.** The review found the front 6801 of each ab/ad shaft loaded to 97% of its static rating by the rope preload
+alone. Its inputs were off (both strands taken as parallel, 200 N; a 1.25 kN rating), but the conclusion holds.
+
+**The numbers** (`cad/parameters.py`). The two strands leave the large drum asin((69.6 - 7.25) / 80.95) = 50.4 deg off the
+line to the small drum, so their net pull on the ab/ad drum is 2 T cos 50.4 = 127.6 N at the 100 N preload
+(`docs/rope_routing.md` section 5), and 164.7 N at the 9.4 Nm limit (167.7 and 32.3 N strands). The 6801s sit at
+x = 162.5 and 173.5 mm (`ABAD_BOSS_L` 16, span 11 mm); the rope planes are at 219.5 (left) and 229.5 mm (right). The
+shaft is a beam on the two bearings, so the front one takes the pull times (rope plane - 162.5) / 11:
+
+| | Left | Right |
+|---|---|---|
+| Front 6801, 100 N preload | 661 N | 777 N |
+| Front 6801, torque limit | 854 N | 1003 N |
+
+A 6801's static rating C0 is 0.67 kN (FBJ), 0.915 kN (SKF) or 1.04 kN (NSK, NTN); the BOM's unbranded 10-pack could be
+any of them. So the preload alone is 64 to 116% of C0 and the torque limit 82 to 150%, before a foot load (a
+vertical load F at the foot adds about 2.5 F on the front bearing, roughly across the rope's pull). A static
+safety factor of 1 or more is the usual floor for a ball bearing, more under shock. The PETG seat sees about
+10 MPa over the bearing's 21 x 5 mm. The review's "3 mm PETG stub" is not real: the shaft ends 3 mm short of the
+drum inside the carrier hub, a 32 mm PETG cylinder that runs to the drum face (D17).
+
+**The owner's call** (carriers and hip blocks are held under D47 already):
+
+| Option | What it changes | Front bearing, right side (preload / limit) | Cost |
+|---|---|---|---|
+| 6901-2RS (12x24x6, C0 1.46 kN NSK, NTN) | Boss bore 21 to 24 mm in both hip blocks, 3 mm wall; seats 6 mm, span 10 mm | 849 / 1095 N, 58 / 75% of C0 | about 15 dollars for a 10-pack (estimate), hip block reprints |
+| Branded 6801 (NSK, NTN, SKF) | Nothing in the CAD | 777 / 1003 N, 75 / 96 to 110% of C0 | about 40 to 60 dollars for 8 (estimate) |
+| A third bearing ahead of the drum | The shaft through the drum to a bearing in a bracket off the hip block frame; the front 6801 then carries a fraction | not computed | CAD days, hip block and carrier reprints |
+| A longer boss | Blocked: the 20 mm pitch shaft at x = 180-200 sets where the carrier grips the shaft (D17) | - | - |
+
+**Until then** (`docs/rope_routing.md` sections 5 and 6): after roping each ab/ad drive, and before every session,
+turn the ab/ad joint by hand through its range and rock the carrier on its shaft. A notch, roughness or play means
+the front 6801 has dented its races or crept in its PETG seat: stop and replace it, and take one of the options above.

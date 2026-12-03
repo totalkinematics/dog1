@@ -142,6 +142,14 @@ turn the joint: there must be no free play at all, and both strands must stay
 straight. Then turn the joint through its full range by hand: smooth, no
 rope jumping out of the groove, no wraps riding over each other.
 
+**Ab/ad bearings (D54).** The preload alone loads the front 6801 of each
+ab/ad shaft to 0.66-0.78 kN, near or past its static rating. After roping an
+ab/ad drive, turn the joint through +/-30 deg by hand: it must turn evenly,
+with no notch or rough spot. Then rock the carrier on its shaft up and down
+and side to side: no play you can feel or see. Write down how it felt; a
+notch or play that appears later means the bearing is damaged or its seat
+has crept. Stop and replace it (D54).
+
 The nylon-insert nut holds where it is left; no lock nut is needed.
 
 ---
@@ -152,7 +160,7 @@ The nylon-insert nut holds where it is left; no lock nut is needed.
 |---|---|
 | After the first 30 min of walking | Re-tension every drive (section 5) |
 | After each of the first three sessions | Re-tension; new rope settles in the clamps |
-| Before every session | Deflection and feel test on every drive; look at the rope round the caps and at the clamps for fraying |
+| Before every session | Deflection and feel test on every drive; look at the rope round the caps and at the clamps for fraying; the ab/ad bearing check (section 5) on all four ab/ad joints |
 | Any fraying, a flattened rope, or a drive that will not hold tension | Replace that rope; never splice |
 
 A drive that keeps losing tension usually has rope slipping in a clamp: mark
