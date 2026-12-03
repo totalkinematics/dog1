@@ -2242,7 +2242,10 @@ any of them. So the preload alone is 64 to 116% of C0 and the torque limit 82 to
 vertical load F at the foot adds about 2.5 F on the front bearing, roughly across the rope's pull). A static
 safety factor of 1 or more is the usual floor for a ball bearing, more under shock. The PETG seat sees about
 10 MPa over the bearing's 21 x 5 mm. The review's "3 mm PETG stub" is not real: the shaft ends 3 mm short of the
-drum inside the carrier hub, a 32 mm PETG cylinder that runs to the drum face (D17).
+drum inside the carrier hub, a 32 mm PETG cylinder that runs to the drum face (D17). Probed on both carriers'
+solids: all 144 points at radii 0 to 15.5 mm between the shaft's end (x = 212 and 222 mm) and the drum face (215
+and 225 mm) are inside the part. That section carries the 164.7 N pull 7.5 mm from the rope plane, 1.24 Nm: about
+0.4 MPa of bending over 32 mm of PETG.
 
 **The owner's call** (carriers and hip blocks are held under D47 already):
 
