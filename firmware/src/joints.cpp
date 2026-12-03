@@ -69,6 +69,7 @@ void DriverJoint::heard(uint32_t now_ms) {
 }
 
 bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t now_ms) {
+  kept_ = false;
   // Not a reading: ignored, and not counted as hearing the driver (Neon review 2026-12-02, C28).
   if (!(driver_turns == driver_turns) || !(driver_turns - driver_turns == 0.0f) ||
       !(driver_turns_s == driver_turns_s) || !(driver_turns_s - driver_turns_s == 0.0f)) {
@@ -82,6 +83,7 @@ bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t n
   if (!doubt_) {
     last_ = driver_turns;
     last_s_ = driver_turns_s;
+    kept_ = true;
   }
   return !lost_;
 }

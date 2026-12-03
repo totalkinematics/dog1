@@ -58,6 +58,9 @@ class DriverJoint {
   float command(float joint_rad) const;  // Set_Input_Pos turns that put the joint there
   bool seen() const { return seen_; }
   bool turnLost() const { return lost_; }
+  // The last onReading() kept its count: false for a non-finite one or one held back after a silence, which
+  // must not count as a fresh encoder either (Neon re-check 2026-12-02, dog1-code-1 F3).
+  bool kept() const { return kept_; }
   // Clear_Errors may go to this driver: heard within half the silence timeout,
   // a heartbeat within the timeout, its turn not lost, and not waiting for the
   // heartbeat that judges a silence. A clear in between would wipe the watchdog
@@ -77,6 +80,7 @@ class DriverJoint {
   float last_s_ = 0.0f;  // and its speed (turn/s)
   uint32_t heard_ms_ = 0;  // the driver's last frame of either kind
   bool seen_ = false;
+  bool kept_ = false;
   bool doubt_ = false;     // heard again after a silence, its next heartbeat not yet judged
   uint32_t beat_ms_ = 0;   // the driver's last heartbeat
   bool beat_seen_ = false;

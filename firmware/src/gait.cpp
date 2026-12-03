@@ -39,6 +39,7 @@ void Gait::step(float dt_s, const GaitCommand& cmd_in, float shift_x, float shif
   // A NaN or infinite input, or a negative step, would make the filtered speed and the phase NaN for good: the
   // gait would never stop and every foot target would stay NaN (Neon review 2026-12-02, M24).
   if (!finitef(dt_s) || dt_s < 0.0f) dt_s = 0.0f;
+  if (dt_s > param::GAIT_PERIOD_S) dt_s = param::GAIT_PERIOD_S;  // a huge step would overflow the phase (dog1-code-5 R3)
   const GaitCommand cmd{orZero(cmd_in.vx_mm_s), orZero(cmd_in.vy_mm_s), orZero(cmd_in.wz_rad_s), cmd_in.trot};
   shift_x = orZero(shift_x);
   shift_y = orZero(shift_y);

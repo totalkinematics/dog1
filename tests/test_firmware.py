@@ -644,6 +644,32 @@ def test_a_blinded_range_sensor_blocks_forward_walking():
     t += 50 * period
     o.on_reading(t, True, 300.0, 0.0)                   # an obstacle blocks for OBSTACLE_CLEAR_MS
     assert o.blocked(t + int(P.OBSTACLE_CLEAR_MS) - period)
+    o = fw.ObstacleStop()                               # a negative range marked valid is not data either (dog1-code-5 R1)
+    o.on_reading(0, True, floor, 0.0)
+    for t in range(period, 2 * stale, period):
+        o.on_reading(t, True, -1.0, 0.0)
+    assert o.blocked(2 * stale)
+
+
+def test_held_back_readings_and_non_finite_inputs_count_as_nothing():
+    """Neon re-check 2026-12-02. dog1-code-1 F3: a count held back after a silence still marked the driver's
+    encoder fresh, so arming could capture the pose from before the silence. dog1-code-5 R3: an infinite Iq read
+    as infinite torque and latched foot contact; a huge gait step overflowed the phase to NaN for good."""
+    dj = fw.DriverJoint()
+    dj.reading(0.1, 0)
+    assert dj.kept()
+    dj.heartbeat(0, 0)
+    dj.reading(0.2, 10 + int(P.DRIVER_FEEDBACK_TIMEOUT_MS))  # heard again after a silence: held back
+    assert not dj.kept()
+    dj.reading(float("nan"), 20 + int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    assert not dj.kept()
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    assert "if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, now_ms);" in main
+    assert fw.joint_torque_from_iq(float("inf")) == 0.0 and fw.joint_torque_from_iq(float("-inf")) == 0.0
+    g = fw.Gait()
+    g.step(1e38, 300.0, 0.0, 0.0, True)
+    feet = g.step(0.001, 300.0, 0.0, 0.0, True)
+    assert np.all(np.isfinite(feet))
 
 
 def test_driver_settings_name_every_mode_and_order_the_watchdog():
@@ -671,7 +697,8 @@ def test_driver_settings_name_every_mode_and_order_the_watchdog():
     note = next(i for i, ln in enumerate(first) if "no odrv0.axis1?" in ln)
     assert note < min(i for i, ln in enumerate(first) if ln.startswith("odrv0.axis1."))
     cs = next(i for i, ln in enumerate(first) if "abs_spi_cs_gpio_pin = " in ln)
-    assert first[cs - 1].split("#")[0].strip() == "odrv0.axis0.encoder.config.abs_spi_cs_gpio_pin"
+    assert first[cs - 1].split("#")[0].strip() == \
+        "print('factory abs_spi_cs_gpio_pin:', odrv0.axis0.encoder.config.abs_spi_cs_gpio_pin)"
     assert "odrv0.reboot()" in xc.render(5, stage="watchdog")
     for ln in xc.render(5, stage="check").splitlines()[1:]:
         if "odrv0.axis1." in ln:

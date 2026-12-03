@@ -54,7 +54,8 @@ def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch
     from sim import dog1_sim as S
     from sim import firmware_lib as fw
 
-    hold_steps, torque = 5, 8.66
+    hold_steps = 5
+    torque = P.MOTOR_KT_NM_PER_A * P.DRIVER_CURRENT_LIM_A * P.CAPSTAN_RATIO * P.CAPSTAN_EFFICIENCY  # 8.66 Nm
 
     class Held:  # the CAN command hold: the driver keeps its last Set_Input_Pos for hold_steps ms
         def __init__(self):
@@ -119,13 +120,12 @@ def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch
         if k >= 500:
             peak = max(peak, float(err.max()))
             if t % int(P.TOF_PERIOD_MS) == 0:
-                r = float(data.sensor("tof_low").data[0])
-                if r >= 0:
-                    rays.append((r * 1000.0, fw.obstacle_threshold(ctl.pitch_up)))
+                r = float(data.sensor("tof_low").data[0])  # every ray must hit the floor: a miss blocks walking
+                rays.append((r * 1000.0, fw.obstacle_threshold(ctl.pitch_up)))
         s.motion(t, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[j]), j + 1)
         assert s.update(t) == 1, (t, s.fault(), s.fault_node())
     assert peak < P.FOLLOW_ERROR_MAX_RAD, peak
-    assert len(rays) > 100 and all(r >= th for r, th in rays), min(r - th for r, th in rays)
+    assert len(rays) >= 4000 // int(P.TOF_PERIOD_MS) and all(r >= th for r, th in rays), min(r - th for r, th in rays)
     assert float(data.qpos[0]) - x0 > 1.6
 
 

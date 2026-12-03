@@ -109,7 +109,9 @@ def render(node: int, commissioning: bool = False, stage: str = "settings") -> s
             if name.startswith("odrv0.axis1.") and not any("no odrv0.axis1?" in ln for ln in lines):
                 lines.append("# no odrv0.axis1? skip its two lines; Makerbase's build may have one axis")
             if name.endswith("abs_spi_cs_gpio_pin"):
-                lines.append(f"{name}  # prints the board's pin before the next line sets {value}: "
+                # odrivetool's IPython shows only the last bare expression of a pasted block: print it
+                # (Neon re-check 2026-12-02, dog1-code-3 F4)
+                lines.append(f"print('factory abs_spi_cs_gpio_pin:', {name})  # before the next line sets {value}: "
                              "if it printed another number, set that back after this stage and save")
             lines.append(_line(name, value, why))
         lines.append("odrv0.save_configuration()")

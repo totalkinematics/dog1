@@ -207,7 +207,7 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       float vel = 0.0f;
       if (od::parseEncoder(f, pos, vel)) {
         if (!gJoint[indexOf(node)].onReading(pos, vel, now_ms)) gSupervisor.onTurnLost(node);
-        gSupervisor.onEncoder(node, now_ms);
+        if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, now_ms);
       }
       break;
     }

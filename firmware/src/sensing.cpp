@@ -45,10 +45,11 @@ void ObstacleStop::onReading(uint32_t now_ms, bool valid, float range_mm, float 
   // The sensor looks down at the floor, so a healthy one always has a return. An invalid
   // reading (covered, blinded, no return) is not data: only valid ones keep the sensor
   // fresh, so one that stays invalid for TOF_STALE_MS blocks (Neon review 2026-12-02, C29).
-  if (!valid || !(range_mm == range_mm) || !(range_mm - range_mm == 0.0f)) return;
+  // A negative range is not a reading either: it fails closed (Neon re-check 2026-12-02, dog1-code-5 R1).
+  if (!valid || !(range_mm >= 0.0f) || !(range_mm - range_mm == 0.0f)) return;
   last_reading_ms_ = now_ms;
   reading_seen_ = true;
-  if (range_mm >= 0.0f && range_mm < obstacleRangeThreshold(pitch_up_rad)) {
+  if (range_mm < obstacleRangeThreshold(pitch_up_rad)) {
     last_obstacle_ms_ = now_ms;
     obstacle_seen_ = true;
   }
@@ -61,7 +62,7 @@ bool ObstacleStop::blocked(uint32_t now_ms) const {
 }
 
 float jointTorqueFromIq(float iq_a) {
-  if (!(iq_a == iq_a)) return 0.0f;
+  if (!(iq_a - iq_a == 0.0f)) return 0.0f;  // NaN or infinite: no torque, no contact (dog1-code-5 R3)
   // Through the rope at its efficiency, as the driver gains and D39 count it (Neon review 2026-12-02, M24).
   return fabsf(iq_a) * param::MOTOR_KT_NM_PER_A * param::CAPSTAN_RATIO * param::CAPSTAN_EFFICIENCY;
 }
