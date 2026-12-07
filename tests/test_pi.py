@@ -288,7 +288,8 @@ def test_a_stop_reaches_the_teensy_before_a_stalled_driver_hears_of_it(monkeypat
         c2.q.put_nowait(stop)
         await asyncio.sleep(0.05)
         assert len(written) == 1 and not written[0] & 1
-        assert b.driver is c2 and told == [(c1, False), (c2, True)]
+        # Initial viewer hello for c2 plus takeover notifications are all queued synchronously via broadcast (NEON-R2-2).
+        assert b.driver is c2 and told == [(c2, False), (c1, False), (c2, True)]
         c1.stalled = False
         t1 = asyncio.create_task(b._control(c1))
         c1.q.put_nowait(stop)                 # the demoted driver's keepalive, already in flight

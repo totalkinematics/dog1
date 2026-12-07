@@ -251,7 +251,9 @@ class Bridge:
         other_viewers = list(self.controls) if became_driver and self.controls else []
         self.controls.add(ws)
         try:
-            await ws.send(self._hello(self.driver is ws, self.driver is not None))
+            # Queue both hellos synchronously without yielding, matching _take_over() and finally:,
+            # so a concurrent viewer Disarm can never invert driver state across clients (NEON-R2-2).
+            broadcast([ws], self._hello(self.driver is ws, self.driver is not None))
             if other_viewers:
                 broadcast(other_viewers, self._hello(False, True))
             async for message in ws:

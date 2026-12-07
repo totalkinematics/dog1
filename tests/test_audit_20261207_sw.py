@@ -1838,6 +1838,122 @@ def test_bridge_notifies_viewer_without_auto_promotion_and_camera_closes_on_fail
         assert src._cam is None
 
 
+def test_bridge_control_hello_cannot_invert_driver_on_concurrent_disarm(monkeypatch):
+    """NEON-R2-2: Bridge._control() must queue both initial hello messages synchronously
+    without yielding between mutating self.driver and notifying other_viewers, so a
+    concurrent viewer Disarm takeover can never invert driver state across clients."""
+    import asyncio
+    import json
+
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import ServerConnection
+
+    from dog1_pi.camera import LatestFrame
+    from dog1_pi.server import Bridge, start_server
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        bridge = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        url = f"ws://127.0.0.1:{port}/control"
+
+        async def drain_hellos(ws, initial=None):
+            msgs = list(initial or [])
+            while True:
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=0.08)
+                except asyncio.TimeoutError:
+                    break
+                m = json.loads(raw)
+                if m.get("type") == "hello":
+                    msgs.append(m)
+            return msgs
+
+        try:
+            c1 = await connect(url)
+            c2 = await connect(url)
+            c3 = None
+            try:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                await c1.close()
+                drop = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert drop["driver"] is False and drop["has_driver"] is False
+                assert bridge.driver is None and len(bridge.controls) == 1
+                b_ws = next(iter(bridge.controls))
+
+                c3_entered_send = asyncio.Event()
+                b_took_over = asyncio.Event()
+                orig_send = ServerConnection.send
+
+                async def slow_send_for_c3(self, message, text=None):
+                    if self is not b_ws and self in bridge.controls:
+                        c3_entered_send.set()
+                        try:
+                            await asyncio.wait_for(b_took_over.wait(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            pass
+                    return await orig_send(self, message, text=text)
+
+                monkeypatch.setattr(ServerConnection, "send", slow_send_for_c3)
+
+                c3 = await connect(url)
+                c3_first_task = asyncio.create_task(c3.recv())
+                entered_task = asyncio.create_task(c3_entered_send.wait())
+                done, pending = await asyncio.wait(
+                    {c3_first_task, entered_task}, timeout=2.0, return_when=asyncio.FIRST_COMPLETED
+                )
+                for p in pending:
+                    if p is entered_task:
+                        p.cancel()
+
+                # Viewer B sends Disarm concurrently while C is joining/announcing.
+                await c2.send(json.dumps({"type": "command", "enable": False}))
+                b_hellos = []
+                deadline = loop.time() + 2.0
+                while loop.time() < deadline:
+                    m = json.loads(await asyncio.wait_for(c2.recv(), 1.0))
+                    if m.get("type") == "hello":
+                        b_hellos.append(m)
+                        if m.get("driver") is True:
+                            break
+                assert b_hellos and b_hellos[-1]["driver"] is True, b_hellos
+                b_took_over.set()
+
+                c3_initial = []
+                if c3_first_task in done:
+                    m = json.loads(c3_first_task.result())
+                    if m.get("type") == "hello":
+                        c3_initial.append(m)
+                else:
+                    m = json.loads(await asyncio.wait_for(c3_first_task, 2.0))
+                    if m.get("type") == "hello":
+                        c3_initial.append(m)
+
+                b_hellos = await drain_hellos(c2, b_hellos)
+                c3_hellos = await drain_hellos(c3, c3_initial)
+
+                assert bridge.driver is b_ws, "server driver should be B after Disarm takeover"
+                assert b_hellos[-1]["driver"] is True and b_hellos[-1]["has_driver"] is True, (
+                    f"NEON-R2-2: driver B ended with stale hello: {b_hellos}"
+                )
+                assert c3_hellos and c3_hellos[-1]["driver"] is False and c3_hellos[-1]["has_driver"] is True, (
+                    f"NEON-R2-2: demoted client C ended with stale hello: {c3_hellos}"
+                )
+            finally:
+                await c1.close()
+                await c2.close()
+                if c3 is not None:
+                    await c3.close()
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+
+    asyncio.run(body())
+
+
 # ---------------------------------------------------------------------------
 # CROSS-13 (Pi side): setup_pi.sh umask/no-raw-token + dog1-pi.service sandboxing
 # ---------------------------------------------------------------------------
