@@ -123,7 +123,7 @@ bool DriverJoint::idleClearable(uint32_t now_ms) const {
   return mayClear(now_ms) && error_ != 0u && (error_ & ~(kWatchdogExpired | kEstopRequested)) == 0u;
 }
 
-float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }
+float DriverJoint::joint() const { return seen_ ? jointRad(last_ + offset_, cal_) : 0.0f; }
 
 float DriverJoint::rate() const { return last_s_ * kTwoPi / (param::CAPSTAN_RATIO * cal_.direction); }
 

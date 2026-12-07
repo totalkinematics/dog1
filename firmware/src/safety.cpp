@@ -23,8 +23,11 @@ void Supervisor::onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error,
   const uint8_t i = static_cast<uint8_t>(node - 1u);
   heartbeat_ms_[i] = now_ms;
   heartbeat_seen_[i] = true;
-  beat_after_clear_[i] = true;
-  axis_error_[i] = axis_error;
+  if (awaiting_clear_ && (now_ms - clear_ms_) >= kClearDrainMs) awaiting_clear_ = false;
+  if (!awaiting_clear_) {
+    beat_after_clear_[i] = true;
+    axis_error_[i] = axis_error;
+  }
   axis_state_[i] = axis_state;
   if ((mode_ == Mode::Active || mode_ == Mode::Holding) && axis_state == kAxisClosedLoop) closed_loop_seen_[i] = true;
 }
@@ -160,6 +163,7 @@ void Supervisor::enterFault(FaultCode code, uint8_t node) {
   fault_node_ = node;
   arm_request_ = false;
   clear_requested_ = false;
+  awaiting_clear_ = false;
 }
 
 Mode Supervisor::update(uint32_t now_ms) {
@@ -236,6 +240,8 @@ Mode Supervisor::update(uint32_t now_ms) {
           fault_ = FaultCode::None;
           fault_node_ = 0;
           arm_request_ = false;
+          clear_ms_ = now_ms;
+          awaiting_clear_ = true;
           for (uint8_t i = 0; i < kNodeCount; ++i) {
             axis_error_[i] = 0u;
             beat_after_clear_[i] = false;
