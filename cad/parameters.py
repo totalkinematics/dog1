@@ -104,8 +104,8 @@ IMU_REPORT_INTERVAL_MS = max(1, 1000 // IMU_RATE_HZ)   # whole ms; the sensor ca
 IMU_STALE_MS = 50
 BALANCE_SHIFT_MAX = 30.0       # CoM shift clamp (mm)
 BALANCE_FILTER_S = 0.3
-TOF_PERIOD_MS = 20             # 50 Hz (spec 4.3)
-TOF_TIMING_BUDGET_US = 15000
+TOF_PERIOD_MS = 40             # 25 Hz: >= TOF_TIMING_BUDGET_US + 4 ms guard (ST VL53L1X UM2510; spec 4.3 had 50 Hz)
+TOF_TIMING_BUDGET_US = 33000   # >= 33 ms Long-mode minimum (also valid in Short mode; Audit 2026-12-07)
 TOF_ROI_SPADS = 8              # 8x8 of 16x16 SPADs: about half the 27 deg FOV
 # TOF_ROI_HALF_FOV_DEG is defined after TOF_FOV_DEG in the perception section.
 TOF_STALE_MS = 200
@@ -138,9 +138,6 @@ SMALL_DRUM_FLANGE_D = CAPSTAN_SMALL_DRUM_D_EFF + 6.0
 SMALL_DRUM_FLANGE_T = 2.0
 SMALL_DRUM_HUB_D = 12.0           # set-screw hub
 SMALL_DRUM_HUB_LEN = 4.0
-SMALL_DRUM_LENGTH = (
-    SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH + 2 * SMALL_DRUM_FLANGE_T + SMALL_DRUM_HUB_LEN
-)
 SMALL_DRUM_BORE_D = 5.0           # motor shaft (5 mm on 50xx pancakes)
 SMALL_DRUM_SET_SCREW = 3.0        # M3 grub screw onto the shaft flat
 
@@ -199,11 +196,12 @@ TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at
 TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
 TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
 TENSIONER_ANTIROT_CLEAR = 0.15             # sliding clearance from hex flat to full-slack anti-rotation stop
-LARGE_DRUM_WEB_MIN = 2.4
+LARGE_DRUM_WEB_MIN = 2.4                   # PETG left between a tensioner pocket and a lightening hole (D49)
 ROPE_CORNER_BOUND = 0.6
 """mm the rope's surface may overlap the rim's inner corner off the cap, measured toward the drum's axis, while D55
-holds it: 0.505 mm at worst (full travel, where the centre line reaches the corner) on the pitch and both ab/ad drums
-(rope_corner_overlap_mm; Neon re-check 2026-12-02, dog1-hardware-5 R5-2). A change that pushes it further fails test_the_rope_overlaps_the_rim_corner_by_a_bounded_amount."""                   # PETG left between a tensioner pocket and a lightening hole (D49)
+holds it: 0.195 mm at worst after lowering the jackscrew axis for 5.5 mm spanner clearance (0.505 mm before,
+rope_corner_overlap_mm; Neon re-check 2026-12-02, dog1-hardware-5 R5-2). A change that pushes it further fails
+test_the_rope_overlaps_the_rim_corner_by_a_bounded_amount."""
 TENSIONER_SCREW_LENGTHS = (16, 20, 25, 30, 35, 40)   # stocked M3 hex head lengths
 # The rope's two turns round the screw may lie on each other: a DIN 125 washer left a 1.9 mm ledge
 # round the 3.2 mm bore, under two rope diameters, and the clamped rope flattens wider (Neon review C33).

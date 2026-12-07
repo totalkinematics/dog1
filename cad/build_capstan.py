@@ -356,9 +356,13 @@ def rope_corner_overlap_mm(inside, centre_deg: float, half: float, z_sign: float
                         if not inside(*xy(ps, pn), zm + z_sign * dz):
                             continue
                         lo, hi = 0.0, 2.0 * rr
+                        z_pt = zm + z_sign * dz
+                        while inside(*xy(ps, pn - hi), z_pt) and hi < 20.0 * rr:
+                            lo = hi
+                            hi *= 2.0
                         for _ in range(14):
                             mid = (lo + hi) / 2
-                            lo, hi = (mid, hi) if inside(*xy(ps, pn - mid), zm) else (lo, mid)
+                            lo, hi = (mid, hi) if inside(*xy(ps, pn - mid), z_pt) else (lo, mid)
                         worst = max(worst, hi)
     return worst
 
@@ -464,6 +468,27 @@ def pitch_drum(corner: str, joint: str) -> cq.Workplane:
     return wp if corner[1] == "L" else wp.mirror("XY")
 
 
+def pitch_web_missing_mm3(corner: str, joint: str, drum=None) -> float:
+    """PETG missing from a LARGE_DRUM_WEB_MIN band round each pitch-drum lightening hole, through the web:
+    0 when every tensioner pocket, groove and hub feature stays at least LARGE_DRUM_WEB_MIN off the holes."""
+    drum = pitch_drum(corner, joint).val() if drum is None else drum
+    t_rim, tw = P.LARGE_DRUM_RIM_THICK, P.LARGE_DRUM_WEB_THICK
+    r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
+    r_hc = (P.LARGE_DRUM_HUB_D / 2 + r_in) / 2
+    hole_r = 0.55 * (r_in - P.LARGE_DRUM_HUB_D / 2) / 2
+    centre = pitch_drum_centre_deg(corner, joint)
+    half = P.PITCH_DRUM_SECTOR_DEG / 2
+    z0 = (t_rim - tw) / 2 + 0.05 if corner[1] == "L" else -(t_rim + tw) / 2 + 0.05
+    missing = 0.0
+    for k in (-1, 0, 1):
+        a = math.radians(centre + k * half / 2)
+        band = (cq.Workplane("XY").workplane(offset=z0)
+                .center(r_hc * math.cos(a), r_hc * math.sin(a))
+                .circle(hole_r + P.LARGE_DRUM_WEB_MIN).circle(hole_r + 0.05).extrude(tw - 0.1)).val()
+        missing += band.cut(drum).Volume()
+    return missing
+
+
 def pitch_drum_name(corner: str, joint: str) -> str:
     return f"capstan_drum_{corner.lower()}_{joint.lower()}"
 
@@ -558,6 +583,9 @@ if __name__ == "__main__":
             s = built[name].val()
             ends = termination_checks(lambda x, y, z: s.isInside(cq.Vector(x, y, z)), pitch_drum_centre_deg(c, j),
                                       P.PITCH_DRUM_SECTOR_DEG / 2, 1.0 if c[1] == "L" else -1.0)
+            ends[f"web keeps {P.LARGE_DRUM_WEB_MIN} mm round lightening holes"] = (
+                pitch_web_missing_mm3(c, j, s) < 0.01
+            )
             bad = [k for k, ok in ends.items() if not ok]
             print(f"{name}: rope terminations {'ok' if not bad else 'FAIL: ' + ', '.join(bad)}")
             failures += [f"{name} {k}" for k in bad]

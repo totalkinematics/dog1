@@ -271,3 +271,55 @@ def test_chassis_core_and_tof_mount_have_cable_passthroughs():
 
     checks = CH.design_checks()
     assert all(checks.values()), [k for k, ok in checks.items() if not ok]
+
+
+def test_tof_timing_budget_and_period_satisfy_vl53l1x_hardware_minimums():
+    """DOG1-FIRMWARE-PI-SIM-APP-3: VL53L1X requires >= 33 ms timing budget in Long mode (20 ms in Short)
+    and inter-measurement period >= timing_budget + 4 ms (ST UM2510 / Pololu VL53L1X README)."""
+    assert P.TOF_TIMING_BUDGET_US >= 33000, f"TOF_TIMING_BUDGET_US={P.TOF_TIMING_BUDGET_US} < 33000 us Long-mode min"
+    assert P.TOF_PERIOD_MS * 1000 >= P.TOF_TIMING_BUDGET_US + 4000, (
+        f"TOF_PERIOD_MS={P.TOF_PERIOD_MS} ms too short for {P.TOF_TIMING_BUDGET_US} us budget + 4 ms guard"
+    )
+    assert P.TOF_STALE_MS >= 3 * P.TOF_PERIOD_MS, "stale timeout must allow missed frames"
+
+
+def test_cad_hygiene_and_coverage_invariants():
+    """DOG1-CAD-BOM-DOCS-14: Stale SMALL_DRUM_LENGTH removed, LARGE_DRUM_WEB_MIN comment restored,
+    rope_corner_overlap_mm handles overlaps > 1 mm and dz != 0, pitch drum lightening-hole web checked,
+    rear right ab/ad motor checked against battery cradle, and battery_cradle included in manifest LOADED."""
+    from pathlib import Path
+
+    import tests.test_manifest as tm
+    from cad import build_battery as B
+    from cad import build_capstan as C
+
+    # Dead stale SMALL_DRUM_LENGTH (14.5 mm vs 17.5 mm small_drum_length()) must not exist.
+    assert not hasattr(P, "SMALL_DRUM_LENGTH")
+
+    # Comment for LARGE_DRUM_WEB_MIN must sit on LARGE_DRUM_WEB_MIN, not stranded on ROPE_CORNER_BOUND's docstring.
+    params_src = Path(P.__file__).read_text()
+    for line in params_src.splitlines():
+        if "LARGE_DRUM_WEB_MIN =" in line:
+            assert "lightening hole" in line, "LARGE_DRUM_WEB_MIN lost its comment"
+        if "test_the_rope_overlaps_the_rim_corner_by_a_bounded_amount" in line:
+            assert "lightening hole" not in line, "stranded comment still on ROPE_CORNER_BOUND docstring"
+
+    # battery_cradle must be in LOADED in tests/test_manifest.py.
+    assert any("battery_cradle".startswith(prefix) for prefix in tm.LOADED)
+
+    # rope_corner_overlap_mm must expand hi when overlap exceeds 2*rr (1.0 mm) instead of silently capping at 1.0.
+    lay = C.tensioner_layout()
+    xy, _ = C._end_frame(0.0, P.PITCH_DRUM_SECTOR_DEG / 2, 1)
+    # Synthetic solid: everything with n >= axis_r + 1.0 is inside -> real radial overlap exceeds 2.0 mm!
+    ov = C.rope_corner_overlap_mm(lambda x, y, z: math.hypot(x, y) >= lay["axis_r"] + 1.0,
+                                  0.0, P.PITCH_DRUM_SECTOR_DEG / 2, 1.0)
+    assert ov > 1.5, f"rope_corner_overlap_mm capped at {ov:.3f} instead of finding true overlap > 1.5 mm"
+
+    # Pitch drum lightening-hole web integrity check must exist and report 0 missing on FL A.
+    assert C.pitch_web_missing_mm3("FL", "A") < 0.01
+
+    # Battery cradle design_checks must check all 4 ab/ad motors including rear right.
+    cradle = B.battery_cradle()
+    checks = B.design_checks(cradle)
+    assert "clear of the rear right ab/ad motor" in checks
+    assert checks["clear of the rear right ab/ad motor"] is True

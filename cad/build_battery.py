@@ -277,7 +277,8 @@ def design_checks(cradle: cq.Workplane) -> dict[str, bool]:
                         ("camera bracket", cam_mount().val()),
                         ("front hip block", hip_block_front().val()), ("rear hip block", hip_block_rear().val()),
                         ("front left ab/ad motor", abad_motor(1)), ("front right ab/ad motor", abad_motor(-1)),
-                        ("rear left ab/ad motor", abad_motor(1).mirror("YZ"))):
+                        ("rear left ab/ad motor", abad_motor(1).mirror("YZ")),
+                        ("rear right ab/ad motor", abad_motor(-1).mirror("YZ"))):
         checks[f"clear of the {name}"] = s.intersect(other).Volume() < TOL_MM3
     clear, _who = leg_clearance()
     checks[f"legs and feet clear by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm over the workspace"] = (
