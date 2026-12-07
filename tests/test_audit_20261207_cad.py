@@ -467,6 +467,35 @@ def test_docs_parity_calibration_wiring_safety_perception_readme_decisions():
     assert "15 ms timing budget" not in per_md
     assert "33 ms timing budget" in per_md and "25 Hz" in per_md
 
+    # Council R1 OPUS-R1-2: governing decisions (D17, D24, D59) and docs/spec.md must agree on ToF timing
+    # (33 ms / 40 ms Long mode, with latency/stop-distance justification in D59) and pitch-shaft length (PITCH_SHAFT_L).
+    import re
+
+    superseded_re = re.compile(r"superseded|replaced by d59|listed 50\s*hz|had 50\s*hz", re.I)
+    tof_re = re.compile(r"vl53l1x|tof_range|\*\*range\.\*\*", re.I)
+    stale_tof_re = re.compile(r"50\s*hz|15\s*ms|<\s*30\s*ms", re.I)
+    for md_path in sorted((root / "docs").glob("*.md")):
+        for lineno, line in enumerate(md_path.read_text().splitlines(), 1):
+            if tof_re.search(line) and stale_tof_re.search(line):
+                assert superseded_re.search(line), (
+                    f"{md_path.name}:{lineno} still states stale ToF 50 Hz / 15 ms / <30 ms without supersession: {line}"
+                )
+
+    # Every paragraph mentioning PITCH_SHAFT_L in docs/decisions.md must state the current value or mark supersession.
+    expected_shaft = f"{P.PITCH_SHAFT_L:.1f} mm"
+    dec_raw = (root / "docs" / "decisions.md").read_text()
+    for para in dec_raw.split("\n\n"):
+        if "PITCH_SHAFT_L" in para:
+            assert expected_shaft in para, f"decisions.md paragraph mentions PITCH_SHAFT_L without {expected_shaft}: {para[:140]}"
+            if "71.5" in para or "149.5" in para or "72.0" in para:
+                assert superseded_re.search(para) or f"to **{expected_shaft}**" in para, (
+                    f"decisions.md paragraph retains old shaft length without supersession marker: {para[:140]}"
+                )
+    assert expected_shaft in asm_md and "72.0 mm" not in asm_md
+
+    # D59 must record the latency and stop-distance justification for moving ToF to 33 ms / 40 ms (25 Hz).
+    assert "73 ms" in dec_md and "23 mm" in dec_md, "D59 missing ToF latency (~73 ms) & stop-distance (+23 mm) justification"
+
     # DOG1-CAD-BOM-DOCS-5 & -15: assembly.md documents the 12-motor Catch-22 and keeps held drives honestly held.
     assert "Catch-22" in asm_md or "deadlock" in asm_md.lower()
 

@@ -723,7 +723,9 @@ shaft, which occupies x = 180-200.
 **Choice: cross-drilled pitch shaft.**
 
 - **Pitch shaft.** A 20 mm rod from y = 78 to 149.5 (71.5 mm,
-  `PITCH_SHAFT_L`). It is pressed into the carrier from y = 78 to 107.5 and
+  `PITCH_SHAFT_L`; replaced by D59: y = 78.0 to 158.0, **80.0 mm**, with
+  `PITCH_COLLAR_CLEAR = 0.5 mm`, inner-ring axial spacers, and a DIN 705
+  20 x 32 x 14 mm shaft collar). It is pressed into the carrier from y = 78 to 107.5 and
   has a 12.2 mm cross hole at y = 90. Steel or 6061 rod; the hole is a
   drill-press job. Outboard it carries both pitch drums' 6704s, and a collar
   past crank B holds the stack.
@@ -1131,7 +1133,9 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   than 200 ms, forward motion is blocked. The sensor looks down at the floor, so a
   healthy one always has a return; a reading it marks invalid (covered, blinded, no
   return) is not counted as data (Neon review 2026-12-02, C29).
-- **Range.** 50 Hz, 15 ms timing budget, long distance mode.
+- **Range.** 50 Hz, 15 ms timing budget, long distance mode. (Replaced by D59:
+  **25 Hz / 40 ms period**, **33 ms timing budget**, Long distance mode — 15 ms
+  violates the VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard.)
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
@@ -2522,7 +2526,10 @@ under the motor's torque).
 - **VL53L1X timing (`DOG1-FIRMWARE-PI-SIM-APP-3`).** `TOF_TIMING_BUDGET_US` raised from
   15000 to **33000 us** and `TOF_PERIOD_MS` from 20 to **40 ms** (25 Hz), satisfying the
   VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard (and also valid in Short mode;
-  `docs/perception.md` updated).
+  supersedes D24's 50 Hz / 15 ms and spec 4.1/4.3's 50 Hz / <30 ms latency; `docs/perception.md`,
+  `docs/spec.md` and D24 updated). Worst-case obstacle-to-data latency rises from ~35 ms to
+  **~73 ms** (40 ms period + 33 ms integration); at `GAIT_SPEED_MAX_MM_S = 600 mm/s` the extra
+  ~38 ms adds only **~23 mm** of travel out of the ~633 mm flat-ground trigger range (D24).
 - **BOM shortfalls (`DOG1-CAD-BOM-DOCS-1`, `-8`, `-12`).** Added the 22 mm OD x 0.9 mm wall
   pitch-shaft spacer tube, replaced retired `PRT-14425` with active `SparkFun PRT-17912`
   (150 mm flexible Qwiic-to-male-pin jumper) extended with 4 of the BOM's 200 mm
