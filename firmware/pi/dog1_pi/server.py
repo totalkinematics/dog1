@@ -261,7 +261,7 @@ class Bridge:
                     continue
                 try:
                     cmd = command_from_json(json.loads(message), self.seq)
-                except ValueError:
+                except (ValueError, TypeError, OverflowError, RecursionError):
                     self.stats["rejected"] += 1
                     continue
                 viewer = self.driver is not ws

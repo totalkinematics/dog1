@@ -443,3 +443,62 @@ def test_streamer_memory_within_budget():
         assert 0 < peak_kb / 1024 < P.PI4_STREAMER_RSS_LIMIT_MB, f"peak RSS {peak_kb / 1024:.0f} MB"
     finally:
         stop(proc)
+
+
+def test_malformed_control_messages_are_dropped_and_counted_without_closing_socket():
+    """Council R4 (OPUS-R4-5): unhashable gait (TypeError), huge ints (OverflowError), deeply
+    nested JSON (RecursionError), and non-dict payloads must raise ValueError in protocol.py
+    and be dropped/counted by Bridge._control without disconnecting the driver (D25)."""
+    from dog1_pi.protocol import command_from_json
+    from websockets.asyncio.client import connect
+
+    for bad_obj in (
+        {"type": "command", "gait": []},
+        {"type": "command", "gait": {}},
+        {"type": "command", "vx": 10 ** 400},
+        {"type": "command", "wz": 1e308},
+        {"type": "command", "joints": [10 ** 400] + [0.0] * 11},
+        [1, 2, 3],
+    ):
+        with pytest.raises(ValueError):
+            command_from_json(bad_obj, 0)
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        fd = open_serial(os.ttyname(slave), P.LINK_BAUD)
+        bridge = Bridge(LatestFrame(loop), fd, {"robot": "dog1"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with connect(f"ws://127.0.0.1:{port}/control") as ws:
+                hello = json.loads(await asyncio.wait_for(ws.recv(), 2))
+                assert hello["driver"] is True
+                malformed = [
+                    '{"type": "command", "gait": []}',
+                    '{"type": "command", "gait": {}}',
+                    '{"type": "command", "vx": ' + str(10 ** 400) + '}',
+                    "[" * 1001 + "]" * 1001,
+                    '{"type": "command", "vx": NaN}',
+                    "[1, 2, 3]",
+                ]
+                for payload in malformed:
+                    await ws.send(payload)
+                await ws.send(json.dumps({"type": "command", "enable": True, "gait": "trot", "vx": 120}))
+                await asyncio.sleep(0.2)
+                assert bridge.driver is not None, "driver disconnected on malformed payload"
+                assert bridge.stats["rejected"] == len(malformed), bridge.stats
+                data = os.read(master, 4096)
+                got = [Command.decode(p) for p in SlipDecoder().feed(data)]
+                assert len(got) == 1 and got[0] is not None
+                assert got[0].flags == 1 and got[0].gait == GaitMode.TROT and got[0].vx_mm_s == 120
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+            for f in (fd, master, slave):
+                os.close(f)
+
+    asyncio.run(body())

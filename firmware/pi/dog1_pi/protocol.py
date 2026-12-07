@@ -19,9 +19,15 @@ GAITS = {"stand": GaitMode.STAND, "trot": GaitMode.TROT, "joint": GaitMode.JOINT
 
 
 def _number(value) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"not a finite number: {value!r}")
-    return float(value)
+    try:
+        num = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"number out of range: {value!r}") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"not a finite number: {value!r}")
+    return num
 
 
 def command_from_json(msg: object, seq: int) -> Command:
@@ -29,7 +35,7 @@ def command_from_json(msg: object, seq: int) -> Command:
     if not isinstance(msg, dict) or msg.get("type") != "command":
         raise ValueError("not a command message")
     gait_name = msg.get("gait", "stand")
-    if gait_name not in GAITS:
+    if not isinstance(gait_name, str) or gait_name not in GAITS:
         raise ValueError(f"unknown gait {gait_name!r}")
     joints = msg.get("joints", [0.0] * JOINT_COUNT)
     if not isinstance(joints, list) or len(joints) != JOINT_COUNT:
