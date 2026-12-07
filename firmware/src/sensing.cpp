@@ -45,8 +45,9 @@ void ObstacleStop::onReading(uint32_t now_ms, bool valid, float range_mm, float 
   // The sensor looks down at the floor, so a healthy one always has a return. An invalid
   // reading (covered, blinded, no return) is not data: only valid ones keep the sensor
   // fresh, so one that stays invalid for TOF_STALE_MS blocks (Neon review 2026-12-02, C29).
-  // A negative range is not a reading either: it fails closed (Neon re-check 2026-12-02, dog1-code-5 R1).
-  if (!valid || !(range_mm >= 0.0f) || !(range_mm - range_mm == 0.0f)) return;
+  // A negative, non-finite, or physically out-of-range reading (> TOF_RANGE_MAX_MM, e.g. 64351 mm
+  // from a truncated I2C read) is not data either: it fails closed (dog1-code-5 R1, CARBON-R5-1).
+  if (!valid || !(range_mm >= 0.0f) || !(range_mm <= param::TOF_RANGE_MAX_MM)) return;
   last_reading_ms_ = now_ms;
   reading_seen_ = true;
   if (range_mm < obstacleRangeThreshold(pitch_up_rad)) {

@@ -1,3 +1,4 @@
+#include <Arduino.h>
 #include <VL53L1X.h>
 #include <Wire.h>
 
@@ -40,6 +41,159 @@ static_assert(param::TOF_PERIOD_MS >=
                   (param::TOF_TIMING_BUDGET_US + 999u) / 1000u + kInterMeasurementGuardMs,
               "TOF_PERIOD_MS is below TOF_TIMING_BUDGET_US + 4 ms guard");
 
+// Non-blocking poll cadence & fault backoff (D38, CARBON-R5-1):
+// - Healthy sensor produces 1 reading per gPeriodMs (~40 ms); wait gPeriodMs - 4 ms before
+//   checking dataReady, then re-check every 4 ms until the sample finishes.
+// - On any I2C fault (stuck SDA/SCL, NACK, timeout, truncated read), back off 50 ms on the
+//   first error and 100 ms on consecutive errors so a damaged front-bumper I2C harness never
+//   stalls loop() near the 100 ms ODrive CAN watchdog or starves TxPacer.
+constexpr uint32_t kReadyPollMs = 4u;
+constexpr uint32_t kErrorBackoffInitialMs = 50u;
+constexpr uint32_t kErrorBackoffMaxMs = 100u;
+constexpr uint16_t kDssTargetRate = 0x0A00u;
+
+bool gReady = false;
+bool gCalibrated = false;
+uint8_t gAddr = 0x29u;
+uint32_t gPeriodMs = param::TOF_PERIOD_MS;
+uint32_t gNextPollMs = 0u;
+uint8_t gConsecErrors = 0u;
+
+#if defined(__IMXRT1062__) || defined(DOG1_TOF_HOST_LPI2C_MOCK)
+// Teensy 4.1 WireIMXRT::setClock(400000) leaves TIMECFG=0 (monitors SCL only, missing shorted SDA)
+// and sets PINLOW=15 ms, while wait_idle() spins 17 ms when BBF is stuck set (WireIMXRT.cpp:83,499).
+// Enable TIMECFG (monitors BOTH SCL and SDA low) with a ~500 us PINLOW timeout (>20 bytes at 400 kHz,
+// << 1 ms) and pre-check MSR before calling Wire so stuck lines do 0 Wire calls (CARBON-R5-1).
+constexpr uint32_t kI2cPinLowTimeoutUs = 500u;
+constexpr uint32_t kI2cPinLowTicks = (kI2cPinLowTimeoutUs * 24u) / 256u + 1u;  // 47 (~501 us at 24 MHz)
+
+void configureLpi2cTimeout() {
+  IMXRT_LPI2C1.MCR = 0u;  // MCFGR1/MCFGR3 are only writable with master disabled (i.MX RT1060 RM)
+  IMXRT_LPI2C1.MCFGR1 = LPI2C_MCFGR1_PRESCALE(0) | LPI2C_MCFGR1_TIMECFG;
+  IMXRT_LPI2C1.MCFGR3 = LPI2C_MCFGR3_PINLOW(kI2cPinLowTicks);
+  IMXRT_LPI2C1.MCR = LPI2C_MCR_MEN | LPI2C_MCR_RTF | LPI2C_MCR_RRF;
+  IMXRT_LPI2C1.MSR = 0x00007F00u;
+}
+
+bool busIdleForPoll() {
+  const uint32_t msr = IMXRT_LPI2C1.MSR;
+  if ((msr & LPI2C_MSR_BBF) != 0u && (msr & LPI2C_MSR_MBF) == 0u) return false;
+  if ((msr & LPI2C_MSR_PLTF) != 0u) {
+    if ((msr & LPI2C_MSR_BBF) != 0u) return false;
+    IMXRT_LPI2C1.MSR = 0x00007F00u;  // bus has been idle >= BUSIDLE (150 us); clear stale sticky flag
+  }
+  return true;
+}
+
+void recoverLpi2cNonBlocking() {
+  IMXRT_LPI2C1.MCR |= LPI2C_MCR_RTF | LPI2C_MCR_RRF;
+  IMXRT_LPI2C1.MSR = 0x00007F00u;
+}
+#else
+void configureLpi2cTimeout() {}
+bool busIdleForPoll() { return true; }
+void recoverLpi2cNonBlocking() {}
+#endif
+
+void drainWireRx() {
+  while (Wire.available() > 0) (void)Wire.read();
+}
+
+bool i2cWriteBytes(uint16_t reg, const uint8_t* data, uint8_t len) {
+  if (!busIdleForPoll()) {
+    tof.last_status = 4u;
+    return false;
+  }
+  Wire.beginTransmission(gAddr);
+  Wire.write(static_cast<uint8_t>(reg >> 8));
+  Wire.write(static_cast<uint8_t>(reg & 0xFFu));
+  for (uint8_t i = 0; i < len; ++i) Wire.write(data[i]);
+  tof.last_status = Wire.endTransmission();
+  return tof.last_status == 0u;
+}
+
+bool i2cWriteReg8(uint16_t reg, uint8_t val) { return i2cWriteBytes(reg, &val, 1u); }
+
+bool i2cWriteReg16(uint16_t reg, uint16_t val) {
+  const uint8_t bytes[2] = {static_cast<uint8_t>(val >> 8), static_cast<uint8_t>(val & 0xFFu)};
+  return i2cWriteBytes(reg, bytes, 2u);
+}
+
+bool i2cReadBytes(uint16_t reg, uint8_t* out, uint8_t len) {
+  if (!busIdleForPoll()) {
+    tof.last_status = 4u;
+    return false;
+  }
+  Wire.beginTransmission(gAddr);
+  Wire.write(static_cast<uint8_t>(reg >> 8));
+  Wire.write(static_cast<uint8_t>(reg & 0xFFu));
+  tof.last_status = Wire.endTransmission();
+  if (tof.last_status != 0u) return false;
+
+  drainWireRx();
+  const uint8_t got = Wire.requestFrom(gAddr, len);
+  // Require exact count AND available() >= len: catches truncated transfers AND WireIMXRT.cpp:158's
+  // wait_idle() failure bug (which returns 4 instead of 0 with an empty rxBuffer; CARBON-R5-1).
+  if (got != len || Wire.available() < static_cast<int>(len)) {
+    drainWireRx();
+    tof.last_status = 4u;
+    return false;
+  }
+  for (uint8_t i = 0; i < len; ++i) {
+    const int b = Wire.read();
+    if (b < 0) {
+      drainWireRx();
+      tof.last_status = 4u;
+      return false;
+    }
+    out[i] = static_cast<uint8_t>(b);
+  }
+  return true;
+}
+
+bool i2cReadReg8(uint16_t reg, uint8_t& val) { return i2cReadBytes(reg, &val, 1u); }
+
+void onI2cError(uint32_t now_ms) {
+  recoverLpi2cNonBlocking();
+  if (gConsecErrors < 255u) ++gConsecErrors;
+  const uint32_t backoff = gConsecErrors <= 1u ? kErrorBackoffInitialMs : kErrorBackoffMaxMs;
+  gNextPollMs = now_ms + backoff;
+}
+
+// Same first-reading manual calibration as Pololu VL53L1X::setupManualCalibration(),
+// but every register transaction checks I2C status and aborts immediately on fault.
+bool runManualCalibrationChecked() {
+  uint8_t saved_vhv_init = 0u;
+  uint8_t saved_vhv_timeout = 0u;
+  uint8_t vcsel_start = 0u;
+  if (!i2cReadReg8(VL53L1X::VHV_CONFIG__INIT, saved_vhv_init)) return false;
+  if (!i2cReadReg8(VL53L1X::VHV_CONFIG__TIMEOUT_MACROP_LOOP_BOUND, saved_vhv_timeout)) return false;
+  if (!i2cWriteReg8(VL53L1X::VHV_CONFIG__INIT, static_cast<uint8_t>(saved_vhv_init & 0x7Fu))) return false;
+  if (!i2cWriteReg8(VL53L1X::VHV_CONFIG__TIMEOUT_MACROP_LOOP_BOUND,
+                    static_cast<uint8_t>((saved_vhv_timeout & 0x03u) + (3u << 2)))) {
+    return false;
+  }
+  if (!i2cWriteReg8(VL53L1X::PHASECAL_CONFIG__OVERRIDE, 0x01u)) return false;
+  if (!i2cReadReg8(VL53L1X::PHASECAL_RESULT__VCSEL_START, vcsel_start)) return false;
+  return i2cWriteReg8(VL53L1X::CAL_CONFIG__VCSEL_START, vcsel_start);
+}
+
+// Same Dynamic SPAD Selection update as Pololu VL53L1X::updateDSS(), with status checking.
+bool updateDssChecked(uint16_t spad_count, uint16_t peak_signal, uint16_t ambient) {
+  if (spad_count != 0u) {
+    uint32_t total_rate = static_cast<uint32_t>(peak_signal) + static_cast<uint32_t>(ambient);
+    if (total_rate > 0xFFFFu) total_rate = 0xFFFFu;
+    total_rate <<= 16;
+    total_rate /= spad_count;
+    if (total_rate != 0u) {
+      uint32_t req_spads = (static_cast<uint32_t>(kDssTargetRate) << 16) / total_rate;
+      if (req_spads > 0xFFFFu) req_spads = 0xFFFFu;
+      return i2cWriteReg16(VL53L1X::DSS_CONFIG__MANUAL_EFFECTIVE_SPADS_SELECT, static_cast<uint16_t>(req_spads));
+    }
+  }
+  return i2cWriteReg16(VL53L1X::DSS_CONFIG__MANUAL_EFFECTIVE_SPADS_SELECT, 0x8000u);
+}
+
 }  // namespace
 
 bool begin(uint32_t timing_budget_us, uint32_t period_ms, uint8_t roi_spads) {
@@ -50,23 +204,93 @@ bool begin(uint32_t timing_budget_us, uint32_t period_ms, uint8_t roi_spads) {
   if (roi_spads < 4u) roi_spads = 4u;
   if (roi_spads > 16u) roi_spads = 16u;
 
+  gReady = false;
+  gCalibrated = false;
+  gConsecErrors = 0u;
+
   Wire.begin();
   Wire.setClock(400000);
+  configureLpi2cTimeout();
   tof.setBus(&Wire);
   tof.setTimeout(100);
-  if (!tof.init()) return false;
-  if (!tof.setDistanceMode(kDistanceMode)) return false;
-  if (!tof.setMeasurementTimingBudget(timing_budget_us)) return false;
+  if (!tof.init() || tof.last_status != 0u || tof.timeoutOccurred()) return false;
+  if (!tof.setDistanceMode(kDistanceMode) || tof.last_status != 0u) return false;
+  if (!tof.setMeasurementTimingBudget(timing_budget_us) || tof.last_status != 0u) return false;
   tof.setROISize(roi_spads, roi_spads);
+  if (tof.last_status != 0u) return false;
   tof.startContinuous(period_ms);
+  if (tof.last_status != 0u || tof.timeoutOccurred()) return false;
+
+  gAddr = tof.getAddress();
+  gPeriodMs = period_ms;
+  gNextPollMs = millis();
+  gReady = true;
   return true;
 }
 
 bool poll(bool& valid, float& range_mm) {
-  if (!tof.dataReady()) return false;
-  tof.read(false);
-  valid = tof.ranging_data.range_status == VL53L1X::RangeValid;
-  range_mm = static_cast<float>(tof.ranging_data.range_mm);
+  valid = false;
+  range_mm = 0.0f;
+  if (!gReady) return false;
+
+  const uint32_t now_ms = millis();
+  if (static_cast<int32_t>(now_ms - gNextPollMs) < 0) return false;
+
+  uint8_t hv_status = 0xFFu;
+  if (!i2cReadReg8(VL53L1X::GPIO__TIO_HV_STATUS, hv_status)) {
+    onI2cError(now_ms);
+    return false;
+  }
+  if ((hv_status & 0x01u) != 0u) {
+    gConsecErrors = 0u;
+    gNextPollMs = now_ms + kReadyPollMs;
+    return false;
+  }
+
+  uint8_t res[17] = {};
+  if (!i2cReadBytes(VL53L1X::RESULT__RANGE_STATUS, res, sizeof(res))) {
+    onI2cError(now_ms);
+    return false;
+  }
+
+  if (!gCalibrated) {
+    if (!runManualCalibrationChecked()) {
+      onI2cError(now_ms);
+      return false;
+    }
+    gCalibrated = true;
+  }
+
+  const uint16_t spad_count = static_cast<uint16_t>((static_cast<uint16_t>(res[3]) << 8) | res[4]);
+  const uint16_t ambient = static_cast<uint16_t>((static_cast<uint16_t>(res[7]) << 8) | res[8]);
+  const uint16_t raw_range = static_cast<uint16_t>((static_cast<uint16_t>(res[13]) << 8) | res[14]);
+  const uint16_t peak_signal = static_cast<uint16_t>((static_cast<uint16_t>(res[15]) << 8) | res[16]);
+
+  if (!updateDssChecked(spad_count, peak_signal, ambient)) {
+    onI2cError(now_ms);
+    return false;
+  }
+  if (!i2cWriteReg8(VL53L1X::SYSTEM__INTERRUPT_CLEAR, 0x01u)) {
+    onI2cError(now_ms);
+    return false;
+  }
+  if (tof.last_status != 0u || tof.timeoutOccurred()) {
+    onI2cError(now_ms);
+    return false;
+  }
+
+  const uint8_t raw_status = res[0];
+  const uint8_t stream_count = res[2];
+  // ST VL53L1_TUNINGPARM_LITE_RANGING_GAIN_FACTOR_DEFAULT = 2011 / 2048.
+  const uint32_t scaled_mm = (static_cast<uint32_t>(raw_range) * 2011u + 0x0400u) / 0x0800u;
+  const bool range_complete = (raw_status == 9u && stream_count != 0u);
+  const bool in_bounds = scaled_mm <= static_cast<uint32_t>(param::TOF_RANGE_MAX_MM);
+
+  valid = range_complete && in_bounds;
+  range_mm = valid ? static_cast<float>(scaled_mm) : 0.0f;
+  gConsecErrors = 0u;
+  const uint32_t wait_ms = gPeriodMs > kReadyPollMs ? gPeriodMs - kReadyPollMs : kReadyPollMs;
+  gNextPollMs = now_ms + wait_ms;
   return true;
 }
 

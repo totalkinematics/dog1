@@ -923,13 +923,25 @@ def test_xdrive_check_stage_executes_and_reports_all_32_checks():
 # ---------------------------------------------------------------------------
 
 FAKE_WIRE_H = r"""#pragma once
+#include <stddef.h>
 #include <stdint.h>
 class TwoWire {
  public:
   void begin() {}
   void setClock(uint32_t) {}
+  void beginTransmission(uint8_t) {}
+  size_t write(uint8_t) { return 1; }
+  uint8_t endTransmission() { return 0; }
+  uint8_t requestFrom(uint8_t, uint8_t) { return 0; }
+  int available() { return 0; }
+  int read() { return -1; }
 };
 extern TwoWire Wire;
+"""
+
+FAKE_TOF_ARDUINO_H = r"""#pragma once
+#include <stdint.h>
+inline uint32_t millis() { return 0u; }
 """
 
 
@@ -1048,6 +1060,7 @@ def test_tof_gen_params_and_hw_enforce_vl53l1x_minimums(tmp_path):
     # compile-time static_assert failure checks for OPUS-2).
     inc = tmp_path / "inc"
     inc.mkdir()
+    (inc / "Arduino.h").write_text(FAKE_TOF_ARDUINO_H)
     (inc / "Wire.h").write_text(FAKE_WIRE_H)
     (inc / "dog1_params.h").write_text(rendered)
     (inc / "VL53L1X.h").write_text(
@@ -1062,16 +1075,30 @@ extern uint8_t roi_w, roi_h;
 }
 class VL53L1X {
  public:
+  enum regAddr : uint16_t {
+    VHV_CONFIG__TIMEOUT_MACROP_LOOP_BOUND = 0x0008,
+    VHV_CONFIG__INIT = 0x000B,
+    GPIO__TIO_HV_STATUS = 0x0031,
+    CAL_CONFIG__VCSEL_START = 0x0047,
+    PHASECAL_CONFIG__OVERRIDE = 0x004D,
+    DSS_CONFIG__MANUAL_EFFECTIVE_SPADS_SELECT = 0x0054,
+    SYSTEM__INTERRUPT_CLEAR = 0x0086,
+    RESULT__RANGE_STATUS = 0x0089,
+    PHASECAL_RESULT__VCSEL_START = 0x00D8,
+  };
   enum DistanceMode { Short = 1, Medium = 2, Long = 3, Unknown = 0 };
   enum RangeStatus { RangeValid = 0, SigmaFail = 1, SignalFail = 2 };
   struct RangingData { uint16_t range_mm = 0; RangeStatus range_status = RangeValid; } ranging_data;
+  uint8_t last_status = 0;
   void setBus(TwoWire*) {}
   void setTimeout(uint16_t) {}
+  uint8_t getAddress() const { return 0x29u; }
   bool init() { return true; }
   bool setDistanceMode(DistanceMode m) { tof_spy::mode = static_cast<int>(m); return true; }
   bool setMeasurementTimingBudget(uint32_t us) { tof_spy::budget_us = us; return true; }
   void setROISize(uint8_t w, uint8_t h) { tof_spy::roi_w = w; tof_spy::roi_h = h; }
   void startContinuous(uint32_t ms) { tof_spy::period_ms = ms; }
+  bool timeoutOccurred() { return false; }
   bool dataReady() { return false; }
   uint16_t read(bool = true) { return 0; }
 };
@@ -1138,6 +1165,7 @@ int main() {
     long_P.TOF_PERIOD_MS = 40
     inc_long = tmp_path / "inc_long"
     inc_long.mkdir()
+    (inc_long / "Arduino.h").write_text(FAKE_TOF_ARDUINO_H)
     (inc_long / "Wire.h").write_text(FAKE_WIRE_H)
     (inc_long / "VL53L1X.h").write_text((inc / "VL53L1X.h").read_text())
     (inc_long / "dog1_params.h").write_text(gp.render(long_P))
@@ -1159,6 +1187,7 @@ int main() {
     # OPUS-2: Mismatched dog1_params.h (Long mode with 20 ms budget < 33 ms) must fail at compile time via static_assert!
     inc_bad = tmp_path / "inc_bad"
     inc_bad.mkdir()
+    (inc_bad / "Arduino.h").write_text(FAKE_TOF_ARDUINO_H)
     (inc_bad / "Wire.h").write_text(FAKE_WIRE_H)
     (inc_bad / "VL53L1X.h").write_text((inc / "VL53L1X.h").read_text())
     bad_hdr = re.sub(r"TOF_TIMING_BUDGET_US = \d+u;", "TOF_TIMING_BUDGET_US = 20000u;", gp.render(long_P))
@@ -2874,6 +2903,353 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
     finally:
         stop(app_proc)
         stop(sim_proc)
+
+
+# ---------------------------------------------------------------------------
+# Council R5 (CARBON-R5-1): VL53L1X non-blocking LPI2C1 timeout/guard,
+# status & length-checked reads, backoff, and ObstacleStop range ceiling
+# ---------------------------------------------------------------------------
+
+def test_tof_hw_non_blocking_i2c_faults_truncated_reads_and_backoff(tmp_path):
+    """CARBON-R5-1:
+    (1) tof_hw.cpp configures IMXRT_LPI2C1 with TIMECFG (monitors both SCL & SDA) and a
+        sub-millisecond PINLOW timeout (~500 us, vs stock WireIMXRT 15 ms).
+    (2) poll() gates on bus-idle (BBF stuck low -> 0 Wire calls, avoiding wait_idle's 17 ms
+        spin), checks endTransmission()==0 and exact requestFrom()==len / available()>=len
+        (rejecting NACK, Teensyduino wait_idle's buggy return 4, and truncated 17-byte reads
+        that otherwise fabricate 64351 mm RangeValid), and backs off 50->100 ms on errors.
+    (3) Healthy poll() rate-limits to sensor cadence instead of polling every 2 ms, rejects
+        ranges > TOF_RANGE_MAX_MM as invalid, and fw.ObstacleStop also fails closed on
+        corrupted > TOF_RANGE_MAX_MM readings."""
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    # Part A: ObstacleStop must fail closed on out-of-range / corrupted 64351 mm readings.
+    obs = fw.ObstacleStop()
+    obs.on_reading(0, True, 800.0, 0.0)
+    assert not obs.blocked(40)
+    for t in range(40, 280, 40):
+        obs.on_reading(t, True, 64351.0, 0.0)
+    assert obs.blocked(250), "CARBON-R5-1: ObstacleStop accepted 64351 mm corrupted range instead of going stale!"
+
+    # Part B: Compile real firmware/lib/sensors_hw/src/tof_hw.cpp with LPI2C1 mock + mock Wire.
+    gp = _load_module("dog1_gen_params_r5_tof", ROOT / "firmware" / "gen_params.py")
+    rendered = gp.render(P)
+    assert "TOF_RANGE_MAX_MM" in rendered, "gen_params.py must emit TOF_RANGE_MAX_MM for firmware fail-closed check"
+
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "dog1_params.h").write_text(rendered)
+    (inc / "Arduino.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+
+struct IMXRT_LPI2C_t {
+  volatile uint32_t MCR = 0;
+  volatile uint32_t MSR = 0;
+  volatile uint32_t MCFGR1 = 0;
+  volatile uint32_t MCFGR3 = 0;
+};
+extern IMXRT_LPI2C_t IMXRT_LPI2C1;
+
+constexpr uint32_t LPI2C_MCR_MEN = (1u << 0);
+constexpr uint32_t LPI2C_MCR_RTF = (1u << 8);
+constexpr uint32_t LPI2C_MCR_RRF = (1u << 9);
+constexpr uint32_t LPI2C_MSR_PLTF = (1u << 13);
+constexpr uint32_t LPI2C_MSR_MBF = (1u << 24);
+constexpr uint32_t LPI2C_MSR_BBF = (1u << 25);
+constexpr uint32_t LPI2C_MCFGR1_TIMECFG = (1u << 10);
+constexpr uint32_t LPI2C_MCFGR1_PRESCALE(uint32_t n) { return (n & 0x7u); }
+constexpr uint32_t LPI2C_MCFGR3_PINLOW(uint32_t n) { return ((n & 0xFFFu) << 8); }
+
+uint32_t millis();
+"""
+    )
+    (inc / "Wire.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+#include <vector>
+
+class TwoWire {
+ public:
+  void begin() { ++begin_calls; }
+  void setClock(uint32_t hz) { clock_hz = hz; }
+  void beginTransmission(uint8_t addr) {
+    tx_addr = addr;
+    tx_buf.clear();
+  }
+  size_t write(uint8_t b) {
+    tx_buf.push_back(b);
+    return 1;
+  }
+  uint8_t endTransmission();
+  uint8_t requestFrom(uint8_t addr, uint8_t qty);
+  int available() const { return static_cast<int>(rx_buf.size() - rx_pos); }
+  int read() {
+    if (rx_pos >= rx_buf.size()) return -1;
+    return rx_buf[rx_pos++];
+  }
+
+  uint32_t begin_calls = 0;
+  uint32_t clock_hz = 0;
+  uint8_t tx_addr = 0;
+  std::vector<uint8_t> tx_buf;
+  std::vector<uint8_t> rx_buf;
+  size_t rx_pos = 0;
+};
+extern TwoWire Wire;
+"""
+    )
+    (inc / "VL53L1X.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+class TwoWire;
+namespace sim {
+extern uint8_t gInitLastStatus;
+extern bool gInitTimeout;
+}
+class VL53L1X {
+ public:
+  enum regAddr : uint16_t {
+    VHV_CONFIG__TIMEOUT_MACROP_LOOP_BOUND = 0x0008,
+    VHV_CONFIG__INIT = 0x000B,
+    GPIO__TIO_HV_STATUS = 0x0031,
+    CAL_CONFIG__VCSEL_START = 0x0047,
+    PHASECAL_CONFIG__OVERRIDE = 0x004D,
+    DSS_CONFIG__MANUAL_EFFECTIVE_SPADS_SELECT = 0x0054,
+    SYSTEM__INTERRUPT_CLEAR = 0x0086,
+    RESULT__RANGE_STATUS = 0x0089,
+    PHASECAL_RESULT__VCSEL_START = 0x00D8,
+  };
+  enum DistanceMode { Short = 0, Medium = 1, Long = 2, Unknown = 3 };
+  enum RangeStatus : uint8_t { RangeValid = 0, SigmaFail = 1, SignalFail = 2, None = 255 };
+  struct RangingData { uint16_t range_mm = 0; RangeStatus range_status = None; } ranging_data;
+  uint8_t last_status = 0;
+  bool sim_timeout = false;
+
+  void setBus(TwoWire*) {}
+  void setTimeout(uint16_t) {}
+  uint8_t getAddress() const { return 0x29u; }
+  bool init() {
+    last_status = sim::gInitLastStatus;
+    sim_timeout = sim::gInitTimeout;
+    return true;
+  }
+  bool setDistanceMode(DistanceMode) { return true; }
+  bool setMeasurementTimingBudget(uint32_t) { return true; }
+  void setROISize(uint8_t, uint8_t) {}
+  void startContinuous(uint32_t) {}
+  bool timeoutOccurred() { bool t = sim_timeout; sim_timeout = false; return t; }
+  bool dataReady() { return false; }
+  uint16_t read(bool = true) { return 0; }
+};
+"""
+    )
+    harness = tmp_path / "tof_r5_harness.cpp"
+    harness.write_text(
+        r"""#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "Arduino.h"
+#include "Wire.h"
+#include "VL53L1X.h"
+#include "dog1_params.h"
+#include "sensors_hw.h"
+
+IMXRT_LPI2C_t IMXRT_LPI2C1{};
+TwoWire Wire;
+
+namespace sim {
+uint8_t gInitLastStatus = 0u;
+bool gInitTimeout = false;
+uint32_t gNowMs = 0;
+uint32_t gEndTxCalls = 0;
+uint32_t gReqFromCalls = 0;
+uint32_t gIntClearWrites = 0;
+uint32_t gDssWrites = 0;
+uint16_t gLastReg = 0;
+uint8_t gNextTxStatus = 0;
+bool gNextReqTruncated = false;
+bool gNextReqBuggyFour = false;
+bool gDataReady = true;
+uint8_t gRangeStatus = 9u;     // RANGECOMPLETE
+uint8_t gStreamCount = 1u;
+uint16_t gRawRange = 815u;     // (815 * 2011 + 1024) / 2048 = 800 mm
+}  // namespace sim
+
+uint32_t millis() { return sim::gNowMs; }
+
+uint8_t TwoWire::endTransmission() {
+  ++sim::gEndTxCalls;
+  if (tx_buf.size() >= 2u) {
+    sim::gLastReg = static_cast<uint16_t>((static_cast<uint16_t>(tx_buf[0]) << 8) | tx_buf[1]);
+    if (tx_buf.size() > 2u && sim::gNextTxStatus == 0u) {
+      if (sim::gLastReg == VL53L1X::SYSTEM__INTERRUPT_CLEAR) ++sim::gIntClearWrites;
+      if (sim::gLastReg == VL53L1X::DSS_CONFIG__MANUAL_EFFECTIVE_SPADS_SELECT) ++sim::gDssWrites;
+    }
+  }
+  return sim::gNextTxStatus;
+}
+
+uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
+  ++sim::gReqFromCalls;
+  rx_buf.clear();
+  rx_pos = 0;
+  if (sim::gNextReqBuggyFour) {
+    // Mimic Teensyduino WireIMXRT.cpp:158 bug: returns 4 on wait_idle() failure with empty rxBuffer!
+    return 4u;
+  }
+  if (sim::gLastReg == VL53L1X::GPIO__TIO_HV_STATUS && qty == 1u) {
+    rx_buf.push_back(sim::gDataReady ? 0x00u : 0x01u);  // active low bit0
+    return 1u;
+  }
+  if (sim::gLastReg == VL53L1X::RESULT__RANGE_STATUS && qty == 17u) {
+    if (sim::gNextReqTruncated) {
+      // Carbon's exact 3-byte truncated read repro: range_status=9, report=0, stream_count=1!
+      rx_buf = {9u, 0u, 1u};
+      return 3u;
+    }
+    rx_buf.assign(17u, 0u);
+    rx_buf[0] = sim::gRangeStatus;
+    rx_buf[2] = sim::gStreamCount;
+    rx_buf[3] = 0x04u; rx_buf[4] = 0x00u;  // dss spads
+    rx_buf[7] = 0x00u; rx_buf[8] = 0x10u;  // ambient
+    rx_buf[13] = static_cast<uint8_t>(sim::gRawRange >> 8);
+    rx_buf[14] = static_cast<uint8_t>(sim::gRawRange & 0xFFu);
+    rx_buf[15] = 0x02u; rx_buf[16] = 0x00u;  // peak signal
+    return 17u;
+  }
+  // Calibration registers (1-byte reads)
+  rx_buf.assign(qty, 0x05u);
+  return qty;
+}
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s (t=%u tx=%u rx=%u)\n", m, sim::gNowMs, sim::gEndTxCalls, sim::gReqFromCalls); return 1; } } while (0)
+
+int main() {
+  sim::gNowMs = 100u;
+  // (0) begin() must reject init() when last_status != 0 or timeoutOccurred() is true, leaving poll() inactive.
+  sim::gInitLastStatus = 2u;
+  CHECK(!dog1::tofhw::begin(dog1::param::TOF_TIMING_BUDGET_US, dog1::param::TOF_PERIOD_MS, 8u),
+        "begin must fail when last_status != 0");
+  sim::gInitLastStatus = 0u;
+  sim::gInitTimeout = true;
+  CHECK(!dog1::tofhw::begin(dog1::param::TOF_TIMING_BUDGET_US, dog1::param::TOF_PERIOD_MS, 8u),
+        "begin must fail when timeoutOccurred() is true");
+  sim::gInitTimeout = false;
+  CHECK(dog1::tofhw::begin(dog1::param::TOF_TIMING_BUDGET_US, dog1::param::TOF_PERIOD_MS, 8u), "begin failed");
+
+  // (1) LPI2C1 hardware timeout must monitor both SCL and SDA (TIMECFG) and be sub-millisecond (< 1 ms).
+  CHECK((IMXRT_LPI2C1.MCFGR1 & LPI2C_MCFGR1_TIMECFG) != 0u, "MCFGR1 must set LPI2C_MCFGR1_TIMECFG");
+  const uint32_t pinlow = (IMXRT_LPI2C1.MCFGR3 >> 8) & 0xFFFu;
+  CHECK(pinlow > 0u && pinlow <= 94u, "PINLOW timeout must be >0 and <= 1 ms (94 ticks at 24 MHz/256)");
+  CHECK((IMXRT_LPI2C1.MCR & LPI2C_MCR_MEN) != 0u, "LPI2C1 master must be re-enabled after config");
+
+  // (2) Healthy poll decodes 800 mm, runs DSS + interrupt clear, and rate-limits subsequent polls.
+  bool valid = false;
+  float range_mm = -1.0f;
+  CHECK(dog1::tofhw::poll(valid, range_mm), "healthy poll returned false");
+  CHECK(valid && std::fabs(range_mm - 800.0f) < 1.5f, "healthy poll range mismatch");
+  CHECK(sim::gDssWrites == 1u && sim::gIntClearWrites == 1u, "DSS and interrupt clear must run on healthy read");
+
+  const uint32_t tx_after_ok = sim::gEndTxCalls;
+  for (uint32_t dt = 1u; dt <= 30u; ++dt) {
+    sim::gNowMs = 100u + dt;
+    CHECK(!dog1::tofhw::poll(valid, range_mm), "poll should rate-limit inside sensor period");
+  }
+  CHECK(sim::gEndTxCalls == tx_after_ok, "rate-limited poll must perform 0 I2C transactions");
+
+  // (3) Truncated 17-byte read (3 bytes: [9, 0, 1]) MUST fail closed (never fabricate 64351 mm RangeValid)!
+  sim::gNowMs = 145u;
+  sim::gNextReqTruncated = true;
+  const uint32_t dss_before = sim::gDssWrites;
+  const uint32_t clr_before = sim::gIntClearWrites;
+  valid = true;
+  range_mm = 999.0f;
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "truncated 17-byte read must return false");
+  CHECK(!valid && range_mm == 0.0f, "truncated read must fail closed with valid=false, range=0");
+  CHECK(sim::gDssWrites == dss_before && sim::gIntClearWrites == clr_before,
+        "truncated read must abort before DSS / interrupt clear");
+  sim::gNextReqTruncated = false;
+
+  // Error backoff: polling during the 50 ms backoff must do 0 I2C transactions!
+  const uint32_t tx_after_trunc = sim::gEndTxCalls;
+  for (uint32_t dt = 1u; dt <= 40u; ++dt) {
+    sim::gNowMs = 145u + dt;
+    CHECK(!dog1::tofhw::poll(valid, range_mm), "poll during error backoff must return false");
+  }
+  CHECK(sim::gEndTxCalls == tx_after_trunc, "poll during error backoff must perform 0 I2C calls");
+
+  // (4) NACK (last_status != 0) on dataReady must abort BEFORE requestFrom() and escalate backoff to 100 ms.
+  sim::gNowMs = 200u;
+  sim::gNextTxStatus = 2u;  // NACK
+  const uint32_t rx_before_nack = sim::gReqFromCalls;
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "NACK poll must return false");
+  CHECK(!valid, "NACK must leave valid=false");
+  CHECK(sim::gReqFromCalls == rx_before_nack, "NACK on endTransmission must NOT call requestFrom()");
+  sim::gNextTxStatus = 0u;
+  const uint32_t tx_after_nack = sim::gEndTxCalls;
+  for (uint32_t dt = 1u; dt <= 90u; ++dt) {
+    sim::gNowMs = 200u + dt;
+    CHECK(!dog1::tofhw::poll(valid, range_mm), "2nd consecutive error must back off for 100 ms");
+  }
+  CHECK(sim::gEndTxCalls == tx_after_nack, "consecutive error backoff must perform 0 I2C calls for 100 ms");
+
+  // (5) Stuck SDA/SCL (LPI2C_MSR_BBF set without MBF): MUST make 0 Wire calls (never enter wait_idle's 17 ms spin)!
+  sim::gNowMs = 310u;
+  IMXRT_LPI2C1.MSR = LPI2C_MSR_BBF;
+  IMXRT_LPI2C1.MCR = LPI2C_MCR_MEN;
+  const uint32_t tx_before_stuck = sim::gEndTxCalls;
+  const uint32_t rx_before_stuck = sim::gReqFromCalls;
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "stuck BBF must return false");
+  CHECK(sim::gEndTxCalls == tx_before_stuck && sim::gReqFromCalls == rx_before_stuck,
+        "stuck SDA/SCL (BBF) must NOT call Wire at all");
+  CHECK((IMXRT_LPI2C1.MCR & (LPI2C_MCR_RTF | LPI2C_MCR_RRF)) == (LPI2C_MCR_RTF | LPI2C_MCR_RRF),
+        "stuck bus recovery must flush LPI2C FIFOs non-blockingly");
+
+  // (6) Teensyduino WireIMXRT::requestFrom() buggy return 4 with empty rxBuffer must fail closed!
+  IMXRT_LPI2C1.MSR = 0u;
+  sim::gNowMs = 420u;
+  sim::gNextReqBuggyFour = true;
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "buggy requestFrom()==4 with available()==0 must return false");
+  CHECK(!valid, "buggy requestFrom()==4 must leave valid=false");
+  sim::gNextReqBuggyFour = false;
+
+  // (7) Range > TOF_RANGE_MAX_MM (e.g. 0xFFFF -> 64351 mm) even with RangeValid status must fail closed!
+  sim::gNowMs = 530u;
+  sim::gRawRange = 0xFFFFu;
+  CHECK(dog1::tofhw::poll(valid, range_mm), "complete sensor cycle with out-of-range reading returns true");
+  CHECK(!valid && range_mm == 0.0f, "range > TOF_RANGE_MAX_MM must set valid=false and range_mm=0");
+
+  // (8) Bus recovers cleanly when healthy readings return.
+  sim::gNowMs = 575u;
+  sim::gRawRange = 611u;  // ~600 mm
+  CHECK(dog1::tofhw::poll(valid, range_mm), "recovery poll should succeed");
+  CHECK(valid && range_mm > 595.0f && range_mm < 605.0f, "recovery range mismatch");
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "tof_r5_test"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+            "-DDOG1_TOF_HOST_LPI2C_MOCK",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+            str(ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
 
 
 

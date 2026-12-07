@@ -111,6 +111,8 @@ def entries(P):
         ("TOF_DISTANCE_MODE_MEDIUM", TOF_DISTANCE_MODES["medium"], "VL53L1X::Medium mode enum code (D24)"),
         ("TOF_DISTANCE_MODE_LONG", TOF_DISTANCE_MODES["long"], "VL53L1X::Long mode enum code (D24)"),
         ("TOF_DISTANCE_MODE", tof_mode_code, f"active VL53L1X distance mode: {tof_mode} (D24, OPUS-2)"),
+        ("TOF_RANGE_MAX_MM", P.TOF_MODE_RANGE_MAX_MM[tof_mode],
+         f"VL53L1X max valid range for {tof_mode} mode (mm, D24, CARBON-R5-1)"),
         ("TOF_ROI_SPADS", P.TOF_ROI_SPADS, "range sensor ROI side (SPADs, D24)"),
         ("TOF_ROI_HALF_FOV_DEG", P.TOF_ROI_HALF_FOV_DEG, "range sensor ROI half angle (deg, D24)"),
         ("TOF_STALE_MS", P.TOF_STALE_MS, "range data timeout (ms, D24)"),

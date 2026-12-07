@@ -58,7 +58,7 @@ constexpr uint32_t kClosedLoopAfterUs = 4000u;
 // (Neon review 2026-12-02, minor). Normal traffic is about 3 CAN frames and 50 link bytes a millisecond.
 constexpr uint16_t kCanReadsPerPass = 64;
 constexpr uint16_t kLinkBytesPerPass = 256;
-constexpr uint32_t kTofPollMs = 2u;
+constexpr uint32_t kTofPollMs = 4u;
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 
 dog1::Supervisor gSupervisor(pr::COMMAND_TIMEOUT_MS, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
