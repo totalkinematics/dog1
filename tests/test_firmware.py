@@ -760,8 +760,8 @@ def test_driver_settings_name_every_mode_and_order_the_watchdog():
         "print('factory abs_spi_cs_gpio_pin:', odrv0.axis0.encoder.config.abs_spi_cs_gpio_pin)"
     assert "odrv0.reboot()" in xc.render(5, stage="watchdog")
     for ln in xc.render(5, stage="check").splitlines()[1:]:
-        if "odrv0.axis1." in ln:
-            assert ln.startswith("not hasattr(odrv0, 'axis1') or "), ln
+        if "odrv0.axis1." in ln and ln.lstrip().startswith("("):
+            assert "not hasattr(odrv0, 'axis1') or " in ln, ln
 
 
 def test_driver_settings_read_back_catches_a_small_gain_error():
@@ -779,22 +779,45 @@ def test_driver_settings_read_back_catches_a_small_gain_error():
     def f32(v: float) -> float:
         return struct.unpack("<f", struct.pack("<f", v))[0]
 
+    enums = {
+        "PROTOCOL_SIMPLE": 1,
+        "MOTOR_TYPE_HIGH_CURRENT": 0,
+        "ENCODER_MODE_SPI_ABS_AMS": 257,
+        "CONTROL_MODE_POSITION_CONTROL": 3,
+        "INPUT_MODE_PASSTHROUGH": 1,
+    }
+
     def board(overrides=None):
         root = types.SimpleNamespace()
-        for name, value, _ in xc.settings(5) + xc.watchdog():
+        items = [
+            ("odrv0.can.config.baud_rate", P.CAN_BAUD),
+            *((n, v) for n, v, _ in xc.settings(5) + xc.watchdog()),
+            ("odrv0.axis0.motor.config.pre_calibrated", True),
+            ("odrv0.axis0.encoder.config.pre_calibrated", True),
+        ]
+        for name, value in items:
             value = (overrides or {}).get(name, value)
+            if isinstance(value, str) and value in enums:
+                value = enums[value]
+            elif isinstance(value, float):
+                value = f32(value)
             obj, parts = root, name.split(".")[1:]
             for p in parts[:-1]:
                 if not hasattr(obj, p):
                     setattr(obj, p, types.SimpleNamespace())
                 obj = getattr(obj, p)
-            setattr(obj, parts[-1], f32(value) if isinstance(value, float) else value)
+            setattr(obj, parts[-1], value)
         return root
 
-    floats = [ln for ln in xc.render(5, stage="check").splitlines()[1:] if ln.startswith("abs(")]
+    script = xc.render(5, stage="check")
+    floats = [ln for ln in script.splitlines() if "abs(" in ln]
 
     def ok(odrv0) -> bool:
-        return all(eval(ln, {"odrv0": odrv0}) for ln in floats)
+        try:
+            exec(compile(script, "<odrivetool>", "exec"), {"odrv0": odrv0, **enums})
+            return True
+        except AssertionError:
+            return False
 
     vg = "odrv0.axis0.controller.config.vel_gain"
     v = {n: val for n, val, _ in xc.settings(5)}[vg]
@@ -985,12 +1008,14 @@ def test_driver_settings():
     w = {name.split(".", 1)[1]: value for name, value, _ in xc.watchdog()}
     assert w["axis0.config.enable_watchdog"] is True and w["axis0.config.watchdog_timeout"] == P.DRIVER_WATCHDOG_S
     assert "odrv0.axis0.config.enable_watchdog = True" in xc.render(5, stage="watchdog")
-    check = xc.render(5, stage="check").splitlines()[1:]
-    assert "odrv0.axis0.config.enable_watchdog == True" in check
-    assert f"odrv0.can.config.baud_rate == {P.CAN_BAUD}" in check
-    assert "not hasattr(odrv0, 'axis1') or odrv0.axis1.config.can_node_id == 63" in check
-    assert "odrv0.axis0.encoder.config.pre_calibrated == True" in check
-    assert len(check) == len(s) + len(w) + 3 and not any(" = " in line for line in check)
+    check_script = xc.render(5, stage="check")
+    check_entries = [ln.strip() for ln in check_script.splitlines() if ln.startswith("    (")]
+    assert "('odrv0.axis0.config.enable_watchdog', odrv0.axis0.config.enable_watchdog == True)," in check_entries
+    assert f"('odrv0.can.config.baud_rate', odrv0.can.config.baud_rate == {P.CAN_BAUD})," in check_entries
+    assert "('odrv0.axis1.config.can_node_id', not hasattr(odrv0, 'axis1') or odrv0.axis1.config.can_node_id == 63)," in check_entries
+    assert "('odrv0.axis0.encoder.config.pre_calibrated', odrv0.axis0.encoder.config.pre_calibrated == True)," in check_entries
+    assert len(check_entries) == len(s) + len(w) + 3
+    assert not any("odrv0." in ln and " = " in ln for ln in check_script.splitlines())
     slew_turns = P.JOINT_SPEED_MAX_RAD_S * P.CAPSTAN_RATIO / (2 * math.pi)
     assert s["axis0.controller.config.vel_limit"] >= 1.25 * slew_turns
     assert s["axis0.controller.config.vel_limit"] * 1.2 < P.MOTOR_KV * P.DRIVER_UNDERVOLTAGE_V / 60
