@@ -1,8 +1,10 @@
 """WebSocket server: /video streams JPEG frames, /control bridges the app to the
 Teensy (decisions D25).
 
-The first /control client is the driver; later ones only receive telemetry
-until the driver disconnects. With a token set, a client that does not send it
+The first /control client is the driver; later ones only receive telemetry until
+they explicitly stop/take over or reconnect after the driver disconnects (passive
+viewers are never auto-promoted on disconnect, so an armed robot enters D22
+Holding instead of limp Idle). With a token set, a client that does not send it
 as ?token= is refused at the handshake, on both paths (D41). The bridge never makes commands of its own: if
 the app or the Wi-Fi drops, commands stop and the Teensy holds within its
 300 ms watchdog (D22).
@@ -239,12 +241,19 @@ class Bridge:
         finally:
             closed.cancel()
 
+    def _hello(self, driver: bool, has_driver: bool) -> str:
+        return json.dumps({"type": "hello", **self.info, "driver": driver, "has_driver": has_driver})
+
     async def _control(self, ws: ServerConnection) -> None:
-        if self.driver is None:
+        became_driver = self.driver is None
+        if became_driver:
             self.driver = ws
+        other_viewers = list(self.controls) if became_driver and self.controls else []
         self.controls.add(ws)
         try:
-            await ws.send(json.dumps({"type": "hello", **self.info, "driver": self.driver is ws}))
+            await ws.send(self._hello(self.driver is ws, self.driver is not None))
+            if other_viewers:
+                broadcast(other_viewers, self._hello(False, True))
             async for message in ws:
                 if not isinstance(message, str):
                     continue
@@ -275,10 +284,10 @@ class Bridge:
                 self._demoted = (None, 0.0)
             if self.driver is ws:
                 self.driver = None
+                # Do NOT auto-promote a passive viewer: its disarmed keepalive would send enable=False within
+                # 50 ms and drop an armed robot to limp Idle instead of D22 closed-loop Holding (NEON-4).
                 if self.controls:
-                    nxt = next(iter(self.controls))
-                    self.driver = nxt
-                    broadcast([nxt], json.dumps({"type": "hello", **self.info, "driver": True}))
+                    broadcast(list(self.controls), self._hello(False, False))
 
     def _just_demoted(self, ws: ServerConnection) -> bool:
         """A driver that has just lost the link to another client's stop still has its own disarmed commands in
@@ -287,12 +296,15 @@ class Bridge:
         return old is ws and time.monotonic() - at < DEMOTED_GRACE_S
 
     def _take_over(self, ws: ServerConnection) -> None:
-        """Make ws the driver and tell both. broadcast queues without waiting for either to read it."""
+        """Make ws the driver and tell all clients. broadcast queues without waiting for any to read it."""
         old, self.driver = self.driver, ws
         self._demoted = (old, time.monotonic())
         for c, driving in ((old, False), (ws, True)):
             if c is not None:
-                broadcast([c], json.dumps({"type": "hello", **self.info, "driver": driving}))
+                broadcast([c], self._hello(driving, True))
+        others = [c for c in self.controls if c not in (old, ws)]
+        if others:
+            broadcast(others, self._hello(False, True))
 
 
 async def start_server(bridge: Bridge, host: str, port: int):

@@ -1492,13 +1492,18 @@ def test_bridge_rejects_malformed_origin_with_403_not_500():
 
 
 # ---------------------------------------------------------------------------
-# DOG1-FIRMWARE-PI-SIM-APP-14: Promote viewer on driver disconnect & close cam on init failure
+# DOG1-FIRMWARE-PI-SIM-APP-14 / NEON-4: No passive viewer auto-promotion on disconnect
+# (preserve D22 closed-loop Holding) & close camera on init failure
 # ---------------------------------------------------------------------------
 
-def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failure(monkeypatch):
-    """DOG1-FIRMWARE-PI-SIM-APP-14: (1) when active driver disconnects, a waiting viewer is
-    promoted and sent hello with driver=True; (2) PiCameraSource.start() closes Picamera2 on
-    configure() or start_recording() failure."""
+def test_bridge_notifies_viewer_without_auto_promotion_and_camera_closes_on_failure(monkeypatch):
+    """NEON-4 / DOG1-FIRMWARE-PI-SIM-APP-14:
+    (1) When the active driver disconnects while a passive viewer is connected, Bridge must NOT
+    auto-promote the viewer (which would send enable=False and drop an armed robot from Active to
+    limp Idle instead of D22 Holding); instead broadcast hello{driver: False, has_driver: False}
+    so the Teensy enters Holding and the viewer must explicitly Disarm or reconnect to take control;
+    (2) Live SimServer check proves an armed robot enters Holding (not Idle) on driver drop;
+    (3) PiCameraSource.start() closes Picamera2 on configure() or start_recording() failure."""
     import asyncio
     import json
     import sys
@@ -1506,6 +1511,7 @@ def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failur
 
     from websockets.asyncio.client import connect
 
+    from conftest import PY, free_port, stop, wait_port
     from dog1_pi.camera import LatestFrame, PiCameraSource
     from dog1_pi.server import Bridge, start_server
 
@@ -1519,11 +1525,27 @@ def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failur
             c1 = await connect(url)
             c2 = await connect(url)
             try:
-                assert json.loads(await c1.recv())["driver"] is True
-                assert json.loads(await c2.recv())["driver"] is False
+                h1 = json.loads(await c1.recv())
+                h2 = json.loads(await c2.recv())
+                assert h1["driver"] is True and h1["has_driver"] is True, h1
+                assert h2["driver"] is False and h2["has_driver"] is True, h2
                 await c1.close()
-                promoted = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
-                assert promoted["type"] == "hello" and promoted["driver"] is True, promoted
+                notice = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert notice["type"] == "hello" and notice["driver"] is False and notice["has_driver"] is False, notice
+                assert bridge.driver is None
+                # Reconnecting as a new client claims control and notifies remaining viewers has_driver=True.
+                async with connect(url) as c3:
+                    h3 = json.loads(await asyncio.wait_for(c3.recv(), 2.0))
+                    assert h3["driver"] is True and h3["has_driver"] is True, h3
+                    n2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                    assert n2["driver"] is False and n2["has_driver"] is True, n2
+                # After c3 disconnects, c2 is notified again; explicit Disarm claims control cleanly.
+                n2_drop = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert n2_drop["driver"] is False and n2_drop["has_driver"] is False, n2_drop
+                assert bridge.driver is None
+                await c2.send(json.dumps({"type": "command", "enable": False}))
+                took = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert took["type"] == "hello" and took["driver"] is True and took["has_driver"] is True, took
                 assert bridge.driver is not None
             finally:
                 await c1.close()
@@ -1535,7 +1557,82 @@ def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failur
 
     asyncio.run(body())
 
-    # Part 2: PiCameraSource.start() must close cam if configure() or start_recording() fails.
+    # Live SimServer D22 parity check: armed driver drops with passive viewer connected -> robot enters Holding!
+    sim_port = free_port()
+    sim_proc = subprocess.Popen(
+        [PY, "sim/sim_server.py", "--port", str(sim_port), "--fps", "0"],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_port(sim_port, sim_proc, 120)
+        url = f"ws://127.0.0.1:{sim_port}/control"
+
+        async def sim_body():
+            c1 = await connect(url)
+            c2 = await connect(url)
+            try:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                # Arm via c1 (enable edge False -> True).
+                await c1.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.08)
+                await c1.send(json.dumps({"type": "command", "enable": True, "gait": "stand"}))
+
+                async def wait_mode(ws, want, timeout=3.0):
+                    end = asyncio.get_running_loop().time() + timeout
+                    last = None
+                    while asyncio.get_running_loop().time() < end:
+                        raw = await asyncio.wait_for(ws.recv(), max(0.05, end - asyncio.get_running_loop().time()))
+                        m = json.loads(raw)
+                        if m.get("type") == "telemetry":
+                            last = m.get("mode")
+                            if last == want:
+                                return m
+                    raise AssertionError(f"timed out waiting for mode={want!r}, last={last!r}")
+
+                await wait_mode(c1, "active")
+                await wait_mode(c2, "active")  # drain c2's pre-arm telemetry so every subsequent frame is post-arm
+                # Driver c1 drops! Passive viewer c2 mimics RobotLink: sends enable=False ONLY if driver==True.
+                await c1.close()
+                saw_no_driver_hello = False
+                seen_modes = []
+                end = asyncio.get_running_loop().time() + 1.2
+                while asyncio.get_running_loop().time() < end:
+                    raw = await asyncio.wait_for(c2.recv(), 1.0)
+                    m = json.loads(raw)
+                    if m.get("type") == "hello":
+                        assert m["driver"] is False, f"NEON-4: passive viewer auto-promoted on disconnect: {m}"
+                        assert m["has_driver"] is False, m
+                        saw_no_driver_hello = True
+                    elif m.get("type") == "telemetry":
+                        seen_modes.append(m["mode"])
+                        assert m["mode"] != "idle", f"NEON-4: armed robot collapsed to limp idle instead of holding! {seen_modes}"
+                        if m["mode"] == "holding" and saw_no_driver_hello:
+                            break
+                assert saw_no_driver_hello, "viewer was not notified of driver disconnect"
+                assert "holding" in seen_modes, f"robot did not enter D22 holding after driver disconnect: {seen_modes}"
+
+                # Explicit Disarm from viewer claims control and transitions Holding -> Idle.
+                await c2.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                took_control = False
+                idle_reached = False
+                end = asyncio.get_running_loop().time() + 2.0
+                while asyncio.get_running_loop().time() < end and not (took_control and idle_reached):
+                    m = json.loads(await asyncio.wait_for(c2.recv(), 1.0))
+                    if m.get("type") == "hello" and m.get("driver") is True:
+                        took_control = True
+                    elif m.get("type") == "telemetry" and m.get("mode") == "idle":
+                        idle_reached = True
+                assert took_control and idle_reached, (took_control, idle_reached)
+            finally:
+                await c1.close()
+                await c2.close()
+
+        asyncio.run(sim_body())
+    finally:
+        stop(sim_proc)
+
+    # Part 3: PiCameraSource.start() must close cam if configure() or start_recording() fails.
     for fail_step in ("configure", "start_recording"):
         closed = []
 
@@ -1673,9 +1770,35 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true, bubbles: true, cancelable: true}))")
             assert cdp.eval("window.dog1.arm.state") == "off", "Meta+Escape failed to disarm"
 
+            # NEON-5: receiving telemetry with mode === 'fault' must disarm arm state so #drive-readout
+            # never shows 'on' or keeps sending enable: true through Fault / Clear fault.
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") != "off"
+            cdp.eval("""(() => {
+              const t = {...(window.dog1.state.telemetry || {}), type: 'telemetry', mode: 'fault', fault: 'tilt'};
+              window.dog1.state.link.dispatchEvent(new CustomEvent('telemetry', {detail: t}));
+            })()""")
+            assert cdp.eval("window.dog1.arm.state") == "off", "NEON-5: arm.state stayed armed after mode==='fault' telemetry"
+            time.sleep(0.15)
+            readout = cdp.eval("document.getElementById('drive-readout').textContent")
+            assert readout.startswith("disarmed"), f"NEON-5: #drive-readout showed armed during fault: {readout}"
+            cdp.eval("document.getElementById('clear-fault').click()")
+            assert cdp.eval("window.dog1.state.clearFault") > 0, "Clear fault should remain clickable when driver"
+            assert cdp.eval("window.dog1.arm.state") == "off", "Clear fault must keep arm disarmed"
+
+            # NEON-4 (app UI): hello{driver: false, has_driver: false} notifies viewer clearly without auto-promoting.
+            cdp.eval("""(() => {
+              const link = window.dog1.state.link;
+              link.driver = false;
+              link.dispatchEvent(new CustomEvent('hello', {detail: {type: 'hello', driver: false, has_driver: false}}));
+              link.dispatchEvent(new CustomEvent('status', {detail: {control: true, video: false, driver: false}}));
+            })()""")
+            pill_text = cdp.eval("document.getElementById('link-status').textContent")
+            assert "no driver" in pill_text.lower(), f"NEON-4: viewer status did not report driver disconnect: {pill_text}"
+
             # DOG1-FIRMWARE-PI-SIM-APP-8: Arm must refuse while faulted; viewer Clear fault must not fire
             # or piggyback onto Disarm; connect() must clear keys and clearFault.
-            cdp.eval("window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'}")
+            cdp.eval("window.dog1.state.link.driver = true; window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'}")
             cdp.eval("document.getElementById('arm').click()")
             assert cdp.eval("window.dog1.arm.state") == "off", "armed while telemetry.mode === 'fault'"
 
