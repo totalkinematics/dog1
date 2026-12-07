@@ -108,6 +108,10 @@ TOF_PERIOD_MS = 40             # 25 Hz: >= TOF_TIMING_BUDGET_US + 4 ms guard (ST
 TOF_TIMING_BUDGET_US = 33000   # >= 33 ms Long-mode minimum (also valid in Short mode; Audit 2026-12-07)
 TOF_ROI_SPADS = 8              # 8x8 of 16x16 SPADs: about half the 27 deg FOV
 TOF_DISTANCE_MODE = "short"    # Short mode: 1.36 m dark / 1.35 m bright ambient (Long drops to 73 cm; ST VL53L1X, OPUS-2)
+# Maximum valid range by distance mode (mm, ST VL53L1X datasheet: Short 1350 mm bright / 1360 mm dark;
+# Medium 2900 mm / Long 3600 mm dark). Simulator applies TOF_RANGE_MAX_MM so out-of-range returns go stale (OPUS-R4-9).
+TOF_MODE_RANGE_MAX_MM = {"short": 1350.0, "medium": 2900.0, "long": 3600.0}
+TOF_RANGE_MAX_MM = TOF_MODE_RANGE_MAX_MM[TOF_DISTANCE_MODE]
 # TOF_ROI_HALF_FOV_DEG is defined after TOF_FOV_DEG in the perception section.
 TOF_STALE_MS = 200
 OBSTACLE_GROUND_MARGIN = 100.0 # range this much shorter than the nearest ground return

@@ -61,7 +61,7 @@ _SIGNATURES = {
     "dog1_dj_kept": (_i, [_v]),
     "dog1_arm_pose_allowed": (_i, [_i, _fp]),
     "dog1_follow_error": (_f, [_f, _f, _f]),
-    "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, ctypes.POINTER(_u)]),
+    "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, _i, ctypes.POINTER(_u)]),
     "dog1_gait_new": (_v, []),
     "dog1_gait_free": (None, [_v]),
     "dog1_gait_reset": (None, [_v]),
@@ -193,13 +193,14 @@ def follow_errors(targets, measured, rates) -> np.ndarray:
     return np.array([follow_error(float(t), float(m), float(r)) for t, m, r in zip(targets, measured, rates)])
 
 
-def step_targets(targets, requests, have, max_step: float) -> tuple[np.ndarray, bool, int]:
-    """One control tick for the four legs: (new targets 4x3, every leg reached, requests rejected)."""
+def step_targets(targets, requests, have, dt: float, settling: bool = False) -> tuple[np.ndarray, bool, int]:
+    """One control tick for the four legs: (new targets 4x3, every leg reached, requests rejected).
+    The firmware itself selects ARM_SPEED_MAX_RAD_S when settling else JOINT_SPEED_MAX_RAD_S (D44)."""
     t = np.ascontiguousarray(np.asarray(targets, dtype=np.float32).reshape(12))
     r = np.ascontiguousarray(np.asarray(requests, dtype=np.float32).reshape(12))
     h = (ctypes.c_int * 4)(*[int(bool(x)) for x in have])
     n = ctypes.c_uint(0)
-    reached = lib().dog1_step_targets(_p(t), _p(r), h, max_step, ctypes.byref(n))
+    reached = lib().dog1_step_targets(_p(t), _p(r), h, dt, int(bool(settling)), ctypes.byref(n))
     return t.reshape(4, 3).astype(float), bool(reached), int(n.value)
 
 

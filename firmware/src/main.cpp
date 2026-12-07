@@ -18,6 +18,7 @@
 #include "sensing.h"
 #include "sensors_hw.h"
 #include "tx_pace.h"
+#include "usb_report.h"
 
 namespace {
 
@@ -89,6 +90,7 @@ bool gTofReady = false;
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
 
 uint32_t gTxDropped = 0;  // frames the transmit queue refused, on the self-test line
+uint32_t gUsbReportsDropped = 0;  // 1 Hz USB debug lines skipped when host is closed/stalled (D38, OPUS-R4-2)
 dog1::TxPacer gPacer(kTxHeld, kTxReserve, kTxDrainPerMs, kCmdPeriodUs, kEncoderPeriodUs, kIqPeriodUs, kVbusPeriodUs,
                      dog1::kNodeCount);
 void writeFrame(const od::Frame& f) {
@@ -367,8 +369,7 @@ void controlTick(uint32_t now_ms) {
       have[l] = dog1::inverseKinematics(kLegs[l], feet[l], req[l]);
     }
   }
-  const float speed = gSettling ? pr::ARM_SPEED_MAX_RAD_S : pr::JOINT_SPEED_MAX_RAD_S;
-  if (dog1::stepTargets(gTarget, req, have, speed * kDt, gRejected)) gSettling = false;
+  if (dog1::stepTargets(gTarget, req, have, kDt, gSettling, gRejected)) gSettling = false;
 }
 
 void sendTelemetry(uint32_t now_ms) {
@@ -596,33 +597,21 @@ void loop() {
   }
   if (nowMs - lastReport >= 1000u) {
     lastReport = nowMs;
-    Serial.print("dog1 self-test ");
-    Serial.print(gSelfTestOk ? "ok" : "FAILED");
-    Serial.print(", mode ");
-    Serial.print(modeName(gMode));
-    Serial.print(", rejected targets ");
-    Serial.print(gRejected);
-    Serial.print(", CAN frames dropped ");
-    Serial.print(gTxDropped);
-    Serial.print(", CAN rx dropped ");
-    Serial.print(dog1::canhw::rxDropped());
-    Serial.print(", imu ");
-    Serial.print(gImuReady ? "ok" : "missing");
-    Serial.print(", range sensor ");
-    Serial.print(gTofReady ? "ok" : "missing");
-    // Commissioning reads this against FOLLOW_ERROR_MAX_RAD (D45; Neon review 2026-12-02, C31).
-    Serial.print(", follow peak ");
-    Serial.print(static_cast<double>(gSupervisor.followPeak()), 3);
-    Serial.print(" rad node ");
-    Serial.print(gSupervisor.followPeakNode());
-    // Raw 12-bit FSR ADC counts in leg order FL, FR, BL, BR (docs/calibration.md sec 5, DOG1-CAD-BOM-DOCS-10).
-    Serial.print(", fsr ");
-    Serial.print(gFsrRaw[0]);
-    Serial.print(' ');
-    Serial.print(gFsrRaw[1]);
-    Serial.print(' ');
-    Serial.print(gFsrRaw[2]);
-    Serial.print(' ');
-    Serial.println(gFsrRaw[3]);
+    // Non-blocking 1 Hz USB debug report (D38, OPUS-R4-2): never stall loop() past the 100 ms driver watchdog.
+    // Commissioning reads follow peak (D45; Neon review 2026-12-02, C31) and raw 12-bit FSR counts (docs/calibration.md).
+    const dog1::UsbReport report{
+        gSelfTestOk,
+        modeName(gMode),
+        gRejected,
+        gTxDropped,
+        dog1::canhw::rxDropped(),
+        gImuReady,
+        gTofReady,
+        gSupervisor.followPeak(),
+        gSupervisor.followPeakNode(),
+        {gFsrRaw[0], gFsrRaw[1], gFsrRaw[2], gFsrRaw[3]},
+        gUsbReportsDropped,
+    };
+    dog1::writeUsbReportNonBlocking(Serial, report, gUsbReportsDropped);
   }
 }

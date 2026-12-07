@@ -153,7 +153,9 @@ bool armPoseAllowed(Leg leg, const LegJoints& q) {
 }
 
 bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],
-                 float max_step_rad, uint32_t& rejected) {
+                 float dt_s, bool settling, uint32_t& rejected) {
+  const float speed = settling ? param::ARM_SPEED_MAX_RAD_S : param::JOINT_SPEED_MAX_RAD_S;
+  const float max_step_rad = (dt_s > 0.0f && dt_s - dt_s == 0.0f) ? speed * dt_s : 0.0f;
   bool reached = true;
   for (uint8_t l = 0; l < kLegCount; ++l) {
     const LegJoints before = target[l];

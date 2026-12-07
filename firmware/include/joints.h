@@ -105,12 +105,12 @@ LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_
 // far outside may not (D44).
 bool armPoseAllowed(Leg leg, const LegJoints& q);
 
-// One control tick for all four legs: each target steps toward its request by
-// at most max_step_rad; a request that is missing or fails the guard leaves its
-// target alone and counts in rejected. True when every leg's target is on an
-// accepted request.
+// One control tick for all four legs: each target steps toward its request at
+// ARM_SPEED_MAX_RAD_S while `settling` (D44) or JOINT_SPEED_MAX_RAD_S otherwise.
+// A request that is missing or fails the guard leaves its target alone and counts
+// in rejected. True when every leg's target is on an accepted request.
 bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],
-                 float max_step_rad, uint32_t& rejected);
+                 float dt_s, bool settling, uint32_t& rejected);
 
 // Accept a requested pose only if it is allowed for this leg; then write the
 // next rate-limited target to `next`. Returns false and leaves `next` alone

@@ -75,8 +75,9 @@ class Controller:
         if self.t_ms >= self.next_tof_ms:
             self.next_tof_ms = self.t_ms + int(P.TOF_PERIOD_MS)
             r = float(self.data.sensor("tof").data[0])
-            valid = r >= 0.0
-            self.range_mm = r / MM if valid else 0.0
+            range_mm = r / MM
+            valid = r >= 0.0 and range_mm <= P.TOF_RANGE_MAX_MM
+            self.range_mm = range_mm if valid else 0.0
             self.obstacle.on_reading(self.t_ms, valid, self.range_mm, self.pitch_up)
 
     def obstacle_blocked(self) -> bool:
@@ -96,8 +97,6 @@ class Controller:
             feet = self.gait.step(self.dt, vx, vy, wz, trot, shift)
         else:
             feet = None
-        speed = P.ARM_SPEED_MAX_RAD_S if settling else P.JOINT_SPEED_MAX_RAD_S
-        max_step = speed * self.dt
         cur = np.array([self.targets[leg] for leg in M.LEGS], dtype=float)
         req = np.zeros((len(M.LEGS), 3), dtype=float)
         have = []
@@ -108,7 +107,7 @@ class Controller:
             else:
                 req[i] = r
                 have.append(True)
-        nxt, reached, rej = fw.step_targets(cur, req, have, max_step)
+        nxt, reached, rej = fw.step_targets(cur, req, have, self.dt, settling=settling)
         self.rejected += rej
         for i, leg in enumerate(M.LEGS):
             self.targets[leg] = nxt[i]

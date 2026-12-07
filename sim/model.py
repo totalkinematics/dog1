@@ -119,8 +119,6 @@ def _leg_xml(leg: str, ea0, eb0, k0, f0) -> str:
     origin = _v(sx * P.BODY_LENGTH / 2 * MM, side * P.ABAD_AXIS_Y * MM, P.ABAD_AXIS_Z * MM)
     lp = side * P.LEG_HIP_OFFSET_E
     r_link = P.LINK_WIDTH / 2 * MM
-    ra = math.radians(P.ABAD_RANGE_DEG)
-    rqa, rqb = math.radians(P.JOINT_A_RANGE_DEG), math.radians(P.JOINT_B_RANGE_DEG)
     motors = []
     y0 = side * (P.PITCH_MOTOR_FACE_Y - P.MOTOR_HEIGHT - P.ABAD_AXIS_Y) * MM
     y1 = side * (P.PITCH_MOTOR_FACE_Y - P.ABAD_AXIS_Y) * MM
@@ -135,13 +133,13 @@ def _leg_xml(leg: str, ea0, eb0, k0, f0) -> str:
     r_foot = P.FOOT_BALL_DIAMETER / 2 * MM
     return f"""
     <body name="{leg}_abad" pos="{origin}">
-      <joint name="{leg}_abad" axis="{_v(side, 0, 0)}" range="{_v(-ra, ra)}" class="actuated"/>
+      <joint name="{leg}_abad" axis="{_v(side, 0, 0)}" class="actuated"/>
       <geom name="{leg}_carrier" type="box" pos="{_v(sx * 0.037, -side * 0.007, 0.016)}" size="0.05 0.03 0.06"
             mass="{P.MASS_CARRIER_STRUCTURE:.6g}" material="printed"/>
       {motors[0]}
       {motors[1]}
       <body name="{leg}_crank_a" pos="{_v(0, lp * MM, 0)}">
-        <joint name="{leg}_a" axis="0 -1 0" range="{_v(-rqa, rqa)}" class="actuated"/>
+        <joint name="{leg}_a" axis="0 -1 0" class="actuated"/>
         <geom name="{leg}_crank_a" type="capsule" fromto="0 0 0 {_p3(ea0)}" size="{r_link:.6g}"
               mass="{P.MASS_LEG_LINK:.6g}" material="link"/>
         <body name="{leg}_distal_front" pos="{_p3(ea0)}">
@@ -152,7 +150,7 @@ def _leg_xml(leg: str, ea0, eb0, k0, f0) -> str:
         </body>
       </body>
       <body name="{leg}_crank_b" pos="{_v(0, lp * MM, 0)}">
-        <joint name="{leg}_b" axis="0 -1 0" range="{_v(-rqb, rqb)}" class="actuated"/>
+        <joint name="{leg}_b" axis="0 -1 0" class="actuated"/>
         <geom name="{leg}_crank_b" type="capsule" fromto="0 0 0 {_p3(eb0)}" size="{r_link:.6g}"
               mass="{P.MASS_LEG_LINK:.6g}" material="link"/>
         <body name="{leg}_distal_rear" pos="{_p3(eb0)}">
@@ -213,13 +211,14 @@ def mjcf() -> str:
         f'anchor="{_p3(k0 - ea0)}" solref="0.004 1"/>'
         for leg in LEGS
     )
+    # No joint range or actuator ctrlrange hard stops (dog1 has no physical hard stops, D43):
+    # the firmware joint guard and D44 arm-pose check are the only limits, keeping forcerange (OPUS-R4-7).
     acts = []
     for leg in LEGS:
-        for j, rng in (("abad", P.ABAD_RANGE_DEG), ("a", P.JOINT_A_RANGE_DEG), ("b", P.JOINT_B_RANGE_DEG)):
-            r = math.radians(rng)
+        for j in JOINTS:
             acts.append(
                 f'    <position name="{leg}_{j}" joint="{leg}_{j}" kp="{P.SIM_JOINT_KP:.6g}" kv="{P.SIM_JOINT_KV:.6g}" '
-                f'ctrlrange="{_v(-r, r)}" forcerange="{_v(-P.JOINT_TORQUE_MAX, P.JOINT_TORQUE_MAX)}"/>'
+                f'forcerange="{_v(-P.JOINT_TORQUE_MAX, P.JOINT_TORQUE_MAX)}"/>'
             )
     touches = "\n".join(f'    <touch name="{leg}_touch" site="{leg}_foot"/>' for leg in LEGS)
     mu = P.SIM_FOOT_FRICTION

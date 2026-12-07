@@ -3,6 +3,8 @@ against the firmware kinematics, and the actuated DOF count."""
 
 import json
 
+import pytest
+
 from conftest import PY, ROOT, run, tail
 from sim import model as M
 
@@ -198,3 +200,142 @@ def test_healthy_trot_and_fast_slider_moves_do_not_fault():
                 for _ in range(150):
                     tick(joints=req)
     assert peak > P.FOLLOW_ERROR_MAX_RAD                    # the steps did lag past the limit
+
+
+def test_sim_has_no_phantom_joint_hard_stops_and_matches_d44_arm_pose():
+    """Council R4 (OPUS-R4-7): dog1 has no physical joint hard stops (D43). MuJoCo joint range
+    and actuator ctrlrange must be unclipped (forcerange kept) so poses past a per-joint limit
+    stay past it and fault Pose (3) on arming, and poses in the widened D44 band arm and settle
+    at <= 1 rad/s just like hardware."""
+    import math
+    import socket
+
+    import mujoco
+    import numpy as np
+
+    from cad import parameters as P
+    from dog1_pi.link import FLAG_ENABLE, Command, GaitMode
+    from sim import firmware_lib as fw
+    from sim.sim_server import MODE_ACTIVE, MODE_FAULT, SimRobot
+
+    model = M.load()
+    for leg in M.LEGS:
+        for j in M.JOINTS:
+            jid = model.joint(f"{leg}_{j}").id
+            aid = model.actuator(f"{leg}_{j}").id
+            assert model.jnt_limited[jid] == 0, f"{leg}_{j} still has a MuJoCo joint hard stop"
+            assert model.actuator_ctrllimited[aid] == 0, f"{leg}_{j} still clamps ctrlrange"
+            assert model.actuator_forcelimited[aid] == 1, f"{leg}_{j} lost actuator forcerange"
+            assert model.actuator_forcerange[aid, 1] == pytest.approx(P.JOINT_TORQUE_MAX, rel=1e-5)
+
+    a, b = socket.socketpair()
+    for s in (a, b):
+        s.setblocking(False)
+    try:
+        # (A) FR at [35 deg, 0, 0]: outside armPoseAllowed (> 30 / 0.9 = 33.33 deg).
+        # Hold 100 ms in Idle: must NOT be pushed back inside 30 deg, and enabling must fault Pose (3, node 4).
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+        past = np.radians([35.0, 0.0, 0.0])
+        assert not fw.arm_pose_allowed(1, past)
+        M.set_leg(robot.model, robot.data, "FR", past)
+        robot.ctl.targets["FR"] = past.copy()
+        for j, val in zip(M.JOINTS, past):
+            robot.data.ctrl[M.ctrl_index(robot.model, "FR", j)] = float(val)
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=1, flags=0, gait=GaitMode.STAND).encode())
+        for k in range(100):
+            if k % 40 == 0:
+                a.send(Command(seq=(2 + k // 40) & 0xFF, flags=0, gait=GaitMode.STAND).encode())
+            robot._tick()
+        fr_abad_deg = math.degrees(float(robot.data.qpos[robot.model.joint("FR_abad").qposadr[0]]))
+        assert fr_abad_deg >= 34.5, f"OPUS-R4-7: FR_abad pushed back to {fr_abad_deg:.2f} deg in Idle"
+
+        a.send(Command(seq=10, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        for _ in range(5):
+            robot._tick()
+        assert robot.mode == MODE_FAULT and (robot.sup.fault(), robot.sup.fault_node()) == (3, 4), (
+            robot.mode, robot.sup.fault(), robot.sup.fault_node(),
+        )
+
+        # (B) FR at [32 deg, 0, 0]: outside allowed (30 deg) but inside D44 widened arm band (33.33 deg).
+        # Hold 100 ms in Idle: must stay >= 31.5 deg, arm cleanly, and settle at <= 1 rad/s.
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+        band = np.radians([32.0, 0.0, 0.0])
+        assert not fw.allowed(1, band) and fw.arm_pose_allowed(1, band)
+        M.set_leg(robot.model, robot.data, "FR", band)
+        robot.ctl.targets["FR"] = band.copy()
+        for j, val in zip(M.JOINTS, band):
+            robot.data.ctrl[M.ctrl_index(robot.model, "FR", j)] = float(val)
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=20, flags=0, gait=GaitMode.STAND).encode())
+        for k in range(100):
+            if k % 40 == 0:
+                a.send(Command(seq=(21 + k // 40) & 0xFF, flags=0, gait=GaitMode.STAND).encode())
+            robot._tick()
+        fr_abad_deg = math.degrees(float(robot.data.qpos[robot.model.joint("FR_abad").qposadr[0]]))
+        assert fr_abad_deg >= 31.5, f"OPUS-R4-7: FR_abad clamped to {fr_abad_deg:.2f} deg in Idle"
+
+        a.send(Command(seq=30, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        for _ in range(15):
+            robot._tick()
+            if robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed():
+                break
+        assert robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed()
+        arm_step = P.ARM_SPEED_MAX_RAD_S * robot.ctl.dt
+        peak_step = 0.0
+        for _ in range(30):
+            prev = robot.ctl.targets["FR"].copy()
+            robot._tick()
+            step = float(np.abs(robot.ctl.targets["FR"] - prev).max())
+            peak_step = max(peak_step, step)
+            assert step <= arm_step + 1e-5, f"widened-band settle slewed at {step / robot.ctl.dt:.2f} rad/s"
+        assert peak_step >= 0.5 * arm_step and robot.settling is True
+    finally:
+        a.close()
+        b.close()
+
+
+def test_sim_tof_enforces_short_mode_max_range_and_goes_stale():
+    """Council R4 (OPUS-R4-9): simulated VL53L1X must enforce TOF_RANGE_MAX_MM (1350 mm in Short
+    mode) so pitching 10 deg nose-up produces invalid readings and blocks forward walking after
+    TOF_STALE_MS (200 ms), matching real hardware."""
+    import math
+
+    import mujoco
+
+    from cad import parameters as P
+    from sim import dog1_sim as S
+
+    assert P.TOF_DISTANCE_MODE == "short"
+    assert P.TOF_RANGE_MAX_MM == P.TOF_MODE_RANGE_MAX_MM[P.TOF_DISTANCE_MODE] == 1350.0
+
+    model = M.load()
+    data = mujoco.MjData(model)
+    M.reset_stand(model, data)
+    ctl = S.Controller(model, data)
+
+    # Level stance: ~965 mm ground return is within Short mode's 1350 mm cap -> valid & clear.
+    for _ in range(100):
+        ctl.hold()
+    assert not ctl.obstacle_blocked()
+    assert 900.0 < ctl.range_mm < 1050.0, ctl.range_mm
+
+    # Pitch torso 10 deg nose-up (rotation about +Y by -10 deg -> pitch_up = +10 deg) for 250 ms.
+    # Ground slant is ~2100 mm > 1350 mm -> treated as invalid -> goes stale (> 200 ms) -> blocked!
+    half = math.radians(-10.0) / 2.0
+    q_up = (math.cos(half), 0.0, math.sin(half), 0.0)
+    for _ in range(250):
+        data.qpos[0:3] = (0.0, 0.0, P.STANDING_HEIGHT_NOM * M.MM)
+        data.qpos[3:7] = q_up
+        data.qvel[:] = 0.0
+        mujoco.mj_forward(model, data)
+        ctl.sense()
+        ctl.t_ms += ctl.dt_ms
+    assert ctl.pitch_up > math.radians(9.0), math.degrees(ctl.pitch_up)
+    assert float(data.sensor("tof").data[0]) > P.TOF_RANGE_MAX_MM * M.MM
+    assert ctl.range_mm == 0.0, f"out-of-range reading was kept as {ctl.range_mm} mm"
+    assert ctl.obstacle_blocked(), "sim ToF failed to go stale past Short-mode max range"

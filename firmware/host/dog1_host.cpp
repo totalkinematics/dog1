@@ -88,7 +88,8 @@ int dog1_arm_pose_allowed(int leg, const float* q) {
 }
 
 // targets and requests: 12 floats, leg-major; have: 4 ints.
-int dog1_step_targets(float* targets, const float* requests, const int* have, float max_step, unsigned int* rejected) {
+int dog1_step_targets(float* targets, const float* requests, const int* have, float dt_s, int settling,
+                      unsigned int* rejected) {
   dog1::LegJoints t[dog1::kLegCount];
   dog1::LegJoints r[dog1::kLegCount];
   bool h[dog1::kLegCount];
@@ -98,7 +99,7 @@ int dog1_step_targets(float* targets, const float* requests, const int* have, fl
     h[l] = have[l] != 0;
   }
   uint32_t n = *rejected;
-  const bool reached = dog1::stepTargets(t, r, h, max_step, n);
+  const bool reached = dog1::stepTargets(t, r, h, dt_s, settling != 0, n);
   *rejected = n;
   for (int l = 0; l < static_cast<int>(dog1::kLegCount); ++l) put(t[l], targets + 3 * l);
   return reached ? 1 : 0;

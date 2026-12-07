@@ -941,24 +941,38 @@ def test_first_reading_takes_the_turn_nearest_zero():
 
 def test_arming_settles_slowly_from_the_captured_pose():
     """Arming used to drive every leg from wherever it hung to the stance at 15 rad/s in the same tick
-    (D44). Now the targets start at the measured pose and move at ARM_SPEED_MAX_RAD_S until every leg
-    has reached its first request, and a leg folded far outside its limits cannot arm."""
+    (D44). Now stepTargets itself selects ARM_SPEED_MAX_RAD_S when settling=True and
+    JOINT_SPEED_MAX_RAD_S when settling=False (OPUS-R4-6), main.cpp passes gSettling into it,
+    and a leg folded far outside its limits cannot arm."""
+    dt = 0.001
     stance = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)])
     captured = stance + np.radians([[5.0, -40.0, 35.0]] * 4)
     assert all(fw.allowed(leg, captured[leg]) for leg in range(4))
-    step = P.ARM_SPEED_MAX_RAD_S * 0.001
+    arm_step = P.ARM_SPEED_MAX_RAD_S * dt
     t, ticks = captured.copy(), 0
     while True:
         prev = t
-        t, reached, rejected = fw.step_targets(t, stance, [True] * 4, step)
-        assert rejected == 0 and np.abs(t - prev).max() <= step + 1e-6
+        t, reached, rejected = fw.step_targets(t, stance, [True] * 4, dt, settling=True)
+        assert rejected == 0 and np.abs(t - prev).max() <= arm_step + 1e-6
         ticks += 1
         if reached:
             break
         assert ticks < 5000
     assert np.allclose(t, stance, atol=1e-5)
-    assert ticks >= np.abs(captured - stance).max() / step - 1   # about 0.7 s, not 47 ms at 15 rad/s
-    _, reached, rejected = fw.step_targets(captured, stance, [True, True, False, True], step)
+    assert ticks >= 690, f"40 deg settle took only {ticks} ms (expected >= 690 ms at 1 rad/s)"
+
+    # With settling=False, stepTargets must advance at the full JOINT_SPEED_MAX_RAD_S * dt rate.
+    fast_step = P.JOINT_SPEED_MAX_RAD_S * dt
+    t_fast, reached_fast, rejected_fast = fw.step_targets(captured, stance, [True] * 4, dt, settling=False)
+    assert not reached_fast and rejected_fast == 0
+    assert np.abs(t_fast - captured).max() == pytest.approx(fast_step, rel=1e-4)
+
+    # Pin main.cpp controlTick wiring so gSettling cannot be dropped in firmware.
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    tick_src = main_src.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
+    assert "dog1::stepTargets(gTarget, req, have, kDt, gSettling, gRejected)" in tick_src
+
+    _, reached, rejected = fw.step_targets(captured, stance, [True, True, False, True], dt, settling=True)
     assert not reached and rejected == 1
 
     edge = np.radians([0.0, 62.0, 30.0])        # just past joint A's +60: may arm
@@ -1321,7 +1335,8 @@ def test_the_peak_counted_following_error_is_kept_for_commissioning():
     assert s.follow_peak() == 0.0                   # each arming starts a new peak
     main = (ROOT / "firmware/src/main.cpp").read_text()
     report = main.split("lastReport = nowMs;", 1)[1]
-    assert "follow peak" in report and "followPeak()" in report and "followPeakNode()" in report
+    usb_fmt = (ROOT / "firmware/src/usb_report.cpp").read_text()
+    assert "follow peak" in usb_fmt and "followPeak()" in report and "followPeakNode()" in report
 
 
 def test_gait_balance_and_obstacle_threshold_survive_bad_inputs():
@@ -1412,3 +1427,206 @@ def test_battery_and_imu_status_reach_the_app():
     assert f"kStatusBatteryLow = 0x{STATUS_BATTERY_LOW:02X}" in src
     assert f"kStatusImuStale = 0x{STATUS_IMU_STALE:02X}" in src
     assert "return od::requestVbus(node);" in (ROOT / "firmware" / "src" / "main.cpp").read_text()  # node 1: the pacer
+
+
+def test_platformio_pins_exact_platform_and_library_versions():
+    """Council R4 (OPUS-R4-10): platformio.ini must pin exact @x.y.z versions for the Teensy
+    platform and every sensor library so fresh builds cannot silently drift."""
+    import configparser
+
+    cfg = configparser.ConfigParser()
+    cfg.read(ROOT / "firmware" / "platformio.ini")
+    env = cfg["env:teensy41"]
+    exact_pin = re.compile(r"^[^^~<>*]+@\d+\.\d+\.\d+$")
+    platform = env["platform"].strip()
+    assert exact_pin.match(platform), f"platform is not pinned to an exact x.y.z version: {platform!r}"
+    deps = [line.strip() for line in env["lib_deps"].splitlines() if line.strip()]
+    assert deps, "expected non-empty lib_deps"
+    for dep in deps:
+        assert exact_pin.match(dep), f"lib_deps entry is not pinned to an exact x.y.z version: {dep!r}"
+
+
+def test_usb_report_is_non_blocking_and_fits_in_one_slot(tmp_path):
+    """Council R4 (OPUS-R4-2): loop() must never block on USB CDC TX (which stalls up to 121 ms
+    past D38's 100 ms ODrive watchdog when the host stops reading). firmware/src/ must contain no
+    blocking Serial.print/println calls, every USB Serial write must be guarded by both !Serial
+    and availableForWrite() >= len, and the formatted report must fit in one 2048-byte USB slot."""
+    import os
+    import subprocess
+
+    for src_file in sorted((ROOT / "firmware" / "src").glob("*.cpp")):
+        text = src_file.read_text()
+        assert not re.search(r"\bSerial\.print(?:ln)?\s*\(", text), (
+            f"blocking USB Serial.print/println found in {src_file.name}"
+        )
+        assert not re.search(r"\bSerial\.write\s*\(", text), (
+            f"unguarded direct Serial.write found in {src_file.name}; use writeUsbReportNonBlocking"
+        )
+
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    report_block = main_src.split("lastReport = nowMs;", 1)[1]
+    assert "writeUsbReportNonBlocking(Serial," in report_block
+
+    usb_h = ROOT / "firmware" / "include" / "usb_report.h"
+    usb_cpp = ROOT / "firmware" / "src" / "usb_report.cpp"
+    assert usb_h.exists() and usb_cpp.exists(), "usb_report.{h,cpp} missing"
+    h_text = usb_h.read_text()
+    assert "if (!serial)" in h_text and "availableForWrite()" in h_text and "serial.write(" in h_text
+
+    harness = tmp_path / "test_usb_report.cpp"
+    harness.write_text(
+        r"""
+#include <cassert>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "usb_report.h"
+
+struct FakeSerial {
+  bool connected = true;
+  int avail = 2048;
+  int write_calls = 0;
+  std::vector<std::string> writes;
+
+  explicit operator bool() const { return connected; }
+  int availableForWrite() const { return avail; }
+  size_t write(const uint8_t* buf, size_t len) {
+    ++write_calls;
+    writes.emplace_back(reinterpret_cast<const char*>(buf), len);
+    return len;
+  }
+};
+
+// Model of Teensy 4 cores/teensy4/usb_serial.c (TX_NUM=4, TX_SIZE=2048) where
+// availableForWrite() sums non-busy slots excluding tx_head, and writing when tx_head is busy
+// would spin for TX_TIMEOUT_MSEC = 120 ms.
+struct Teensy4UsbStub {
+  static constexpr uint32_t kTxNum = 4;
+  static constexpr uint32_t kTxSize = 2048;
+  bool connected = true;
+  bool busy[kTxNum] = {false, false, false, false};
+  uint32_t tx_head = 0;
+  uint32_t stalled_calls = 0;
+  uint32_t written_calls = 0;
+
+  explicit operator bool() const { return connected; }
+
+  int availableForWrite() const {
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < kTxNum; ++i) {
+      if (i == tx_head) continue;
+      if (!busy[i]) sum += kTxSize;
+    }
+    return static_cast<int>(sum);
+  }
+
+  size_t write(const uint8_t* /*buf*/, size_t len) {
+    if (busy[tx_head]) {
+      ++stalled_calls;  // Would have blocked loop() for 121 ms!
+      return 0;
+    }
+    busy[tx_head] = true;
+    tx_head = (tx_head + 1u) % kTxNum;
+    ++written_calls;
+    return len;
+  }
+
+  void hostDrainAll() {
+    for (uint32_t i = 0; i < kTxNum; ++i) busy[i] = false;
+  }
+};
+
+int main() {
+  const dog1::UsbReport base{
+      true, "idle", 0u, 0u, 0u, true, true, 0.1234f, 5u, {100u, 200u, 300u, 400u}, 0u,
+  };
+  char buf[dog1::kUsbReportBufSize];
+  const size_t len = dog1::formatUsbReport(base, buf, sizeof(buf));
+  assert(len > 0 && len < dog1::kUsbReportBufSize && len <= dog1::kUsbTxSlotBytes);
+  const std::string line(buf, len);
+  assert(line.find("dog1 self-test ok") != std::string::npos);
+  assert(line.find(", mode idle") != std::string::npos);
+  assert(line.find(", CAN rx dropped 0") != std::string::npos);
+  assert(line.find(", follow peak 0.123 rad node 5") != std::string::npos);
+  assert(line.find(", fsr 100 200 300 400") != std::string::npos);
+  assert(line.size() >= 2 && line[line.size() - 2] == '\r' && line[line.size() - 1] == '\n');
+
+  // Worst-case lengths (all max counters, extreme/non-finite floats) must stay well within 2048 B.
+  const float peaks[] = {0.0f, -0.0001f, 0.9999f, FLT_MAX, -FLT_MAX, NAN, INFINITY, -INFINITY};
+  for (float p : peaks) {
+    const dog1::UsbReport worst{
+        false, "holding", UINT32_MAX, UINT32_MAX, UINT32_MAX, false, false, p, UINT8_MAX,
+        {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX}, UINT32_MAX,
+    };
+    const size_t wlen = dog1::formatUsbReport(worst, buf, sizeof(buf));
+    assert(wlen > 0 && wlen < dog1::kUsbReportBufSize && wlen <= dog1::kUsbTxSlotBytes);
+    assert(buf[wlen - 2] == '\r' && buf[wlen - 1] == '\n');
+  }
+
+  // Case 1: !Serial (DTR low / host disconnected) -> skip cleanly, 0 writes.
+  FakeSerial s;
+  uint32_t dropped = 0;
+  s.connected = false;
+  s.avail = 4096;
+  assert(!dog1::writeUsbReportNonBlocking(s, base, dropped));
+  assert(s.write_calls == 0 && dropped == 1u);
+
+  // Case 2: connected, availableForWrite() == 0 -> skip cleanly, 0 writes.
+  s.connected = true;
+  s.avail = 0;
+  assert(!dog1::writeUsbReportNonBlocking(s, base, dropped));
+  assert(s.write_calls == 0 && dropped == 2u);
+
+  // Case 3: connected, availableForWrite() == len - 1 (one byte short) -> no partial write!
+  s.avail = static_cast<int>(len - 1u);
+  assert(!dog1::writeUsbReportNonBlocking(s, base, dropped));
+  assert(s.write_calls == 0 && dropped == 3u);
+
+  // Case 4: connected, availableForWrite() == len -> single complete write.
+  s.avail = static_cast<int>(len);
+  dog1::UsbReport with_drops = base;
+  with_drops.usb_reports_dropped = dropped;
+  assert(dog1::writeUsbReportNonBlocking(s, with_drops, dropped));
+  assert(s.write_calls == 1 && dropped == 3u);
+  assert(s.writes[0].find(", usb dropped 3\r\n") != std::string::npos);
+
+  // Case 5: Teensy 4 4-slot queue simulation when host stops reading at t = 5 s for 10 s.
+  Teensy4UsbStub t4;
+  uint32_t t4_dropped = 0;
+  for (int sec = 0; sec < 20; ++sec) {
+    if (sec < 5 || sec >= 15) t4.hostDrainAll();
+    dog1::UsbReport r = base;
+    r.usb_reports_dropped = t4_dropped;
+    dog1::writeUsbReportNonBlocking(t4, r, t4_dropped);
+  }
+  assert(t4.stalled_calls == 0u);  // Zero stalls over the entire 10 s host blackout!
+  assert(t4_dropped > 0u);         // Reports during blackout were cleanly dropped, not blocked.
+  assert(t4.written_calls >= 10u); // Normal reports before and after blackout were delivered.
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "test_usb_report"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx,
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Wdouble-promotion",
+            "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(usb_cpp),
+            str(harness),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
+    subprocess.run([str(exe)], check=True)
