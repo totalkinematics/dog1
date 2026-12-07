@@ -3024,6 +3024,126 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
         stop(sim_proc)
 
 
+def test_supervisor_resume_edge_survives_same_pass_burst():
+    """CARBON-R6-3: Two back-to-back commands {enable: true, resume: true} followed by
+    {enable: true, resume: false} arriving in the same UART/TCP read pass before
+    Supervisor::update() must keep resume_request_ latched until update() consumes it,
+    while a trailing !enable still cancels resume_request_ and drops Holding -> Idle,
+    and stale/out-of-mode resume edges can never fire unexpectedly later."""
+    import socket
+
+    from cad import parameters as P
+    from dog1_pi import link as pi_link
+    from sim import firmware_lib as fw
+    from sim.sim_server import MODE_ACTIVE, MODE_HOLDING, MODE_IDLE, SimRobot
+
+    def feed_drivers(sup, t, state=fw.AXIS_CLOSED_LOOP):
+        for n in range(1, 13):
+            sup.heartbeat(n, t, 0, state)
+            sup.encoder(n, t)
+
+    def put_in_holding(sup, t):
+        # Arm Idle -> Active
+        feed_drivers(sup, t, fw.AXIS_IDLE)
+        sup.command(t, False, False)
+        assert sup.update(t) == MODE_IDLE
+        t += 20
+        feed_drivers(sup, t, fw.AXIS_IDLE)
+        sup.command(t, True, False)
+        assert sup.update(t) == MODE_ACTIVE
+        # Let command timeout expire into Holding
+        for _ in range(int(P.COMMAND_TIMEOUT_MS) // 10 + 4):
+            t += 10
+            feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+            m = sup.update(t)
+        assert m == MODE_HOLDING
+        return t
+
+    # (1) Burst {enable: true, resume: false} -> {enable: true, resume: true} -> {enable: true, resume: false}
+    # before a single update() MUST transition directly Holding -> Active.
+    sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    t = put_in_holding(sup, 0)
+    t += 10
+    feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+    sup.command(t, True, False)
+    sup.command(t, True, True)
+    sup.command(t, True, False)
+    assert sup.update(t) == MODE_ACTIVE, (
+        "CARBON-R6-3: trailing {enable: true, resume: false} in same read pass wiped resume_request_!"
+    )
+
+    # (2) Burst with trailing Disarm {enable: false, resume: false} MUST cancel resume_request_ -> Idle.
+    sup2 = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    t = put_in_holding(sup2, 0)
+    t += 10
+    feed_drivers(sup2, t, fw.AXIS_CLOSED_LOOP)
+    sup2.command(t, True, False)
+    sup2.command(t, True, True)
+    sup2.command(t, False, False)
+    assert sup2.update(t) == MODE_IDLE, "trailing !enable disarm must cancel latched resume_request_"
+
+    # (3) Stale resume_request_ across a command timeout (!fresh) must NOT fire on a later enable=True, resume=False.
+    sup3 = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    t = put_in_holding(sup3, 0)
+    t += 10
+    sup3.command(t, True, False)
+    sup3.command(t, True, True)
+    # Advance past COMMAND_TIMEOUT_MS before update() runs -> !fresh clears stale resume_request_
+    t += int(P.COMMAND_TIMEOUT_MS) + 20
+    feed_drivers(sup3, t, fw.AXIS_CLOSED_LOOP)
+    assert sup3.update(t) == MODE_HOLDING
+    t += 10
+    feed_drivers(sup3, t, fw.AXIS_CLOSED_LOOP)
+    sup3.command(t, True, False)
+    assert sup3.update(t) == MODE_HOLDING, "stale timed-out resume_request_ fired unexpectedly!"
+
+    # (4) Resume burst while in Idle must NOT arm or leak into a later Holding state.
+    sup4 = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    feed_drivers(sup4, 10, fw.AXIS_IDLE)
+    sup4.command(10, True, False)
+    sup4.command(10, True, True)
+    sup4.command(10, True, False)
+    assert sup4.update(10) == MODE_IDLE
+
+    # (5) End-to-end SimRobot single-pass socket burst (191 bytes: 0x1, 0x1, 0x5, 0x5, 0x1).
+    a_sock, b_sock = socket.socketpair()
+    for s in (a_sock, b_sock):
+        s.setblocking(False)
+    try:
+        robot = SimRobot(b_sock, lambda _: None, fps=0.0)
+        robot._setup()
+        a_sock.send(pi_link.Command(seq=1, flags=0, gait=pi_link.GaitMode.STAND).encode())
+        for _ in range(15):
+            robot._tick()
+        a_sock.send(pi_link.Command(seq=2, flags=pi_link.FLAG_ENABLE, gait=pi_link.GaitMode.STAND).encode())
+        for _ in range(15):
+            robot._tick()
+        assert robot.mode == MODE_ACTIVE
+        for _ in range(int(P.COMMAND_TIMEOUT_MS) + 20):
+            robot._tick()
+            if robot.mode == MODE_HOLDING:
+                break
+        assert robot.mode == MODE_HOLDING
+
+        burst = b"".join(
+            pi_link.Command(seq=10 + i, flags=fl, gait=pi_link.GaitMode.STAND).encode()
+            for i, fl in enumerate((
+                pi_link.FLAG_ENABLE,
+                pi_link.FLAG_ENABLE,
+                pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME,
+                pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME,
+                pi_link.FLAG_ENABLE,
+            ))
+        )
+        a_sock.send(burst)
+        robot._tick()
+        assert robot.mode == MODE_ACTIVE, (
+            f"CARBON-R6-3: SimRobot lost Holding resume on single-pass burst (mode={robot.mode})"
+        )
+    finally:
+        a_sock.close()
+        b_sock.close()
+
 
 # ---------------------------------------------------------------------------
 # Council R5 (CARBON-R5-1): VL53L1X non-blocking LPI2C1 timeout/guard,

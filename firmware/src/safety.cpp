@@ -14,10 +14,14 @@ void Supervisor::onCommand(uint32_t now_ms, bool enable, bool resume) {
   last_command_ms_ = now_ms;
   command_seen_ = true;
   if (enable && !enable_) arm_request_ = true;  // rising edge arms from Idle
-  if (!enable) arm_request_ = false;
-  // Rising edge on resume while enabled leaves Holding directly without dropping to limp Idle (NEON-R5-1).
-  if (enable && resume && !resume_) resume_request_ = true;
-  if (!enable || !resume) resume_request_ = false;
+  if (!enable) {
+    arm_request_ = false;
+    resume_request_ = false;
+  }
+  // Rising edge on resume while enabled in Holding leaves Holding directly without dropping to
+  // limp Idle (NEON-R5-1). Keep latched across a trailing {enable: true, resume: false} in the
+  // same UART/TCP burst until update() consumes it (CARBON-R6-3); !enable above still cancels.
+  if (mode_ == Mode::Holding && enable && resume && !resume_) resume_request_ = true;
   enable_ = enable;
   resume_ = resume;
 }
@@ -231,17 +235,21 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(tipped_ ? FaultCode::Tilt : FaultCode::ImuStale, 0);  // tipped at any reading: Tilt
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
-      } else if (fresh && !enable_) {
+      } else if (!fresh) {
+        arm_request_ = false;
+        resume_request_ = false;
+      } else if (!enable_) {
         arm_request_ = false;
         resume_request_ = false;
         mode_ = Mode::Idle;
-      } else if (fresh && enable_ && (arm_request_ || resume_request_)) {
+      } else if (arm_request_ || resume_request_) {
         arm_request_ = false;
         resume_request_ = false;
         mode_ = Mode::Active;
       }
       break;
     case Mode::Fault:
+      resume_request_ = false;
       if (clear_requested_) {
         clear_requested_ = false;  // one tick's request; the app repeats it
         // Answering is enough: the e-stop Fault sends latches an error in every driver
