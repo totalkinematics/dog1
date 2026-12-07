@@ -899,22 +899,42 @@ def test_tof_gen_params_and_hw_enforce_vl53l1x_minimums(tmp_path):
     assert gp.tof_timing(33000, 40, mode="long") == (33000, 40)
     assert gp.tof_timing(40000, 50, mode="long") == (40000, 50)
 
-    # Parity assertion: gp.render(P) MUST emit exact P.TOF_TIMING_BUDGET_US and P.TOF_PERIOD_MS (zero divergence!).
+    # Parity assertion: gp.render(P) MUST emit exact P.TOF_TIMING_BUDGET_US, P.TOF_PERIOD_MS,
+    # and P.TOF_DISTANCE_MODE (single source of truth; OPUS-4 & OPUS-2).
+    assert hasattr(P, "TOF_DISTANCE_MODE"), "OPUS-2: cad/parameters.py must define TOF_DISTANCE_MODE"
+    assert P.TOF_DISTANCE_MODE == "short", f"expected Short mode for outdoor ambient-light range, got {P.TOF_DISTANCE_MODE!r}"
     rendered = gp.render(P)
     assert "clamped to VL53L1X min" not in rendered
     budget = int(re.search(r"TOF_TIMING_BUDGET_US = (\d+)u;", rendered).group(1))
     period = int(re.search(r"TOF_PERIOD_MS = (\d+)u;", rendered).group(1))
+    mode_code = int(re.search(r"TOF_DISTANCE_MODE = (\d+)u;", rendered).group(1))
     assert budget == int(P.TOF_TIMING_BUDGET_US) >= 20000
     assert period == int(P.TOF_PERIOD_MS) and period * 1000 >= budget + 4000
+    assert mode_code == gp.TOF_DISTANCE_MODES[P.TOF_DISTANCE_MODE]
 
-    # Passing a sub-minimum parameters namespace to render() MUST fail loudly.
+    # Passing a sub-minimum parameters namespace or mode/budget mismatch to render() MUST fail loudly.
     bad_P = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
     bad_P.TOF_TIMING_BUDGET_US = 15000
     bad_P.TOF_PERIOD_MS = 20
     with pytest.raises(ValueError, match="TOF_TIMING_BUDGET_US"):
         gp.render(bad_P)
 
-    # Subprocess CLI exit code != 0 when cad.parameters has sub-minimum ToF timing.
+    # OPUS-2: entries() must read P.TOF_DISTANCE_MODE (not a hardcoded "short" literal):
+    # 20000 us / 24 ms is valid in Short mode but MUST fail when P.TOF_DISTANCE_MODE == "long"!
+    long_bad_P = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+    long_bad_P.TOF_DISTANCE_MODE = "long"
+    long_bad_P.TOF_TIMING_BUDGET_US = 20000
+    long_bad_P.TOF_PERIOD_MS = 24
+    with pytest.raises(ValueError, match="33000"):
+        gp.render(long_bad_P)
+
+    bogus_mode_P = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+    bogus_mode_P.TOF_DISTANCE_MODE = "bogus"
+    with pytest.raises(ValueError, match="distance mode"):
+        gp.render(bogus_mode_P)
+
+    # Subprocess CLI exit code != 0 when cad.parameters has sub-minimum ToF timing,
+    # and --check exits 1 when header is missing/stale and 0 when up to date.
     fake_root = tmp_path / "bad_repo"
     (fake_root / "cad").mkdir(parents=True)
     (fake_root / "cad" / "__init__.py").write_text("")
@@ -931,10 +951,38 @@ def test_tof_gen_params_and_hw_enforce_vl53l1x_minimums(tmp_path):
     )
     assert cli.returncode != 0 and "ValueError" in cli.stderr, (cli.returncode, cli.stdout, cli.stderr)
 
-    # Compile the real firmware/lib/sensors_hw/src/tof_hw.cpp against a recording fake VL53L1X.
+    good_root = tmp_path / "good_repo"
+    (good_root / "cad").mkdir(parents=True)
+    (good_root / "cad" / "__init__.py").write_text("")
+    (good_root / "cad" / "parameters.py").write_text((ROOT / "cad" / "parameters.py").read_text())
+    (good_root / "firmware").mkdir()
+    (good_root / "firmware" / "gen_params.py").write_text((ROOT / "firmware" / "gen_params.py").read_text())
+    chk_missing = subprocess.run(
+        [sys.executable, str(good_root / "firmware" / "gen_params.py"), "--check"],
+        env={**os.environ, "PYTHONPATH": str(good_root)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert chk_missing.returncode == 1, (chk_missing.returncode, chk_missing.stdout, chk_missing.stderr)
+    gen_ok = subprocess.run(
+        [sys.executable, str(good_root / "firmware" / "gen_params.py")],
+        env={**os.environ, "PYTHONPATH": str(good_root)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert gen_ok.returncode == 0, (gen_ok.stdout, gen_ok.stderr)
+    chk_ok = subprocess.run(
+        [sys.executable, str(good_root / "firmware" / "gen_params.py"), "--check"],
+        env={**os.environ, "PYTHONPATH": str(good_root)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert chk_ok.returncode == 0, (chk_ok.returncode, chk_ok.stdout, chk_ok.stderr)
+
+    # Compile the real firmware/lib/sensors_hw/src/tof_hw.cpp against a recording fake VL53L1X
+    # and the generated dog1_params.h (Short from cad/parameters.py, plus synthetic Long and
+    # compile-time static_assert failure checks for OPUS-2).
     inc = tmp_path / "inc"
     inc.mkdir()
     (inc / "Wire.h").write_text(FAKE_WIRE_H)
+    (inc / "dog1_params.h").write_text(rendered)
     (inc / "VL53L1X.h").write_text(
         r"""#pragma once
 #include <stdint.h>
@@ -967,6 +1015,7 @@ class VL53L1X {
         r"""#include <cstdio>
 #include "Wire.h"
 #include "VL53L1X.h"
+#include "dog1_params.h"
 #include "sensors_hw.h"
 
 TwoWire Wire;
@@ -975,15 +1024,20 @@ namespace tof_spy { int mode = 0; uint32_t budget_us = 0; uint32_t period_ms = 0
 #define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s (mode=%d budget=%u period=%u)\n", m, tof_spy::mode, tof_spy::budget_us, tof_spy::period_ms); return 1; } } while (0)
 
 int main() {
+  const int want_mode = (dog1::param::TOF_DISTANCE_MODE == dog1::param::TOF_DISTANCE_MODE_SHORT)
+                            ? static_cast<int>(VL53L1X::Short)
+                            : ((dog1::param::TOF_DISTANCE_MODE == dog1::param::TOF_DISTANCE_MODE_MEDIUM)
+                                   ? static_cast<int>(VL53L1X::Medium)
+                                   : static_cast<int>(VL53L1X::Long));
   CHECK(dog1::tofhw::begin(15000, 20, 8), "begin(15000, 20, 8) failed");
+  CHECK(tof_spy::mode == want_mode, "tof_hw.cpp distance mode must follow dog1_params.h TOF_DISTANCE_MODE");
   const uint32_t min_budget = (tof_spy::mode == VL53L1X::Short) ? 20000u : 33000u;
-  CHECK(tof_spy::mode == VL53L1X::Short || tof_spy::mode == VL53L1X::Long, "mode must be Short or Long");
-  CHECK(tof_spy::budget_us >= min_budget, "timing budget below hardware minimum");
+  CHECK(tof_spy::budget_us == min_budget, "timing budget must clamp to mode hardware minimum");
   CHECK(tof_spy::period_ms * 1000u >= tof_spy::budget_us + 4000u, "period below budget + 4 ms guard");
 
   CHECK(dog1::tofhw::begin(30000, 30, 8), "begin(30000, 30, 8) failed");
-  CHECK(tof_spy::budget_us >= 30000u, "valid budget must not be shrunk");
-  CHECK(tof_spy::period_ms >= 34u, "period must be clamped to budget_ms + 4 ms");
+  CHECK(tof_spy::budget_us >= 30000u && tof_spy::budget_us >= min_budget, "budget must respect mode minimum");
+  CHECK(tof_spy::period_ms >= (tof_spy::budget_us + 999u) / 1000u + 4u, "period must respect budget_ms + 4 ms");
 
   CHECK(dog1::tofhw::begin(40000, 50, 8), "begin(40000, 50, 8) failed");
   CHECK(tof_spy::budget_us == 40000u && tof_spy::period_ms == 50u, "valid larger values must pass through");
@@ -995,12 +1049,13 @@ int main() {
     )
     exe = tmp_path / "tof_test"
     cxx = os.environ.get("CXX", "c++")
+    tof_cpp = ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"
     subprocess.run(
         [
             cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
             f"-I{inc}",
             f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
-            str(ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"),
+            str(tof_cpp),
             str(harness),
             "-o", str(exe),
         ],
@@ -1008,6 +1063,52 @@ int main() {
     )
     res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
     assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+    # OPUS-2: Compile tof_hw.cpp against a Long-mode header to prove kDistanceMode follows dog1_params.h.
+    long_P = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+    long_P.TOF_DISTANCE_MODE = "long"
+    long_P.TOF_TIMING_BUDGET_US = 33000
+    long_P.TOF_PERIOD_MS = 40
+    inc_long = tmp_path / "inc_long"
+    inc_long.mkdir()
+    (inc_long / "Wire.h").write_text(FAKE_WIRE_H)
+    (inc_long / "VL53L1X.h").write_text((inc / "VL53L1X.h").read_text())
+    (inc_long / "dog1_params.h").write_text(gp.render(long_P))
+    exe_long = tmp_path / "tof_test_long"
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc_long}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+            str(tof_cpp),
+            str(harness),
+            "-o", str(exe_long),
+        ],
+        check=True,
+    )
+    res_long = subprocess.run([str(exe_long)], capture_output=True, text=True, timeout=5)
+    assert res_long.returncode == 0 and res_long.stdout.strip() == "OK", (res_long.stdout, res_long.stderr)
+
+    # OPUS-2: Mismatched dog1_params.h (Long mode with 20 ms budget < 33 ms) must fail at compile time via static_assert!
+    inc_bad = tmp_path / "inc_bad"
+    inc_bad.mkdir()
+    (inc_bad / "Wire.h").write_text(FAKE_WIRE_H)
+    (inc_bad / "VL53L1X.h").write_text((inc / "VL53L1X.h").read_text())
+    bad_hdr = re.sub(r"TOF_TIMING_BUDGET_US = \d+u;", "TOF_TIMING_BUDGET_US = 20000u;", gp.render(long_P))
+    (inc_bad / "dog1_params.h").write_text(bad_hdr)
+    bad_compile = subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-c",
+            f"-I{inc_bad}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+            str(tof_cpp),
+            "-o", str(tmp_path / "tof_bad.o"),
+        ],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert bad_compile.returncode != 0 and "static_assert" in bad_compile.stderr.lower(), (
+        bad_compile.returncode, bad_compile.stderr
+    )
 
 
 # ---------------------------------------------------------------------------
