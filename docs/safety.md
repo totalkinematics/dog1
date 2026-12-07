@@ -31,7 +31,8 @@ In order of preference:
    power). After **300 ms** without a valid command the firmware goes to
    **Holding**: the drivers stay in closed loop and hold the last targets, and
    the gait stops. A returning link does **not** restart motion; the operator
-   must disarm and arm again (a fresh enable edge, D22).
+   must press **Arm** to send a rising `resume` edge (leaving `Holding` directly
+   without dropping to limp `Idle`) or press **Disarm** to drop to `Idle` (D22).
 3. **Main switch** (the XT90-S loop key after the 40 A fuse, D42). Pull the
    key straight up with one hand: it removes all power. Its fixed half is
    tied to the cradle's +X wall (D53). The ties hold by friction, so the

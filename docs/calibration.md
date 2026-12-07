@@ -106,20 +106,26 @@ within +/-15 deg of the zero pose when the switch goes on.
 
 1. Logic only (`docs/wiring.md` section 7). USB serial on the Teensy prints
    once a second: `dog1 self-test ok, mode idle, rejected targets 0, CAN
-   frames dropped 0, imu ok, range sensor ok`. A `FAILED` self-test or a
-   missing sensor stops here. The dropped count climbs while no driver is on
+   frames dropped 0, CAN rx dropped 0, imu ok, range sensor ok, follow peak
+   0.000 rad node 0, fsr <FL> <FR> <BL> <BR>, usb dropped 0`
+   (`firmware/src/usb_report.cpp`). A `FAILED` self-test or a
+   missing sensor stops here. The TX dropped count climbs while no driver is on
    the bus: nothing acknowledges the frames.
 2. Start the app (`README.md`), connect to the robot. Telemetry shows mode
    `idle`, fault `none`, self-test `ok`.
 3. Connect the CAN bus and power the drivers. If any driver is silent the
    app shows the fault and its node id once you arm; fix wiring or the node
-   id before going on. Reset the Teensy: `CAN frames dropped` must stay at
-   0, in Idle and armed, and through ten cycles of arm, disarm, and a fault
-   (pull one driver's CAN lead) then Clear. The count shows only frames
-   refused with all 40 places full (8 transmit mailboxes and FlexCAN_T4's
-   32-frame queue); a frame that waits in the queue counts as sent. If it
-   climbs, the transmit queue overflows: note how fast, and do not trot until
-   it is fixed (the check's C7; Neon review 2026-12-02, M24).
+   id before going on. Reset the Teensy: `CAN frames dropped` and `CAN rx
+   dropped` must both stay at 0, in Idle and armed, through ten cycles of arm,
+   disarm, and a fault (pull one driver's CAN lead) then Clear, and across a
+   **10-minute armed bench run on the stand with all 12 drivers on CAN3**
+   confirming zero `driver_silent` faults and `CAN rx dropped 0` (D1E-16).
+   `CAN frames dropped` counts TX frames refused with all 40 places full (8
+   transmit mailboxes and FlexCAN_T4's 32-frame queue); a frame that waits in
+   the queue counts as sent. `CAN rx dropped` counts both SPSC RX ring-full
+   drops and FlexCAN3 hardware RX FIFO overflows (`BUF7I`). If either count
+   climbs, note how fast, and do not trot until it is fixed (the check's C7;
+   Neon review 2026-12-02, M24; D1E-16).
 4. Restart detection (D51), robot on its stand, disarmed. A driver whose
    heartbeats stop for a second or more has lost its turn, because a
    restarted driver sends none for 1.5 s. Three trials on one driver. After
@@ -170,9 +176,11 @@ With the drivers **idle** (limp), for each leg:
    check the knee pin height against the 245 mm. Ab/ad: level across the two
    hip axes, leg plane square to it.
 2. Read the leg's three joint values in the app's telemetry panel (the
-   **Joints** table: one row per leg, ab/ad, A, B in radians; `joints` in the
-   raw telemetry, CAN node order). With the default calibration, motor turns = value x 9.6 /
-   (2 pi). Record that as the joint's **zero_turns**.
+   **Joints (deg: ab/ad, A, B)** table: one row per leg, ab/ad, A, B in
+   **degrees**). With the default calibration, **motor turns = value_deg x
+   9.6 / 360** (if reading the raw JSON telemetry field `joints`, which is
+   in radians in CAN node order, use **motor turns = value_rad x 9.6 /
+   (2 pi)**). Record that as the joint's **zero_turns**.
 3. Move each joint by hand in its positive direction: ab/ad swinging the foot
    **outward**, joints A and B turning their crank **forward** (D21). If the
    reading falls, the joint's **direction** is -1.
@@ -200,12 +208,26 @@ Arm: the app must show fault `imu_stale` and nothing moves. Plug it back,
 reset the Teensy, and arm once to check it arms. Any arm that goes ahead with
 the IMU unplugged: stop (D45).
 
+Also run a **mid-run BNO086 reset recovery check** on the stand (drivers idle
+or armed on stand, live telemetry running): momentarily ground the BNO086
+`RST` line (Teensy pin 8) for ~10 ms while the Teensy is running and confirm
+that roll/pitch telemetry resumes automatically within ~0.3 s via the
+firmware's non-blocking reset recovery (`kReenableGraceUs = 100 ms` in
+`firmware/lib/sensors_hw/src/imu_hw.cpp`) without rebooting the Teensy or
+blocking `loop()` (and if armed on the stand, confirm clean recovery or
+`imu_stale` fault without tripping CAN watchdogs).
+
 ---
 
 ## 5. Foot contact sensors
 
-1. Feet off the ground: read each foot's ADC value (12 bit); that is its
-   zero. Record it (section 0: not yet loaded by the firmware).
+1. With the feet off the ground, read each foot's unloaded raw 12-bit ADC
+   count directly from the Teensy's 1 Hz USB serial line, which prints
+   `fsr <FL> <FR> <BL> <BR>` (followed by `usb dropped`,
+   `firmware/src/usb_report.cpp`). Check that all four unloaded counts stay
+   well under 400 and all four contact lights in the app stay **off**, and
+   record each foot's unloaded **zero** (section 0: storing the zeros in
+   firmware is still to do).
 2. Press each foot with your hand: the app's contact light comes on above
    **400** counts over the zero and goes off below **200** (D24).
 3. If a foot reads high with no load, the bolt clamp is preloading the pad
@@ -248,9 +270,10 @@ pytest suite before printing the affected parts:
 
 ## 8. First steps on the floor
 
-**Following-error margin (D45).** The USB serial line ends with `follow peak
-X rad node N`: the largest counted error since the last arming (a joint
-slower than 1 rad/s, or a faster one moving away from its target), against
+**Following-error margin (D45).** The 1 Hz USB serial line includes `follow
+peak X rad node N` (followed by `, fsr <FL> <FR> <BL> <BR>, usb dropped M`,
+`firmware/src/usb_report.cpp`): the largest counted error since the last arming
+(a joint slower than 1 rad/s, or a faster one moving away from its target), against
 the 0.15 rad fault limit. Read it after a loaded
 stand-up, after 30 s of trot at 20% speed, and again at 50%. If it passes
 0.12 rad at any of them (less than 0.03 rad of margin), stop and take the
@@ -260,9 +283,10 @@ figure says nothing about rope slip: after each run, check each drive's tension
 and the rope marks at its clamps (`docs/rope_routing.md`).
 
 Follow the test order in `docs/safety.md` section 6: stand, then trot at 20%
-speed with someone ready on the main switch. Watch the app's `rejected
-targets` (USB serial) and the joint readings; a leg that keeps rejecting
-targets has a zero or direction wrong. `CAN frames dropped` must still read 0
+speed with someone ready on the main switch. Watch `rejected targets` on the
+Teensy's USB serial line (not shown in the app) and the joint readings; a leg
+that keeps rejecting targets has a zero or direction wrong. `CAN frames
+dropped` must still read 0
 after each trot and after a disarm mid-trot: every command frame waits in the
 Teensy's outbox and goes out only as its model of the transmit queue has room
 (`firmware/src/tx_pace.cpp`, `flushOutbox` in `main.cpp`), so a count above 0

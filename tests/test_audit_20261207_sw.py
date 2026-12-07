@@ -3261,6 +3261,107 @@ int main() {
     assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
 
 
+# ---------------------------------------------------------------------------
+# Council R5 doc-sync & commissioning parity contracts
+# (NEON-R5-2, CARBON-R5-2, NEON-R5-3, NEON-R5-4, CARBON-R5-5)
+# ---------------------------------------------------------------------------
+
+def test_docs_calibration_joint_zeros_match_app_degrees_and_driver_joint():
+    """NEON-R5-2 & CARBON-R5-2: app/src/main.js renders the Joints table in degrees, so
+    docs/calibration.md section 3 and docs/decisions.md D48 must state degrees and
+    motor turns = value_deg * 9.6 / 360 (avoiding the 57.3x radians formula error)."""
+    import math
+
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    main_js = (ROOT / "app" / "src" / "main.js").read_text()
+    assert '"Joints (deg: ab/ad, A, B)"' in main_js
+    assert "(v * DEG_PER_RAD).toFixed(1)" in main_js
+
+    cal = (ROOT / "docs" / "calibration.md").read_text()
+    sec3 = cal.split("## 3. Joint zeros", 1)[1].split("## 4.", 1)[0]
+    assert "ab/ad, A, B in radians" not in sec3, "calibration.md sec 3 still claims UI table is in radians!"
+    assert "Joints (deg: ab/ad, A, B)" in sec3 and "degrees" in sec3.lower(), sec3
+    assert "9.6 / 360" in sec3, f"calibration.md sec 3 missing degree-to-turns formula 9.6 / 360:\n{sec3}"
+
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    d48 = decisions.split("## D48.", 1)[1].split("## D49.", 1)[0]
+    assert "shows the 12 joint values in radians" not in d48, "D48 still claims UI table is in radians!"
+    assert "degrees" in d48.lower() and "9.6 / 360" in d48, d48
+
+    # Numerical DriverJoint proof: a +12.5 deg power-up offset calibrated via deg * 9.6 / 360
+    # zeroes accurately to 0.00 deg, while deg * 9.6 / (2*pi) produces a multi-degree error.
+    offset_deg = 12.5
+    motor_turns = offset_deg * P.CAPSTAN_RATIO / 360.0
+    dj_good = fw.DriverJoint(zero_turns=offset_deg * P.CAPSTAN_RATIO / 360.0, direction=1.0)
+    assert dj_good.reading(motor_turns, 0)
+    assert abs(dj_good.joint()) < 1e-4
+
+    dj_bad = fw.DriverJoint(zero_turns=offset_deg * P.CAPSTAN_RATIO / (2.0 * math.pi), direction=1.0)
+    assert dj_bad.reading(motor_turns, 0)
+    assert abs(math.degrees(dj_bad.joint())) > 5.0
+
+
+def test_docs_r5_sync_imu_rst_token_viewer_flexcan_and_usb_report():
+    """NEON-R5-3, NEON-R5-4, CARBON-R5-5 & NEON-R5-1 doc parity:
+    (1) docs/calibration.md section 4 includes the mid-run BNO086 RST bench check cited by imu_hw.cpp.
+    (2) README.md and docs/decisions.md D41 state setup_pi.sh stores /opt/dog1/token (mode 600)
+        without printing it to stdout.
+    (3) docs/decisions.md D25 reflects no passive viewer auto-promotion and binary frame rejection.
+    (4) docs/decisions.md D48 reflects that FlexCAN3 RX FIFO + ISR ring is implemented in can_hw.cpp
+        without FlexCAN_T4::events().
+    (5) docs/calibration.md sections 2, 5, and 8 match firmware/src/usb_report.cpp's 1 Hz USB serial line.
+    (6) docs/decisions.md D22/D23/D32 and docs/safety.md reflect direct Holding -> Active via resume."""
+    cal = (ROOT / "docs" / "calibration.md").read_text()
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    readme = (ROOT / "README.md").read_text()
+    safety = (ROOT / "docs" / "safety.md").read_text()
+
+    # (1) NEON-R5-3: mid-run BNO086 RST bench check in docs/calibration.md section 4
+    sec4 = cal.split("## 4. IMU axis signs", 1)[1].split("## 5.", 1)[0]
+    assert "mid-run" in sec4.lower() and "RST" in sec4 and "pin 8" in sec4.lower(), sec4
+
+    # (2) NEON-R5-4 (1) & CARBON-R5-5: setup_pi.sh never prints raw token
+    assert "prints the token" not in readme.lower(), "README.md still says setup_pi.sh prints the token"
+    assert "/opt/dog1/token" in readme
+    d41 = decisions.split("## D41.", 1)[1].split("## D42.", 1)[0]
+    assert "once and prints it" not in d41.lower(), "D41 still says setup_pi.sh prints the token"
+    assert "without printing" in d41.lower() and "/opt/dog1/token" in d41
+
+    # (3) NEON-R5-4 (2): D25 no passive viewer auto-promotion + binary frame rejection
+    d25 = decisions.split("## D25.", 1)[1].split("## D26.", 1)[0]
+    assert "only receive\ntelemetry until it disconnects" not in d25
+    assert "only receive telemetry until it disconnects" not in d25
+    assert "auto-promoted" in d25.lower() and "holding" in d25.lower()
+    assert "binary" in d25.lower()
+
+    # (4) NEON-R5-4 (3): D48 FlexCAN RX FIFO implemented without events()
+    d48 = decisions.split("## D48.", 1)[1].split("## D49.", 1)[0]
+    assert "Left for the bench: D1E-16" not in d48
+    assert "without calling `events()`" in d48 or "without `events()`" in d48, d48
+    assert "can_hw.cpp" in d48
+
+    # (5) NEON-R5-4 (4): calibration.md matches usb_report.cpp 1 Hz USB serial line & FSR readout
+    sec2 = cal.split("## 2. First power on the stand", 1)[1].split("## 3.", 1)[0]
+    for field in ("CAN rx dropped", "follow peak", "fsr", "usb dropped"):
+        assert field in sec2, f"calibration.md sec 2 missing {field!r} from 1 Hz USB serial line"
+    sec5 = cal.split("## 5. Foot contact sensors", 1)[1].split("## 6.", 1)[0]
+    assert "fsr <FL> <FR> <BL> <BR>" in sec5, "calibration.md sec 5 must point to USB serial fsr readout"
+    sec8 = cal.split("## 8. First steps on the floor", 1)[1]
+    assert "ends with `follow peak" not in sec8, "calibration.md sec 8 falsely claims USB line ends with follow peak"
+    assert "usb dropped" in sec8 and "fsr" in sec8
+
+    # (6) NEON-R5-1 doc parity in D22, D23, D32, safety.md
+    d22 = decisions.split("## D22.", 1)[1].split("## D23.", 1)[0]
+    d23 = decisions.split("## D23.", 1)[1].split("## D24.", 1)[0]
+    d32 = decisions.split("## D32.", 1)[1].split("## D33.", 1)[0]
+    assert "resume" in d22.lower() and "kFlagResume" in d22
+    assert "resume" in d23.lower()
+    assert "resume" in d32.lower() and "holding" in d32.lower()
+    assert "resume" in safety.lower() and "must disarm and arm again" not in safety.lower()
+
+
 
 
 

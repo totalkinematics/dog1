@@ -1018,10 +1018,14 @@ intermediate target between two allowed poses is allowed too.
 | Holding | closed loop, holding the last targets, no gait motion | no command for 300 ms |
 | Fault | e-stop, repeated every 100 ms | a driver silent for 200 ms (heartbeat or encoder), or an axis error |
 
-- **Holding needs a re-arm.** A link that comes back does not restart motion
-  by itself, so a stuck key or stale joystick input can't drive the robot off.
-  The operator must send a fresh enable edge (disable, then enable). The app
-  does this with its arm button.
+- **Holding needs an explicit resume or disarm.** A link that comes back does
+  not restart motion by itself, so a stuck key or stale joystick input can't
+  drive the robot off. Pressing **Arm** in `Holding` sends a rising `resume`
+  edge (`kFlagResume`, bit 2) while keeping `enable` high so the robot
+  transitions directly `Holding -> Active` without dropping closed-loop torque
+  to limp `Idle` (Audit 2026-12-07, NEON-R5-1). Explicit **Disarm** (`enable`
+  off) drops `Holding -> Idle` immediately, and arming from `Idle` still
+  strictly requires an `enable` rising edge (`false -> true`).
 - **Holding lasts.** It keeps standing until the operator acts or the power
   key is pulled. Sitting down without a link would itself be motion nobody
   commanded.
@@ -1040,9 +1044,10 @@ lives in `firmware/lib/can_hw`, outside the `-Werror` sources.
 are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
 `firmware/include/link.h`.
 
-- **Command, Pi to Teensy:** enable and clear-fault bits, gait mode (stand,
-  trot, joint), vx and vy in mm/s, yaw rate in mrad/s, and 12 joint targets
-  in mrad (joint mode only).
+- **Command, Pi to Teensy:** enable, clear-fault, and resume-holding bits
+  (`kFlagEnable = 0x01`, `kFlagClearFault = 0x02`, `kFlagResume = 0x04`), gait
+  mode (stand, trot, joint), vx and vy in mm/s, yaw rate in mrad/s, and 12
+  joint targets in mrad (joint mode only).
 - **Telemetry, Teensy to Pi, 50 Hz:** mode, fault and fault node, gait, status
   bits (obstacle stop, four foot contacts, self-test), roll, pitch, range, and
   12 joint positions.
@@ -1176,15 +1181,22 @@ Wi-Fi; on 2.4 GHz run `--fps 15`. The H.264 block on the same chip remains
 an option later.
 
 **Who drives.** The first `/control` client drives; later clients only receive
-telemetry until it disconnects. The bridge never makes commands of its own, so
-if the app or the Wi-Fi drops, commands stop and the Teensy holds within
-300 ms (D22). A malformed or non-finite command is dropped and counted. Any
-client can stop: a command with enable off from a viewer reaches the Teensy and
-makes that client the driver, so the old driver's next enable cannot re-arm on
-the rising edge the supervisor arms on; both are told by a new hello. A viewer's
-enable command still does nothing. Telemetry is skipped for a client with
-256 kB unsent, so one that stops reading cannot grow the bridge's memory (Neon
-review 2026-12-02, M25).
+telemetry. Passive viewers are **never auto-promoted** when the driver
+disconnects (Audit 2026-12-07, NEON-4): auto-promoting a disarmed viewer would
+send `enable: false` within 50 ms and collapse an armed robot to limp `Idle`
+instead of D22 closed-loop `Holding`. Instead, remaining viewers receive a
+`hello` with `driver: false, has_driver: false` and must explicitly click
+**Disarm** or reconnect (**Connect**) to claim control. The bridge never makes
+commands of its own, so if the app or the Wi-Fi drops, commands stop and the
+Teensy holds within 300 ms (D22). A malformed text command, non-finite number,
+or unexpected binary `/control` frame is dropped and counted in
+`stats["rejected"]` without disconnecting the socket (OPUS-R4-5, CARBON-R5-5).
+Any client can stop: a command with enable off (and resume off) from a viewer
+reaches the Teensy and makes that client the driver, so the old driver's next
+enable cannot re-arm on the rising edge the supervisor arms on; both are told
+by a new hello. A viewer's enable or resume command still does nothing.
+Telemetry is skipped for a client with 256 kB unsent, so one that stops reading
+cannot grow the bridge's memory (Neon review 2026-12-02, M25).
 
 **UART.** The bridge finds the tty that `dtoverlay=uart3` created from the
 device-tree alias, so the `/dev/ttyAMA` number doesn't matter; `--serial`
@@ -1440,11 +1452,17 @@ the D25 protocol, so it can't tell the robot from the simulator.
 (`APP_COMMAND_PERIOD_MS`), six per 300 ms watchdog period. Closing the tab or
 losing the link stops the commands, so the robot holds (D22).
 
-- **Arm** sends two disabled commands, then enabled ones: the rising enable
-  edge the supervisor needs to leave Idle or Holding. Pressing Arm again is how
-  the operator resumes from Holding.
+- **Arm** from `Idle` sends two disabled commands, then enabled ones: the rising
+  enable edge the supervisor needs to leave `Idle`. Pressing **Arm** while in
+  `Holding` keeps `enable` true and sends a rising `resume` edge (`resume: false`
+  for two commands, then `resume: true` for two commands, then `false`) so the
+  robot transitions directly `Holding -> Active` without dropping to limp `Idle`
+  (NEON-R5-1).
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection
-  also disarms the app, so reconnecting never re-enables by itself.
+  also disarms the app, so reconnecting never re-enables by itself; when
+  reconnecting to a standing robot in `Holding`, the app suppresses automatic
+  disarmed keepalives until telemetry confirms `Idle`/`Fault` or the operator
+  explicitly presses **Arm** or **Disarm** (NEON-R5-1).
 - **Clear fault** sets the clear bit for five commands.
 
 **Driving.**
@@ -1791,9 +1809,12 @@ The bridge listened on 0.0.0.0 with no check: any device on the Wi-Fi, and any w
 (websockets are not held to the same-origin rule), could open `/control`, become the driver, arm the robot and
 drive it.
 
-Now `setup_pi.sh` writes a random token to `/opt/dog1/token` (mode 600) once and prints it, the service passes
-`--token-file`, and the bridge refuses the handshake (HTTP 403) on `/control` and `/video` unless the URL
-carries `?token=`. The app takes it from its own address: `?robot=ws://PI:8765&token=TOKEN`. `python -m dog1_pi`
+Now `setup_pi.sh` writes a random token to `/opt/dog1/token` (mode 600, created
+under `umask 077`) once without printing it to stdout/logs (read it locally on
+the Pi with `sudo cat /opt/dog1/token`; Audit 2026-12-07, CROSS-13), the service
+passes `--token-file`, and the bridge refuses the handshake (HTTP 403) on
+`/control` and `/video` unless the URL carries `?token=`. The app takes it from
+its own address: `?robot=ws://PI:8765&token=TOKEN`. `python -m dog1_pi`
 refuses to start on a non-loopback address without a token. The simulator server stays on 127.0.0.1 with none.
 
 On loopback with no token, a handshake whose `Origin` is not loopback is refused, so a web page open in the
@@ -2053,8 +2074,10 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
 
 ## D48. Small corrections from the review (review 2026-12-01, D1E-6, D1E-12, D1E-13, D1E-14, D1E-15, D1M-9, D1M-10, D1M-12)
 
-- **Joint readings in the app (D1E-6).** The telemetry panel shows the 12 joint values in radians, one row per
-  leg, so calibration section 3 can be done with the app alone.
+- **Joint readings in the app (D1E-6).** The telemetry panel shows the 12 joint values in **degrees**
+  (`Joints (deg: ab/ad, A, B)`, matching the sliders, D32; raw WebSocket JSON `joints` stays in radians), one row
+  per leg, so calibration section 3 can be done with the app alone using `motor turns = value_deg * 9.6 / 360`
+  (Audit 2026-12-07, NEON-R5-2 / CARBON-R5-2).
 - **Teensy VIN and USB (D1E-12).** VIN and VUSB are joined on the board; `docs/wiring.md` says to cut the pads
   (or the cable's 5 V wire) before USB meets the buck.
 - **Termination (D1E-13).** The SN65HVD230 board probably carries its own 120 ohm; measure it alone, count it as
@@ -2074,10 +2097,13 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
 - **Mass (D1M-12).** 7.53 kg is a top-down figure (CARA 2's mass with corrections); the review's bottom-up
   estimate is 7.0 to 7.4 kg. Weigh parts as they arrive.
 
-Left for the bench: D1E-16, CAN receive from FlexCAN_T4's default mailboxes with no FIFO. The library's FIFO
-with its interrupt queue (`enableFIFO`, `enableFIFOInterrupt`, `events`) is the fix, but it changes how every
-frame arrives and cannot be proven without a Teensy and a bus; watch for `driver_silent` faults with all 12
-drivers on the bus first.
+**Implemented (Audit 2026-12-07, NEON-1 / OPUS-3): D1E-16 FlexCAN3 RX FIFO.** `firmware/lib/can_hw/src/can_hw.cpp`
+now enables FlexCAN3's hardware RX FIFO and interrupt (`enableFIFO`, `enableFIFOInterrupt`, `onReceive(FIFO, onRx)`)
+into a 256-slot SPSC RX ring, masks `IRQ_CAN3` around `bus.write()`, clears `CTRL2[MRP]` in freeze mode with
+`RXIMR[8..15] = 0xFFFFFFFF`, and counts both ring-full and hardware `BUF7I` FIFO overflows via a CAN3 ISR wrapper
+without calling `events()` (which has a multi-mailbox TX duplicate/underflow bug in `FlexCAN_T4`). Left for the
+bench: run the 10-minute armed stand check with all 12 drivers on CAN3 confirming zero `driver_silent` faults and
+`CAN rx dropped 0` (`docs/calibration.md` section 2 step 3).
 
 ## D49. Large drum rope terminations take the rope and the jackscrew (amends D13 and the spec 4.1 item 3 wording; review 2026-12-01, D1M-2)
 
