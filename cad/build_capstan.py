@@ -35,23 +35,38 @@ def small_drum_core_mid(hub_ext: float = 0.0) -> float:
 
 def small_drum(hub_ext: float = 0.0) -> cq.Workplane:
     """Motor drum, built from the motor end (z = 0) outboard: set-screw hub
-    (extended by hub_ext on joint B), flange, rope core, flange, dowel boss.
-    A blind 5 mm bore takes the motor shaft; a 3 mm steel dowel pressed into
-    the boss runs in a 693 bearing on a bracket (decisions D14)."""
+    (extended by hub_ext on joint B with a stepped 16 mm upper hub and deep 5 mm
+    shaft bore to eliminate notched inter-layer Z-bending, CARBON-R3-5), flange,
+    rope core, flange, dowel boss. A blind 5 mm bore takes the motor shaft; a
+    3 mm steel dowel pressed into the boss runs in a 693 bearing on a bracket (decisions D14)."""
     ft = P.SMALL_DRUM_FLANGE_T
     hub_len = P.SMALL_DRUM_HUB_LEN + hub_ext
     core_len = P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH
     total = P.small_drum_length(hub_ext)
-    drum = (
-        cq.Workplane("XY")
-        .circle(P.SMALL_DRUM_HUB_D / 2).extrude(hub_len)
-        .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
-        .faces(">Z").workplane().circle(P.SMALL_DRUM_CORE_D / 2).extrude(core_len)
-        .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
-        .faces(">Z").workplane().circle(P.SMALL_DRUM_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
-    )
+    if hub_ext > 0.0:
+        step_z = P.SMALL_DRUM_B_HUB_STEP_Z
+        drum = (
+            cq.Workplane("XY")
+            .circle(P.SMALL_DRUM_HUB_D / 2).extrude(step_z)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_B_HUB_UPPER_D / 2).extrude(hub_len - step_z)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_CORE_D / 2).extrude(core_len)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
+        )
+        bore_depth = P.SMALL_DRUM_B_BORE_DEPTH
+    else:
+        drum = (
+            cq.Workplane("XY")
+            .circle(P.SMALL_DRUM_HUB_D / 2).extrude(hub_len)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_CORE_D / 2).extrude(core_len)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
+        )
+        bore_depth = P.SMALL_DRUM_BORE_DEPTH
     bore = cq.Solid.makeCylinder(
-        (P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT) / 2, P.SMALL_DRUM_BORE_DEPTH,
+        (P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT) / 2, bore_depth,
         cq.Vector(0, 0, 0), cq.Vector(0, 0, 1),
     )
     set_screw = cq.Solid.makeCylinder(
@@ -68,6 +83,25 @@ def small_drum(hub_ext: float = 0.0) -> cq.Workplane:
     return drum.cut(bore).cut(set_screw).cut(rope_anchor).cut(dowel)
 
 
+def small_drum_b_bending_stress_mpa(f_landing_n: float = 340.5, k_t: float = 2.28) -> tuple[float, float]:
+    """Nominal and Peterson-notched (K_t = 2.28) rotating inter-layer sigma_zz bending stress (MPa) at
+    capstan_small_drum_b's 1.4 mm rope cross hole under D50 hard-landing resultant load, with a continuous
+    5 mm hardened silver-steel shaft seated to SMALL_DRUM_B_BORE_DEPTH - 0.5 mm (D36a / CARBON-R3-5)."""
+    ext_b = P.SMALL_DRUM_B_HUB_EXT
+    z_anchor = small_drum_core_mid(ext_b)
+    z_shaft_end = P.SMALL_DRUM_B_BORE_DEPTH - 0.5
+    z_brg = P.small_drum_length(ext_b) + P.OUTBOARD_BEARING_GAP + P.BEARING_693[2] / 2
+    span = z_brg - z_shaft_end
+    a_arm = z_anchor - z_shaft_end
+    b_arm = z_brg - z_anchor
+    m_core = f_landing_n * a_arm * b_arm / span
+    d_core = P.SMALL_DRUM_CORE_D
+    i_net = math.pi * (d_core ** 4) / 64.0 - P.ROPE_HOLE_D * (d_core ** 3) / 12.0
+    s_net = i_net / (d_core / 2.0)
+    sigma_nom = m_core / s_net
+    return sigma_nom, k_t * sigma_nom
+
+
 def small_drum_checks() -> dict[str, bool]:
     """Fit checks for both small drum variants; every value must be True."""
     gap, t = P.ABAD_DRUM_GAP, P.PITCH_MOTOR_PLATE_T
@@ -78,6 +112,7 @@ def small_drum_checks() -> dict[str, bool]:
         "drum A core on rope plane A": abs(rope_a - P.ROPE_PLANE_A_Y) < 1e-6,
         "drum B core on rope plane B": abs(rope_b - P.ROPE_PLANE_B_Y) < 1e-6,
         "bore takes the full shaft engagement": P.SMALL_DRUM_BORE_DEPTH >= P.SMALL_DRUM_SHAFT_ENGAGE
+        and P.SMALL_DRUM_B_BORE_DEPTH >= P.SMALL_DRUM_HUB_LEN + ext_b + P.SMALL_DRUM_FLANGE_T
         and P.SMALL_DRUM_SHAFT_ENGAGE == P.MOTOR_SHAFT_LEN - t - gap,
         "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_SHAFT_ENGAGE
         and P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_HUB_LEN,
@@ -87,15 +122,17 @@ def small_drum_checks() -> dict[str, bool]:
         dv = P.abad_drive(side)
         core = dv["plate_inner_x"] - dv["facing"] * (gap + small_drum_core_mid(0.0))
         checks[f"{tag} ab/ad drum core on its rope plane"] = abs(core - dv["rope_x"]) < 1e-6
-    for label, ext in (("A", 0.0), ("B", ext_b)):
+    for label, ext, bd in (("A", 0.0, P.SMALL_DRUM_BORE_DEPTH), ("B", ext_b, P.SMALL_DRUM_B_BORE_DEPTH)):
         total = P.small_drum_length(ext)
         dowel0 = total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
         anchor = small_drum_core_mid(ext)
-        checks[f"drum {label}: wall between bore and dowel >= 2 mm"] = dowel0 - P.SMALL_DRUM_BORE_DEPTH >= 2.0
+        checks[f"drum {label}: wall between bore and dowel >= 2 mm"] = dowel0 - bd >= 2.0
         checks[f"drum {label}: anchor hole clear of bore and dowel"] = (
-            anchor - P.ROPE_HOLE_D / 2 - P.SMALL_DRUM_BORE_DEPTH >= 0.5
+            anchor - P.ROPE_HOLE_D / 2 - bd >= 0.5
             and dowel0 - (anchor + P.ROPE_HOLE_D / 2) >= 0.5
         )
+    _nom, notched = small_drum_b_bending_stress_mpa()
+    checks["drum B D50 notched inter-layer sigma_zz <= 12 MPa (extended 5 mm shaft)"] = notched <= 12.0
     return checks
 
 
@@ -147,11 +184,16 @@ def tensioner_layout() -> dict:
     )
     axis_r = min(math.sqrt(r_ok ** 2 - s ** 2) - r_req
                  for (s0, s1, _rad, m), r_req in zip(hardware, rim_radii) for s in (s0, s1 + tr * m))
-    # Anti-rotation shelf on the -n side of the full-slack hex head: flat (2.75 mm) slides with 0.15 mm clearance,
-    # corners (3.18 mm) lock against it so tightening the clamp nut at slack never needs a spanner across the rope.
+    # Dual-flank Z-channel anti-rotation capture at the full-slack hex head (NEON-R3-5): opposing walls at
+    # z in [0, 1.60] and [7.40, 9.00] (5.80 mm gap: 0.15 mm/side on 5.50 mm AF max, 0.21 mm lock on ISO 4017
+    # e_min = 6.01 mm even under 4.1 deg bore tilt, 2.40 mm clear of the 1.0 mm rope plane) span from the web
+    # below the pocket all the way to the rim inner face so +n rope pull cannot cam the head out.
     antirot_s0 = head_top - 0.5
     antirot_s1 = head - 0.4
-    antirot_n = axis_r - P.M3_NUT_AF / 2 - P.TENSIONER_ANTIROT_CLEAR
+    antirot_z_gap = P.M3_NUT_AF + 2.0 * P.TENSIONER_ANTIROT_CLEAR
+    antirot_z0 = (P.LARGE_DRUM_RIM_THICK - antirot_z_gap) / 2.0
+    antirot_z1 = (P.LARGE_DRUM_RIM_THICK + antirot_z_gap) / 2.0
+    antirot_n_floor = axis_r - P.M3_NUT_AF / math.sqrt(3) - 0.12
     # The rim ends in a half-round cap above the head, so the rope comes off it toward the clamp.
     # Flush with the rim's outer face, so its groove carries on from the rim groove; 0.1 mm off
     # its inner face, where the pocket below would otherwise touch it.
@@ -160,7 +202,7 @@ def tensioner_layout() -> dict:
     cap_deg = math.degrees(math.asin(cap_r / cap_c))
     return {
         "axis_r": axis_r, "head": head, "head_top": head_top, "tail": tail, "below": below,
-        "antirot": (antirot_s0, antirot_s1, antirot_n),
+        "antirot": (antirot_s0, antirot_s1, antirot_z0, antirot_z1, antirot_n_floor),
         "hardware": hardware,
         # Pockets through the web, (s from, s to, depth below the axis): the clamp and its
         # travel; the nylon-insert nut and a spanner on it; the screw's tail.
@@ -212,15 +254,19 @@ def _terminate(drum: cq.Workplane, centre_deg: float, half: float) -> cq.Workpla
         groove = cq.Solid.makeTorus(r_eff - r_c, P.ROPE_DIAMETER / 2 + 0.1).translate(cq.Vector(x, y, z_mid))
         drum = drum.cut(beyond.val().intersect(groove))
     bores = []
-    ar_s0, ar_s1, ar_n = lay["antirot"]
+    ar_s0, ar_s1, ar_z0, ar_z1, ar_n_floor = lay["antirot"]
     z0_w, z1_w = (t_rim - P.LARGE_DRUM_WEB_THICK) / 2, (t_rim + P.LARGE_DRUM_WEB_THICK) / 2
+    rim_tie_mask = cq.Workplane("XY").workplane(offset=-1.0).circle(r_in + 1.0).extrude(t_rim + 2.0)
     for end in (1, -1):
         xy, t = _end_frame(centre_deg, half, end)
         drum = drum.union(_frame_box(xy, -L / 2, L / 2, r_s - lay["below"], r_in + 0.5, 0.0, t_rim))
         for s0, s1, depth in lay["pockets"]:
             drum = drum.cut(_frame_box(xy, s0, s1, r_s - depth, r_in + 1.0, -1.0, t_rim + 1.0).intersect(inside_rim))
-        # Full-slack anti-rotation stop under the hex head (-n side), tied back into the web below the pocket.
-        drum = drum.union(_frame_box(xy, ar_s0, ar_s1, r_s - lay["below"] - 2.5, ar_n, z0_w, z1_w))
+        # Dual-flank Z-channel walls (z=[0, ar_z0] & [ar_z1, t_rim]) bridged from web (-n) to rim (+n), plus
+        # -n floor post tying both walls into the web below the hex head corners (zero cam-out; NEON-R3-5).
+        for z_a, z_b in ((0.0, ar_z0), (ar_z1, t_rim)):
+            drum = drum.union(_frame_box(xy, ar_s0, ar_s1, r_s - lay["below"] - 2.5, r_in + 0.5, z_a, z_b).intersect(rim_tie_mask))
+        drum = drum.union(_frame_box(xy, ar_s0, ar_s1, r_s - lay["below"] - 2.5, ar_n_floor, 0.0, t_rim))
         drum = drum.union(_frame_box(xy, ar_s0, -14.0, r_s - lay["below"] - 2.5, r_s - lay["below"], z0_w, z1_w))
         x, y = xy(-L / 2 - 1.0, r_s)
         bores.append(cq.Solid.makeCylinder(P.M3_CLEAR / 2, L + 2.0, cq.Vector(x, y, z_mid), cq.Vector(t[0], t[1], 0)))
@@ -253,16 +299,20 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
              for c, q in ring + [(0.0, 0.0)]])
         out[f"{tag}: block solid round the bore"] = all(
             inside(*xy(s, r_s + 2.7 * c), zm + z_sign * 2.7 * q) for s in (-L / 4, L / 4) for c, q in ring)
-        # Screw hardware clear over the travel: at s <= antirot_s1 the full-slack anti-rotation stop intentionally
-        # engages the hex head corners on -n (keeping flat radius M3_NUT_AF / 2 free to slide).
+        # Screw hardware clear over the travel: at s <= antirot_s1 the dual-flank Z-channel intentionally
+        # captures the hex head's +/-z corners (keeping +/-M3_NUT_AF/2 flats in Z and +/-corner in N clear).
         ar_s1 = lay["antirot"][1]
         hw_pts = []
         for s0, s1, rad in hardware_span(lay):
             for i in range(5):
                 sv = s0 + 0.05 + (s1 - s0 - 0.1) * i / 4
                 for c, q in ring:
-                    eff_r = (P.M3_NUT_AF / 2) if (sv <= ar_s1 + 0.05 and c < 0) else (rad - 0.1)
-                    hw_pts.append((sv, r_s + eff_r * c, eff_r * q))
+                    if sv <= ar_s1 + 0.05:
+                        dn = (rad - 0.1) * c
+                        dz = min(abs((rad - 0.1) * q), P.M3_NUT_AF / 2 - 0.1) * (1.0 if q >= 0 else -1.0)
+                        hw_pts.append((sv, r_s + dn, dz))
+                    else:
+                        hw_pts.append((sv, r_s + (rad - 0.1) * c, (rad - 0.1) * q))
         out[f"{tag}: screw hardware clear over the travel"] = clear(hw_pts)
         # 5.5 mm open-end spanner clearance on the rim (+n) side at the hex head and clamp nut even at full slack.
         spanner_rim_pts = [
