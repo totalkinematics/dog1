@@ -104,6 +104,9 @@ function connect() {
     state.telemetry = e.detail;
     state.telemetryAt = performance.now();
     state.telemetryCount += 1;
+    // Fault e-stops the robot: sync local arm state to disarmed (keeping clearFault intact) so
+    // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
+    if (e.detail.mode === "fault") arm.disarm();
   });
   link.addEventListener("frame", (e) => { if (state.link === link) onFrame(e.detail); });
   link.addEventListener("status", (e) => {
@@ -131,7 +134,9 @@ function renderStatus(s) {
     pill.textContent = "disconnected";
     pill.className = "pill";
   } else if (!s.driver) {
-    pill.textContent = "watching: another client is driving (Disarm still stops it)";
+    pill.textContent = state.hello?.has_driver === false
+      ? "watching: no driver connected (click Disarm or Connect to take control)"
+      : "watching: another client is driving (Disarm still stops it)";
     pill.className = "pill warn";
   } else {
     const src = state.hello?.source ?? "robot";

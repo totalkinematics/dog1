@@ -39,6 +39,9 @@ IMU_HOST_HARNESS = r"""
 #include "SPI.h"
 #include "board_pins.h"
 #include "sensors_hw.h"
+extern "C" {
+#include "shtp.h"
+}
 
 namespace fake {
 uint32_t gMillis = 0;
@@ -48,8 +51,17 @@ uint32_t gSpiTxCount = 0;
 uint32_t gLastSpiHz = 0;
 uint8_t gLastSpiMode = 0;
 int gIntLevel = HIGH;
+int gRstLevel = HIGH;
+uint32_t gRstLowPulses = 0;
 bool gStuckLowJunk = false;
 uint8_t gJunkByte = 0xFF;
+
+// Track CS setup delay (t_cssu >= 100 ns, BNO086 datasheet Figure 6-6).
+bool gCsWaitingForSetupDelay = false;
+bool gSawSetupDelayBeforeFirstByte = true;
+
+// Optional callback when kImuRst goes LOW -> HIGH (simulating BNO086 rebooting after RST).
+void (*gOnHardwareReset)() = nullptr;
 
 struct Packet {
   std::vector<uint8_t> bytes;
@@ -79,7 +91,7 @@ std::vector<uint8_t> makeShtp(uint8_t chan, uint8_t seq, const std::vector<uint8
 }
 
 // Minimal SHTP advertisement exposing executable/device (ch 1), sensorhub/control (ch 2),
-// sensorhub/inputNormal (ch 3) with Game Rotation Vector report 0x08 length 16.
+// sensorhub/inputNormal (ch 3) with Game Rotation Vector report 0x08 length 16 & GetFeatureResp 0xFC length 17.
 std::vector<uint8_t> makeAdvert(uint8_t seq) {
   std::vector<uint8_t> p;
   p.push_back(0x00); // RESP_ADVERTISE
@@ -102,7 +114,43 @@ std::vector<uint8_t> makeAdvert(uint8_t seq) {
   tlv(0x06, {0x03});                   // TAG_NORMAL_CHANNEL
   tlv(0x09, str("inputNormal"));       // TAG_CHANNEL_NAME
   // Sensorhub report lengths (TAG_SH2_REPORT_LENGTHS = 0x81): (reportId, len) pairs
-  tlv(0x81, {0x08, 16, 0xFB, 5});
+  tlv(0x81, {0x08, 16, 0xFB, 5, 0xFC, 17, 0xF1, 16});
+  return makeShtp(0, seq, p);
+}
+
+// Split SHTP advertisements to test controlChan == 0xFF when ResetComplete arrives before sensorhub Advert.
+std::vector<uint8_t> makeExecOnlyAdvert(uint8_t seq) {
+  std::vector<uint8_t> p;
+  p.push_back(0x00); // RESP_ADVERTISE
+  auto tlv = [&](uint8_t tag, const std::vector<uint8_t>& v) {
+    p.push_back(tag);
+    p.push_back(static_cast<uint8_t>(v.size()));
+    p.insert(p.end(), v.begin(), v.end());
+  };
+  auto str = [](const char* s) { return std::vector<uint8_t>(s, s + std::strlen(s) + 1); };
+  tlv(0x01, {0x01, 0x00, 0x00, 0x00}); // TAG_GUID: executable
+  tlv(0x08, str("executable"));
+  tlv(0x06, {0x01});
+  tlv(0x09, str("device"));
+  return makeShtp(0, seq, p);
+}
+
+std::vector<uint8_t> makeSensorhubAdvert(uint8_t seq) {
+  std::vector<uint8_t> p;
+  p.push_back(0x00); // RESP_ADVERTISE
+  auto tlv = [&](uint8_t tag, const std::vector<uint8_t>& v) {
+    p.push_back(tag);
+    p.push_back(static_cast<uint8_t>(v.size()));
+    p.insert(p.end(), v.begin(), v.end());
+  };
+  auto str = [](const char* s) { return std::vector<uint8_t>(s, s + std::strlen(s) + 1); };
+  tlv(0x01, {0x02, 0x00, 0x00, 0x00}); // TAG_GUID: sensorhub
+  tlv(0x08, str("sensorhub"));
+  tlv(0x06, {0x02});
+  tlv(0x09, str("control"));
+  tlv(0x06, {0x03});
+  tlv(0x09, str("inputNormal"));
+  tlv(0x81, {0x08, 16, 0xFB, 5, 0xFC, 17, 0xF1, 16});
   return makeShtp(0, seq, p);
 }
 
@@ -111,7 +159,23 @@ std::vector<uint8_t> makeResetComplete(uint8_t seq) {
 }
 
 std::vector<uint8_t> makeUnsolicitedInit(uint8_t seq) {
-  return makeShtp(2, seq, {0xF1, 0x84, 0x00, 0x01});
+  std::vector<uint8_t> p(16, 0);
+  p[0] = 0xF1; // SENSORHUB_COMMAND_RESP
+  p[1] = seq;
+  p[2] = 0x84; // SH2_CMD_INITIALIZE | SH2_INIT_UNSOLICITED
+  p[6] = 0x01; // SH2_INIT_SYSTEM
+  return makeShtp(2, seq, p);
+}
+
+std::vector<uint8_t> makeGetFeatureResp(uint8_t seq, uint8_t reportId, uint32_t interval_us) {
+  std::vector<uint8_t> p(17, 0);
+  p[0] = 0xFC; // SENSORHUB_GET_FEATURE_RESP
+  p[1] = reportId;
+  p[5] = static_cast<uint8_t>(interval_us & 0xFF);
+  p[6] = static_cast<uint8_t>((interval_us >> 8) & 0xFF);
+  p[7] = static_cast<uint8_t>((interval_us >> 16) & 0xFF);
+  p[8] = static_cast<uint8_t>((interval_us >> 24) & 0xFF);
+  return makeShtp(2, seq, p);
 }
 
 // Encode a Game Rotation Vector report (0x08, 16 bytes) for quaternion (i, j, k, real) in Q14.
@@ -130,19 +194,33 @@ std::vector<uint8_t> makeGameRv(uint8_t seq, float qi, float qj, float qk, float
   return makeShtp(3, seq, payload);
 }
 
-bool sawSetFeature(uint8_t reportId) {
+size_t countSetFeature(uint8_t reportId) {
+  size_t n = 0;
   for (const auto& tx : gTxLog) {
-    if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == reportId) return true;
+    if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == reportId) ++n;
   }
-  return false;
+  return n;
 }
+bool sawSetFeature(uint8_t reportId) { return countSetFeature(reportId) > 0; }
 } // namespace fake
 
 void pinMode(uint8_t, uint8_t) {}
 void digitalWrite(uint8_t pin, uint8_t val) {
+  if (pin == dog1::pins::kImuRst) {
+    if (fake::gRstLevel == HIGH && val == LOW) {
+      ++fake::gRstLowPulses;
+      fake::gRxQueue.clear();
+      fake::gIntLevel = HIGH;
+    } else if (fake::gRstLevel == LOW && val == HIGH) {
+      if (fake::gOnHardwareReset) fake::gOnHardwareReset();
+    }
+    fake::gRstLevel = val;
+    return;
+  }
   if (pin == dog1::pins::kImuCs) {
     if (val == LOW) {
       fake::gInTransfer = true;
+      fake::gCsWaitingForSetupDelay = true;
       fake::gCurPos = 0;
       fake::gCurTx.clear();
       if (!fake::gRxQueue.empty()) {
@@ -155,6 +233,7 @@ void digitalWrite(uint8_t pin, uint8_t val) {
       ++fake::gSpiTxCount;
     } else if (fake::gInTransfer) {
       fake::gInTransfer = false;
+      fake::gCsWaitingForSetupDelay = false;
       bool nonzero = false;
       for (uint8_t b : fake::gCurTx) if (b != 0) nonzero = true;
       if (nonzero) {
@@ -186,6 +265,7 @@ void delay(uint32_t ms) {
   fake::gMicros += ms * 1000u;
 }
 void delayMicroseconds(uint32_t us) {
+  if (fake::gCsWaitingForSetupDelay && us >= 1u) fake::gCsWaitingForSetupDelay = false;
   fake::gMicros += us;
   fake::gMillis = fake::gMicros / 1000;
 }
@@ -198,6 +278,7 @@ void SPIClass::beginTransaction(const SPISettings& s) {
 }
 void SPIClass::endTransaction() {}
 uint8_t SPIClass::transfer(uint8_t b) {
+  if (fake::gCsWaitingForSetupDelay) fake::gSawSetupDelayBeforeFirstByte = false;
   fake::gCurTx.push_back(b);
   uint8_t out = fake::gStuckLowJunk ? fake::gJunkByte : 0x00;
   if (!fake::gStuckLowJunk && fake::gCurPos < fake::gCurRx.size()) out = fake::gCurRx[fake::gCurPos];
@@ -209,28 +290,58 @@ void SPIClass::transfer(void* buf, size_t len) {
   for (size_t i = 0; i < len; ++i) p[i] = transfer(p[i]);
 }
 
+static int dummyOpen(sh2_Hal_t*) { return 0; }
+static void dummyClose(sh2_Hal_t*) {}
+static int dummyRead(sh2_Hal_t*, uint8_t*, unsigned, uint32_t*) { return 0; }
+static int dummyWrite(sh2_Hal_t*, uint8_t*, unsigned len) { return static_cast<int>(len); }
+static uint32_t dummyTime(sh2_Hal_t*) { return 0; }
+
 #define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); return 1; } } while (0)
 
 int main() {
   float roll = 0.0f, pitch = 0.0f;
 
+  // 0. NEON-2: sh2_open() failure (pShtp == nullptr when SHTP instance pool exhausted) must NOT crash sh2_close().
+  sh2_Hal_t dummyHal{dummyOpen, dummyClose, dummyRead, dummyWrite, dummyTime};
+  void* held = shtp_open(&dummyHal);
+  CHECK(held != nullptr, "failed to occupy SHTP instance for null-close test");
+  CHECK(!dog1::imuhw::begin(2), "begin() must return false cleanly when sh2_open() fails");
+  shtp_close(held);
+
   // 1. Unplugged IMU: begin() returns false without hanging.
+  fake::gOnHardwareReset = nullptr;
   fake::gRxQueue.clear();
   fake::gIntLevel = HIGH;
   CHECK(!dog1::imuhw::begin(2), "unplugged IMU must fail begin()");
 
-  // 2. Connected IMU: begin() succeeds at 3 MHz SPI_MODE3 and enables Game Rotation Vector (0x08).
+  // 2a. NEON-2: begin() startup-drain recovery: first reset yields only [Advert, ResetComplete]
+  // (draining INT HIGH before SetFeature); retry hardware reset yields full 3-packet boot burst.
+  static int bootAttempt = 0;
+  bootAttempt = 0;
+  fake::gOnHardwareReset = []() {
+    ++bootAttempt;
+    if (bootAttempt == 1) {
+      fake::pushPacket(fake::makeAdvert(0));
+      fake::pushPacket(fake::makeResetComplete(0));
+    } else {
+      // ResetComplete arrives while controlChan is still 0xFF; sensorhub advert follows before UnsolicitedInit.
+      fake::pushPacket(fake::makeExecOnlyAdvert(0));
+      fake::pushPacket(fake::makeResetComplete(0));
+      fake::pushPacket(fake::makeSensorhubAdvert(1));
+      fake::pushPacket(fake::makeUnsolicitedInit(0));
+    }
+  };
   fake::gTxLog.clear();
-  fake::gRxQueue.clear();
-  fake::pushPacket(fake::makeAdvert(0));
-  fake::pushPacket(fake::makeResetComplete(0));
-  fake::pushPacket(fake::makeUnsolicitedInit(0));
-  CHECK(dog1::imuhw::begin(2), "connected IMU must pass begin()");
+  fake::gSawSetupDelayBeforeFirstByte = true;
+  CHECK(dog1::imuhw::begin(2), "begin() must recover from startup-drain & reversed ResetComplete/Advert order");
+  CHECK(bootAttempt == 2, "begin() should have retried via hardware reset on drained boot burst");
   CHECK(fake::gLastSpiHz == 3000000u, "SPI must run at 3 MHz");
   CHECK(fake::gLastSpiMode == SPI_MODE3, "SPI must use MODE3");
   CHECK(fake::sawSetFeature(0x08), "must enable SH2_GAME_ROTATION_VECTOR (0x08)");
+  CHECK(fake::gSawSetupDelayBeforeFirstByte, "NEON-2: must wait t_cssu >= 100 ns after CS LOW before SPI.transfer()");
 
   // 3. Idle INT == HIGH: poll() must do 0 SPI transfers and 0 delay() calls.
+  fake::gOnHardwareReset = nullptr;
   fake::gRxQueue.clear();
   fake::gIntLevel = HIGH;
   fake::gDelayCalls = 0;
@@ -246,26 +357,104 @@ int main() {
   CHECK(fake::gDelayCalls == 0, "poll read must never call delay()");
   CHECK(std::fabs(roll - wantRoll) < 1e-3f && std::fabs(pitch) < 1e-3f, "roll/pitch mismatch");
 
-  // 5. Mid-run reset followed by disconnect (INT HIGH): must NOT hang or delay().
+  // 5. NEON-2 & OPUS-1 (CRITICAL): Realistic single-tick mid-run reset burst [Advert, ResetComplete, UnsolicitedInit].
+  // Must send SetFeature(0x08) immediately during the same poll() tick (while INT is still LOW) with 0 delay() calls,
+  // and decode subsequent Game Rotation Vector packets cleanly!
   fake::gTxLog.clear();
-  fake::pushPacket(fake::makeResetComplete(1)); // after this packet is read, INT goes HIGH (disconnected!)
-  CHECK(!dog1::imuhw::poll(roll, pitch), "reset packet itself is not a sensor sample");
-  CHECK(!dog1::imuhw::poll(roll, pitch), "disconnected after reset must return false immediately");
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::pushPacket(fake::makeAdvert(1));
+  fake::pushPacket(fake::makeResetComplete(1));
+  fake::pushPacket(fake::makeUnsolicitedInit(1));
+  CHECK(!dog1::imuhw::poll(roll, pitch), "reset burst tick itself has no GRV sample");
+  CHECK(fake::gDelayCalls == 0, "mid-run reset burst recovery must never call delay()");
+  CHECK(fake::sawSetFeature(0x08), "NEON-2/OPUS-1: single-tick [Advert, ResetComplete, UnsolicitedInit] burst MUST send SetFeature(0x08)");
+  // Queue a GRV sample to confirm recovery & clear gNeedReenable.
+  const float wantPitch = -0.15f;
+  fake::pushPacket(fake::makeGameRv(2, 0.0f, std::sin(wantPitch / 2.0f), 0.0f, std::cos(wantPitch / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "GRV sample after mid-run reset must decode");
+  CHECK(std::fabs(pitch - wantPitch) < 1e-3f && std::fabs(roll) < 1e-3f, "post-reset pitch/roll mismatch");
+  // Now idle for 200 ms: since GRV confirmed re-enable, zero RST pulses should happen.
+  for (int t = 0; t < 200; ++t) {
+    fake::gMicros += 1000;
+    CHECK(!dog1::imuhw::poll(roll, pitch), "idle tick must return false");
+  }
+  CHECK(fake::gRstLowPulses == 0u, "confirmed re-enable must not spuriously pulse kImuRst");
+
+  // 6. NEON-2 & OPUS-1: Drained mid-run reset ([Advert, ResetComplete] only, INT goes HIGH immediately!).
+  // Non-blocking kImuRst state machine must asynchronously pulse RST (0 delay() calls) so BNO086 emits
+  // a fresh boot burst and SetFeature(0x08) succeeds!
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = []() {
+    fake::pushPacket(fake::makeAdvert(3));
+    fake::pushPacket(fake::makeResetComplete(3));
+    fake::pushPacket(fake::makeUnsolicitedInit(3));
+  };
+  fake::pushPacket(fake::makeAdvert(2));
+  fake::pushPacket(fake::makeResetComplete(2));
+  CHECK(!dog1::imuhw::poll(roll, pitch), "2-packet reset burst has no GRV sample");
+  CHECK(fake::gIntLevel == HIGH, "2-packet burst leaves INT HIGH");
+  for (int t = 0; t < 60 && !fake::sawSetFeature(0x08); ++t) {
+    fake::gMicros += 1000;
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gDelayCalls == 0, "async RST recovery must never call delay()");
+  CHECK(fake::gRstLowPulses >= 1u, "drained mid-run reset must pulse kImuRst asynchronously");
+  CHECK(fake::sawSetFeature(0x08), "async RST recovery must send SetFeature(0x08) on fresh boot burst");
+  // Confirm GetFeatureResp(0x08) clears gNeedReenable even before the first GRV sample.
+  fake::pushPacket(fake::makeGetFeatureResp(4, 0x08, 2000u));
+  (void)dog1::imuhw::poll(roll, pitch);
+  const uint32_t rstAfterConfirm = fake::gRstLowPulses;
+  for (int t = 0; t < 100; ++t) {
+    fake::gMicros += 1000;
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gRstLowPulses == rstAfterConfirm, "GetFeatureResp(0x08) must clear re-enable pending state");
+
+  // 7. OPUS-1: Unconfirmed SetFeature(0x08) (bus glitch dropped write, no GetFeatureResp / GRV arrives)
+  // must re-trigger non-blocking RST recovery and re-send SetFeature(0x08).
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::pushPacket(fake::makeAdvert(5));
+  fake::pushPacket(fake::makeResetComplete(5));
+  fake::pushPacket(fake::makeUnsolicitedInit(5));
+  (void)dog1::imuhw::poll(roll, pitch);
+  CHECK(fake::countSetFeature(0x08) == 1u, "first SetFeature sent immediately");
+  for (int t = 0; t < 100 && fake::countSetFeature(0x08) < 2u; ++t) {
+    fake::gMicros += 1000;
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gDelayCalls == 0, "unconfirmed re-enable retry must never call delay()");
+  CHECK(fake::countSetFeature(0x08) >= 2u, "unconfirmed SetFeature must retry via async RST");
+  fake::pushPacket(fake::makeGameRv(6, std::sin(wantRoll / 2.0f), 0.0f, 0.0f, std::cos(wantRoll / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "GRV after unconfirmed retry must decode");
+
+  // 8. Mid-run reset followed by permanent disconnect (INT stays HIGH, RST gets no response): 0 delays, no hang.
+  fake::gOnHardwareReset = nullptr;
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::pushPacket(fake::makeResetComplete(7));
+  CHECK(!dog1::imuhw::poll(roll, pitch), "reset+disconnect tick 1 must return false");
+  for (int t = 0; t < 50; ++t) {
+    fake::gMicros += 1000;
+    CHECK(!dog1::imuhw::poll(roll, pitch), "disconnected IMU must return false immediately");
+  }
   CHECK(fake::gDelayCalls == 0, "reset+disconnect must never block or call delay()");
 
-  // 6. Mid-run reset while connected: next INT LOW re-enables 0x08 asynchronously with 0 delays!
-  fake::gTxLog.clear();
-  fake::pushPacket(fake::makeUnsolicitedInit(2));
-  (void)dog1::imuhw::poll(roll, pitch);
-  CHECK(fake::gDelayCalls == 0, "async re-enable must never call delay()");
-  CHECK(fake::sawSetFeature(0x08), "async re-enable must send SetFeature(0x08) on next INT LOW");
-
-  // 7. INT stuck LOW with garbage 0xFF on MISO: bounded work, 0 delays.
+  // 9. INT stuck LOW with garbage 0xFF on MISO: bounded work, 0 delays.
   fake::gStuckLowJunk = true;
   fake::gSpiTxCount = 0;
+  fake::gDelayCalls = 0;
   CHECK(!dog1::imuhw::poll(roll, pitch), "junk 0xFFFF must not report valid sample");
   CHECK(fake::gDelayCalls == 0, "junk INT LOW must never call delay()");
   CHECK(fake::gSpiTxCount <= 4u, "poll work must be strictly bounded per tick");
+  CHECK(fake::gSawSetupDelayBeforeFirstByte, "every SPI transfer must observe t_cssu setup delay");
 
   std::printf("OK\n");
   return 0;
@@ -362,7 +551,7 @@ def _load_module(name: str, path: Path):
     return mod
 
 
-def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, with_axis1: bool = True):
+def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, with_axis1: bool = True, cs_pin: int = 7):
     import struct
     import types
 
@@ -378,9 +567,11 @@ def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, 
         "CONTROL_MODE_POSITION_CONTROL": 3,
         "INPUT_MODE_PASSTHROUGH": 1,
     }
+    base_settings = xc.settings(node, commissioning)
     values = [
         ("odrv0.can.config.baud_rate", P.CAN_BAUD),
-        *((n, v) for n, v, _ in xc.settings(node, commissioning) + xc.watchdog()),
+        *((n, cs_pin if n.endswith("abs_spi_cs_gpio_pin") else v) for n, v, _ in base_settings),
+        *((n, v) for n, v, _ in xc.watchdog()),
         ("odrv0.axis0.motor.config.pre_calibrated", True),
         ("odrv0.axis0.encoder.config.pre_calibrated", True),
     ]
@@ -403,9 +594,29 @@ def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, 
     return root, enums
 
 
+def _run_interactive_paste(script: str, ns: dict) -> tuple[str, str]:
+    """Feed script line-by-line into code.InteractiveConsole, modeling raw terminal paste into odrivetool."""
+    import code
+    import contextlib
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    console = code.InteractiveConsole(locals=ns)
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        more = False
+        for line in script.splitlines():
+            more = console.push(line)
+        if more:
+            console.push("")
+    return out.getvalue(), err.getvalue()
+
+
 def test_xdrive_check_stage_executes_and_reports_all_32_checks():
-    """DOG1-FIRMWARE-PI-SIM-APP-2: pasting --stage check into odrivetool's IPython must execute,
-    print, and assert ALL 32 checks rather than dropping the first 31 bare expressions."""
+    """DOG1-FIRMWARE-PI-SIM-APP-2 / NEON-3 / DOG1-CAD-BOM-DOCS-13:
+    (1) pasting --stage check into odrivetool (both whole-block exec() AND line-by-line interactive
+    REPL paste) must have zero SyntaxErrors, print all 32 checks, assert failures, and NEVER print
+    ALL 32 CHECKS PASSED when any check fails;
+    (2) optional --cs-pin customizes abs_spi_cs_gpio_pin cleanly across settings & check stages."""
     import ast
     import contextlib
     import io
@@ -414,9 +625,12 @@ def test_xdrive_check_stage_executes_and_reports_all_32_checks():
     script = xc.render(5, stage="check")
     tree = ast.parse(script)
 
-    # No bare comparison/bool expressions that IPython silently discards.
+    # No bare comparison/bool expressions that IPython silently discards, and no compound statements
+    # (for/if/while) that trigger SyntaxError on line-by-line interactive paste without blank lines.
     bare_exprs = [n for n in tree.body if isinstance(n, ast.Expr) and not isinstance(n.value, ast.Call)]
     assert not bare_exprs, f"found {len(bare_exprs)} bare expressions IPython would drop"
+    compound = [n for n in tree.body if isinstance(n, (ast.For, ast.If, ast.While, ast.With, ast.Try))]
+    assert not compound, f"found compound statements that break line-by-line REPL paste: {compound}"
 
     # Never mutates odrv0 attributes.
     for node in ast.walk(tree):
@@ -424,37 +638,66 @@ def test_xdrive_check_stage_executes_and_reports_all_32_checks():
             for tgt in node.targets:
                 assert not isinstance(tgt, ast.Attribute), "stage check must not mutate odrv0"
 
-    def run_block(odrv0, enums):
+    def run_block(src_script, odrv0, enums):
         ns = {"odrv0": odrv0, **enums}
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            exec(compile(script, "<odrivetool>", "exec"), ns)
+            exec(compile(src_script, "<odrivetool>", "exec"), ns)
         return buf.getvalue()
 
-    # Valid 2-axis and 1-axis boards both pass and print all 32 checks.
+    # Valid 2-axis and 1-axis boards both pass and print all 32 checks under exec() AND line-by-line paste.
     for with_axis1 in (True, False):
         odrv0, enums = _fake_odrv0(xc, with_axis1=with_axis1)
-        out = run_block(odrv0, enums)
+        out = run_block(script, odrv0, enums)
         assert out.count("True ") >= 32, out
         assert "ALL 32 CHECKS PASSED" in out, out
+        p_out, p_err = _run_interactive_paste(script, {"odrv0": odrv0, **enums})
+        assert p_err == "", f"unexpected interactive stderr: {p_err}"
+        assert p_out.count("True ") >= 32 and "ALL 32 CHECKS PASSED" in p_out, p_out
 
-    # Failing ANY single check (including check #1, #2, middle safety settings, or #32) raises AssertionError.
+    # Failing ANY check (single or multi) raises AssertionError under exec() AND under line-by-line paste
+    # with ZERO SyntaxErrors and NEVER printing ALL 32 CHECKS PASSED!
     vg = "odrv0.axis0.controller.config.vel_gain"
     vg_val = {n: val for n, val, _ in xc.settings(5)}[vg]
     bad_cases = [
-        ("odrv0.can.config.baud_rate", 500000),
-        ("odrv0.axis0.config.can_node_id", 6),
-        ("odrv0.axis0.motor.config.current_lim", 50.0),
-        ("odrv0.axis0.config.enable_watchdog", False),
-        ("odrv0.axis0.config.watchdog_timeout", 0.5),
-        (vg, vg_val * 1.01),
-        ("odrv0.axis0.motor.config.torque_constant", 0.04),
-        ("odrv0.axis0.encoder.config.pre_calibrated", False),
+        {"odrv0.can.config.baud_rate": 500000},
+        {"odrv0.axis0.config.can_node_id": 6},
+        {"odrv0.axis0.motor.config.current_lim": 50.0},
+        {"odrv0.axis0.config.enable_watchdog": False},
+        {"odrv0.axis0.config.watchdog_timeout": 0.5},
+        {vg: vg_val * 1.01},
+        {"odrv0.axis0.motor.config.torque_constant": 0.04},
+        {"odrv0.axis0.encoder.config.pre_calibrated": False},
+        {"odrv0.axis0.motor.config.current_lim": 99.0, "odrv0.axis0.config.enable_watchdog": False},
     ]
-    for key, bad_val in bad_cases:
-        odrv0, enums = _fake_odrv0(xc, overrides={key: bad_val})
-        with pytest.raises(AssertionError, match=re.escape(key)):
-            run_block(odrv0, enums)
+    for overrides in bad_cases:
+        odrv0, enums = _fake_odrv0(xc, overrides=overrides)
+        first_key = next(iter(overrides))
+        with pytest.raises(AssertionError, match=re.escape(first_key)):
+            run_block(script, odrv0, enums)
+        p_out, p_err = _run_interactive_paste(script, {"odrv0": odrv0, **enums})
+        assert "SyntaxError" not in p_err, f"line-by-line paste hit SyntaxError: {p_err}"
+        assert "AssertionError" in p_err, f"line-by-line paste missed AssertionError: {p_err}"
+        assert "ALL 32 CHECKS PASSED" not in p_out, f"printed ALL PASSED despite failure: {p_out}"
+        assert "FAILED (" in p_out, f"missing FAILED summary: {p_out}"
+        for key in overrides:
+            assert key in p_out and key in p_err
+
+    # DOG1-CAD-BOM-DOCS-13 handoff: optional --cs-pin for boards whose factory CS pin != 7.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert xc.main(["5", "--stage", "check", "--cs-pin", "4"]) == 0
+    cs4_check = buf.getvalue()
+    assert "abs_spi_cs_gpio_pin == 4" in cs4_check
+    odrv_cs4, enums = _fake_odrv0(xc, cs_pin=4)
+    p_out, p_err = _run_interactive_paste(cs4_check, {"odrv0": odrv_cs4, **enums})
+    assert p_err == "" and "ALL 32 CHECKS PASSED" in p_out, (p_out, p_err)
+    odrv_cs7, enums = _fake_odrv0(xc, cs_pin=7)
+    with pytest.raises(AssertionError, match="abs_spi_cs_gpio_pin"):
+        run_block(cs4_check, odrv_cs7, enums)
+    assert "abs_spi_cs_gpio_pin = 4" in xc.render(5, stage="settings", cs_pin=4)
+    with pytest.raises(ValueError):
+        xc.settings(5, cs_pin=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -473,22 +716,69 @@ extern TwoWire Wire;
 
 
 def test_tof_gen_params_and_hw_enforce_vl53l1x_minimums(tmp_path):
-    """DOG1-FIRMWARE-PI-SIM-APP-3: gen_params.py and tof_hw.cpp must enforce ST UM2510
-    hardware minimums (>= 20 ms Short, >= 33 ms Long, period >= budget + 4 ms)."""
+    """DOG1-FIRMWARE-PI-SIM-APP-3 / OPUS-4: gen_params.py must FAIL loudly (raise ValueError / exit 1)
+    on sub-minimum VL53L1X timing rather than silently clamping and diverging from cad/parameters.py
+    and sim/; tof_hw.cpp keeps its runtime clamp as a last line of defense."""
+    import sys
+    import types
+
     from cad import parameters as P
 
     gp = _load_module("dog1_gen_params_test", ROOT / "firmware" / "gen_params.py")
-    assert hasattr(gp, "tof_timing"), "gen_params.py must expose tof_timing() validator/clamp"
-    assert gp.tof_timing(15000, 20, mode="short") == (20000, 24)
-    assert gp.tof_timing(15000, 20, mode="long") == (33000, 37)
-    assert gp.tof_timing(25000, 25, mode="short") == (25000, 29)
+    assert hasattr(gp, "tof_timing"), "gen_params.py must expose strict tof_timing() validator"
+
+    # OPUS-4: sub-minimum values MUST raise ValueError (never silently clamp!).
+    for bad_budget, bad_period, mode in (
+        (15000, 20, "short"),
+        (19999, 25, "short"),
+        (20000, 23, "short"),
+        (25000, 25, "short"),
+        (32999, 40, "long"),
+        (33000, 36, "long"),
+        (-1, 40, "short"),
+        (20000, -1, "short"),
+        (33000, 40, "bogus"),
+    ):
+        with pytest.raises(ValueError):
+            gp.tof_timing(bad_budget, bad_period, mode=mode)
+
+    # Valid values pass through verbatim with zero modification.
+    assert gp.tof_timing(20000, 24, mode="short") == (20000, 24)
+    assert gp.tof_timing(33000, 40, mode="short") == (33000, 40)
+    assert gp.tof_timing(33000, 40, mode="long") == (33000, 40)
     assert gp.tof_timing(40000, 50, mode="long") == (40000, 50)
 
+    # Parity assertion: gp.render(P) MUST emit exact P.TOF_TIMING_BUDGET_US and P.TOF_PERIOD_MS (zero divergence!).
     rendered = gp.render(P)
+    assert "clamped to VL53L1X min" not in rendered
     budget = int(re.search(r"TOF_TIMING_BUDGET_US = (\d+)u;", rendered).group(1))
     period = int(re.search(r"TOF_PERIOD_MS = (\d+)u;", rendered).group(1))
-    assert budget >= 20000, f"budget {budget} us violates VL53L1X Short minimum 20000 us"
-    assert period * 1000 >= budget + 4000, f"period {period} ms violates ST UM2510 budget + 4 ms guard"
+    assert budget == int(P.TOF_TIMING_BUDGET_US) >= 20000
+    assert period == int(P.TOF_PERIOD_MS) and period * 1000 >= budget + 4000
+
+    # Passing a sub-minimum parameters namespace to render() MUST fail loudly.
+    bad_P = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+    bad_P.TOF_TIMING_BUDGET_US = 15000
+    bad_P.TOF_PERIOD_MS = 20
+    with pytest.raises(ValueError, match="TOF_TIMING_BUDGET_US"):
+        gp.render(bad_P)
+
+    # Subprocess CLI exit code != 0 when cad.parameters has sub-minimum ToF timing.
+    fake_root = tmp_path / "bad_repo"
+    (fake_root / "cad").mkdir(parents=True)
+    (fake_root / "cad" / "__init__.py").write_text("")
+    bad_params_src = (ROOT / "cad" / "parameters.py").read_text()
+    bad_params_src = re.sub(r"^TOF_PERIOD_MS\s*=.*$", "TOF_PERIOD_MS = 20", bad_params_src, flags=re.M)
+    bad_params_src = re.sub(r"^TOF_TIMING_BUDGET_US\s*=.*$", "TOF_TIMING_BUDGET_US = 15000", bad_params_src, flags=re.M)
+    (fake_root / "cad" / "parameters.py").write_text(bad_params_src)
+    (fake_root / "firmware").mkdir()
+    (fake_root / "firmware" / "gen_params.py").write_text((ROOT / "firmware" / "gen_params.py").read_text())
+    cli = subprocess.run(
+        [sys.executable, str(fake_root / "firmware" / "gen_params.py")],
+        env={**os.environ, "PYTHONPATH": str(fake_root)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert cli.returncode != 0 and "ValueError" in cli.stderr, (cli.returncode, cli.stdout, cli.stderr)
 
     # Compile the real firmware/lib/sensors_hw/src/tof_hw.cpp against a recording fake VL53L1X.
     inc = tmp_path / "inc"
@@ -690,28 +980,113 @@ def test_driver_joint_reports_zero_before_first_reading_with_nonzero_zero_turns(
 
 
 # ---------------------------------------------------------------------------
-# DOG1-FIRMWARE-PI-SIM-APP-15: FlexCAN_T4 RX FIFO + ISR ring + Bus-Off check
+# DOG1-FIRMWARE-PI-SIM-APP-15 / NEON-1 / OPUS-2 / OPUS-3:
+# FlexCAN_T4 RX FIFO + IRQ_CAN3 masking + CTRL2[MRP]=0 + RX drop counter
 # ---------------------------------------------------------------------------
 
 def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
-    """DOG1-FIRMWARE-PI-SIM-APP-15: can_hw.cpp must enable FlexCAN RX FIFO + FIFO interrupt
-    (absorbing >4-frame bursts) and check CAN3 ESR1 Bus-Off before reporting write() success."""
+    """NEON-1 / OPUS-2 / OPUS-3: can_hw.cpp must mask IRQ_CAN3 around bus.write() and Bus-Off
+    check, clear CTRL2[MRP] in freeze mode so RTR TX mailboxes cannot hijack RX frames, tighten
+    TX mailbox RXIMR[8..15], wrap the CAN3 ISR to count BUF7I hardware FIFO overflows and reclaim
+    any overflow-spilled TX mailbox back to TX_INACTIVE, count ring-full RX drops, and report
+    canhw::rxDropped() on the 1 Hz USB serial line."""
     src = (ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp").read_text()
     assert "TX_SIZE_32" in src
     assert "enableFIFO()" in src
     assert "enableFIFOInterrupt()" in src
     assert "onReceive(" in src
     assert "ESR1" in src
+    assert "NVIC_DISABLE_IRQ(IRQ_CAN3)" in src and "NVIC_ENABLE_IRQ(IRQ_CAN3)" in src
+    assert "FLEXCAN_CTRL2_MRP" in src
     assert ".events()" not in src, "FlexCAN_T4::events() has a TX duplicate/underflow bug"
+
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    report = main_src.split("lastReport = nowMs;", 1)[1]
+    assert "CAN rx dropped" in report and "dog1::canhw::rxDropped()" in report
 
     inc = tmp_path / "inc"
     inc.mkdir()
     (inc / "imxrt_flexcan.h").write_text(
         r"""#pragma once
 #include <stdint.h>
-namespace can_spy { extern volatile uint32_t gEsr1; }
+
 #define CAN3 0x401D8000u
-#define FLEXCANb_ESR1(b) (can_spy::gEsr1)
+#define IRQ_CAN3 154
+
+#define FLEXCAN_MCR_FRZ_ACK (0x01000000u)
+#define FLEXCAN_MCR_HALT    (0x10000000u)
+#define FLEXCAN_MCR_FRZ     (0x40000000u)
+#define FLEXCAN_CTRL2_MRP   (1UL << 18)
+#define FLEXCAN_IFLAG1_BUF7I (0x00000080u)
+
+#define FLEXCAN_MB_CODE_RX_EMPTY   (4u)
+#define FLEXCAN_MB_CODE_RX_FULL    (2u)
+#define FLEXCAN_MB_CODE_RX_OVERRUN (6u)
+#define FLEXCAN_MB_CODE_TX_INACTIVE (8u)
+#define FLEXCAN_MB_CS_CODE(x)      (((uint32_t)(x) & 0x0Fu) << 24)
+#define FLEXCAN_MB_CS_CODE_MASK    (0x0F000000u)
+#define FLEXCAN_get_code(cs)       (((cs) & FLEXCAN_MB_CS_CODE_MASK) >> 24)
+
+namespace can_spy {
+struct FakeMcr {
+  uint32_t val = 15u;  // MAXMB = 15 -> 16 mailboxes (MB0..MB15)
+  bool everFrozen = false;
+  operator uint32_t() const { return val; }
+  FakeMcr& operator|=(uint32_t m) {
+    val |= m;
+    if ((val & (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) == (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) {
+      val |= FLEXCAN_MCR_FRZ_ACK;
+      everFrozen = true;
+    }
+    return *this;
+  }
+  FakeMcr& operator&=(uint32_t m) {
+    val &= m;
+    if ((val & FLEXCAN_MCR_HALT) == 0u) val &= ~FLEXCAN_MCR_FRZ_ACK;
+    return *this;
+  }
+};
+struct FakeCtrl2 {
+  uint32_t val = 0;
+  bool modifiedOutsideFreeze = false;
+  operator uint32_t() const { return val; }
+  FakeCtrl2& operator|=(uint32_t m);
+  FakeCtrl2& operator&=(uint32_t m);
+};
+extern FakeMcr gMcr;
+extern FakeCtrl2 gCtrl2;
+extern volatile uint32_t gEsr1;
+extern volatile uint32_t gIflag1;
+extern volatile uint32_t gTimer;
+extern uint32_t gRximr[16];
+extern uint32_t gMbCs[16];
+extern uint32_t gMbId[16];
+extern uint32_t gMbW0[16];
+extern uint32_t gMbW1[16];
+extern bool gIrqEnabled;
+extern int gDisableCalls;
+extern int gEnableCalls;
+extern bool gWriteSawIrqDisabled;
+extern bool gWriteAllSawIrqDisabled;
+extern int gOrigIsrCalls;
+}  // namespace can_spy
+
+extern "C" void (*volatile _VectorsRam[200])(void);
+
+#define NVIC_DISABLE_IRQ(irq) do { if ((irq) == IRQ_CAN3) { can_spy::gIrqEnabled = false; ++can_spy::gDisableCalls; } } while (0)
+#define NVIC_ENABLE_IRQ(irq)  do { if ((irq) == IRQ_CAN3) { can_spy::gIrqEnabled = true; ++can_spy::gEnableCalls; } } while (0)
+
+#define FLEXCANb_MCR(b)          (can_spy::gMcr)
+#define FLEXCANb_CTRL2(b)        (can_spy::gCtrl2)
+#define FLEXCANb_ESR1(b)         (can_spy::gEsr1)
+#define FLEXCANb_IFLAG1(b)       (can_spy::gIflag1)
+#define FLEXCANb_TIMER(b)        (can_spy::gTimer)
+#define FLEXCANb_RXIMR(b, n)     (can_spy::gRximr[(n)])
+#define FLEXCANb_MBn_CS(b, n)    (can_spy::gMbCs[(n)])
+#define FLEXCANb_MBn_ID(b, n)    (can_spy::gMbId[(n)])
+#define FLEXCANb_MBn_WORD0(b, n) (can_spy::gMbW0[(n)])
+#define FLEXCANb_MBn_WORD1(b, n) (can_spy::gMbW1[(n)])
+#define FLEXCANb_MAXMB_SIZE(b)   ((static_cast<uint32_t>(can_spy::gMcr) & 0x7Fu) + 1u)
 """
     )
     (inc / "FlexCAN_T4.h").write_text(
@@ -719,7 +1094,7 @@ namespace can_spy { extern volatile uint32_t gEsr1; }
 #include <stdint.h>
 #include "imxrt_flexcan.h"
 
-enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_256 = 256 };
+enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_16 = 16, RX_SIZE_256 = 256 };
 enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_32 = 32 };
 enum FLEXCAN_MAILBOX { FIFO = 99 };
 
@@ -737,18 +1112,34 @@ extern bool gFifoIntEnabled;
 extern uint32_t gBaud;
 extern _MB_ptr gRxHandler;
 extern int gWriteCalls;
+void fakeOrigCan3Isr();
 }
 
 template<uint32_t _bus, FLEXCAN_RXQUEUE_TABLE _rx, FLEXCAN_TXQUEUE_TABLE _tx>
 class FlexCAN_T4 {
  public:
-  void begin() {}
+  void begin() {
+    _VectorsRam[16 + IRQ_CAN3] = can_spy::fakeOrigCan3Isr;
+    can_spy::gMcr |= (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT);
+    can_spy::gCtrl2 |= FLEXCAN_CTRL2_MRP;  // FlexCAN_T4::begin() sets MRP=1
+    can_spy::gMcr &= ~FLEXCAN_MCR_HALT;
+    can_spy::gIrqEnabled = true;
+  }
   void setBaudRate(uint32_t b) { can_spy::gBaud = b; }
-  void enableFIFO(bool s = true) { can_spy::gFifoEnabled = s; }
+  void enableFIFO(bool s = true) {
+    can_spy::gFifoEnabled = s;
+    for (int i = 0; i < 16; ++i) can_spy::gRximr[i] = 0u;
+    for (int i = 8; i < 16; ++i) can_spy::gMbCs[i] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
+  }
   void enableFIFOInterrupt(bool s = true) { can_spy::gFifoIntEnabled = s; }
   void onReceive(FLEXCAN_MAILBOX mb, _MB_ptr h) { if (mb == FIFO) can_spy::gRxHandler = h; }
   // Mimic FlexCAN_T4 bug: returns 1 even on Bus-Off (bool(-2) == true -> 1).
-  int write(const CAN_message_t&) { ++can_spy::gWriteCalls; return 1; }
+  int write(const CAN_message_t&) {
+    ++can_spy::gWriteCalls;
+    can_spy::gWriteSawIrqDisabled = !can_spy::gIrqEnabled;
+    if (can_spy::gIrqEnabled) can_spy::gWriteAllSawIrqDisabled = false;
+    return 1;
+  }
   int read(CAN_message_t&) { return 0; }
 };
 """
@@ -760,14 +1151,56 @@ class FlexCAN_T4 {
 #include "FlexCAN_T4.h"
 #include "can_hw.h"
 
+extern "C" void (*volatile _VectorsRam[200])(void) = {};
+
 namespace can_spy {
+FakeMcr gMcr{};
+FakeCtrl2 gCtrl2{};
 volatile uint32_t gEsr1 = 0;
+volatile uint32_t gIflag1 = 0;
+volatile uint32_t gTimer = 0;
+uint32_t gRximr[16] = {};
+uint32_t gMbCs[16] = {};
+uint32_t gMbId[16] = {};
+uint32_t gMbW0[16] = {};
+uint32_t gMbW1[16] = {};
+bool gIrqEnabled = false;
+int gDisableCalls = 0;
+int gEnableCalls = 0;
+bool gWriteSawIrqDisabled = false;
+bool gWriteAllSawIrqDisabled = true;
+int gOrigIsrCalls = 0;
 bool gFifoEnabled = false;
 bool gFifoIntEnabled = false;
 uint32_t gBaud = 0;
 _MB_ptr gRxHandler = nullptr;
 int gWriteCalls = 0;
+
+FakeCtrl2& FakeCtrl2::operator|=(uint32_t m) {
+  if ((static_cast<uint32_t>(gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u) modifiedOutsideFreeze = true;
+  val |= m;
+  return *this;
 }
+FakeCtrl2& FakeCtrl2::operator&=(uint32_t m) {
+  if ((static_cast<uint32_t>(gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u) modifiedOutsideFreeze = true;
+  val &= m;
+  return *this;
+}
+
+void fakeOrigCan3Isr() {
+  ++gOrigIsrCalls;
+  // Mimic FlexCAN_T4::flexcan_interrupt(): clears BUF7I and converts any RX_FULL MB back to RX_EMPTY!
+  gIflag1 &= ~FLEXCAN_IFLAG1_BUF7I;
+  for (uint8_t mb = 8u; mb < 16u; ++mb) {
+    if ((gIflag1 & (1UL << mb)) == 0u) continue;
+    const uint32_t code = FLEXCAN_get_code(gMbCs[mb]);
+    if (code == FLEXCAN_MB_CODE_RX_FULL || code == FLEXCAN_MB_CODE_RX_OVERRUN) {
+      gMbCs[mb] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_EMPTY);  // FlexCAN_T4 permanent TX MB leak!
+    }
+    gIflag1 &= ~(1UL << mb);
+  }
+}
+}  // namespace can_spy
 
 #define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
 
@@ -777,7 +1210,14 @@ int main() {
   CHECK(can_spy::gFifoEnabled && can_spy::gFifoIntEnabled, "RX FIFO + interrupt not enabled");
   CHECK(can_spy::gRxHandler != nullptr, "FIFO onReceive handler not registered");
 
-  // Inject a 64-frame standard burst + 4 extended frames (far exceeding the old 4-mailbox limit).
+  // NEON-1: CTRL2[MRP] must be cleared in freeze mode, freeze exited, and TX MB RXIMR tightened.
+  CHECK(!can_spy::gCtrl2.modifiedOutsideFreeze, "CTRL2 modified outside FlexCAN freeze mode");
+  CHECK((static_cast<uint32_t>(can_spy::gCtrl2) & FLEXCAN_CTRL2_MRP) == 0u, "CTRL2[MRP] must be cleared");
+  CHECK((static_cast<uint32_t>(can_spy::gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u, "must exit freeze mode after CTRL2 update");
+  for (int i = 0; i < 8; ++i) CHECK(can_spy::gRximr[i] == 0u, "RX FIFO RXIMR[0..7] must stay match-all (0)");
+  for (int i = 8; i < 16; ++i) CHECK(can_spy::gRximr[i] == 0xFFFFFFFFu, "TX mailbox RXIMR[8..15] must not stay match-all");
+
+  // Inject a 64-frame standard burst + 4 extended frames.
   for (uint32_t i = 0; i < 64u; ++i) {
     CAN_message_t m{};
     m.id = 0x100u + i;
@@ -798,15 +1238,58 @@ int main() {
     CHECK(out.id == 0x100u + i && out.data[0] == static_cast<uint8_t>(i), "frame order/payload mismatch");
   }
   CHECK(!dog1::canhw::read(out), "extended frames must be filtered out");
+  CHECK(dog1::canhw::rxDropped() == 0u, "rxDropped must start at 0");
 
-  // Bus-Off check: ESR1 bit 5 (0x20) set -> write() must return false without reporting false success.
+  // OPUS-3: push 300 frames without read() -> 255 delivered in order, rxDropped == 45.
+  for (uint32_t i = 0; i < 300u; ++i) {
+    CAN_message_t m{};
+    m.id = 0x200u + i;
+    m.len = 8;
+    m.buf[0] = static_cast<uint8_t>(i & 0xFFu);
+    m.buf[1] = static_cast<uint8_t>((i >> 8) & 0xFFu);
+    can_spy::gRxHandler(m);
+  }
+  CHECK(dog1::canhw::rxDropped() == 45u, "ring-full overflow of 300 frames into 255-usable ring must count 45 drops");
+  for (uint32_t i = 0; i < 255u; ++i) {
+    CHECK(dog1::canhw::read(out), "must deliver first 255 frames in order");
+    CHECK(out.id == 0x200u + i && out.data[0] == static_cast<uint8_t>(i & 0xFFu), "overflow frame order mismatch");
+  }
+  CHECK(!dog1::canhw::read(out), "ring must be empty after draining 255 frames");
+
+  // OPUS-3 + NEON-1: wrapper ISR must count BUF7I overflow before FlexCAN_T4 clears it AND
+  // reclaim an RTR-hijacked RX_FULL TX mailbox (MB9) back to TX_INACTIVE while delivering the frame.
+  CHECK(_VectorsRam[16 + IRQ_CAN3] != nullptr && _VectorsRam[16 + IRQ_CAN3] != can_spy::fakeOrigCan3Isr,
+        "CAN3 ISR wrapper must be installed");
+  can_spy::gIflag1 = FLEXCAN_IFLAG1_BUF7I | (1UL << 9);
+  can_spy::gMbCs[9] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_FULL) | (8u << 16);
+  can_spy::gMbId[9] = (0x0A9u << 18);  // node 5 Get_Encoder_Estimates reply
+  can_spy::gMbW0[9] = 0x11223344u;
+  can_spy::gMbW1[9] = 0x55667788u;
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(can_spy::gOrigIsrCalls == 1, "wrapper ISR must chain to FlexCAN_T4 ISR");
+  CHECK(dog1::canhw::rxDropped() == 46u, "hardware FIFO overflow BUF7I must increment rxDropped");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_INACTIVE,
+        "hijacked TX mailbox MB9 must be reclaimed to TX_INACTIVE, not leaked as RX_EMPTY");
+  CHECK(dog1::canhw::read(out), "frame stolen into MB9 must be forwarded to RX ring");
+  CHECK(out.id == 0x0A9u && out.len == 8u && out.data[0] == 0x11u && out.data[7] == 0x88u,
+        "reclaimed MB9 frame payload/id mismatch");
+
+  // NEON-1 / OPUS-2: Bus-Off & healthy write() must mask IRQ_CAN3 during bus.write() and re-enable on both paths.
   dog1::odrive::Frame tx{};
   tx.id = 0x02C;
   tx.len = 8;
   can_spy::gEsr1 = 0x20u;
+  CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be enabled before Bus-Off write");
   CHECK(!dog1::canhw::write(tx), "write() must return false during CAN Bus-Off");
+  CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be re-enabled on Bus-Off return path");
+
   can_spy::gEsr1 = 0x00u;
+  can_spy::gWriteSawIrqDisabled = false;
+  can_spy::gWriteAllSawIrqDisabled = true;
   CHECK(dog1::canhw::write(tx), "write() must return true when bus is healthy");
+  CHECK(can_spy::gWriteSawIrqDisabled && can_spy::gWriteAllSawIrqDisabled,
+        "IRQ_CAN3 MUST be masked during FlexCAN_T4::write()");
+  CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be re-enabled after healthy write()");
 
   std::printf("OK\n");
   return 0;
@@ -1056,13 +1539,18 @@ def test_bridge_rejects_malformed_origin_with_403_not_500():
 
 
 # ---------------------------------------------------------------------------
-# DOG1-FIRMWARE-PI-SIM-APP-14: Promote viewer on driver disconnect & close cam on init failure
+# DOG1-FIRMWARE-PI-SIM-APP-14 / NEON-4: No passive viewer auto-promotion on disconnect
+# (preserve D22 closed-loop Holding) & close camera on init failure
 # ---------------------------------------------------------------------------
 
-def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failure(monkeypatch):
-    """DOG1-FIRMWARE-PI-SIM-APP-14: (1) when active driver disconnects, a waiting viewer is
-    promoted and sent hello with driver=True; (2) PiCameraSource.start() closes Picamera2 on
-    configure() or start_recording() failure."""
+def test_bridge_notifies_viewer_without_auto_promotion_and_camera_closes_on_failure(monkeypatch):
+    """NEON-4 / DOG1-FIRMWARE-PI-SIM-APP-14:
+    (1) When the active driver disconnects while a passive viewer is connected, Bridge must NOT
+    auto-promote the viewer (which would send enable=False and drop an armed robot from Active to
+    limp Idle instead of D22 Holding); instead broadcast hello{driver: False, has_driver: False}
+    so the Teensy enters Holding and the viewer must explicitly Disarm or reconnect to take control;
+    (2) Live SimServer check proves an armed robot enters Holding (not Idle) on driver drop;
+    (3) PiCameraSource.start() closes Picamera2 on configure() or start_recording() failure."""
     import asyncio
     import json
     import sys
@@ -1070,6 +1558,7 @@ def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failur
 
     from websockets.asyncio.client import connect
 
+    from conftest import PY, free_port, stop, wait_port
     from dog1_pi.camera import LatestFrame, PiCameraSource
     from dog1_pi.server import Bridge, start_server
 
@@ -1083,11 +1572,27 @@ def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failur
             c1 = await connect(url)
             c2 = await connect(url)
             try:
-                assert json.loads(await c1.recv())["driver"] is True
-                assert json.loads(await c2.recv())["driver"] is False
+                h1 = json.loads(await c1.recv())
+                h2 = json.loads(await c2.recv())
+                assert h1["driver"] is True and h1["has_driver"] is True, h1
+                assert h2["driver"] is False and h2["has_driver"] is True, h2
                 await c1.close()
-                promoted = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
-                assert promoted["type"] == "hello" and promoted["driver"] is True, promoted
+                notice = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert notice["type"] == "hello" and notice["driver"] is False and notice["has_driver"] is False, notice
+                assert bridge.driver is None
+                # Reconnecting as a new client claims control and notifies remaining viewers has_driver=True.
+                async with connect(url) as c3:
+                    h3 = json.loads(await asyncio.wait_for(c3.recv(), 2.0))
+                    assert h3["driver"] is True and h3["has_driver"] is True, h3
+                    n2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                    assert n2["driver"] is False and n2["has_driver"] is True, n2
+                # After c3 disconnects, c2 is notified again; explicit Disarm claims control cleanly.
+                n2_drop = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert n2_drop["driver"] is False and n2_drop["has_driver"] is False, n2_drop
+                assert bridge.driver is None
+                await c2.send(json.dumps({"type": "command", "enable": False}))
+                took = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert took["type"] == "hello" and took["driver"] is True and took["has_driver"] is True, took
                 assert bridge.driver is not None
             finally:
                 await c1.close()
@@ -1099,7 +1604,82 @@ def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failur
 
     asyncio.run(body())
 
-    # Part 2: PiCameraSource.start() must close cam if configure() or start_recording() fails.
+    # Live SimServer D22 parity check: armed driver drops with passive viewer connected -> robot enters Holding!
+    sim_port = free_port()
+    sim_proc = subprocess.Popen(
+        [PY, "sim/sim_server.py", "--port", str(sim_port), "--fps", "0"],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_port(sim_port, sim_proc, 120)
+        url = f"ws://127.0.0.1:{sim_port}/control"
+
+        async def sim_body():
+            c1 = await connect(url)
+            c2 = await connect(url)
+            try:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                # Arm via c1 (enable edge False -> True).
+                await c1.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.08)
+                await c1.send(json.dumps({"type": "command", "enable": True, "gait": "stand"}))
+
+                async def wait_mode(ws, want, timeout=3.0):
+                    end = asyncio.get_running_loop().time() + timeout
+                    last = None
+                    while asyncio.get_running_loop().time() < end:
+                        raw = await asyncio.wait_for(ws.recv(), max(0.05, end - asyncio.get_running_loop().time()))
+                        m = json.loads(raw)
+                        if m.get("type") == "telemetry":
+                            last = m.get("mode")
+                            if last == want:
+                                return m
+                    raise AssertionError(f"timed out waiting for mode={want!r}, last={last!r}")
+
+                await wait_mode(c1, "active")
+                await wait_mode(c2, "active")  # drain c2's pre-arm telemetry so every subsequent frame is post-arm
+                # Driver c1 drops! Passive viewer c2 mimics RobotLink: sends enable=False ONLY if driver==True.
+                await c1.close()
+                saw_no_driver_hello = False
+                seen_modes = []
+                end = asyncio.get_running_loop().time() + 1.2
+                while asyncio.get_running_loop().time() < end:
+                    raw = await asyncio.wait_for(c2.recv(), 1.0)
+                    m = json.loads(raw)
+                    if m.get("type") == "hello":
+                        assert m["driver"] is False, f"NEON-4: passive viewer auto-promoted on disconnect: {m}"
+                        assert m["has_driver"] is False, m
+                        saw_no_driver_hello = True
+                    elif m.get("type") == "telemetry":
+                        seen_modes.append(m["mode"])
+                        assert m["mode"] != "idle", f"NEON-4: armed robot collapsed to limp idle instead of holding! {seen_modes}"
+                        if m["mode"] == "holding" and saw_no_driver_hello:
+                            break
+                assert saw_no_driver_hello, "viewer was not notified of driver disconnect"
+                assert "holding" in seen_modes, f"robot did not enter D22 holding after driver disconnect: {seen_modes}"
+
+                # Explicit Disarm from viewer claims control and transitions Holding -> Idle.
+                await c2.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                took_control = False
+                idle_reached = False
+                end = asyncio.get_running_loop().time() + 2.0
+                while asyncio.get_running_loop().time() < end and not (took_control and idle_reached):
+                    m = json.loads(await asyncio.wait_for(c2.recv(), 1.0))
+                    if m.get("type") == "hello" and m.get("driver") is True:
+                        took_control = True
+                    elif m.get("type") == "telemetry" and m.get("mode") == "idle":
+                        idle_reached = True
+                assert took_control and idle_reached, (took_control, idle_reached)
+            finally:
+                await c1.close()
+                await c2.close()
+
+        asyncio.run(sim_body())
+    finally:
+        stop(sim_proc)
+
+    # Part 3: PiCameraSource.start() must close cam if configure() or start_recording() fails.
     for fail_step in ("configure", "start_recording"):
         closed = []
 
@@ -1237,9 +1817,35 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true, bubbles: true, cancelable: true}))")
             assert cdp.eval("window.dog1.arm.state") == "off", "Meta+Escape failed to disarm"
 
+            # NEON-5: receiving telemetry with mode === 'fault' must disarm arm state so #drive-readout
+            # never shows 'on' or keeps sending enable: true through Fault / Clear fault.
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") != "off"
+            cdp.eval("""(() => {
+              const t = {...(window.dog1.state.telemetry || {}), type: 'telemetry', mode: 'fault', fault: 'tilt'};
+              window.dog1.state.link.dispatchEvent(new CustomEvent('telemetry', {detail: t}));
+            })()""")
+            assert cdp.eval("window.dog1.arm.state") == "off", "NEON-5: arm.state stayed armed after mode==='fault' telemetry"
+            time.sleep(0.15)
+            readout = cdp.eval("document.getElementById('drive-readout').textContent")
+            assert readout.startswith("disarmed"), f"NEON-5: #drive-readout showed armed during fault: {readout}"
+            cdp.eval("document.getElementById('clear-fault').click()")
+            assert cdp.eval("window.dog1.state.clearFault") > 0, "Clear fault should remain clickable when driver"
+            assert cdp.eval("window.dog1.arm.state") == "off", "Clear fault must keep arm disarmed"
+
+            # NEON-4 (app UI): hello{driver: false, has_driver: false} notifies viewer clearly without auto-promoting.
+            cdp.eval("""(() => {
+              const link = window.dog1.state.link;
+              link.driver = false;
+              link.dispatchEvent(new CustomEvent('hello', {detail: {type: 'hello', driver: false, has_driver: false}}));
+              link.dispatchEvent(new CustomEvent('status', {detail: {control: true, video: false, driver: false}}));
+            })()""")
+            pill_text = cdp.eval("document.getElementById('link-status').textContent")
+            assert "no driver" in pill_text.lower(), f"NEON-4: viewer status did not report driver disconnect: {pill_text}"
+
             # DOG1-FIRMWARE-PI-SIM-APP-8: Arm must refuse while faulted; viewer Clear fault must not fire
             # or piggyback onto Disarm; connect() must clear keys and clearFault.
-            cdp.eval("window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'}")
+            cdp.eval("window.dog1.state.link.driver = true; window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'}")
             cdp.eval("document.getElementById('arm').click()")
             assert cdp.eval("window.dog1.arm.state") == "off", "armed while telemetry.mode === 'fault'"
 
@@ -1271,6 +1877,23 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
     finally:
         stop(app_proc)
         stop(sim_proc)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-CAD-BOM-DOCS-10 handoff: 1 Hz USB serial prints raw 12-bit FSR counts
+# ---------------------------------------------------------------------------
+
+def test_main_usb_serial_prints_raw_fsr_counts():
+    """DOG1-CAD-BOM-DOCS-10 handoff: main.cpp must capture the 4 raw analogRead(kFsr[l]) counts
+    in senseTick() and print `, fsr <FL> <FR> <BL> <BR>` on the 1 Hz USB serial line."""
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    sense = main.split("void senseTick", 1)[1].split("\n}\n", 1)[0]
+    assert "analogRead(dog1::pins::kFsr[l])" in sense
+    assert "gFsrRaw[l]" in sense
+    report = main.split("lastReport = nowMs;", 1)[1]
+    assert '", fsr "' in report
+    for idx in range(4):
+        assert f"gFsrRaw[{idx}]" in report, f"missing gFsrRaw[{idx}] on 1 Hz USB telemetry line"
 
 
 

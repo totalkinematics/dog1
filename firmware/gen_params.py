@@ -20,19 +20,26 @@ TOF_INTERMEASUREMENT_GUARD_MS = 4
 
 
 def tof_timing(budget_us: int, period_ms: int, mode: str = "short") -> tuple[int, int]:
-    """Validate and clamp VL53L1X timing budget (us) and period (ms) to hardware minimums."""
+    """Validate VL53L1X timing budget (us) and period (ms) against ST UM2510 hardware minimums.
+    Never silently clamps: raises ValueError so cad/parameters.py, firmware, and sim stay aligned (OPUS-4)."""
     if mode == "short":
         min_budget = TOF_MIN_BUDGET_SHORT_US
     elif mode in ("medium", "long"):
         min_budget = TOF_MIN_BUDGET_LONG_US
     else:
         raise ValueError(f"unknown VL53L1X distance mode: {mode!r}")
-    if budget_us < 0 or period_ms < 0:
-        raise ValueError("VL53L1X timing values must be non-negative")
-    eff_budget = max(int(budget_us), min_budget)
-    min_period = (eff_budget + 999) // 1000 + TOF_INTERMEASUREMENT_GUARD_MS
-    eff_period = max(int(period_ms), min_period)
-    return eff_budget, eff_period
+    budget = int(budget_us)
+    period = int(period_ms)
+    if budget < min_budget:
+        raise ValueError(
+            f"TOF_TIMING_BUDGET_US={budget} < {min_budget} us minimum for VL53L1X {mode} mode (ST UM2510)"
+        )
+    min_period = (budget + 999) // 1000 + TOF_INTERMEASUREMENT_GUARD_MS
+    if period < min_period:
+        raise ValueError(
+            f"TOF_PERIOD_MS={period} < {min_period} ms minimum (budget {budget} us + {TOF_INTERMEASUREMENT_GUARD_MS} ms guard)"
+        )
+    return budget, period
 
 
 def entries(P):
@@ -97,8 +104,8 @@ def entries(P):
         ("IMU_STALE_MS", P.IMU_STALE_MS, "IMU data timeout (ms, D24)"),
         ("BALANCE_SHIFT_MAX", P.BALANCE_SHIFT_MAX, "CoM shift clamp (mm, D24)"),
         ("BALANCE_FILTER_S", P.BALANCE_FILTER_S, "CoM shift filter (s, D24)"),
-        ("TOF_PERIOD_MS", tof_period_ms, "range sensor period (ms, D24, clamped to VL53L1X min)"),
-        ("TOF_TIMING_BUDGET_US", tof_budget_us, "range sensor timing budget (us, D24, clamped to VL53L1X min)"),
+        ("TOF_PERIOD_MS", tof_period_ms, "range sensor period (ms, D24)"),
+        ("TOF_TIMING_BUDGET_US", tof_budget_us, "range sensor timing budget (us, D24)"),
         ("TOF_ROI_SPADS", P.TOF_ROI_SPADS, "range sensor ROI side (SPADs, D24)"),
         ("TOF_ROI_HALF_FOV_DEG", P.TOF_ROI_HALF_FOV_DEG, "range sensor ROI half angle (deg, D24)"),
         ("TOF_STALE_MS", P.TOF_STALE_MS, "range data timeout (ms, D24)"),

@@ -75,6 +75,7 @@ dog1::Balance gBalance;
 dog1::ObstacleStop gObstacle;
 dog1::FootContact gContact[dog1::kLegCount];
 float gFsrZero[dog1::kLegCount];
+uint16_t gFsrRaw[dog1::kLegCount] = {};
 float gRoll = 0.0f;
 float gPitchUp = 0.0f;
 float gRangeMm = 0.0f;
@@ -321,7 +322,9 @@ void senseTick(uint32_t now_ms) {
     const uint8_t ia = indexOf(dog1::canNode(kLegs[l], Joint::A));
     const uint8_t ib = indexOf(dog1::canNode(kLegs[l], Joint::B));
     const float torque = dog1::jointTorqueFromIq(gIqMeasured[ia]) + dog1::jointTorqueFromIq(gIqMeasured[ib]);
-    const float fsr = static_cast<float>(analogRead(dog1::pins::kFsr[l])) - gFsrZero[l];
+    const int raw = analogRead(dog1::pins::kFsr[l]);
+    gFsrRaw[l] = raw > 0 ? static_cast<uint16_t>(raw) : 0u;
+    const float fsr = static_cast<float>(raw) - gFsrZero[l];
     gContact[l].update(fsr, torque);
   }
 }
@@ -513,7 +516,10 @@ void setup() {
   // their watchdog (the Idle repeat clears them once heard; D38, D51).
   setAllAxes(od::kIdle);
   analogReadResolution(pr::FSR_ADC_BITS);
-  for (uint8_t l = 0; l < dog1::kLegCount; ++l) gFsrZero[l] = 0.0f;
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+    gFsrZero[l] = 0.0f;
+    gFsrRaw[l] = 0u;
+  }
   gImuReady = dog1::imuhw::begin(static_cast<uint16_t>(pr::IMU_REPORT_INTERVAL_MS));
   gTofReady = dog1::tofhw::begin(pr::TOF_TIMING_BUDGET_US, pr::TOF_PERIOD_MS, static_cast<uint8_t>(pr::TOF_ROI_SPADS));
   gSelfTestOk = kinematicsSelfTest() && canSelfTest() && linkSelfTest() && gaitSelfTest();
@@ -598,6 +604,8 @@ void loop() {
     Serial.print(gRejected);
     Serial.print(", CAN frames dropped ");
     Serial.print(gTxDropped);
+    Serial.print(", CAN rx dropped ");
+    Serial.print(dog1::canhw::rxDropped());
     Serial.print(", imu ");
     Serial.print(gImuReady ? "ok" : "missing");
     Serial.print(", range sensor ");
@@ -606,6 +614,15 @@ void loop() {
     Serial.print(", follow peak ");
     Serial.print(static_cast<double>(gSupervisor.followPeak()), 3);
     Serial.print(" rad node ");
-    Serial.println(gSupervisor.followPeakNode());
+    Serial.print(gSupervisor.followPeakNode());
+    // Raw 12-bit FSR ADC counts in leg order FL, FR, BL, BR (docs/calibration.md sec 5, DOG1-CAD-BOM-DOCS-10).
+    Serial.print(", fsr ");
+    Serial.print(gFsrRaw[0]);
+    Serial.print(' ');
+    Serial.print(gFsrRaw[1]);
+    Serial.print(' ');
+    Serial.print(gFsrRaw[2]);
+    Serial.print(' ');
+    Serial.println(gFsrRaw[3]);
   }
 }
