@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  ArmSequencer, buildCommand, driveFromGamepad, driveFromKeys, gamepadActive, jointPoseAllowed, parseMessage,
+  ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, buildCommand, driveFromGamepad, driveFromKeys,
+  gamepadActive, jointPoseAllowed, parseMessage,
 } from "../src/protocol.js";
 import { RobotLink } from "../src/robot.js";
 
@@ -157,5 +158,61 @@ test("RobotLink preserves query strings, strips /control or /video suffix, and r
     }
   } finally {
     globalThis.WebSocket = saved;
+  }
+});
+
+test("Cmd/Option/Ctrl modifiers and Option-mutated keyups never stick drive keys (OPUS-R4-3)", () => {
+  const keys = new Set();
+
+  // (1) Normal press/release by physical code.
+  assert.equal(applyDriveKeyDown(keys, { key: "w", code: "KeyW" }), true);
+  assert.equal(driveFromKeys(keys, L, 0.6).vx > 0, true);
+  applyDriveKeyUp(keys, { key: "w", code: "KeyW" });
+  assert.equal(keys.size, 0);
+
+  // (2) macOS Option: keyup reports layout-mutated key ('∑', 'å', 'ß', '∂', 'œ', 'Dead'),
+  // even if Alt keydown was not seen. Physical e.code must still release the drive key.
+  for (const [key, code, altKeyChar] of [
+    ["w", "KeyW", "∑"],
+    ["a", "KeyA", "å"],
+    ["s", "KeyS", "ß"],
+    ["d", "KeyD", "∂"],
+    ["q", "KeyQ", "œ"],
+    ["e", "KeyE", "Dead"],
+  ]) {
+    assert.equal(applyDriveKeyDown(keys, { key, code }), true);
+    assert.equal(keys.size, 1);
+    applyDriveKeyUp(keys, { key: altKeyChar, code, altKey: true });
+    assert.equal(keys.size, 0, `${code} stuck after Option keyup ${altKeyChar}`);
+    assert.deepEqual(driveFromKeys(keys, L, 0.6), { vx: 0, vy: 0, wz: 0 });
+  }
+
+  // (3) macOS Option full sequence: W down, Alt down (clears immediately), W up '∑', Alt up.
+  assert.equal(applyDriveKeyDown(keys, { key: "w", code: "KeyW" }), true);
+  assert.equal(applyDriveKeyDown(keys, { key: "Alt", code: "AltLeft", altKey: true }), false);
+  assert.equal(keys.size, 0);
+  applyDriveKeyUp(keys, { key: "∑", code: "KeyW", altKey: true });
+  applyDriveKeyUp(keys, { key: "Alt", code: "AltLeft", altKey: false });
+  assert.deepEqual(driveFromKeys(keys, L, 0.6), { vx: 0, vy: 0, wz: 0 });
+
+  // (4) macOS Cmd: W down, Meta down, W released while Meta held (no keyup delivered), Meta up.
+  assert.equal(applyDriveKeyDown(keys, { key: "w", code: "KeyW" }), true);
+  assert.equal(applyDriveKeyDown(keys, { key: "Meta", code: "MetaLeft", metaKey: true }), false);
+  assert.equal(keys.size, 0);
+  applyDriveKeyUp(keys, { key: "Meta", code: "MetaLeft", metaKey: false });
+  assert.deepEqual(driveFromKeys(keys, L, 0.6), { vx: 0, vy: 0, wz: 0 });
+
+  // (5) Releasing Meta/Alt/Control/OS clears keys even if modifier keydown was missed.
+  for (const modKey of ["Meta", "Alt", "Control", "OS"]) {
+    assert.equal(applyDriveKeyDown(keys, { key: "d", code: "KeyD" }), true);
+    assert.equal(keys.size, 1);
+    applyDriveKeyUp(keys, { key: modKey, code: `${modKey}Left` });
+    assert.equal(keys.size, 0, `${modKey} keyup did not clear held drive keys`);
+  }
+
+  // (6) Modified drive keydowns from idle never add to keys and never consume shortcuts.
+  for (const mod of ["metaKey", "altKey", "ctrlKey"]) {
+    assert.equal(applyDriveKeyDown(keys, { key: "w", code: "KeyW", [mod]: true }), false);
+    assert.equal(keys.size, 0);
   }
 });

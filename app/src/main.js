@@ -1,13 +1,12 @@
 // dog1 control app (decisions D32): connection, arming, gait picker, keyboard
 // and gamepad driving, per-joint sliders, live camera and telemetry.
 import {
-  ArmSequencer, DEG_PER_RAD, JOINTS, LEGS, buildCommand, driveFromGamepad, driveFromKeys,
-  gamepadActive, jointPoseAllowed, legEnd,
+  ArmSequencer, DEG_PER_RAD, JOINTS, LEGS, MODIFIER_KEYS, applyDriveKeyDown, applyDriveKeyUp,
+  buildCommand, driveFromGamepad, driveFromKeys, gamepadActive, isModifierEvent, jointPoseAllowed, legEnd,
 } from "./protocol.js";
 import { RobotLink } from "./robot.js";
 
 const $ = (id) => document.getElementById(id);
-const DRIVE_KEYS = new Set(["w", "a", "s", "d", "q", "e"]);
 const CLEAR_FAULT_CYCLES = 5;
 const TELEMETRY_STALE_MS = 500;
 const NO_DRIVE = { vx: 0, vy: 0, wz: 0, active: false };
@@ -348,16 +347,26 @@ function wireInput() {
       e.preventDefault();
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;  // never intercept browser/OS shortcuts (macOS suppresses Meta keyup)
+    if (isModifierEvent(e)) {
+      dropDrive();  // drop held drive keys & never intercept OS/browser shortcuts (macOS Meta/Option, OPUS-R4-3)
+      return;
+    }
     if (typingIn(e.target)) return;
-    if (DRIVE_KEYS.has(k)) state.keys.add(k);
-    else if (k === " " && !onButton(e.target)) setGait("stand");  // Space on a button presses it
+    if (applyDriveKeyDown(state.keys, e)) {
+      // handled by physical e.code / drive key
+    } else if (k === " " && !onButton(e.target)) setGait("stand");  // Space on a button presses it
     else if (k === "t") setGait("trot");
     else if (k === "enter" && nothingFocused(e.target)) armIfNeutral();
     else return;
     e.preventDefault();
   });
-  window.addEventListener("keyup", (e) => state.keys.delete(e.key.toLowerCase()));
+  window.addEventListener("keyup", (e) => {
+    if (typeof e.key === "string" && MODIFIER_KEYS.has(e.key)) {
+      dropDrive();
+      return;
+    }
+    applyDriveKeyUp(state.keys, e);
+  });
   window.addEventListener("blur", dropDrive);
   document.addEventListener("visibilitychange", () => { if (document.hidden) dropDrive(); });
   $("connect").addEventListener("click", connect);

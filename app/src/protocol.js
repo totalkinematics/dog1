@@ -56,6 +56,57 @@ export function parseMessage(text) {
   }
 }
 
+// Physical e.code -> canonical drive key, so macOS Option (which mutates e.key on keyup,
+// e.g. KeyW -> '∑') still releases the held drive key cleanly (OPUS-R4-3).
+export const DRIVE_CODE_MAP = {
+  KeyW: "w",
+  KeyA: "a",
+  KeyS: "s",
+  KeyD: "d",
+  KeyQ: "q",
+  KeyE: "e",
+};
+const DRIVE_KEYS = new Set(Object.values(DRIVE_CODE_MAP));
+export const MODIFIER_KEYS = new Set(["Meta", "Alt", "Control", "OS", "AltGraph"]);
+
+export function driveKeyForEvent(e) {
+  if (e && typeof e.code === "string" && Object.prototype.hasOwnProperty.call(DRIVE_CODE_MAP, e.code)) {
+    return DRIVE_CODE_MAP[e.code];
+  }
+  const k = e && typeof e.key === "string" ? e.key.toLowerCase() : "";
+  return DRIVE_KEYS.has(k) ? k : null;
+}
+
+export function isModifierEvent(e) {
+  return Boolean(
+    e && ((typeof e.key === "string" && MODIFIER_KEYS.has(e.key)) || e.ctrlKey || e.metaKey || e.altKey),
+  );
+}
+
+// Track drive keydown: any modifier key clears held drive keys and returns false so
+// browser/OS shortcuts pass through without ever sticking a drive key (macOS suppresses
+// keyup while Meta is held and remaps e.key under Option; OPUS-R4-3).
+export function applyDriveKeyDown(keys, e) {
+  if (isModifierEvent(e)) {
+    keys.clear();
+    return false;
+  }
+  const dk = driveKeyForEvent(e);
+  if (!dk) return false;
+  keys.add(dk);
+  return true;
+}
+
+export function applyDriveKeyUp(keys, e) {
+  if (e && typeof e.key === "string" && MODIFIER_KEYS.has(e.key)) {
+    keys.clear();
+    return;
+  }
+  const dk = driveKeyForEvent(e);
+  if (dk) keys.delete(dk);
+  if (e && typeof e.key === "string") keys.delete(e.key.toLowerCase());
+}
+
 // Keys (lower case): w/s forward and back, a/d left and right, q/e turn left and right.
 export function driveFromKeys(keys, limits, frac) {
   const v = limits.speed_max_mm_s * frac;
