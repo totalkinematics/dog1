@@ -1,0 +1,353 @@
+// Direct behavioral tests of app/src/main.js safety guards and reconnect cleanup
+// (NEON-R6-2, CARBON-R6-2, NEON-R6-3) using a deterministic DOM / WebSocket / clock harness.
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const LIMITS = JSON.parse(readFileSync(new URL("../src/limits.json", import.meta.url), "utf8"));
+
+const elements = new Map();
+let nowMs = 1000;
+let nextTimerId = 1;
+const intervals = new Map();
+const fakeSockets = [];
+const sentControl = [];
+
+class FakeNode extends EventTarget {
+  constructor(tagName = "DIV", id = "") {
+    super();
+    this.tagName = tagName.toUpperCase();
+    this.type = "";
+    this._id = "";
+    this.value = "";
+    this.textContent = "";
+    this.className = "";
+    this.disabled = false;
+    this.children = [];
+    this.attrs = {};
+    if (id) this.id = id;
+  }
+  get id() { return this._id; }
+  set id(v) {
+    this._id = String(v);
+    if (this._id) elements.set(this._id, this);
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      this.children.push(n);
+      if (n instanceof FakeNode && n.id) elements.set(n.id, n);
+    }
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  insertRow() {
+    const tr = new FakeNode("TR");
+    tr.insertCell = () => {
+      const td = new FakeNode("TD");
+      tr.append(td);
+      return td;
+    };
+    this.append(tr);
+    return tr;
+  }
+  // Matches real browser HTMLButtonElement.click(): disabled buttons do not dispatch click.
+  click() {
+    if (this.disabled) return;
+    this.dispatchEvent(new Event("click"));
+  }
+}
+
+class FakeWS extends EventTarget {
+  static OPEN = 1;
+  constructor(url) {
+    super();
+    this.url = url;
+    this.readyState = 0;
+    this.binaryType = "";
+    fakeSockets.push(this);
+  }
+  close() { this.readyState = 3; }
+  send(data) {
+    if (this.url.includes("/control")) sentControl.push(JSON.parse(data));
+  }
+}
+
+function el(id) { return elements.get(id); }
+
+function latestControlWS() {
+  for (let i = fakeSockets.length - 1; i >= 0; i -= 1) {
+    if (fakeSockets[i].url.includes("/control")) return fakeSockets[i];
+  }
+  throw new Error("no control WebSocket created");
+}
+
+function runIntervals(periodMs) {
+  for (const [, entry] of Array.from(intervals.entries())) {
+    if (entry.ms === periodMs) entry.fn();
+  }
+}
+
+function tickCommands(n = 3) {
+  for (let i = 0; i < n; i += 1) {
+    runIntervals(LIMITS.command_period_ms);
+  }
+}
+
+function tickUi() {
+  runIntervals(100);
+}
+
+function connectAsDriver() {
+  sentControl.length = 0;
+  el("connect").dispatchEvent(new Event("click"));
+  const ws = latestControlWS();
+  ws.readyState = FakeWS.OPEN;
+  ws.dispatchEvent(new Event("open"));
+  ws.dispatchEvent(new MessageEvent("message", {
+    data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim" }),
+  }));
+  return ws;
+}
+
+function sendTelemetry(ws, mode, extra = {}) {
+  ws.dispatchEvent(new MessageEvent("message", {
+    data: JSON.stringify({
+      type: "telemetry",
+      mode,
+      fault: mode === "fault" ? "tilt" : "none",
+      fault_node: 0,
+      battery_low: false,
+      obstacle_stop: false,
+      contact: { FL: true, FR: true, BL: true, BR: true },
+      imu_ok: true,
+      roll: 0,
+      pitch: 0,
+      range_mm: 800,
+      self_test_ok: true,
+      joints: new Array(12).fill(0),
+      ...extra,
+    }),
+  }));
+}
+
+function dispatchBodyEnter() {
+  const ev = new Event("keydown", { cancelable: true });
+  Object.defineProperties(ev, {
+    key: { value: "Enter" },
+    code: { value: "Enter" },
+    repeat: { value: false },
+    target: { value: globalThis.document.body },
+  });
+  globalThis.window.dispatchEvent(ev);
+}
+
+const savedGlobals = {};
+const globalKeys = [
+  "window", "document", "location", "history", "navigator", "fetch",
+  "WebSocket", "Node", "requestAnimationFrame", "setInterval", "clearInterval",
+];
+let origPerfNow;
+
+before(async () => {
+  for (const k of globalKeys) savedGlobals[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+  origPerfNow = performance.now;
+  Object.defineProperty(performance, "now", { configurable: true, value: () => nowMs });
+
+  const body = new FakeNode("BODY");
+  const docEl = new FakeNode("HTML");
+  const doc = new EventTarget();
+  doc.hidden = false;
+  doc.body = body;
+  doc.documentElement = docEl;
+  doc.getElementById = (id) => elements.get(id) ?? null;
+  doc.createElement = (tag) => new FakeNode(tag);
+
+  for (const [id, tag] of [
+    ["robot-url", "input"],
+    ["connect", "button"],
+    ["link-status", "span"],
+    ["video", "canvas"],
+    ["video-status", "div"],
+    ["arm", "button"],
+    ["disarm", "button"],
+    ["clear-fault", "button"],
+    ["gait", "select"],
+    ["speed", "input"],
+    ["speed-value", "span"],
+    ["drive-readout", "div"],
+    ["telemetry", "div"],
+    ["joints", "div"],
+  ]) {
+    const node = new FakeNode(tag, id);
+    if (id === "speed") node.value = "0.6";
+    if (id === "gait") node.value = "stand";
+  }
+
+  const win = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: win });
+  Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: doc });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true, writable: true, value: { href: "http://127.0.0.1:8080/", hostname: "127.0.0.1" },
+  });
+  Object.defineProperty(globalThis, "history", {
+    configurable: true, writable: true, value: { replaceState() {} },
+  });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true, writable: true, value: { getGamepads: () => [] },
+  });
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true, writable: true, value: async () => ({ json: async () => LIMITS }),
+  });
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, writable: true, value: FakeWS });
+  Object.defineProperty(globalThis, "Node", { configurable: true, writable: true, value: FakeNode });
+  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: () => 0 });
+  Object.defineProperty(globalThis, "setInterval", {
+    configurable: true,
+    writable: true,
+    value: (fn, ms) => {
+      const id = nextTimerId++;
+      intervals.set(id, { fn, ms });
+      return id;
+    },
+  });
+  Object.defineProperty(globalThis, "clearInterval", {
+    configurable: true,
+    writable: true,
+    value: (id) => { intervals.delete(id); },
+  });
+
+  await import("../src/main.js");
+  // Wait for init()'s awaited fetch("./limits.json") microtasks to complete.
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(window.dog1?.state?.limits, "main.js failed to finish init()");
+});
+
+after(() => {
+  intervals.clear();
+  Object.defineProperty(performance, "now", { configurable: true, value: origPerfNow });
+  for (const k of globalKeys) {
+    if (savedGlobals[k]) Object.defineProperty(globalThis, k, savedGlobals[k]);
+    else delete globalThis[k];
+  }
+});
+
+test("NEON-R6-2: Clear fault is disabled and blocked in Holding (never emits enable: false)", () => {
+  nowMs = 2000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "holding");
+  tickUi();
+
+  assert.equal(el("clear-fault").disabled, true, "Clear fault button must be disabled while mode === 'holding'");
+  assert.equal(el("arm").disabled, false, "Arm button should be enabled on fresh Holding telemetry");
+
+  // Even if click listener is invoked directly (bypassing button.disabled), guard must refuse!
+  el("clear-fault").dispatchEvent(new Event("click"));
+  tickCommands(4);
+  assert.equal(window.dog1.state.clearFault, 0, "Clear fault in Holding must not arm clearFault");
+  assert.equal(sentControl.length, 0, `Clear fault in Holding emitted commands: ${JSON.stringify(sentControl)}`);
+
+  // When fresh telemetry reports mode === 'fault', Clear fault becomes enabled and works;
+  // once telemetry goes stale (>= 500 ms), Clear fault is disabled and blocked again.
+  sendTelemetry(ws, "fault");
+  tickUi();
+  assert.equal(el("clear-fault").disabled, false, "Clear fault must be enabled on fresh Fault telemetry");
+  assert.equal(el("arm").disabled, true, "Arm must be disabled while mode === 'fault'");
+  el("clear-fault").click();
+  assert.ok(window.dog1.state.clearFault > 0, "Clear fault should fire on fresh Fault telemetry");
+
+  // Reset clearFault and advance past TELEMETRY_STALE_MS (500 ms).
+  window.dog1.state.clearFault = 0;
+  nowMs += 500;
+  tickUi();
+  assert.equal(el("clear-fault").disabled, true, "Clear fault must disable once Fault telemetry is stale (>= 500 ms)");
+  el("clear-fault").dispatchEvent(new Event("click"));
+  assert.equal(window.dog1.state.clearFault, 0, "Clear fault handler must refuse stale Fault telemetry");
+});
+
+test("NEON-R6-2 / CARBON-R6-2: Arm and Enter right after hello before first telemetry never emit enable: false", () => {
+  nowMs = 4000;
+  const ws = connectAsDriver();
+  // hello{driver: true} arrived, but NO telemetry has arrived yet (state.telemetry === null).
+  assert.equal(window.dog1.state.telemetry, null);
+  assert.equal(el("arm").disabled, true, "Arm button must be disabled before first telemetry arrives");
+  assert.equal(el("clear-fault").disabled, true, "Clear fault button must be disabled before first telemetry arrives");
+
+  // Try clicking Arm directly (bypassing disabled) AND pressing Enter on body.
+  el("arm").dispatchEvent(new Event("click"));
+  dispatchBodyEnter();
+  tickCommands(4);
+  assert.equal(window.dog1.arm.state, "off", "Arm/Enter before first telemetry must not enter 'arming'");
+  assert.equal(sentControl.length, 0, `Pre-telemetry Arm/Enter emitted commands: ${JSON.stringify(sentControl)}`);
+
+  // Once fresh Holding telemetry arrives, Arm/Enter resumes cleanly with enable: true (never enable: false).
+  sendTelemetry(ws, "holding");
+  assert.equal(el("arm").disabled, false, "Arm should enable immediately upon fresh Holding telemetry");
+  dispatchBodyEnter();
+  assert.equal(window.dog1.arm.state, "resuming");
+  tickCommands(5);
+  assert.ok(sentControl.length === 5 && sentControl.every((c) => c.enable === true),
+    `Holding resume emitted enable:false: ${JSON.stringify(sentControl)}`);
+  assert.ok(sentControl.some((c) => c.resume === true), "Holding resume did not emit resume:true");
+});
+
+test("NEON-R6-2 / CARBON-R6-2: Arm and Enter on stale telemetry (>= 500 ms) are blocked", () => {
+  nowMs = 6000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "holding");
+  assert.equal(el("arm").disabled, false);
+
+  // Advance exactly 500 ms -> telemetry is now stale (>= TELEMETRY_STALE_MS).
+  nowMs += 500;
+  tickUi();
+  assert.equal(el("arm").disabled, true, "Arm button must disable when telemetry is stale (>= 500 ms)");
+
+  el("arm").dispatchEvent(new Event("click"));
+  dispatchBodyEnter();
+  tickCommands(4);
+  assert.equal(window.dog1.arm.state, "off", "Arm/Enter on stale telemetry must stay 'off'");
+  assert.equal(sentControl.length, 0, `Stale-telemetry Arm/Enter emitted commands: ${JSON.stringify(sentControl)}`);
+
+  // Stale "idle" telemetry must ALSO refuse Arm/Enter (robot may have entered Fault or Holding since).
+  nowMs += 100;
+  sendTelemetry(ws, "idle");
+  nowMs += 500;
+  tickUi();
+  assert.equal(el("arm").disabled, true);
+  el("arm").dispatchEvent(new Event("click"));
+  dispatchBodyEnter();
+  assert.equal(window.dog1.arm.state, "off", "Arm/Enter on stale idle telemetry must stay 'off'");
+});
+
+test("NEON-R6-3: connect() clears state.lastCommand so reconnecting to Holding shows no stale gait/velocity", () => {
+  nowMs = 8000;
+  // Session 1: drive forward in trot so state.lastCommand records trot + vx > 0.
+  let ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  el("arm").click();
+  el("gait").value = "trot";
+  el("gait").dispatchEvent(new Event("change"));
+  window.dog1.state.keys.add("w");
+  tickCommands(3);
+  tickUi();
+  assert.equal(window.dog1.state.lastCommand?.gait, "trot");
+  assert.ok(window.dog1.state.lastCommand.vx > 0);
+  assert.ok(el("drive-readout").textContent.includes("trot"), el("drive-readout").textContent);
+
+  // Session 2: reconnect while robot is standing in Holding (currentCommand() returns null).
+  nowMs += 100;
+  ws = connectAsDriver();
+  assert.equal(window.dog1.state.lastCommand, null, "NEON-R6-3: connect() must clear state.lastCommand");
+  assert.equal(el("drive-readout").textContent, "disarmed",
+    `NEON-R6-3: #drive-readout kept stale text after connect(): ${el("drive-readout").textContent}`);
+
+  sendTelemetry(ws, "holding");
+  tickCommands(3);
+  tickUi();
+  assert.equal(sentControl.length, 0, "reconnecting to Holding must not send enable:false");
+  assert.equal(window.dog1.state.lastCommand, null);
+  assert.equal(el("drive-readout").textContent, "holding",
+    `NEON-R6-3: #drive-readout showed stale gait/velocity in Holding: ${el("drive-readout").textContent}`);
+});

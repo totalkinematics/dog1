@@ -2434,8 +2434,8 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             # CROSS-13: ?token= must be stored in state.token and immediately stripped from location.href.
             cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}&token=s3cret_tok")
             cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
-            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
-                      15, "connected as driver")
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver && !!window.dog1.state.telemetry",
+                      15, "connected as driver with telemetry")
             assert cdp.eval("window.dog1.state.token") == "s3cret_tok"
             href = cdp.eval("location.href")
             assert "token" not in cdp.eval("location.search") and "s3cret_tok" not in href, href
@@ -2519,20 +2519,26 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true, bubbles: true, cancelable: true}))")
             assert cdp.eval("window.dog1.arm.state") == "off", "Meta+Escape failed to disarm"
 
-            # NEON-5: receiving telemetry with mode === 'fault' must disarm arm state so #drive-readout
-            # never shows 'on' or keeps sending enable: true through Fault / Clear fault.
+            # NEON-5 & NEON-R6-2: receiving telemetry with mode === 'fault' must disarm arm state so #drive-readout
+            # never shows 'on' or keeps sending enable: true through Fault / Clear fault, and Clear fault is enabled
+            # ONLY while fresh telemetry reports mode === 'fault' (disabled in idle/holding).
             cdp.eval("document.getElementById('arm').click()")
             assert cdp.eval("window.dog1.arm.state") != "off"
+            assert cdp.eval("document.getElementById('clear-fault').disabled") is True, (
+                "NEON-R6-2: Clear fault must be disabled when not faulted"
+            )
             cdp.eval("""(() => {
               const t = {...(window.dog1.state.telemetry || {}), type: 'telemetry', mode: 'fault', fault: 'tilt'};
               window.dog1.state.link.dispatchEvent(new CustomEvent('telemetry', {detail: t}));
             })()""")
             assert cdp.eval("window.dog1.arm.state") == "off", "NEON-5: arm.state stayed armed after mode==='fault' telemetry"
-            time.sleep(0.15)
             readout = cdp.eval("document.getElementById('drive-readout').textContent")
             assert readout.startswith("disarmed"), f"NEON-5: #drive-readout showed armed during fault: {readout}"
+            assert cdp.eval("document.getElementById('clear-fault').disabled") is False, (
+                "Clear fault should be enabled while fresh telemetry reports mode === 'fault'"
+            )
             cdp.eval("document.getElementById('clear-fault').click()")
-            assert cdp.eval("window.dog1.state.clearFault") > 0, "Clear fault should remain clickable when driver"
+            assert cdp.eval("window.dog1.state.clearFault") > 0, "Clear fault should remain clickable when driver and faulted"
             assert cdp.eval("window.dog1.arm.state") == "off", "Clear fault must keep arm disarmed"
 
             # NEON-4 (app UI): hello{driver: false, has_driver: false} notifies viewer clearly without auto-promoting.
@@ -2975,8 +2981,8 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
         with _chrome_page(tmp_path) as cdp:
             cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
             cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
-            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
-                      15, "connected as driver")
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver && !!window.dog1.state.telemetry",
+                      15, "connected as driver with telemetry")
             cdp.until("window.dog1.state.telemetryCount >= 3", 5, "initial telemetry")
             # Wait 400 ms (8 x 50 ms app command ticks): robot MUST remain in Holding (NOT Idle!).
             time.sleep(0.4)
@@ -3016,6 +3022,7 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
     finally:
         stop(app_proc)
         stop(sim_proc)
+
 
 
 # ---------------------------------------------------------------------------

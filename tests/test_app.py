@@ -74,7 +74,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 13" in r.stdout, tail(r)
+    assert "# pass 17" in r.stdout, tail(r)
 
 
 class CDP:
@@ -223,8 +223,8 @@ def test_app_drive_input_telemetry_and_arming_guards(sim_url, app_url, tmp_path)
     with _chrome_page(tmp_path) as cdp:
         cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
         cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
-        cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
-                  15, "connected as driver")
+        cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver && !!window.dog1.state.telemetry",
+                  15, "connected as driver with fresh telemetry")
         cdp.call("Page.bringToFront")
         cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
         cdp.eval(FAKE_PAD)
@@ -265,8 +265,8 @@ def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(sim_url,
     with _chrome_page(tmp_path) as cdp:
         cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
         cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
-        cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
-                  15, "connected as driver")
+        cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver && !!window.dog1.state.telemetry",
+                  15, "connected as driver with fresh telemetry")
         cdp.call("Page.bringToFront")
         cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
         state = "window.dog1.arm.state"

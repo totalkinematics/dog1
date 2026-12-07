@@ -9,6 +9,7 @@ import { RobotLink } from "./robot.js";
 const $ = (id) => document.getElementById(id);
 const CLEAR_FAULT_CYCLES = 5;
 const TELEMETRY_STALE_MS = 500;
+const ARMABLE_MODES = new Set(["idle", "holding", "active"]);
 const NO_DRIVE = { vx: 0, vy: 0, wz: 0, active: false };
 
 const arm = new ArmSequencer();
@@ -87,15 +88,18 @@ function connect() {
   if (state.link) state.link.close();
   arm.disarm();
   state.allowDisarmSend = false;
-  // Nothing from the last link carries over: old readings, held keys, pending fault clears, or joint mode.
+  // Nothing from the last link carries over: old readings, last command, held keys, pending fault clears, or joint mode.
   state.hello = null;
   state.telemetry = null;
   state.telemetryAt = 0;
   state.clearFault = 0;
+  state.lastCommand = null;
   state.keys.clear();
   $("telemetry").replaceChildren();  // no readings from the last link left on screen without a STALE mark
   setGait("stand");
   renderStatus({ control: false, video: false, driver: false });
+  updateActionButtons();
+  renderDriveReadout();
   const link = new RobotLink($("robot-url").value.trim(), currentCommand, state.limits.command_period_ms, state.token);
   link.addEventListener("hello", (e) => {
     if (state.link !== link) return;
@@ -104,6 +108,7 @@ function connect() {
       arm.disarm();  // another client took over with a stop
       state.clearFault = 0;
     }
+    updateActionButtons();
   });
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
@@ -115,6 +120,9 @@ function connect() {
     // Fault e-stops the robot: sync local arm state to disarmed (keeping clearFault intact) so
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
     if (e.detail.mode === "fault") arm.disarm();
+    else state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
+    updateActionButtons();
+    renderDriveReadout();
   });
   link.addEventListener("frame", (e) => { if (state.link === link) onFrame(e.detail); });
   link.addEventListener("status", (e) => {
@@ -124,6 +132,7 @@ function connect() {
       state.clearFault = 0;
     }
     renderStatus(e.detail);
+    updateActionButtons();
   });
   state.link = link;
   try {
@@ -196,7 +205,7 @@ function renderTelemetry() {
   const deg = (r) => (r * DEG_PER_RAD).toFixed(1);
   const dl = document.createElement("dl");
   const age = performance.now() - state.telemetryAt;
-  if (age > TELEMETRY_STALE_MS) row(dl, "Telemetry", `STALE: nothing for ${(age / 1000).toFixed(1)} s`, { "data-stale": "1" });
+  if (age >= TELEMETRY_STALE_MS) row(dl, "Telemetry", `STALE: nothing for ${(age / 1000).toFixed(1)} s`, { "data-stale": "1" });
   row(dl, "Mode", t.mode === "holding" ? "holding (press Arm to resume)" : t.mode, { "data-mode": t.mode });
   row(dl, "Fault", t.fault === "none" ? "none" : t.fault_node ? `${t.fault}, node ${t.fault_node}` : t.fault);
   row(dl, "Battery", t.battery_low ? "LOW: stop and change the pack" : "ok");
@@ -297,10 +306,29 @@ function loadJointsFromTelemetry() {
   for (let l = 0; l < LEGS.length; l++) checkLeg(l);
 }
 
+function telemetryFresh() {
+  return !!state.telemetry && performance.now() - state.telemetryAt < TELEMETRY_STALE_MS;
+}
+
+function canArm() {
+  return Boolean(
+    state.link?.connected && state.link?.driver && telemetryFresh() && ARMABLE_MODES.has(state.telemetry.mode),
+  );
+}
+
+function canClearFault() {
+  return Boolean(state.link?.connected && state.link?.driver && telemetryFresh() && state.telemetry.mode === "fault");
+}
+
+function updateActionButtons() {
+  $("arm").disabled = !canArm();
+  $("clear-fault").disabled = !canClearFault();
+}
+
 // Joint mode starts its sliders from the readings, so it needs a full, fresh set (M25).
 function freshJoints() {
   const t = state.telemetry;
-  return !!t && performance.now() - state.telemetryAt < TELEMETRY_STALE_MS && Array.isArray(t.joints) &&
+  return telemetryFresh() && Array.isArray(t.joints) &&
     t.joints.length === JOINTS.length * LEGS.length && t.joints.every(Number.isFinite);
 }
 
@@ -336,12 +364,12 @@ function nothingFocused(target) {
   return target === document.body || target === document.documentElement;
 }
 
-// No arming unless connected as driver, not faulted, and drive input is neutral (M25, Audit 2026-12-07).
+// No arming unless connected as driver, telemetry is fresh and armable/resumable (never null, stale,
+// or fault), and drive input is neutral (M25, Audit 2026-12-07, NEON-R6-2, CARBON-R6-2).
 function armIfNeutral() {
-  if (!state.link?.connected || !state.link?.driver) return;
-  if (state.telemetry?.mode === "fault") return;
+  if (!canArm()) return;
   readPad();
-  if (state.keys.size === 0 && !state.pad.active) arm.arm(state.telemetry?.mode);
+  if (state.keys.size === 0 && !state.pad.active) arm.arm(state.telemetry.mode);
 }
 
 function dropDrive() {
@@ -386,7 +414,7 @@ function wireInput() {
   $("arm").addEventListener("click", armIfNeutral);
   $("disarm").addEventListener("click", disarmNow);
   $("clear-fault").addEventListener("click", () => {
-    if (state.link?.connected && state.link?.driver) state.clearFault = CLEAR_FAULT_CYCLES;
+    if (canClearFault()) state.clearFault = CLEAR_FAULT_CYCLES;
   });
   $("gait").addEventListener("change", (e) => setGait(e.target.value));
   $("speed").addEventListener("input", (e) => {
@@ -422,8 +450,7 @@ function everySecond() {
     : "no video";
 }
 
-function everyTenth() {
-  renderTelemetry();
+function renderDriveReadout() {
   const c = state.lastCommand;
   const armText = arm.state === "off"
     ? (state.telemetry?.mode === "holding" && !state.allowDisarmSend ? "holding" : "disarmed")
@@ -432,6 +459,12 @@ function everyTenth() {
     ? `${armText}, ${c.gait}, vx ${c.vx.toFixed(0)} mm/s, vy ${c.vy.toFixed(0)} mm/s, wz ${c.wz.toFixed(2)} rad/s` +
       (state.pad.active ? " (gamepad)" : "")
     : armText;
+}
+
+function everyTenth() {
+  renderTelemetry();
+  updateActionButtons();
+  renderDriveReadout();
 }
 
 async function init() {
