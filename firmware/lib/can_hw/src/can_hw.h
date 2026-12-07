@@ -12,6 +12,7 @@ namespace canhw {
 void begin(uint32_t baud);
 bool write(const odrive::Frame& f);
 bool read(odrive::Frame& f);
+uint32_t rxDropped();
 
 }  // namespace canhw
 }  // namespace dog1

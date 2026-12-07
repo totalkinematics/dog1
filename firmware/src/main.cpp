@@ -598,6 +598,8 @@ void loop() {
     Serial.print(gRejected);
     Serial.print(", CAN frames dropped ");
     Serial.print(gTxDropped);
+    Serial.print(", CAN rx dropped ");
+    Serial.print(dog1::canhw::rxDropped());
     Serial.print(", imu ");
     Serial.print(gImuReady ? "ok" : "missing");
     Serial.print(", range sensor ");

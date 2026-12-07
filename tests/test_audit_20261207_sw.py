@@ -690,28 +690,113 @@ def test_driver_joint_reports_zero_before_first_reading_with_nonzero_zero_turns(
 
 
 # ---------------------------------------------------------------------------
-# DOG1-FIRMWARE-PI-SIM-APP-15: FlexCAN_T4 RX FIFO + ISR ring + Bus-Off check
+# DOG1-FIRMWARE-PI-SIM-APP-15 / NEON-1 / OPUS-2 / OPUS-3:
+# FlexCAN_T4 RX FIFO + IRQ_CAN3 masking + CTRL2[MRP]=0 + RX drop counter
 # ---------------------------------------------------------------------------
 
 def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
-    """DOG1-FIRMWARE-PI-SIM-APP-15: can_hw.cpp must enable FlexCAN RX FIFO + FIFO interrupt
-    (absorbing >4-frame bursts) and check CAN3 ESR1 Bus-Off before reporting write() success."""
+    """NEON-1 / OPUS-2 / OPUS-3: can_hw.cpp must mask IRQ_CAN3 around bus.write() and Bus-Off
+    check, clear CTRL2[MRP] in freeze mode so RTR TX mailboxes cannot hijack RX frames, tighten
+    TX mailbox RXIMR[8..15], wrap the CAN3 ISR to count BUF7I hardware FIFO overflows and reclaim
+    any overflow-spilled TX mailbox back to TX_INACTIVE, count ring-full RX drops, and report
+    canhw::rxDropped() on the 1 Hz USB serial line."""
     src = (ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp").read_text()
     assert "TX_SIZE_32" in src
     assert "enableFIFO()" in src
     assert "enableFIFOInterrupt()" in src
     assert "onReceive(" in src
     assert "ESR1" in src
+    assert "NVIC_DISABLE_IRQ(IRQ_CAN3)" in src and "NVIC_ENABLE_IRQ(IRQ_CAN3)" in src
+    assert "FLEXCAN_CTRL2_MRP" in src
     assert ".events()" not in src, "FlexCAN_T4::events() has a TX duplicate/underflow bug"
+
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    report = main_src.split("lastReport = nowMs;", 1)[1]
+    assert "CAN rx dropped" in report and "dog1::canhw::rxDropped()" in report
 
     inc = tmp_path / "inc"
     inc.mkdir()
     (inc / "imxrt_flexcan.h").write_text(
         r"""#pragma once
 #include <stdint.h>
-namespace can_spy { extern volatile uint32_t gEsr1; }
+
 #define CAN3 0x401D8000u
-#define FLEXCANb_ESR1(b) (can_spy::gEsr1)
+#define IRQ_CAN3 154
+
+#define FLEXCAN_MCR_FRZ_ACK (0x01000000u)
+#define FLEXCAN_MCR_HALT    (0x10000000u)
+#define FLEXCAN_MCR_FRZ     (0x40000000u)
+#define FLEXCAN_CTRL2_MRP   (1UL << 18)
+#define FLEXCAN_IFLAG1_BUF7I (0x00000080u)
+
+#define FLEXCAN_MB_CODE_RX_EMPTY   (4u)
+#define FLEXCAN_MB_CODE_RX_FULL    (2u)
+#define FLEXCAN_MB_CODE_RX_OVERRUN (6u)
+#define FLEXCAN_MB_CODE_TX_INACTIVE (8u)
+#define FLEXCAN_MB_CS_CODE(x)      (((uint32_t)(x) & 0x0Fu) << 24)
+#define FLEXCAN_MB_CS_CODE_MASK    (0x0F000000u)
+#define FLEXCAN_get_code(cs)       (((cs) & FLEXCAN_MB_CS_CODE_MASK) >> 24)
+
+namespace can_spy {
+struct FakeMcr {
+  uint32_t val = 15u;  // MAXMB = 15 -> 16 mailboxes (MB0..MB15)
+  bool everFrozen = false;
+  operator uint32_t() const { return val; }
+  FakeMcr& operator|=(uint32_t m) {
+    val |= m;
+    if ((val & (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) == (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) {
+      val |= FLEXCAN_MCR_FRZ_ACK;
+      everFrozen = true;
+    }
+    return *this;
+  }
+  FakeMcr& operator&=(uint32_t m) {
+    val &= m;
+    if ((val & FLEXCAN_MCR_HALT) == 0u) val &= ~FLEXCAN_MCR_FRZ_ACK;
+    return *this;
+  }
+};
+struct FakeCtrl2 {
+  uint32_t val = 0;
+  bool modifiedOutsideFreeze = false;
+  operator uint32_t() const { return val; }
+  FakeCtrl2& operator|=(uint32_t m);
+  FakeCtrl2& operator&=(uint32_t m);
+};
+extern FakeMcr gMcr;
+extern FakeCtrl2 gCtrl2;
+extern volatile uint32_t gEsr1;
+extern volatile uint32_t gIflag1;
+extern volatile uint32_t gTimer;
+extern uint32_t gRximr[16];
+extern uint32_t gMbCs[16];
+extern uint32_t gMbId[16];
+extern uint32_t gMbW0[16];
+extern uint32_t gMbW1[16];
+extern bool gIrqEnabled;
+extern int gDisableCalls;
+extern int gEnableCalls;
+extern bool gWriteSawIrqDisabled;
+extern bool gWriteAllSawIrqDisabled;
+extern int gOrigIsrCalls;
+}  // namespace can_spy
+
+extern "C" void (*volatile _VectorsRam[200])(void);
+
+#define NVIC_DISABLE_IRQ(irq) do { if ((irq) == IRQ_CAN3) { can_spy::gIrqEnabled = false; ++can_spy::gDisableCalls; } } while (0)
+#define NVIC_ENABLE_IRQ(irq)  do { if ((irq) == IRQ_CAN3) { can_spy::gIrqEnabled = true; ++can_spy::gEnableCalls; } } while (0)
+
+#define FLEXCANb_MCR(b)          (can_spy::gMcr)
+#define FLEXCANb_CTRL2(b)        (can_spy::gCtrl2)
+#define FLEXCANb_ESR1(b)         (can_spy::gEsr1)
+#define FLEXCANb_IFLAG1(b)       (can_spy::gIflag1)
+#define FLEXCANb_TIMER(b)        (can_spy::gTimer)
+#define FLEXCANb_RXIMR(b, n)     (can_spy::gRximr[(n)])
+#define FLEXCANb_MBn_CS(b, n)    (can_spy::gMbCs[(n)])
+#define FLEXCANb_MBn_ID(b, n)    (can_spy::gMbId[(n)])
+#define FLEXCANb_MBn_WORD0(b, n) (can_spy::gMbW0[(n)])
+#define FLEXCANb_MBn_WORD1(b, n) (can_spy::gMbW1[(n)])
+#define FLEXCANb_MAXMB_SIZE(b)   ((static_cast<uint32_t>(can_spy::gMcr) & 0x7Fu) + 1u)
 """
     )
     (inc / "FlexCAN_T4.h").write_text(
@@ -719,7 +804,7 @@ namespace can_spy { extern volatile uint32_t gEsr1; }
 #include <stdint.h>
 #include "imxrt_flexcan.h"
 
-enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_256 = 256 };
+enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_16 = 16, RX_SIZE_256 = 256 };
 enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_32 = 32 };
 enum FLEXCAN_MAILBOX { FIFO = 99 };
 
@@ -737,18 +822,34 @@ extern bool gFifoIntEnabled;
 extern uint32_t gBaud;
 extern _MB_ptr gRxHandler;
 extern int gWriteCalls;
+void fakeOrigCan3Isr();
 }
 
 template<uint32_t _bus, FLEXCAN_RXQUEUE_TABLE _rx, FLEXCAN_TXQUEUE_TABLE _tx>
 class FlexCAN_T4 {
  public:
-  void begin() {}
+  void begin() {
+    _VectorsRam[16 + IRQ_CAN3] = can_spy::fakeOrigCan3Isr;
+    can_spy::gMcr |= (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT);
+    can_spy::gCtrl2 |= FLEXCAN_CTRL2_MRP;  // FlexCAN_T4::begin() sets MRP=1
+    can_spy::gMcr &= ~FLEXCAN_MCR_HALT;
+    can_spy::gIrqEnabled = true;
+  }
   void setBaudRate(uint32_t b) { can_spy::gBaud = b; }
-  void enableFIFO(bool s = true) { can_spy::gFifoEnabled = s; }
+  void enableFIFO(bool s = true) {
+    can_spy::gFifoEnabled = s;
+    for (int i = 0; i < 16; ++i) can_spy::gRximr[i] = 0u;
+    for (int i = 8; i < 16; ++i) can_spy::gMbCs[i] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
+  }
   void enableFIFOInterrupt(bool s = true) { can_spy::gFifoIntEnabled = s; }
   void onReceive(FLEXCAN_MAILBOX mb, _MB_ptr h) { if (mb == FIFO) can_spy::gRxHandler = h; }
   // Mimic FlexCAN_T4 bug: returns 1 even on Bus-Off (bool(-2) == true -> 1).
-  int write(const CAN_message_t&) { ++can_spy::gWriteCalls; return 1; }
+  int write(const CAN_message_t&) {
+    ++can_spy::gWriteCalls;
+    can_spy::gWriteSawIrqDisabled = !can_spy::gIrqEnabled;
+    if (can_spy::gIrqEnabled) can_spy::gWriteAllSawIrqDisabled = false;
+    return 1;
+  }
   int read(CAN_message_t&) { return 0; }
 };
 """
@@ -760,14 +861,56 @@ class FlexCAN_T4 {
 #include "FlexCAN_T4.h"
 #include "can_hw.h"
 
+extern "C" void (*volatile _VectorsRam[200])(void) = {};
+
 namespace can_spy {
+FakeMcr gMcr{};
+FakeCtrl2 gCtrl2{};
 volatile uint32_t gEsr1 = 0;
+volatile uint32_t gIflag1 = 0;
+volatile uint32_t gTimer = 0;
+uint32_t gRximr[16] = {};
+uint32_t gMbCs[16] = {};
+uint32_t gMbId[16] = {};
+uint32_t gMbW0[16] = {};
+uint32_t gMbW1[16] = {};
+bool gIrqEnabled = false;
+int gDisableCalls = 0;
+int gEnableCalls = 0;
+bool gWriteSawIrqDisabled = false;
+bool gWriteAllSawIrqDisabled = true;
+int gOrigIsrCalls = 0;
 bool gFifoEnabled = false;
 bool gFifoIntEnabled = false;
 uint32_t gBaud = 0;
 _MB_ptr gRxHandler = nullptr;
 int gWriteCalls = 0;
+
+FakeCtrl2& FakeCtrl2::operator|=(uint32_t m) {
+  if ((static_cast<uint32_t>(gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u) modifiedOutsideFreeze = true;
+  val |= m;
+  return *this;
 }
+FakeCtrl2& FakeCtrl2::operator&=(uint32_t m) {
+  if ((static_cast<uint32_t>(gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u) modifiedOutsideFreeze = true;
+  val &= m;
+  return *this;
+}
+
+void fakeOrigCan3Isr() {
+  ++gOrigIsrCalls;
+  // Mimic FlexCAN_T4::flexcan_interrupt(): clears BUF7I and converts any RX_FULL MB back to RX_EMPTY!
+  gIflag1 &= ~FLEXCAN_IFLAG1_BUF7I;
+  for (uint8_t mb = 8u; mb < 16u; ++mb) {
+    if ((gIflag1 & (1UL << mb)) == 0u) continue;
+    const uint32_t code = FLEXCAN_get_code(gMbCs[mb]);
+    if (code == FLEXCAN_MB_CODE_RX_FULL || code == FLEXCAN_MB_CODE_RX_OVERRUN) {
+      gMbCs[mb] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_EMPTY);  // FlexCAN_T4 permanent TX MB leak!
+    }
+    gIflag1 &= ~(1UL << mb);
+  }
+}
+}  // namespace can_spy
 
 #define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
 
@@ -777,7 +920,14 @@ int main() {
   CHECK(can_spy::gFifoEnabled && can_spy::gFifoIntEnabled, "RX FIFO + interrupt not enabled");
   CHECK(can_spy::gRxHandler != nullptr, "FIFO onReceive handler not registered");
 
-  // Inject a 64-frame standard burst + 4 extended frames (far exceeding the old 4-mailbox limit).
+  // NEON-1: CTRL2[MRP] must be cleared in freeze mode, freeze exited, and TX MB RXIMR tightened.
+  CHECK(!can_spy::gCtrl2.modifiedOutsideFreeze, "CTRL2 modified outside FlexCAN freeze mode");
+  CHECK((static_cast<uint32_t>(can_spy::gCtrl2) & FLEXCAN_CTRL2_MRP) == 0u, "CTRL2[MRP] must be cleared");
+  CHECK((static_cast<uint32_t>(can_spy::gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u, "must exit freeze mode after CTRL2 update");
+  for (int i = 0; i < 8; ++i) CHECK(can_spy::gRximr[i] == 0u, "RX FIFO RXIMR[0..7] must stay match-all (0)");
+  for (int i = 8; i < 16; ++i) CHECK(can_spy::gRximr[i] == 0xFFFFFFFFu, "TX mailbox RXIMR[8..15] must not stay match-all");
+
+  // Inject a 64-frame standard burst + 4 extended frames.
   for (uint32_t i = 0; i < 64u; ++i) {
     CAN_message_t m{};
     m.id = 0x100u + i;
@@ -798,15 +948,58 @@ int main() {
     CHECK(out.id == 0x100u + i && out.data[0] == static_cast<uint8_t>(i), "frame order/payload mismatch");
   }
   CHECK(!dog1::canhw::read(out), "extended frames must be filtered out");
+  CHECK(dog1::canhw::rxDropped() == 0u, "rxDropped must start at 0");
 
-  // Bus-Off check: ESR1 bit 5 (0x20) set -> write() must return false without reporting false success.
+  // OPUS-3: push 300 frames without read() -> 255 delivered in order, rxDropped == 45.
+  for (uint32_t i = 0; i < 300u; ++i) {
+    CAN_message_t m{};
+    m.id = 0x200u + i;
+    m.len = 8;
+    m.buf[0] = static_cast<uint8_t>(i & 0xFFu);
+    m.buf[1] = static_cast<uint8_t>((i >> 8) & 0xFFu);
+    can_spy::gRxHandler(m);
+  }
+  CHECK(dog1::canhw::rxDropped() == 45u, "ring-full overflow of 300 frames into 255-usable ring must count 45 drops");
+  for (uint32_t i = 0; i < 255u; ++i) {
+    CHECK(dog1::canhw::read(out), "must deliver first 255 frames in order");
+    CHECK(out.id == 0x200u + i && out.data[0] == static_cast<uint8_t>(i & 0xFFu), "overflow frame order mismatch");
+  }
+  CHECK(!dog1::canhw::read(out), "ring must be empty after draining 255 frames");
+
+  // OPUS-3 + NEON-1: wrapper ISR must count BUF7I overflow before FlexCAN_T4 clears it AND
+  // reclaim an RTR-hijacked RX_FULL TX mailbox (MB9) back to TX_INACTIVE while delivering the frame.
+  CHECK(_VectorsRam[16 + IRQ_CAN3] != nullptr && _VectorsRam[16 + IRQ_CAN3] != can_spy::fakeOrigCan3Isr,
+        "CAN3 ISR wrapper must be installed");
+  can_spy::gIflag1 = FLEXCAN_IFLAG1_BUF7I | (1UL << 9);
+  can_spy::gMbCs[9] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_FULL) | (8u << 16);
+  can_spy::gMbId[9] = (0x0A9u << 18);  // node 5 Get_Encoder_Estimates reply
+  can_spy::gMbW0[9] = 0x11223344u;
+  can_spy::gMbW1[9] = 0x55667788u;
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(can_spy::gOrigIsrCalls == 1, "wrapper ISR must chain to FlexCAN_T4 ISR");
+  CHECK(dog1::canhw::rxDropped() == 46u, "hardware FIFO overflow BUF7I must increment rxDropped");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_INACTIVE,
+        "hijacked TX mailbox MB9 must be reclaimed to TX_INACTIVE, not leaked as RX_EMPTY");
+  CHECK(dog1::canhw::read(out), "frame stolen into MB9 must be forwarded to RX ring");
+  CHECK(out.id == 0x0A9u && out.len == 8u && out.data[0] == 0x11u && out.data[7] == 0x88u,
+        "reclaimed MB9 frame payload/id mismatch");
+
+  // NEON-1 / OPUS-2: Bus-Off & healthy write() must mask IRQ_CAN3 during bus.write() and re-enable on both paths.
   dog1::odrive::Frame tx{};
   tx.id = 0x02C;
   tx.len = 8;
   can_spy::gEsr1 = 0x20u;
+  CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be enabled before Bus-Off write");
   CHECK(!dog1::canhw::write(tx), "write() must return false during CAN Bus-Off");
+  CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be re-enabled on Bus-Off return path");
+
   can_spy::gEsr1 = 0x00u;
+  can_spy::gWriteSawIrqDisabled = false;
+  can_spy::gWriteAllSawIrqDisabled = true;
   CHECK(dog1::canhw::write(tx), "write() must return true when bus is healthy");
+  CHECK(can_spy::gWriteSawIrqDisabled && can_spy::gWriteAllSawIrqDisabled,
+        "IRQ_CAN3 MUST be masked during FlexCAN_T4::write()");
+  CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be re-enabled after healthy write()");
 
   std::printf("OK\n");
   return 0;
