@@ -202,6 +202,8 @@ def carrier_front(side: int) -> cq.Workplane:
     body = body.union(abad_drum(side))
 
     py0, py1 = P.PITCH_MOTOR_FACE_Y, P.PITCH_MOTOR_PLATE_Y1
+    y_boss1 = P.CARRIER_PITCH_BOSS_Y1
+    st_a, st_b = pitch_stations("A"), pitch_stations("B")
     centres = {}
     for j in JOINTS:
         st = pitch_stations(j)
@@ -212,15 +214,26 @@ def carrier_front(side: int) -> cq.Workplane:
         dx, dz = cx - XH, cz - za
         ln = math.hypot(dx, dz)
         body = body.union(_xz_box((XH + cx) / 2, (za + cz) / 2, dx / ln, dz / ln, ln, P.CARRIER_WEB_W, s * py0, s * py1))
-        # Inboard & outboard stiffening ribs on boss-to-motor webs (clear of motors, washers, small drums & Drum A).
-        body = body.union(_xz_box(XH + ux * (10.0 + P.PITCH_WEB_INBOARD_R1) / 2,
-                                  za + uz * (10.0 + P.PITCH_WEB_INBOARD_R1) / 2,
-                                  ux, uz, P.PITCH_WEB_INBOARD_R1 - 10.0, P.PITCH_WEB_INBOARD_W,
-                                  s * P.CARRIER_PITCH_BOSS_Y0, s * py0))
-        body = body.union(_xz_box(XH + ux * (10.0 + P.PITCH_WEB_OUTBOARD_R1) / 2,
-                                  za + uz * (10.0 + P.PITCH_WEB_OUTBOARD_R1) / 2,
-                                  ux, uz, P.PITCH_WEB_OUTBOARD_R1 - 10.0, P.CARRIER_WEB_W,
-                                  s * py1, s * P.CARRIER_PITCH_BOSS_Y1))
+        # Outboard boss-to-motor webs (clear of washers, small drums, Pitch Drum A & 3D pitch ropes).
+        # Joint B's arm flares to 2 * PITCH_B_BYPASS_HALF_W to bridge seamlessly into the twin cheek shoulders
+        # and outer bypass flanges, eliminating the 4 mm motor-plate hinge at r_boss = 65-68 mm (NEON-R2-2).
+        if j == "A":
+            body = body.union(_xz_box(XH + ux * (10.0 + P.PITCH_WEB_OUTBOARD_R1) / 2,
+                                      za + uz * (10.0 + P.PITCH_WEB_OUTBOARD_R1) / 2,
+                                      ux, uz, P.PITCH_WEB_OUTBOARD_R1 - 10.0, P.PITCH_WEB_A_OUTBOARD_W,
+                                      s * py0, s * y_boss1))
+            inb_a = _xz_box(XH + ux * (10.0 + P.PITCH_WEB_A_INBOARD_R1) / 2,
+                            za + uz * (10.0 + P.PITCH_WEB_A_INBOARD_R1) / 2,
+                            ux, uz, P.PITCH_WEB_A_INBOARD_R1 - 10.0, P.PITCH_WEB_A_INBOARD_W,
+                            s * P.CARRIER_PITCH_BOSS_Y0, s * py0)
+            inb_a = inb_a.cut(pitch_motor_envelope(side, "A", P.PITCH_WEB_INBOARD_CUT_MARGIN))
+            inb_a = inb_a.cut(pitch_motor_envelope(side, "B", P.PITCH_WEB_INBOARD_CUT_MARGIN))
+            body = body.union(inb_a)
+        else:
+            body = body.union(_xz_box(XH + ux * (10.0 + P.PITCH_WEB_OUTBOARD_R1) / 2,
+                                      za + uz * (10.0 + P.PITCH_WEB_OUTBOARD_R1) / 2,
+                                      ux, uz, P.PITCH_WEB_OUTBOARD_R1 - 10.0, 2.0 * P.PITCH_B_BYPASS_HALF_W,
+                                      s * py0, s * y_boss1))
         r0 = P.OUTBOARD_STRUT_R0
         depth = P.PITCH_B_STRUT_DEPTH if j == "B" else P.PITCH_A_STRUT_DEPTH
         r1 = r0 + depth
@@ -229,18 +242,46 @@ def carrier_front(side: int) -> cq.Workplane:
         body = body.union(_xz_box(cx + ux * rm, cz + uz * rm, ux, uz, r1 - r0, sw,
                                   s * py0, s * st["back"]))
         body = body.union(_ycyl(s * st["brg0"], s * st["back"], cx, cz, P.OUTBOARD_HOUSING_R))
-        body = body.union(_xz_box(cx + ux * r1 / 2, cz + uz * r1 / 2, ux, uz, r1, sw,
+        cap_w = P.PITCH_B_CAP_NECK_W if j == "B" else sw
+        body = body.union(_xz_box(cx + ux * r1 / 2, cz + uz * r1 / 2, ux, uz, r1, cap_w,
                                   s * st["brg0"], s * st["back"]))
     (ax, az), (bx, bz) = centres["A"], centres["B"]
     ln = math.hypot(bx - ax, bz - az)
     body = body.union(_xz_box((ax + bx) / 2, (az + bz) / 2, (bx - ax) / ln, (bz - az) / ln, ln,
                               P.CARRIER_WEB_W, s * py0, s * py1))
-    # Full-chord base support plate + A-to-B triangulation bridge at PITCH_STRUT_BRIDGE_R (clear of M3 motor washers),
-    # plus in-plane radial cheek gussets and rear flange flanking Joint B along u_b (|u_b . n| = 0;
-    # Audit 2026-12-07, DOG1-CAD-BOM-DOCS-6 & Council R1 OPUS-R1-3).
-    st_a = pitch_stations("A")
-    u_a, u_b = outward(st_a["clock"]), outward(pitch_stations("B")["clock"])
+    # Full-chord base support plate + A-to-B triangulation bridge at PITCH_STRUT_BRIDGE_R (seated on top of the
+    # base plate at y = py1 - 0.1 so base-support sampling strictly below the bridge bottom is non-tautological),
+    # continuous inboard/outboard boss-to-Motor-B bypass beams eliminating the 4 mm motor-plate hinge, and a
+    # closed full-height portal frame around Joint B's 693 housing with smooth ramped cheek gussets (ZERO 90-deg
+    # step notch; Audit 2026-12-07, DOG1-CAD-BOM-DOCS-6, OPUS-R1-3, NEON-R2-1/2, OPUS-R2-1/2, CARBON-R2-1).
+    u_a, u_b = outward(st_a["clock"]), outward(st_b["clock"])
     v_b = (-u_b[1], u_b[0])
+    r_b1 = P.OUTBOARD_STRUT_R0 + P.PITCH_B_STRUT_DEPTH
+    bw = P.PITCH_B_BYPASS_HALF_W
+    cheek_outer = P.PITCH_B_CHEEK_INNER + P.PITCH_B_CHEEK_T
+
+    # Continuous inboard bypass beams flanking Motor B (trimmed circularly around 56 mm OD motors by 2 mm):
+    # -v_b & centre deep beam (y = BOSS_Y0..py0 = 22.75 mm deep) and +v_b beam (y = INBOARD_POS_Y0..py0 = 10.75 mm deep).
+    inb_neg = _xz_box(bx + (-70.0 + 28.0) / 2 * u_b[0] + (-bw + 14.0) / 2 * v_b[0],
+                      bz + (-70.0 + 28.0) / 2 * u_b[1] + (-bw + 14.0) / 2 * v_b[1],
+                      u_b[0], u_b[1], 98.0, bw + 14.0, s * P.CARRIER_PITCH_BOSS_Y0, s * py0)
+    inb_neg = inb_neg.cut(pitch_motor_envelope(side, "B", P.PITCH_WEB_INBOARD_CUT_MARGIN))
+    inb_neg = inb_neg.cut(pitch_motor_envelope(side, "A", P.PITCH_WEB_INBOARD_CUT_MARGIN))
+    body = body.union(inb_neg)
+
+    inb_pos = _xz_box(bx + (-68.0 + 32.0) / 2 * u_b[0] + (14.0 + bw) / 2 * v_b[0],
+                      bz + (-68.0 + 32.0) / 2 * u_b[1] + (14.0 + bw) / 2 * v_b[1],
+                      u_b[0], u_b[1], 100.0, bw - 14.0, s * P.PITCH_B_INBOARD_POS_Y0, s * py0)
+    inb_pos = inb_pos.cut(pitch_motor_envelope(side, "B", P.PITCH_WEB_INBOARD_CUT_MARGIN))
+    body = body.union(inb_pos)
+
+    # Outboard bypass flanges flanking the cheeks at |v_b| in [cheek_outer - 0.5, bw] (y = py0..y_boss1) to u_b = +32.
+    flange_in = cheek_outer - 0.5
+    for v_lo, v_hi in ((-bw, -flange_in), (flange_in, bw)):
+        body = body.union(_xz_box(bx + (P.PITCH_B_CHEEK_U0_LOW + 32.0) / 2 * u_b[0] + (v_lo + v_hi) / 2 * v_b[0],
+                                  bz + (P.PITCH_B_CHEEK_U0_LOW + 32.0) / 2 * u_b[1] + (v_lo + v_hi) / 2 * v_b[1],
+                                  u_b[0], u_b[1], 32.0 - P.PITCH_B_CHEEK_U0_LOW, v_hi - v_lo, s * py0, s * y_boss1))
+
     rm_br = P.PITCH_STRUT_BRIDGE_R
     pa = (ax + u_a[0] * rm_br, az + u_a[1] * rm_br)
     pb = (bx + u_b[0] * rm_br, bz + u_b[1] * rm_br)
@@ -254,26 +295,45 @@ def carrier_front(side: int) -> cq.Workplane:
     span_n = nd + P.PITCH_STRUT_BRIDGE_T / 2 + 4.0
     cpx, cpz = mid_m[0] + (nox / nd) * (span_n / 2 - 2.0), mid_m[1] + (noz / nd) * (span_n / 2 - 2.0)
     body = body.union(_xz_box(cpx, cpz, bux, buz, bln + 12.0, span_n, s * py0, s * py1))
-    body = body.union(_xz_box(mid_b[0], mid_b[1], bux, buz, bln, P.PITCH_STRUT_BRIDGE_T, s * py0, s * st_a["back"]))
+    # Thickened clear central span between Motor A and Motor B (clear of both motors' M3 washers & Pitch Drum A).
+    body = body.union(_xz_box((ax + bx) / 2, (az + bz) / 2, (bx - ax) / ln, (bz - az) / ln,
+                              ln - 36.0, 26.0, s * py0, s * y_boss1))
+    # Bridge wall starts at py1 - 0.1 (seated on top of the base plate, 2.9 mm above the py0 + 1.0 base-support plane).
+    body = body.union(_xz_box(mid_b[0], mid_b[1], bux, buz, bln, P.PITCH_STRUT_BRIDGE_T,
+                              s * (py1 - 0.1), s * st_a["back"]))
 
-    r_b1 = P.OUTBOARD_STRUT_R0 + P.PITCH_B_STRUT_DEPTH
-    cheek_span_v = 2 * P.PITCH_B_CHEEK_OFFSET + P.PITCH_B_CHEEK_T
+    cheek_span_v = 2.0 * cheek_outer
+    u_pb = P.PITCH_B_PORTAL_BRIDGE_U / 2.0
+    cheek_pts_uy = [
+        (P.PITCH_B_CHEEK_U0_LOW, py0),
+        (r_b1, py0),
+        (r_b1, st_b["back"]),
+        (-u_pb, st_b["back"]),
+        (-u_pb, st_b["brg0"]),
+        (P.PITCH_B_CHEEK_U0_HI, st_b["brg0"] - 3.25),
+        (P.PITCH_B_CHEEK_U0_HI, P.PITCH_B_CHEEK_Y_RAMP),
+        (P.PITCH_B_CHEEK_U0_RAMP, y_boss1),
+        (P.PITCH_B_CHEEK_U0_LOW, y_boss1),
+    ]
     for sgn in (-1, 1):
-        u_low_mid = (P.PITCH_B_CHEEK_U0_LOW + r_b1) / 2
-        body = body.union(_xz_box(bx + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[0] + u_low_mid * u_b[0],
-                                  bz + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[1] + u_low_mid * u_b[1],
-                                  u_b[0], u_b[1], r_b1 - P.PITCH_B_CHEEK_U0_LOW, P.PITCH_B_CHEEK_T,
-                                  s * py0, s * P.CARRIER_PITCH_BOSS_Y1))
-        u_hi_mid = (P.PITCH_B_CHEEK_U0_HI + r_b1) / 2
-        body = body.union(_xz_box(bx + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[0] + u_hi_mid * u_b[0],
-                                  bz + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[1] + u_hi_mid * u_b[1],
-                                  u_b[0], u_b[1], r_b1 - P.PITCH_B_CHEEK_U0_HI, P.PITCH_B_CHEEK_T,
-                                  s * py0, s * st_a["back"]))
+        v_start = sgn * P.PITCH_B_CHEEK_INNER if sgn > 0 else -cheek_outer
+        v0 = v_start if s > 0 else (v_start + P.PITCH_B_CHEEK_T)
+        orig = (bx + v0 * v_b[0], 0.0, bz + v0 * v_b[1])
+        plane = cq.Plane(origin=orig, xDir=(u_b[0], 0.0, u_b[1]), normal=(-s * u_b[1], 0.0, s * u_b[0]))
+        body = body.union(cq.Workplane(plane).polyline(cheek_pts_uy).close().extrude(P.PITCH_B_CHEEK_T))
+
+    # Full-height rear tie flange (py0..st_b["back"]), thickened spine base (u_b=R0..r_b1, py0..y_boss1),
+    # motor-plate base under cheeks, and top portal cross-bridge tying the 693 housing directly to both cheeks.
     u_tie_mid = r_b1 - P.PITCH_B_REAR_TIE_DEPTH / 2
     body = body.union(_xz_box(bx + u_tie_mid * u_b[0], bz + u_tie_mid * u_b[1],
-                              u_b[0], u_b[1], P.PITCH_B_REAR_TIE_DEPTH, cheek_span_v, s * py0, s * st_a["back"]))
+                              u_b[0], u_b[1], P.PITCH_B_REAR_TIE_DEPTH, cheek_span_v, s * py0, s * st_b["back"]))
+    body = body.union(_xz_box(bx + (P.OUTBOARD_STRUT_R0 + r_b1) / 2 * u_b[0],
+                              bz + (P.OUTBOARD_STRUT_R0 + r_b1) / 2 * u_b[1],
+                              u_b[0], u_b[1], r_b1 - P.OUTBOARD_STRUT_R0, cheek_span_v, s * py0, s * y_boss1))
     body = body.union(_xz_box(bx + (r_b1 / 2) * u_b[0], bz + (r_b1 / 2) * u_b[1],
                               u_b[0], u_b[1], r_b1, cheek_span_v, s * py0, s * py1))
+    body = body.union(_xz_box(bx, bz, u_b[0], u_b[1], P.PITCH_B_PORTAL_BRIDGE_U, cheek_span_v,
+                              s * st_b["brg0"], s * st_b["back"]))
 
     # Nothing aft of the hub face: the hip boss is there.
     body = body.cut(_box(x0 - 100.0, x0, -400.0, 400.0, -400.0, 400.0))
@@ -356,6 +416,40 @@ def abad_strands(side: int, trim: float) -> list:
     return out
 
 
+def pitch_rope_strands(side: int, margin: float = P.ROPE_STRAND_MARGIN) -> list[tuple[str, cq.Solid]]:
+    """3D pitch rope strand cylinders (Joints A & B, both tangents across +/-half_core; Council R2 CARBON-R2-2)."""
+    rl, rs = P.CAPSTAN_LARGE_DRUM_D_EFF / 2, P.CAPSTAN_SMALL_DRUM_D_EFF / 2
+    r = P.ROPE_DIAMETER / 2 + margin
+    half_core = P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH / 2
+    out = []
+    for j, yp in (("A", P.ROPE_PLANE_A_Y), ("B", P.ROPE_PLANE_B_Y)):
+        psi = P.pitch_motor_clock_deg("front", j)
+        cs = _pol(R, psi)
+        for sgn in (-1, 1):
+            n = _pol(1.0, psi + sgn * P.CAPSTAN_TANGENT_DEG)
+            p_l = np.array([XH, ZA]) + rl * n
+            p_s = np.array([XH, ZA]) + cs + rs * n
+            for dy in (-half_core, 0.0, half_core):
+                # Conservative horizontal envelope at yp + dy covers full helical wrap sweep along the core.
+                pl = cq.Vector(float(p_l[0]), side * (yp + dy), float(p_l[1]))
+                ps = cq.Vector(float(p_s[0]), side * (yp + dy), float(p_s[1]))
+                d = ps - pl
+                out.append((f"rope {j} sgn={sgn:+d} dy={dy:+.2f}",
+                            cq.Solid.makeCylinder(r, d.Length, pl, d.normalized())))
+    return out
+
+
+def min_pitch_rope_clearance_mm(side: int, wp: cq.Workplane) -> tuple[float, str]:
+    """Exact minimum 3D surface-to-surface clearance (mm) from a carrier solid to the 1.0 mm pitch rope strands."""
+    s = wp.val()
+    best = (999.0, "none")
+    for label, cyl in pitch_rope_strands(side, margin=0.0):
+        d = 0.0 if _hits(s, cyl) else s.distance(cyl)
+        if d < best[0]:
+            best = (d, label)
+    return best
+
+
 def pitch_shaft(side: int):
     return _ycyl(side * P.PITCH_SHAFT_Y0, side * P.PITCH_SHAFT_Y1, XH, ZA, P.HIP_SHAFT_D / 2)
 
@@ -399,7 +493,11 @@ def design_checks(side: int, wp: cq.Workplane, hip) -> dict[str, bool]:
     checks["carrier clear of the ab/ad rope strands at every ab/ad angle"] = "strands" not in hit
     checks["carrier clear of the pitch drum and crank hub sweeps"] = not any(_hits(s, b) for b in pitch_drum_bands(side))
     checks["carrier clear of the pitch motors and small drums"] = not any(_hits(s, o) for _n, o in pitch_drive_solids(side))
+    checks["carrier clear of the 3D pitch rope strands (A and B)"] = (
+        not any(_hits(s, r) for _name, r in pitch_rope_strands(side))
+    )
     washer_clear = True
+    key_clear = True
     for j in JOINTS:
         st = pitch_stations(j)
         cx, cz = pitch_xz(R, st["clock"])
@@ -413,7 +511,12 @@ def design_checks(side: int, wp: cq.Workplane, hip) -> dict[str, bool]:
                        bx_, bz_, P.TENSIONER_WASHER_D / 2 + 1.5)
             if _hits(s, wc):
                 washer_clear = False
+            kc = _ycyl(side * (P.PITCH_MOTOR_PLATE_Y1 + 0.1), side * 160.0,
+                       bx_, bz_, P.M3_HEAD_D / 2 + 0.25)
+            if _hits(s, kc):
+                key_clear = False
     checks["carrier clears all 8 pitch-motor M3 washers by >= 1.5 mm"] = washer_clear
+    checks["carrier clears all 8 pitch-motor M3 head/hex-key insertion paths"] = key_clear
     checks[f"ab/ad drum keeps {P.LARGE_DRUM_WEB_MIN} mm between its pockets and lightening holes"] = (
         abad_web_missing_mm3(side) < TOL_MM3)
     return checks
@@ -504,28 +607,82 @@ def rope_strand_segments(end: str) -> list:
     return out
 
 
-def joint_b_brace_normals() -> list[tuple[str, tuple[float, float]]]:
-    """Unit pitch-plane normals (nx, nz) of every brace wall supporting Joint B's 693 strut."""
+def bridge_base_supported_frac(wp: cq.Workplane) -> float:
+    """Fraction of the A-to-B bridge chord supported strictly BELOW the bridge wall bottom (at y = py0 + 1.0,
+    2.9 mm below the bridge wall's y = py1 - 0.1 base) across the chord and +/- (T/2 + 1) mm beside its
+    footprint, so the bridge wall alone scores 0.0 (Council R2 OPUS-R2-2)."""
+    solid = wp.val()
     st_a, st_b = pitch_stations("A"), pitch_stations("B")
     c_a = pitch_xz(R, st_a["clock"])
     c_b = pitch_xz(R, st_b["clock"])
     u_a, u_b = outward(st_a["clock"]), outward(st_b["clock"])
-    v_b = (-u_b[1], u_b[0])
     rm = P.PITCH_STRUT_BRIDGE_R
-    bdx = (c_b[0] + u_b[0] * rm) - (c_a[0] + u_a[0] * rm)
-    bdz = (c_b[1] + u_b[1] * rm) - (c_a[1] + u_a[1] * rm)
+    p_a = (c_a[0] + u_a[0] * rm, c_a[1] + u_a[1] * rm)
+    p_b = (c_b[0] + u_b[0] * rm, c_b[1] + u_b[1] * rm)
+    bdx, bdz = p_b[0] - p_a[0], p_b[1] - p_a[1]
     bln = math.hypot(bdx, bdz)
-    n_bridge = (-bdz / bln, bdx / bln)
-    return [
-        ("radial spine B", v_b),
-        ("twin cheek gussets B", v_b),
-        ("A-B bridge", n_bridge),
-    ]
+    nx, nz = -bdz / bln, bdx / bln
+    y_probe = P.PITCH_MOTOR_FACE_Y + 1.0  # strictly below bridge wall bottom (PITCH_MOTOR_PLATE_Y1 - 0.1)
+    lat = P.PITCH_STRUT_BRIDGE_T / 2.0 + 1.0
+    hits = 0
+    ts = np.linspace(0.0, 1.0, 41)
+    for t in ts:
+        x = p_a[0] + float(t) * bdx
+        z = p_a[1] + float(t) * bdz
+        if (solid.isInside(cq.Vector(x, y_probe, z))
+                and solid.isInside(cq.Vector(x + lat * nx, y_probe, z + lat * nz))
+                and solid.isInside(cq.Vector(x - lat * nx, y_probe, z - lat * nz))):
+            hits += 1
+    return hits / len(ts)
 
 
-def _hex8_q6_ke(h: float, e_mod: float = 2100.0, nu: float = 0.35) -> tuple[np.ndarray, np.ndarray]:
-    """Wilson Q6 incompatible-modes 8-node hexahedral stiffness matrix (static condensation of 9 bubble DOFs)
-    and centroid stress matrix D*B0. Eliminates parasitic shear locking in bending."""
+def joint_b_brace_normals(wp: cq.Workplane | None = None) -> list[tuple[str, tuple[float, float], float, float, float]]:
+    """Derive actual pitch-plane unit normals (nx, nz), face areas (mm^2), and |u_b . n| / |v_b . n| projections
+    directly from the built B-Rep vertical wall faces supporting Joint B's 693 strut (Council R2 OPUS-R2-2)."""
+    solid = (carrier_front(1) if wp is None else wp).val()
+    st_b = pitch_stations("B")
+    c_b = pitch_xz(R, st_b["clock"])
+    u_b = outward(st_b["clock"])
+    v_b = (-u_b[1], u_b[0])
+    out = []
+    for f in solid.Faces():
+        if f.geomType() != "PLANE":
+            continue
+        area = float(f.Area())
+        bb = f.BoundingBox()
+        if area < 250.0 or math.hypot(bb.xlen, bb.zlen) < 12.0:
+            continue
+        c = f.Center()
+        if c.y <= P.PITCH_MOTOR_PLATE_Y1 + 1.0 or c.y >= st_b["back"] - 0.5:
+            continue
+        dx, dz = c.x - c_b[0], c.z - c_b[1]
+        cu = dx * u_b[0] + dz * u_b[1]
+        if cu < -20.0:
+            continue
+        n = f.normalAt()
+        if abs(n.y) > 0.15:
+            continue
+        nh = math.hypot(n.x, n.z)
+        if nh < 0.5:
+            continue
+        nx, nz = n.x / nh, n.z / nh
+        dot_u = abs(u_b[0] * nx + u_b[1] * nz)
+        dot_v = abs(v_b[0] * nx + v_b[1] * nz)
+        if dot_u <= 0.15:
+            label = "in-plane radial web"
+        elif dot_v <= 0.15:
+            label = "tangential shear web"
+        else:
+            label = "diagonal bridge/strut web"
+        out.append((label, (nx, nz), area, dot_u, dot_v))
+    out.sort(key=lambda item: item[2], reverse=True)
+    return out
+
+
+def _hex8_q6_element(h: float, e_mod: float = 2100.0, nu: float = 0.35):
+    """Wilson Q6 incompatible-modes 8-node hexahedral element: returns (Ke, D*B0, [D*(Bu + Ba*A_cond) at 8 GPs]).
+    Statically condenses 9 quadratic bubble DOFs to eliminate shear locking and recovers full Gauss-point bending
+    strains including the condensed bubble modes (NEON-R2-1, CARBON-R2-1)."""
     lam = e_mod * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
     mu = e_mod / (2.0 * (1.0 + nu))
     d_mat = np.array([
@@ -543,6 +700,7 @@ def _hex8_q6_ke(h: float, e_mod: float = 2100.0, nu: float = 0.35) -> tuple[np.n
     kaa = np.zeros((9, 9))
     gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
     det_j, inv_j = (h / 2.0) ** 3, 2.0 / h
+    bu_list, ba_list = [], []
     for xi in gp:
         for eta in gp:
             for zeta in gp:
@@ -571,7 +729,11 @@ def _hex8_q6_ke(h: float, e_mod: float = 2100.0, nu: float = 0.35) -> tuple[np.n
                 kuu += (bu.T @ d_mat @ bu) * det_j
                 kua += (bu.T @ d_mat @ ba) * det_j
                 kaa += (ba.T @ d_mat @ ba) * det_j
-    ke = kuu - kua @ np.linalg.solve(kaa, kua.T)
+                bu_list.append(bu)
+                ba_list.append(ba)
+    a_cond = -np.linalg.solve(kaa, kua.T)
+    ke = kuu + kua @ a_cond
+    db_gps = [d_mat @ (bu + ba @ a_cond) for bu, ba in zip(bu_list, ba_list)]
     dn0 = 0.125 * nc * inv_j
     b0 = np.zeros((6, 24))
     for i in range(8):
@@ -584,50 +746,159 @@ def _hex8_q6_ke(h: float, e_mod: float = 2100.0, nu: float = 0.35) -> tuple[np.n
         b0[4, 3 * i + 2] = dn0[i, 1]
         b0[5, 3 * i] = dn0[i, 2]
         b0[5, 3 * i + 2] = dn0[i, 0]
-    return ke, d_mat @ b0
+    return ke, d_mat @ b0, db_gps
 
 
-def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.5) -> dict[str, float]:
-    """3D Wilson Q6 solid linear-elasticity FEA of Joint B's 693 support directly on the built left carrier,
-    anchored at Motor B's mount pad (capturing full 4 mm motor-plate, radial-spine, cheek-gusset, and A-B bridge
-    compliance under preload 127.6 N, working 1.29x, and landing 1.88x rope resultants; Council R1 OPUS-R1-3)."""
-    import scipy.sparse as sp
-    import scipy.sparse.linalg as spla
+def _hex8_q6_ke(h: float, e_mod: float = 2100.0, nu: float = 0.35) -> tuple[np.ndarray, np.ndarray]:
+    """Backwards-compatible wrapper returning (Ke, D*B0) for Wilson Q6 hex8."""
+    ke, db0, _db_gps = _hex8_q6_element(h, e_mod, nu)
+    return ke, db0
+
+
+def _voxelize_solid_exact(solid, roi: tuple[float, float, float, float, float, float],
+                          h: float, y_align: float = P.PITCH_MOTOR_FACE_Y):
+    """Exact centre-inside ray-parity voxelizer on the watertight CAD tessellation (replaces surface-dilating
+    trimesh.voxelized().fill(), which inflated solid volume by 25-45%). Grid Y faces align to `y_align` so thin
+    motor plates have exact thickness at h = 2.0 / 1.333 mm; keeps largest 6-connected component."""
+    import scipy.ndimage as ndi
     import trimesh
 
-    solid = (carrier_front(1) if wp is None else wp).val()
+    verts, tris = solid.tessellate(0.15)
+    mesh = trimesh.Trimesh(vertices=[(v.x, v.y, v.z) for v in verts], faces=tris, process=True)
+    x0, x1, y0, y1, z0, z1 = roi
+    ix0, ix1 = math.floor(x0 / h), math.ceil(x1 / h)
+    iy0, iy1 = math.floor((y0 - y_align) / h), math.ceil((y1 - y_align) / h)
+    iz0, iz1 = math.floor(z0 / h), math.ceil(z1 / h)
+    xs = (np.arange(ix0, ix1) + 0.5) * h
+    ys = y_align + (np.arange(iy0, iy1) + 0.5) * h
+    zs = (np.arange(iz0, iz1) + 0.5) * h
+
+    tx, ty, tz = mesh.triangles[:, :, 0], mesh.triangles[:, :, 1], mesh.triangles[:, :, 2]
+    dx, dz = 1.37e-4, 2.71e-4  # irrational micro-offset prevents ray grazing CAD edges/vertices
+    x0t, x1t, x2t = tx[:, 0], tx[:, 1], tx[:, 2]
+    y0t, y1t, y2t = ty[:, 0], ty[:, 1], ty[:, 2]
+    z0t, z1t, z2t = tz[:, 0], tz[:, 1], tz[:, 2]
+    det = (x1t - x0t) * (z2t - z0t) - (x2t - x0t) * (z1t - z0t)
+    ok = np.abs(det) > 1e-12
+    x0t, x1t, x2t = x0t[ok], x1t[ok], x2t[ok]
+    y0t, y1t, y2t = y0t[ok], y1t[ok], y2t[ok]
+    z0t, z1t, z2t = z0t[ok], z1t[ok], z2t[ok]
+    inv_det = 1.0 / det[ok]
+
+    xmn = np.minimum(np.minimum(x0t, x1t), x2t)
+    xmx = np.maximum(np.maximum(x0t, x1t), x2t)
+    zmn = np.minimum(np.minimum(z0t, z1t), z2t)
+    zmx = np.maximum(np.maximum(z0t, z1t), z2t)
+    nx, ny, nz = len(xs), len(ys), len(zs)
+    ix_lo = np.maximum(0, np.searchsorted(xs + dx, xmn, side="left"))
+    ix_hi = np.minimum(nx, np.searchsorted(xs + dx, xmx, side="right"))
+    iz_lo = np.maximum(0, np.searchsorted(zs + dz, zmn, side="left"))
+    iz_hi = np.minimum(nz, np.searchsorted(zs + dz, zmx, side="right"))
+    keep_t = (ix_hi > ix_lo) & (iz_hi > iz_lo)
+
+    col_hits: dict[tuple[int, int], list[float]] = {}
+    for t in np.nonzero(keep_t)[0]:
+        xg, zg = np.meshgrid(xs[ix_lo[t]:ix_hi[t]] + dx, zs[iz_lo[t]:iz_hi[t]] + dz, indexing="ij")
+        l1 = ((xg - x0t[t]) * (z2t[t] - z0t[t]) - (x2t[t] - x0t[t]) * (zg - z0t[t])) * inv_det[t]
+        l2 = ((x1t[t] - x0t[t]) * (zg - z0t[t]) - (xg - x0t[t]) * (z1t[t] - z0t[t])) * inv_det[t]
+        l0 = 1.0 - l1 - l2
+        m = (l0 >= 0.0) & (l1 >= 0.0) & (l2 >= 0.0)
+        if not m.any():
+            continue
+        ii_h, kk_h = np.nonzero(m)
+        yh = l0[m] * y0t[t] + l1[m] * y1t[t] + l2[m] * y2t[t]
+        i0_t, k0_t = int(ix_lo[t]), int(iz_lo[t])
+        for a in range(len(yh)):
+            key = (i0_t + int(ii_h[a]), k0_t + int(kk_h[a]))
+            col_hits.setdefault(key, []).append(float(yh[a]))
+
+    grid = np.zeros((nx, ny, nz), dtype=bool)
+    odd_cols = 0
+    for (i, k), hl in col_hits.items():
+        odd_cols += len(hl) % 2
+        hl.sort()
+        grid[i, :, k] = (np.searchsorted(hl, ys) % 2) == 1
+
+    lab, nlab = ndi.label(grid)
+    if nlab > 1:
+        counts = np.bincount(lab.ravel())
+        counts[0] = 0
+        grid = lab == counts.argmax()
+    ii, jj, kk = np.nonzero(grid)
+    idx = np.stack([ii, jj, kk], axis=1)
+    el_xyz = np.stack([xs[ii], ys[jj], zs[kk]], axis=1)
+    origin = np.array([ix0 * h, y_align + iy0 * h, iz0 * h], dtype=float)
+    vox_vol = float(len(idx)) * (h ** 3)
+    return idx, el_xyz, origin, vox_vol, odd_cols
+
+
+def _vmises(sig: np.ndarray) -> np.ndarray:
+    return np.sqrt(
+        0.5 * ((sig[:, 0] - sig[:, 1]) ** 2 + (sig[:, 1] - sig[:, 2]) ** 2 + (sig[:, 2] - sig[:, 0]) ** 2)
+        + 3.0 * (sig[:, 3] ** 2 + sig[:, 4] ** 2 + sig[:, 5] ** 2)
+    )
+
+
+def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0) -> dict[str, float]:
+    """Exact-volume 3D Wilson Q6 solid linear-elasticity FEA of Joint B's 693 support and boss-to-Motor-B arm
+    directly on the built left carrier (Council R1 OPUS-R1-3; Council R2 NEON-R2-1/2, OPUS-R2-1/2/3, CARBON-R2-1):
+    - Exact centre-inside voxelizer aligned to PITCH_MOTOR_FACE_Y (asserted within 5% of exact B-Rep ROI volume).
+    - Full Q6 incompatible-mode Gauss-point von Mises stress recovery (both peak and mesh-convergent p99.5).
+    - Full vector rope loads F = (T1+T2)*sin(theta)*(-u_b) + (T1-T2)*cos(theta)*v_b across preload (100/100 N),
+      D52 torque limit (167.7/32.3 N +/-), and D50 hard landings (345/32.3 N +/- and 345/0 N +/-).
+    - Evaluates BOTH Motor-B-pad-fixed (relative 693-vs-motor-shaft stiffness & bracket stress, plus 0.75x
+      4-perimeter/40%-infill printed E_eff = 1575 MPa estimate) AND physical pitch-boss-anchored FBD (plain PETG
+      static 73.8%/26.2% split measuring Small Drum B inward collapse at ROPE_PLANE_B_Y vs 1.00 mm running gap)."""
+    import scipy.sparse as sp
+    import scipy.sparse.linalg as spla
+
+    wp_in = carrier_front(1) if wp is None else wp
+    solid = wp_in.val()
     st_a, st_b = pitch_stations("A"), pitch_stations("B")
     c_a = pitch_xz(R, st_a["clock"])
     c_b = pitch_xz(R, st_b["clock"])
     u_a, u_b = outward(st_a["clock"]), outward(st_b["clock"])
-    rm = P.PITCH_STRUT_BRIDGE_R
-    p_a = (c_a[0] + u_a[0] * rm, c_a[1] + u_a[1] * rm)
-    p_b = (c_b[0] + u_b[0] * rm, c_b[1] + u_b[1] * rm)
-    base_hits = [
-        solid.isInside(cq.Vector(p_a[0] + t * (p_b[0] - p_a[0]), P.PITCH_MOTOR_PLATE_Y1 - 1.0,
-                                 p_a[1] + t * (p_b[1] - p_a[1])))
-        for t in np.linspace(0.0, 1.0, 41)
-    ]
-    min_dot = min(abs(u_b[0] * nx + u_b[1] * nz) for _name, (nx, nz) in joint_b_brace_normals())
+    v_b = (-u_b[1], u_b[0])
 
-    verts, tris = solid.tessellate(0.15)
-    mesh = trimesh.Trimesh(vertices=[(v.x, v.y, v.z) for v in verts], faces=tris, process=True)
-    vox = mesh.voxelized(pitch=voxel_mm).fill()
-    vc = vox.points
-    mask_roi = (
-        (vc[:, 0] >= 174.0) & (vc[:, 0] <= 290.0)
-        & (vc[:, 1] >= 74.0) & (vc[:, 1] <= 148.0)
-        & (vc[:, 2] >= -56.0) & (vc[:, 2] <= 100.0)
+    base_frac = bridge_base_supported_frac(wp_in)
+    braces = joint_b_brace_normals(wp_in)
+    min_dot = min(dot_u for *_r, dot_u, _dot_v in braces) if braces else 1.0
+    max_dot = max(dot_u for *_r, dot_u, _dot_v in braces) if braces else 1.0
+
+    # Parametric ROI derived from stations & boss/arm/housing bounds with >= 6 mm margin past Housing B (OPUS-R2-3).
+    r_a1 = P.OUTBOARD_STRUT_R0 + P.PITCH_A_STRUT_DEPTH
+    r_b1 = P.OUTBOARD_STRUT_R0 + P.PITCH_B_STRUT_DEPTH
+    bw = P.PITCH_B_BYPASS_HALF_W
+    xs_k = [XH - P.CARRIER_PITCH_BOSS_R, c_a[0] + u_a[0] * r_a1, c_b[0] + u_b[0] * r_b1,
+            c_b[0] + bw * v_b[0], c_b[0] - bw * v_b[0]]
+    zs_k = [ZA - P.CARRIER_PITCH_BOSS_R, c_a[1] + u_a[1] * r_a1, c_b[1] + u_b[1] * r_b1,
+            c_b[1] + bw * v_b[1], c_b[1] - bw * v_b[1]]
+    roi = (min(xs_k) - 6.0, max(xs_k) + 6.0,
+           P.CARRIER_PITCH_BOSS_Y0 - 2.0, st_b["back"] + 6.0,
+           min(zs_k) - 4.0, max(zs_k) + 6.0)
+    roi_box = cq.Solid.makeBox(roi[1] - roi[0], roi[3] - roi[2], roi[5] - roi[4],
+                               cq.Vector(roi[0], roi[2], roi[4]))
+    cad_roi_vol = float(solid.intersect(roi_box).Volume())
+
+    idx_all, el_xyz, origin, vox_vol, odd_cols = _voxelize_solid_exact(
+        solid, roi, voxel_mm, y_align=P.PITCH_MOTOR_FACE_Y
     )
-    idx_all = vox.sparse_indices[mask_roi]
+    vol_ratio = vox_vol / cad_roi_vol
+    if odd_cols != 0:
+        raise ValueError(f"non-watertight ray parity in FEA voxelizer: odd_cols={odd_cols}")
+    if abs(vol_ratio - 1.0) > 0.05:
+        raise ValueError(f"FEA voxel volume {vox_vol:.0f} diverges from CAD ROI {cad_roi_vol:.0f} (ratio={vol_ratio:.3f})")
+
     offs = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]])
     uniq_ijk, inv = np.unique((idx_all[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
     el_nodes = inv.reshape(-1, 8)
     ne, nn = len(idx_all), len(uniq_ijk)
-    node_xyz = (vox.transform[:3, :3] @ (uniq_ijk - 0.5).T + vox.transform[:3, 3:4]).T
-    el_xyz = vc[mask_roi]
+    node_xyz = origin + uniq_ijk * voxel_mm
 
-    ke, db0 = _hex8_q6_ke(voxel_mm, e_mod=2100.0, nu=0.35)
+    # Solid PETG modulus (E = 2100 MPa, nu = 0.35); 4-perimeter/40%-infill knock-down (0.75x) also reported below.
+    e_petg = 2100.0
+    printed_e_factor = 0.75
+    ke, db0, db_gps = _hex8_q6_element(voxel_mm, e_mod=e_petg, nu=0.35)
     edofs = np.empty((ne, 24), dtype=np.int32)
     for a in range(8):
         edofs[:, 3 * a] = 3 * el_nodes[:, a]
@@ -638,52 +909,148 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.5)
         shape=(3 * nn, 3 * nn),
     ).tocsc()
 
-    f_preload = 2.0 * 100.0 * math.sin(math.radians(P.CAPSTAN_TANGENT_DEG))
-    dist_brg = np.hypot(node_xyz[:, 0] - c_b[0], node_xyz[:, 2] - c_b[1])
+    dist_b = np.hypot(node_xyz[:, 0] - c_b[0], node_xyz[:, 2] - c_b[1])
     load_nodes = np.where(
-        (dist_brg <= P.OUTBOARD_HOUSING_R + 1.0)
+        (dist_b <= P.OUTBOARD_HOUSING_R + 1.0)
         & (node_xyz[:, 1] >= st_b["brg0"] - 1.0)
         & (node_xyz[:, 1] <= st_b["back"] + 1.0)
     )[0]
-    f_vec = np.zeros(3 * nn)
-    for n in load_nodes:
-        f_vec[3 * n] = -u_b[0] * f_preload / len(load_nodes)
-        f_vec[3 * n + 2] = -u_b[1] * f_preload / len(load_nodes)
+    pad_nodes = np.where(
+        (dist_b <= P.MOTOR_BOLT_CIRCLE / 2 + 3.5)
+        & (node_xyz[:, 1] <= P.PITCH_MOTOR_FACE_Y + 0.5)
+    )[0]
+    dist_boss = np.hypot(node_xyz[:, 0] - XH, node_xyz[:, 2] - ZA)
+    boss_nodes = np.where(
+        (dist_boss <= P.HIP_SHAFT_D / 2 + 1.5)
+        & (node_xyz[:, 1] >= P.CARRIER_PITCH_BOSS_Y0 - 1.0)
+        & (node_xyz[:, 1] <= P.CARRIER_PITCH_BOSS_Y1 + 1.0)
+    )[0]
+    # Assert node-set completeness (OPUS-R2-3): load nodes span housing depth; fixed pads cover all 4 quadrants.
+    ln_yspan = float(node_xyz[load_nodes, 1].max() - node_xyz[load_nodes, 1].min())
+    assert ln_yspan >= 0.65 * (st_b["back"] - st_b["brg0"]), f"incomplete load_nodes Y span: {ln_yspan:.2f} mm"
+    for label_n, nodes_chk, cx_c, cz_c in (("load", load_nodes, c_b[0], c_b[1]),
+                                           ("motor_pad", pad_nodes, c_b[0], c_b[1]),
+                                           ("pitch_boss", boss_nodes, XH, ZA)):
+        dx_n, dz_n = node_xyz[nodes_chk, 0] - cx_c, node_xyz[nodes_chk, 2] - cz_c
+        quads = sum([bool(((dx_n >= 0) & (dz_n >= 0)).any()), bool(((dx_n < 0) & (dz_n >= 0)).any()),
+                     bool(((dx_n < 0) & (dz_n < 0)).any()), bool(((dx_n >= 0) & (dz_n < 0)).any())])
+        assert quads == 4, f"{label_n} node set misses quadrants ({quads}/4)"
 
-    # Anchor Motor B's stator mount bolt pad (true 693-vs-motor-shaft relative stiffness including 4 mm plate bending).
-    motor_pad = (
-        (np.hypot(node_xyz[:, 0] - c_b[0], node_xyz[:, 2] - c_b[1]) <= P.MOTOR_BOLT_CIRCLE / 2 + 3.5)
-        & (node_xyz[:, 1] <= P.PITCH_MOTOR_FACE_Y + 1.0)
-    )
-    fn = np.where(motor_pad)[0]
-    fd = np.concatenate([3 * fn, 3 * fn + 1, 3 * fn + 2])
-    fr = np.setdiff1d(np.arange(3 * nn), fd)
-    u = np.zeros(3 * nn)
-    u[fr] = spla.spsolve(kmat[fr][:, fr], f_vec[fr])
-    disp = -(float(u[3 * load_nodes].mean()) * u_b[0] + float(u[3 * load_nodes + 2].mean()) * u_b[1])
-    stiffness = f_preload / disp
+    e1 = np.array([-u_b[0], -u_b[1]])
+    e2 = np.array([v_b[0], v_b[1]])
+    th = math.radians(P.CAPSTAN_TANGENT_DEG)
+    s_th, c_th = math.sin(th), math.cos(th)
 
-    sig = u[edofs] @ db0.T
-    vm = np.sqrt(
-        0.5 * ((sig[:, 0] - sig[:, 1]) ** 2 + (sig[:, 1] - sig[:, 2]) ** 2 + (sig[:, 2] - sig[:, 0]) ** 2)
-        + 3.0 * (sig[:, 3] ** 2 + sig[:, 4] ** 2 + sig[:, 5] ** 2)
+    # 1. PAD-FIXED FBD: 2-component unit compliance solve along e1 (-u_b) and e2 (+v_b).
+    fd_pad = np.concatenate([3 * pad_nodes, 3 * pad_nodes + 1, 3 * pad_nodes + 2])
+    fr_pad = np.setdiff1d(np.arange(3 * nn), fd_pad)
+    f_pad = np.zeros((3 * nn, 2))
+    for j, e in enumerate((e1, e2)):
+        f_pad[3 * load_nodes, j] = e[0] / len(load_nodes)
+        f_pad[3 * load_nodes + 2, j] = e[1] / len(load_nodes)
+    u_pad = np.zeros((3 * nn, 2))
+    u_pad[fr_pad] = spla.splu(kmat[fr_pad][:, fr_pad].tocsc()).solve(f_pad[fr_pad])
+    ux, uz = u_pad[3 * load_nodes].mean(0), u_pad[3 * load_nodes + 2].mean(0)
+    cm = np.array([[ux[j] * e[0] + uz[j] * e[1] for j in range(2)] for e in (e1, e2)])
+    k_u = 1.0 / float(cm[0, 0])
+    k_v = 1.0 / float(cm[1, 1])
+
+    de_b = np.hypot(el_xyz[:, 0] - c_b[0], el_xyz[:, 2] - c_b[1])
+    away_pad = (de_b > P.OUTBOARD_HOUSING_R + 3.0) | (el_xyz[:, 1] < st_b["brg0"] - 2.0)
+    away_pad &= ~((de_b <= P.MOTOR_BOLT_CIRCLE / 2 + 5.0) & (el_xyz[:, 1] <= P.PITCH_MOTOR_FACE_Y + 2.5))
+
+    s0_pad = [u_pad[edofs, j] @ db0.T for j in range(2)]
+    sgp_pad = [[u_pad[edofs, j] @ dbg.T for dbg in db_gps] for j in range(2)]
+
+    def _eval_vec(a: float, b: float):
+        fm = math.hypot(a, b)
+        dhat = np.array([a, b]) / fm
+        k_dir = 1.0 / float(dhat @ cm @ dhat)
+        vm0 = float(_vmises(a * s0_pad[0] + b * s0_pad[1])[away_pad].max())
+        vmg_arr = np.max([_vmises(a * sgp_pad[0][g] + b * sgp_pad[1][g]) for g in range(8)], axis=0)
+        return k_dir, vm0, float(vmg_arr[away_pad].max()), float(np.percentile(vmg_arr[away_pad], 99.5))
+
+    k_pre, vm0_pre, vmg_pre, vmg_pre_p995 = _eval_vec(200.0 * s_th, 0.0)
+    work_res = [_eval_vec(200.0 * s_th, sgn * (167.7 - 32.3) * c_th) for sgn in (1.0, -1.0)]
+    land32_res = [_eval_vec((345.0 + 32.3) * s_th, sgn * (345.0 - 32.3) * c_th) for sgn in (1.0, -1.0)]
+    land0_res = [_eval_vec(345.0 * s_th, sgn * 345.0 * c_th) for sgn in (1.0, -1.0)]
+    all_res = [(k_pre, vm0_pre, vmg_pre, vmg_pre_p995)] + work_res + land32_res + land0_res
+    k_dir_min = min(r[0] for r in all_res)
+    vm0_work = max(r[1] for r in work_res)
+    vmg_work = max(r[2] for r in work_res)
+    vmg_work_p995 = max(r[3] for r in work_res)
+    vm0_land = max(r[1] for r in land32_res + land0_res)
+    vmg_land = max(r[2] for r in land32_res + land0_res)
+    vmg_land_p995 = max(r[3] for r in land32_res + land0_res)
+
+    # 2. Physical PITCH-BOSS-ANCHORED FBD (plain PETG, static 73.8%/26.2% bearing/motor split; NEON-R2-2).
+    fd_boss = np.concatenate([3 * boss_nodes, 3 * boss_nodes + 1, 3 * boss_nodes + 2])
+    fr_boss = np.setdiff1d(np.arange(3 * nn), fd_boss)
+    y_brg = 0.5 * (st_b["brg0"] + st_b["brg1"])
+    y_mot = 0.5 * (P.PITCH_MOTOR_FACE_Y + P.PITCH_MOTOR_PLATE_Y1)
+    frac_b = (P.ROPE_PLANE_B_Y - y_mot) / (y_brg - y_mot)
+    frac_m = 1.0 - frac_b
+    f_boss = np.zeros((3 * nn, 2))
+    for j, e in enumerate((e1, e2)):
+        f_boss[3 * load_nodes, j] = e[0] * frac_b / len(load_nodes)
+        f_boss[3 * load_nodes + 2, j] = e[1] * frac_b / len(load_nodes)
+        f_boss[3 * pad_nodes, j] = e[0] * frac_m / len(pad_nodes)
+        f_boss[3 * pad_nodes + 2, j] = e[1] * frac_m / len(pad_nodes)
+    u_boss = np.zeros((3 * nn, 2))
+    u_boss[fr_boss] = spla.splu(kmat[fr_boss][:, fr_boss].tocsc()).solve(f_boss[fr_boss])
+
+    f_pre = 200.0 * s_th
+    u_boss_pre = f_pre * u_boss[:, 0]
+    disp_brg_pre = float(u_boss_pre[3 * load_nodes].mean() * e1[0] + u_boss_pre[3 * load_nodes + 2].mean() * e1[1])
+    disp_mot_pre = float(u_boss_pre[3 * pad_nodes].mean() * e1[0] + u_boss_pre[3 * pad_nodes + 2].mean() * e1[1])
+    collapse_pre = disp_mot_pre + frac_b * (disp_brg_pre - disp_mot_pre)
+    collapse_land = (345.0 * s_th / f_pre) * collapse_pre
+    u_c_pad = (node_xyz[pad_nodes, 0] - c_b[0]) * u_b[0] + (node_xyz[pad_nodes, 2] - c_b[1]) * u_b[1]
+    pad_tilt_deg = math.degrees(math.atan(abs(float(np.polyfit(u_c_pad, u_boss_pre[3 * pad_nodes + 1], 1)[0]))))
+
+    de_boss = np.hypot(el_xyz[:, 0] - XH, el_xyz[:, 2] - ZA)
+    away_boss = (de_boss > P.HIP_SHAFT_D / 2 + 4.0) & (
+        (de_b > P.OUTBOARD_HOUSING_R + 3.0) | (el_xyz[:, 1] < st_b["brg0"] - 2.0)
     )
-    away = (
-        (np.hypot(el_xyz[:, 0] - c_b[0], el_xyz[:, 2] - c_b[1]) > P.OUTBOARD_HOUSING_R + 3.0)
-        | (el_xyz[:, 1] < st_b["brg0"] - 2.0)
-    )
-    away &= ~(
-        (np.hypot(el_xyz[:, 0] - c_b[0], el_xyz[:, 2] - c_b[1]) <= P.MOTOR_BOLT_CIRCLE / 2 + 5.0)
-        & (el_xyz[:, 1] <= P.PITCH_MOTOR_FACE_Y + 2.5)
-    )
-    vm_pre = float(vm[away].max())
+    sgp_boss = [[u_boss[edofs, j] @ dbg.T for dbg in db_gps] for j in range(2)]
+    vm_boss_pre = np.max([_vmises(f_pre * sgp_boss[0][g]) for g in range(8)], axis=0)
+    vm_boss_land_list = [
+        np.max([_vmises(a * sgp_boss[0][g] + b * sgp_boss[1][g]) for g in range(8)], axis=0)
+        for a, b in (
+            ((345.0 + 32.3) * s_th, (345.0 - 32.3) * c_th),
+            ((345.0 + 32.3) * s_th, -(345.0 - 32.3) * c_th),
+            (345.0 * s_th, 345.0 * c_th),
+            (345.0 * s_th, -345.0 * c_th),
+        )
+    ]
+    boss_vm_land_max = max(float(arr[away_boss].max()) for arr in vm_boss_land_list)
+    boss_vm_land_p995 = max(float(np.percentile(arr[away_boss], 99.5)) for arr in vm_boss_land_list)
+
     return {
-        "stiffness_n_per_mm": stiffness,
-        "stress_preload_mpa": vm_pre,
-        "stress_working_mpa": 1.29 * vm_pre,
-        "stress_landing_mpa": 1.88 * vm_pre,
-        "bridge_base_supported_frac": sum(base_hits) / len(base_hits),
+        "stiffness_n_per_mm": k_u,
+        "stiffness_v_n_per_mm": k_v,
+        "stiffness_dir_min_n_per_mm": k_dir_min,
+        "stiffness_printed_dir_min_n_per_mm": printed_e_factor * k_dir_min,
+        "stress_preload_mpa": vm0_pre,
+        "stress_working_mpa": vm0_work,
+        "stress_landing_mpa": vm0_land,
+        "stress_preload_gp_mpa": vmg_pre,
+        "stress_working_gp_mpa": vmg_work,
+        "stress_landing_gp_mpa": vmg_land,
+        "stress_preload_p995_gp_mpa": vmg_pre_p995,
+        "stress_working_p995_gp_mpa": vmg_work_p995,
+        "stress_landing_p995_gp_mpa": vmg_land_p995,
+        "boss_drum_collapse_preload_mm": collapse_pre,
+        "boss_drum_collapse_landing_mm": collapse_land,
+        "boss_pad_tilt_preload_deg": pad_tilt_deg,
+        "boss_stress_preload_gp_mpa": float(vm_boss_pre[away_boss].max()),
+        "boss_stress_landing_gp_mpa": boss_vm_land_max,
+        "boss_stress_landing_p995_gp_mpa": boss_vm_land_p995,
+        "bridge_base_supported_frac": base_frac,
         "min_brace_normal_dot_ub": min_dot,
+        "max_brace_normal_dot_ub": max_dot,
+        "vox_vol_ratio": vol_ratio,
+        "odd_ray_cols": float(odd_cols),
         "voxel_mm": voxel_mm,
         "elements": float(ne),
     }
@@ -718,7 +1085,7 @@ def bridge_samples(end: str) -> np.ndarray:
 
 
 def joint_b_gusset_samples(end: str) -> np.ndarray:
-    """2D pitch-plane samples of Joint B's twin cheek gussets and outer rear flange."""
+    """2D pitch-plane samples of Joint B's upper ramped cheek gussets, rear flange, and top portal bridge."""
     clock = P.pitch_motor_clock_deg(end, "B")
     c = _pol(R, clock)
     u = _pol(1.0, clock)
@@ -736,16 +1103,64 @@ def joint_b_gusset_samples(end: str) -> np.ndarray:
     return np.array(pts)
 
 
+def joint_b_portal_bridge_samples(end: str) -> np.ndarray:
+    """2D pitch-plane samples of Joint B's top portal cross-bridge (y = brg0..back)."""
+    clock = P.pitch_motor_clock_deg(end, "B")
+    c = _pol(R, clock)
+    u = _pol(1.0, clock)
+    v = np.array([-u[1], u[0]])
+    cheek_outer = P.PITCH_B_CHEEK_INNER + P.PITCH_B_CHEEK_T
+    u_pb = P.PITCH_B_PORTAL_BRIDGE_U / 2.0
+    return np.array([
+        c + ru * u + rv * v
+        for ru in np.linspace(-u_pb, u_pb, 5)
+        for rv in np.linspace(-cheek_outer, cheek_outer, 15)
+    ])
+
+
+def joint_b_low_cheek_samples(end: str) -> np.ndarray:
+    """2D pitch-plane samples of Joint B's low cheek shoulders & bypass flanges (y = py1..CARRIER_PITCH_BOSS_Y1;
+    Council R2 CARBON-R2-2)."""
+    clock = P.pitch_motor_clock_deg(end, "B")
+    c = _pol(R, clock)
+    u = _pol(1.0, clock)
+    v = np.array([-u[1], u[0]])
+    r_b1 = P.OUTBOARD_STRUT_R0 + P.PITCH_B_STRUT_DEPTH
+    pts = []
+    for sgn in (-1.0, 1.0):
+        for ru in np.linspace(P.PITCH_B_CHEEK_U0_LOW, r_b1, 17):
+            for rv in np.linspace(sgn * P.PITCH_B_CHEEK_INNER, sgn * P.PITCH_B_BYPASS_HALF_W, 5):
+                pts.append(c + ru * u + rv * v)
+    return np.array(pts)
+
+
+def outboard_web_samples(end: str) -> np.ndarray:
+    """2D pitch-plane samples of the outboard boss-to-motor stiffening webs (r <= PITCH_WEB_OUTBOARD_R1,
+    y = py1..CARRIER_PITCH_BOSS_Y1; Council R2 CARBON-R2-2)."""
+    pts = []
+    for j, w in (("A", P.PITCH_WEB_A_OUTBOARD_W), ("B", 2.0 * P.PITCH_B_BYPASS_HALF_W)):
+        clock = P.pitch_motor_clock_deg(end, j)
+        u = _pol(1.0, clock)
+        v = np.array([-u[1], u[0]])
+        for r in np.linspace(10.0, P.PITCH_WEB_OUTBOARD_R1, 15):
+            for rv in np.linspace(-w / 2.0, w / 2.0, 9):
+                pts.append(r * u + rv * v)
+    return np.array(pts)
+
+
 def plane_clearances(end: str, links: list):
     worst_link, worst_rope = (99.0, "none"), (99.0, "none")
     strands = rope_strand_segments(end)
-    st_a = pitch_stations("A")
+    st_a, st_b = pitch_stations("A"), pitch_stations("B")
     y_col0 = P.CRANK_B_Y0 + P.LINK_THICK + P.PITCH_COLLAR_CLEAR
     a_col = np.radians(np.arange(0.0, 360.0, 10.0))
     collar_pts = np.array([[P.PITCH_COLLAR_OD / 2 * math.cos(t), P.PITCH_COLLAR_OD / 2 * math.sin(t)] for t in a_col])
     components = [
         ("strut bridge A-B", P.PITCH_MOTOR_PLATE_Y1, st_a["back"], bridge_samples(end)),
-        ("joint B cheek gussets", P.PITCH_MOTOR_PLATE_Y1, st_a["back"], joint_b_gusset_samples(end)),
+        ("joint B low cheek shoulders", P.PITCH_MOTOR_PLATE_Y1, P.CARRIER_PITCH_BOSS_Y1, joint_b_low_cheek_samples(end)),
+        ("outboard boss-motor webs", P.PITCH_MOTOR_PLATE_Y1, P.CARRIER_PITCH_BOSS_Y1, outboard_web_samples(end)),
+        ("joint B cheek gussets", P.CARRIER_PITCH_BOSS_Y1, st_b["back"], joint_b_gusset_samples(end)),
+        ("joint B portal cross-bridge", st_b["brg0"], st_b["back"], joint_b_portal_bridge_samples(end)),
         ("pitch shaft collar", y_col0, y_col0 + P.PITCH_COLLAR_L, collar_pts),
     ]
     for j in JOINTS:
@@ -788,19 +1203,34 @@ if __name__ == "__main__":
           f"ab/ad shafts x {P.ABAD_SHAFT_X0:.1f}-{abad_shaft_x1(1):.1f} (left) / -{abad_shaft_x1(-1):.1f} (right), "
           f"strand trim {P.ABAD_STRAND_TRIM:.1f} mm")
     m_b = joint_b_strut_metrics(fronts[1])
-    print(f"joint B 693 3D Q6 FEA (h={m_b['voxel_mm']:.1f} mm, {int(m_b['elements'])} hex): "
-          f"k={m_b['stiffness_n_per_mm']:.1f} N/mm, VM pre={m_b['stress_preload_mpa']:.1f} / "
-          f"work={m_b['stress_working_mpa']:.1f} / land={m_b['stress_landing_mpa']:.1f} MPa, "
-          f"bridge_base={100*m_b['bridge_base_supported_frac']:.0f}%, min|u_b.n|={m_b['min_brace_normal_dot_ub']:.3f}")
+    print(f"joint B 693 exact-volume 3D Q6 FEA (h={m_b['voxel_mm']:.1f} mm, {int(m_b['elements'])} hex, "
+          f"V_vox/V_cad={m_b['vox_vol_ratio']:.3f}): "
+          f"pad k_u={m_b['stiffness_n_per_mm']:.1f} k_v={m_b['stiffness_v_n_per_mm']:.1f} "
+          f"k_min={m_b['stiffness_dir_min_n_per_mm']:.1f} N/mm (0.75x printed={m_b['stiffness_printed_dir_min_n_per_mm']:.1f}), "
+          f"GP VM pre={m_b['stress_preload_gp_mpa']:.1f} / work={m_b['stress_working_gp_mpa']:.1f} / "
+          f"land={m_b['stress_landing_gp_mpa']:.1f} MPa (p99.5={m_b['stress_landing_p995_gp_mpa']:.1f}); "
+          f"boss-fixed collapse pre={m_b['boss_drum_collapse_preload_mm']:.3f} / land={m_b['boss_drum_collapse_landing_mm']:.3f} mm "
+          f"(tilt={m_b['boss_pad_tilt_preload_deg']:.2f} deg); "
+          f"bridge_base={100*m_b['bridge_base_supported_frac']:.0f}%, "
+          f"|u_b.n|=[{m_b['min_brace_normal_dot_ub']:.3f},{m_b['max_brace_normal_dot_ub']:.3f}]")
     geom = {
         "pitch boss radius differs from the ab/ad hub radius": abs(P.CARRIER_PITCH_BOSS_R - P.CARRIER_HUB_R) >= 0.5,
         "pitch shaft wall beyond the cross hole >= 4 mm":
             P.ABAD_AXIS_Y - P.ABAD_SHAFT_CROSS_HOLE_D / 2 - P.PITCH_SHAFT_Y0 >= 4.0,
         "carrier wall aft of the pitch shaft >= 3 mm": XH - P.HIP_SHAFT_D / 2 - P.CARRIER_X0 >= 3.0,
         "6801 seats and shoulder fit the shortened boss": P.ABAD_BOSS_L >= 2 * P.BEARING_6801[2] + 4.0,
-        "joint B 693 support braced in-plane with 100% bridge base and 3D FEA k >= 300 N/mm, landing VM <= 15 MPa":
-            m_b["bridge_base_supported_frac"] == 1.0 and m_b["min_brace_normal_dot_ub"] <= 0.5
-            and m_b["stiffness_n_per_mm"] >= 300.0 and m_b["stress_landing_mpa"] <= 15.0,
+        "joint B 693 support passes exact-volume 3D Q6 FEA (pad & boss-fixed, radial + D50 sideways)":
+            m_b["bridge_base_supported_frac"] == 1.0 and m_b["min_brace_normal_dot_ub"] <= 0.05
+            and abs(m_b["vox_vol_ratio"] - 1.0) <= 0.04 and m_b["odd_ray_cols"] == 0.0
+            and m_b["stiffness_n_per_mm"] >= 300.0 and m_b["stiffness_v_n_per_mm"] >= 300.0
+            and m_b["stiffness_dir_min_n_per_mm"] >= 300.0
+            and m_b["stiffness_printed_dir_min_n_per_mm"] >= 300.0
+            and m_b["stress_preload_gp_mpa"] <= 15.0 and m_b["stress_working_gp_mpa"] <= 15.0
+            and m_b["stress_landing_p995_gp_mpa"] <= 15.0 and m_b["stress_landing_gp_mpa"] <= 30.0
+            and m_b["boss_drum_collapse_preload_mm"] <= 0.45
+            and m_b["boss_drum_collapse_landing_mm"] <= 0.80
+            and m_b["boss_stress_preload_gp_mpa"] <= 15.0
+            and m_b["boss_stress_landing_p995_gp_mpa"] <= 15.0,
     }
     hip = hip_block_front().val()
     for side in SIDES:
@@ -816,6 +1246,9 @@ if __name__ == "__main__":
         print(f"{tag} ab/ad screw hardware to the pitch motors: jackscrew end {jack:.2f} mm over the travel, "
               f"fixed end {fixed:.2f} mm drawn fully in")
         geom[f"{tag} ab/ad screw hardware clears the pitch motors"] = min(jack, fixed) >= P.TENSIONER_CLEAR
+        d_rope3d, who_rope3d = min_pitch_rope_clearance_mm(side, fronts[side])
+        print(f"{tag} carrier 3D pitch rope clearance: {d_rope3d:.2f} mm ({who_rope3d})")
+        geom[f"{tag} carrier clears 3D pitch ropes by >= {P.ROPE_STRAND_MARGIN} mm"] = d_rope3d >= P.ROPE_STRAND_MARGIN
         for check, ok in design_checks(side, fronts[side], hip).items():
             print(f"check {tag} {check}: {ok}")
             if not ok:

@@ -721,15 +721,26 @@ OUTBOARD_STRUT_W = 8.0
 PITCH_A_STRUT_DEPTH = 13.0        # radial depth of joint A's 693 strut (catches A-B bridge clear of M3 washers)
 PITCH_B_STRUT_DEPTH = 26.0        # radial depth of joint B's in-plane 693 spine along +u_b (|u_b . n| = 0)
 PITCH_B_STRUT_W = 12.0            # tangential width of joint B's 693 spine
+PITCH_B_CAP_NECK_W = 10.5         # housing-to-spine cap width at y=brg0..back (clears M3 bolt heads by >= 3.3 mm)
 PITCH_STRUT_BRIDGE_R = 23.5       # radial station of A-to-B bridge chord (clears M3 motor washers by >= 2.6 mm)
-PITCH_STRUT_BRIDGE_T = 8.0        # thickness of A-to-B triangulation bridge wall (100% base-supported)
-PITCH_B_CHEEK_OFFSET = 17.5       # +/-v_b offset of twin in-plane radial cheek gussets flanking Motor B
-PITCH_B_CHEEK_T = 6.0             # thickness of each cheek gusset (inner face 14.5 > 12.34 mm M3 washer)
-PITCH_B_CHEEK_U0_LOW = -16.0      # low cheek shoulder (y<=CARRIER_PITCH_BOSS_Y1) bridges boss web to radial spine
-PITCH_B_CHEEK_U0_HI = 4.0         # tall cheek gusset (y<=stA.back) straddles Motor B bolt circle in-plane
-PITCH_B_REAR_TIE_DEPTH = 12.0     # outer flange tying both cheeks solidly into Joint B's radial spine
-PITCH_WEB_INBOARD_R1 = 50.0       # inboard boss-to-motor stiffening rib (clears 56 mm OD motor by >= 2.9 mm)
+PITCH_STRUT_BRIDGE_T = 8.0        # thickness of A-to-B triangulation bridge wall (seated on full-chord base plate)
+PITCH_B_CHEEK_INNER = 14.5        # inner face of twin cheek gussets (> 13.84 mm M3 washer + 1.5 mm radial clearance)
+PITCH_B_CHEEK_T = 8.0             # thickness of each full-height ramped cheek gusset flanking Motor B
+PITCH_B_CHEEK_OFFSET = PITCH_B_CHEEK_INNER + PITCH_B_CHEEK_T / 2   # 18.5 mm +/-v_b centreline of twin cheeks
+PITCH_B_CHEEK_U0_LOW = -18.0      # low cheek shoulder (y<=CARRIER_PITCH_BOSS_Y1) overlaps flared boss-motor arm
+PITCH_B_CHEEK_U0_RAMP = -8.0      # start of smooth cheek ramp at y=CARRIER_PITCH_BOSS_Y1 (eliminates 90 deg notch)
+PITCH_B_CHEEK_U0_HI = 2.0         # upper cheek edge (y=126..stB.back, clears Rope B by > 3.5 mm)
+PITCH_B_CHEEK_Y_RAMP = 126.0      # Y station where cheek ramp meets upper vertical edge below Rope B
+PITCH_B_PORTAL_BRIDGE_U = 9.0     # u_b width of closed portal cross-bridge at y=brg0..back (clears M3 heads by 1.59 mm)
+PITCH_B_REAR_TIE_DEPTH = 14.0     # full-height rear flange tying both cheeks solidly into Joint B's spine to stB.back
+PITCH_B_BYPASS_HALF_W = 32.0      # +/-v_b half-width of continuous boss-to-Motor-B outboard flare & inboard bypass beams
+PITCH_B_INBOARD_POS_Y0 = 88.0     # inboard +v_b bypass beam start Y (clears hip block & cam over +/-30 deg ab/ad)
+PITCH_WEB_INBOARD_CUT_MARGIN = 2.0  # radial trim margin around 56 mm OD pitch motor bodies for inboard ribs
+PITCH_WEB_INBOARD_R1 = 50.0       # nominal inboard boss-to-motor rib reach (inboard beams hug motors via circular trim)
 PITCH_WEB_INBOARD_W = 12.0
+PITCH_WEB_A_INBOARD_R1 = 62.0     # Joint A inboard rib reach (trimmed around 56 mm motor bodies)
+PITCH_WEB_A_INBOARD_W = 20.0
+PITCH_WEB_A_OUTBOARD_W = 26.0     # Joint A outboard boss-to-motor web width (y <= CARRIER_PITCH_BOSS_Y1)
 PITCH_WEB_OUTBOARD_R1 = 66.0      # outboard boss-to-motor web thickening (clears M3 washers by >= 2.6 mm)
 OUTBOARD_HOUSING_R = BEARING_693[1] / 2 + 3.0
 OUTBOARD_HOUSING_WALL = 2.0       # shoulder wall behind the 693

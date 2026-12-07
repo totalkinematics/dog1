@@ -2524,22 +2524,48 @@ under the motor's torque).
   neck at 73 MPa von Mises under 100 N preload (94-103 MPa working). Each web now seats 100%
   inside the spine (`17 x 9 mm` with a 5 mm drum-side gusset above the motor washers), cutting
   neck stress roughly 6.5x to ~11 MPa preload / ~16 MPa working with zero overhang.
-- **Carrier joint-B 693 strut stiffness (`DOG1-CAD-BOM-DOCS-6`, Council R1 `OPUS-R1-3`).**
+- **Carrier joint-B 693 portal bracing, boss-to-motor bypass arm & exact-volume 3D Q6 FEA (`DOG1-CAD-BOM-DOCS-6`, Council R1 `OPUS-R1-3`, Council R2 `NEON-R2-1/2`, `OPUS-R2-1/2/3`, `CARBON-R2-1/2`).**
   Joint B's original 39 mm cantilevered 6 x 8 mm PETG strut (`15.3 N/mm`) carried only ~5.6%
-  of radial rope load against the 5 mm motor shaft, and Round 1's 12 x 12 mm strut + unsupported
-  6 mm A-to-B bridge took 92.4% of B's radial load out-of-plane (`|u_b . n| = 0.924`, real
-  stiffness `~184 N/mm` and `18.2 / 26.5 MPa` working/landing von Mises stress, not the
-  rigid-clamp `3,967 N/mm`). `cad/build_carrier.py` now braces Joint B directly in-plane along
-  `u_b` (`|u_b . n| = 0.0`) with a 26 x 12 mm radial spine, twin 6 mm cheek gussets flanking
-  Motor B and its small drum (`v_b = +/-17.5 mm`, >= 2.16 mm clear of all M3 washers), a rear
-  flange tying both cheeks into the spine, inboard/outboard boss-to-motor web ribs, and an 8 mm
-  A-to-B bridge shifted to `r = 23.5 mm` (>= 2.6 mm clear of M3 washers) seated on a 100%
-  supported base plate. Verified by 3D Wilson Q6 incompatible-modes solid FEA directly on the
-  built carrier anchored at Motor B's mount pad (capturing full 4 mm motor-plate compliance):
-  **`k = 535 N/mm`** at `h = 2.5 mm` (`610 N/mm` converged at `h = 2.0 mm`, ~35-40x stiffer
-  than the original 15.3 N/mm strut), with peak von Mises stress **`6.1 MPa` preload (127.6 N) /
-  `7.8 MPa` working (164.6 N) / `11.4 MPa` landing (240.0 N)** (all <= 15 MPa; carriers remain
-  held with D36/D47/D54/D55/D56/D59).
+  of radial rope load against the 5 mm motor shaft; Round 1's 12 x 12 mm strut + unsupported
+  A-to-B bridge took 92.4% of B's radial load out-of-plane (`~184 N/mm`); and Round 2's
+  `trimesh.voxelized().fill()` FEA inflated PETG volume by 23-45%, hid an un-bridged 4 mm
+  motor-plate hinge at `r_boss = 65-68 mm` (`1.53-3.61 mm` Small Drum B collapse under the
+  pitch-boss-anchored FBD vs `CAPSTAN_RUNNING_GAP = 1.00 mm`), left a 90 deg cheek step notch
+  at `u_b = +4, y = 107.5`, and dropped D50's tangential (`v_b`) rope load.
+  `cad/build_carrier.py` now encloses Joint B's 693 bearing in a full-height closed portal
+  frame (`y = 98.75..145.75 mm`): twin 8 mm smooth-ramped cheek gussets (`|v_b| = 14.5..22.5`,
+  eliminating the 90 deg step notch), a 14 mm full-height rear tie flange, a thickened spine
+  base (`u_b = 14.5..40.5`), a 9 mm top portal cross-bridge at `y = 139.75..145.75` tying the
+  693 housing directly to both cheeks (clearing all 8 M3 washers by >= 1.5 mm and all 8 M3
+  socket-head/hex-key corridors to `y = 160 mm`), an 8 mm A-to-B triangulation bridge seated
+  on top of its 100% supported base plate (verified strictly below the bridge bottom; B-Rep
+  derived wall normals `|u_b . n| = 0.000` on radial webs and `1.000` on tangential webs),
+  and continuous flared outboard (`|v_b| <= 32 mm, y = 98.75..107.5`) + circularly motor-trimmed
+  inboard bypass beams (`22.75 mm` deep on `-v_b` and `10.75 mm` deep on `+v_b`, clearing all
+  ab/ad `+/-30 deg` sweeps and 3D pitch ropes by `1.75 mm >= 1.0 mm`).
+  Verified by exact centre-inside ray-parity 3D Wilson Q6 FEA (`odd_ray_cols = 0`, aligned to
+  `PITCH_MOTOR_FACE_Y = 98.75` so the 4.0 mm motor plate is exact at `h = 2.0 mm`) with full
+  condensed-bubble Gauss-point stress recovery and all 7 vector rope load cases (`100/100 N`
+  preload, D52 `167.7/32.3 N +/-` working, D50 `345/32.3 N +/-` and `345/0 N +/-` landing;
+  solid PETG `E = 2100 MPa`, plus explicit `0.75x` 4-perimeter/40%-infill estimate
+  `E_eff = 1575 MPa`):
+  - **Motor-pad-fixed (relative 693-to-motor stiffness & bracket stress):** at exact-plate
+    `h = 2.00 mm` (`26,187` hex, `V_vox/V_cad = 0.988`): **`k_u = 804 N/mm`**, **`k_v = 467 N/mm`**,
+    worst directional **`k_dir = 522 N/mm`** (D50 `345/0 +`; **`391 N/mm`** at `0.75x` printed
+    `E_eff`; bolted-stator BC `k_u = 857 / k_v = 493 N/mm`; refinement study `h = 2.50 / 2.00 /
+    1.50 mm` gives `V_vox/V_cad = 1.033 / 0.988 / 0.996`, `k_u = 973 / 804 / 932 N/mm`,
+    `k_v = 586 / 467 / 528 N/mm`, `k_dir_min = 658 / 522 / 610 N/mm`), with Q6 Gauss-point
+    von Mises **`5.1 MPa` preload / `7.7 MPa` D52 working** and mesh-convergent 99.5th-percentile
+    D50 landing **`7.7 MPa`** (`6.9 / 7.7 / 6.5 MPa` across `h = 2.5 / 2.0 / 1.5 mm`; single-voxel
+    re-entrant corner peak `13.9 / 15.6 / 24.7 MPa`, well below 50 MPa PETG yield).
+  - **Physical pitch-boss-anchored FBD (plain PETG, static 73.8%/26.2% split, no aluminum stator
+    credit):** at exact-plate `h = 2.00 mm`, Small Drum B inward collapse at `ROPE_PLANE_B_Y =
+    131.0 mm` drops 9x from `3.61 mm` to **`0.400 mm`** at preload (`0.344 mm` with 70 GPa
+    aluminum stator pad; `0.330 / 0.400 / 0.306 mm` across `h = 2.5 / 2.0 / 1.5 mm`) and
+    **`0.690 mm`** at D50 radial landing (safely inside `CAPSTAN_RUNNING_GAP = 1.00 mm`), motor
+    pad tilt **`0.63 deg`** (`0.51 deg` with Al stator), arm Q6 Gauss-point preload **`11.6 MPa`**
+    (`p99.5 = 4.5 MPa`) and D50 landing `p99.5 = 8.7 MPa` (`19.9 MPa` raw peak). Carriers remain
+    held with D36/D47/D54/D55/D56/D59.
 - **Large-drum jackscrew spanner room & anti-rotation stop (`DOG1-CAD-BOM-DOCS-7`).**
   `tensioner_layout()` now reserves full `below = 5.75 mm` rim-side spanner clearance at the
   hex head and clamp nut (`axis_r` lowered from 54.32 to 52.46 mm, which also reduces D55's

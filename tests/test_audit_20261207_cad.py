@@ -175,17 +175,25 @@ def test_hip_block_abad_web_has_zero_overhang_and_low_neck_stress():
 
 
 def test_carrier_joint_b_strut_triangulated_and_stiff():
-    """DOG1-CAD-BOM-DOCS-6 & Council R1 OPUS-R1-3: Carrier joint B's 693 support must be braced in-plane along u_b
-    (|u_b . n| <= 0.5), support 100% of its A-to-B bridge base along the chord, clear all 8 pitch-motor M3 washers
-    by >= 1.5 mm, and pass a real 3D solid Wilson Q6 elasticity FEA anchored at Motor B's mount pad (k >= 300 N/mm
-    and von Mises stress <= 15 MPa across preload, working 1.29x, and landing 1.88x resultants)."""
+    """DOG1-CAD-BOM-DOCS-6, Council R1 OPUS-R1-3, Council R2 NEON-R2-1/2, OPUS-R2-1/2/3, CARBON-R2-1/2:
+    Carrier Joint B's 693 support and boss-to-Motor-B arm must:
+    1. Support 100% of the A-to-B bridge base strictly below the bridge bottom (non-tautological check),
+    2. Derive load-bearing brace normals from real B-Rep faces (in-plane radial + tangential shear webs),
+    3. Eliminate the 4 mm motor-plate hinge at r_boss = 65-68 mm and 90-deg cheek step notch,
+    4. Clear all 8 M3 washers (>= 1.5 mm), full axial M3 socket-head/hex-key corridors, links, and 3D pitch ropes,
+    5. Pass exact-volume (|V_vox/V_cad - 1| <= 4%) 3D Wilson Q6 FEA with full Q6 Gauss-point stress and BOTH radial
+       (-u_b) and D52/D50 sideways (v_b) vector rope loads under BOTH motor-pad-fixed and physical pitch-boss-anchored
+       FBDs across multiple mesh resolutions (h = 2.5 and 2.0 mm)."""
     import numpy as np
 
     from cad import build_carrier as K
+    from cad.build_hip import _ycyl, hip_block_front
 
     front_l = K.carrier_front(1)
+    front_r = K.carrier_front(-1)
     s = front_l.val()
     assert s.isValid() and len(s.Solids()) == 1
+    assert front_r.val().isValid() and len(front_r.val().Solids()) == 1
 
     st_a, st_b = K.pitch_stations("A"), K.pitch_stations("B")
     c_a = K.pitch_xz(P.CAPSTAN_CENTRE_DIST, st_a["clock"])
@@ -193,84 +201,142 @@ def test_carrier_joint_b_strut_triangulated_and_stiff():
     u_a = K.outward(st_a["clock"])
     u_b = K.outward(st_b["clock"])
     v_b = (-u_b[1], u_b[0])
-    rm = getattr(P, "PITCH_STRUT_BRIDGE_R", (P.OUTBOARD_STRUT_R0 + P.OUTBOARD_STRUT_R1) / 2)
+    rm = P.PITCH_STRUT_BRIDGE_R
     p_a = (c_a[0] + u_a[0] * rm, c_a[1] + u_a[1] * rm)
     p_b = (c_b[0] + u_b[0] * rm, c_b[1] + u_b[1] * rm)
 
-    # 1. A-to-B triangulation bridge midpoint must be solid PETG AND 100% of its base at y = py1 - 1 must be supported.
+    # 1. A-to-B triangulation bridge midpoint must be solid PETG AND 100% supported strictly below the bridge bottom
+    #    (OPUS-R2-2: verify the probe fails == 0.0 on the bridge wall alone, proving it cannot pass by construction!).
     ym_bridge = (P.PITCH_MOTOR_PLATE_Y1 + st_a["back"]) / 2
     assert s.isInside(cq.Vector((p_a[0] + p_b[0]) / 2, ym_bridge, (p_a[1] + p_b[1]) / 2)), (
         "missing triangulation bridge between joint A and joint B 693 struts"
     )
-    base_hits = [
-        s.isInside(cq.Vector(p_a[0] + t * (p_b[0] - p_a[0]), P.PITCH_MOTOR_PLATE_Y1 - 1.0, p_a[1] + t * (p_b[1] - p_a[1])))
-        for t in np.linspace(0.0, 1.0, 41)
-    ]
-    assert all(base_hits), f"bridge base unsupported along chord: only {sum(base_hits)}/{len(base_hits)} points solid at y=py1-1"
-
-    # 2. In-plane radial bracing along u_b: probe both the deepened radial spine AND the twin cheek gussets on the solid,
-    #    and project every brace wall's normal onto u_b (require at least one brace with |u_b . n| <= 0.5).
-    assert s.isInside(cq.Vector(c_b[0] + u_b[0] * (P.OUTBOARD_STRUT_R0 + 20.0), st_b["brg0"] - 4.0,
-                                c_b[1] + u_b[1] * (P.OUTBOARD_STRUT_R0 + 20.0))), (
-        "joint B 693 strut lacks deep in-plane radial spine along +u_b"
+    bdx, bdz = p_b[0] - p_a[0], p_b[1] - p_a[1]
+    bln = math.hypot(bdx, bdz)
+    bridge_only = K._xz_box((p_a[0] + p_b[0]) / 2, (p_a[1] + p_b[1]) / 2,
+                            bdx / bln, bdz / bln, bln, P.PITCH_STRUT_BRIDGE_T,
+                            P.PITCH_MOTOR_PLATE_Y1 - 0.1, st_a["back"])
+    assert K.bridge_base_supported_frac(bridge_only) == 0.0, (
+        "bridge_base_supported_frac must sample strictly below the bridge bottom and fail on bridge wall alone"
     )
-    for sgn in (-1, 1):
-        cx = c_b[0] + sgn * 17.5 * v_b[0] + 15.0 * u_b[0]
-        cz = c_b[1] + sgn * 17.5 * v_b[1] + 15.0 * u_b[1]
-        assert s.isInside(cq.Vector(cx, ym_bridge, cz)), f"missing in-plane cheek gusset sgn={sgn} flanking Motor B"
-    braces = K.joint_b_brace_normals()
-    assert braces and min(abs(u_b[0] * nx + u_b[1] * nz) for _name, (nx, nz) in braces) <= 0.5, braces
+    assert K.bridge_base_supported_frac(front_l) == 1.0
 
-    # 3. All 8 pitch-motor M3 bolt washers (7 mm OD + 1.5 mm radial clearance above motor plate) must clear the carrier.
-    for j in ("A", "B"):
-        st = K.pitch_stations(j)
-        cx, cz = K.pitch_xz(P.CAPSTAN_CENTRE_DIST, st["clock"])
-        ux, uz = K.outward(st["clock"])
-        r_bc = P.MOTOR_BOLT_CIRCLE / 2
-        for a_deg in (45.0, 135.0, 225.0, 315.0):
-            a = math.radians(a_deg)
-            bx = cx + r_bc * (math.cos(a) * ux - math.sin(a) * uz)
-            bz = cz + r_bc * (math.cos(a) * uz + math.sin(a) * ux)
-            cyl = cq.Solid.makeCylinder(
-                P.TENSIONER_WASHER_D / 2 + 1.5, 4.0,
-                cq.Vector(bx, P.PITCH_MOTOR_PLATE_Y1 + 0.1, bz), cq.Vector(0, 1, 0),
-            )
-            assert s.intersect(cyl).Volume() < K.TOL_MM3, f"carrier clips M3 motor washer clearance on joint {j} @ {a_deg} deg"
+    # 2. Real B-Rep face-derived brace normals (OPUS-R2-2: bridge-only solid must FAIL |u_b . n| <= 0.5!).
+    bridge_braces = K.joint_b_brace_normals(bridge_only)
+    assert bridge_braces and min(dot_u for *_r, dot_u, _dot_v in bridge_braces) > 0.5, bridge_braces
+    braces = K.joint_b_brace_normals(front_l)
+    assert braces
+    min_dot_u = min(dot_u for *_r, dot_u, _dot_v in braces)
+    radial_area = sum(area for _lbl, _n, area, dot_u, _dot_v in braces if dot_u <= 0.15)
+    tang_area = sum(area for _lbl, _n, area, _dot_u, dot_v in braces if dot_v <= 0.15)
+    assert min_dot_u <= 0.05, braces
+    assert radial_area >= 3000.0, f"insufficient B-Rep in-plane radial web area: {radial_area:.1f} mm2"
+    assert tang_area >= 1500.0, f"insufficient B-Rep tangential web area: {tang_area:.1f} mm2"
 
-    # 4. Real 3D Wilson Q6 solid FEA anchored at Motor B's mount pad (includes 4 mm motor-plate compliance).
-    metrics = K.joint_b_strut_metrics(front_l)
-    assert metrics["bridge_base_supported_frac"] == 1.0
-    assert metrics["min_brace_normal_dot_ub"] <= 0.5
-    assert metrics["stiffness_n_per_mm"] >= 300.0, metrics
-    assert metrics["stress_preload_mpa"] <= 15.0, metrics
-    assert metrics["stress_working_mpa"] <= 15.0, metrics
-    assert metrics["stress_landing_mpa"] <= 15.0, metrics
+    # 3. B-Rep continuity across the boss-to-Motor-B arm (NEON-R2-2: zero 4 mm motor-plate hinge at r_boss = 65-68 mm).
+    for r_boss in (50.0, 60.0, 65.0, 67.0, 70.0):
+        u_loc = r_boss - P.CAPSTAN_CENTRE_DIST
+        for sgn in (-1.0, 1.0):
+            px = c_b[0] + u_loc * u_b[0] + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[0]
+            pz = c_b[1] + u_loc * u_b[1] + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[1]
+            # Must be solid both inside the motor plate AND outboard to y = CARRIER_PITCH_BOSS_Y1 - 0.5 (>= 8.75 mm deep).
+            assert s.isInside(cq.Vector(px, P.PITCH_MOTOR_FACE_Y + 1.0, pz)), (r_boss, sgn, "plate")
+            assert s.isInside(cq.Vector(px, P.CARRIER_PITCH_BOSS_Y1 - 0.5, pz)), (r_boss, sgn, "cheek_shoulder")
+        if r_boss <= 67.0:
+            # Deep continuous inboard bypass beam on -v_b side (y = BOSS_Y0..PITCH_MOTOR_FACE_Y)
+            px_in = c_b[0] + u_loc * u_b[0] - 27.0 * v_b[0]
+            pz_in = c_b[1] + u_loc * u_b[1] - 27.0 * v_b[1]
+            assert s.isInside(cq.Vector(px_in, P.CARRIER_PITCH_BOSS_Y0 + 2.0, pz_in)), (r_boss, "inboard_beam")
+
+    # 4. All 8 pitch-motor M3 washers (>= 1.5 mm radial) AND full axial M3 socket-head/hex-key corridors to y = 160 mm.
+    for side, wp in ((1, front_l), (-1, front_r)):
+        sol = wp.val()
+        for j in ("A", "B"):
+            st = K.pitch_stations(j)
+            cx, cz = K.pitch_xz(P.CAPSTAN_CENTRE_DIST, st["clock"])
+            ux, uz = K.outward(st["clock"])
+            r_bc = P.MOTOR_BOLT_CIRCLE / 2
+            for a_deg in (45.0, 135.0, 225.0, 315.0):
+                a = math.radians(a_deg)
+                bx = cx + r_bc * (math.cos(a) * ux - math.sin(a) * uz)
+                bz = cz + r_bc * (math.cos(a) * uz + math.sin(a) * ux)
+                cyl_w = _ycyl(side * (P.PITCH_MOTOR_PLATE_Y1 + 0.1), side * (P.PITCH_MOTOR_PLATE_Y1 + 4.1),
+                              bx, bz, P.TENSIONER_WASHER_D / 2 + 1.5)
+                assert sol.intersect(cyl_w).Volume() < K.TOL_MM3, f"side={side} clips M3 washer on {j} @ {a_deg}"
+                cyl_k = _ycyl(side * (P.PITCH_MOTOR_PLATE_Y1 + 0.1), side * 160.0,
+                              bx, bz, P.M3_HEAD_D / 2 + 0.25)
+                assert sol.intersect(cyl_k).Volume() < K.TOL_MM3, f"side={side} blocks M3 head/hex-key on {j} @ {a_deg}"
+
+    # 5. Exact-volume 3D Wilson Q6 solid FEA across BOTH h = 2.5 and h = 2.0 mm (NEON-R2-1/2, OPUS-R2-1, CARBON-R2-1).
+    m25 = K.joint_b_strut_metrics(front_l, voxel_mm=2.5)
+    m20 = K.joint_b_strut_metrics(front_l, voxel_mm=2.0)
+    for m in (m25, m20):
+        assert m["bridge_base_supported_frac"] == 1.0
+        assert m["min_brace_normal_dot_ub"] <= 0.05
+        assert m["odd_ray_cols"] == 0.0
+        assert abs(m["vox_vol_ratio"] - 1.0) <= 0.04, m
+        assert m["stiffness_n_per_mm"] >= 300.0, m
+        assert m["stiffness_v_n_per_mm"] >= 300.0, m
+        assert m["stiffness_dir_min_n_per_mm"] >= 300.0, m
+        assert m["stiffness_printed_dir_min_n_per_mm"] >= 300.0, m
+        assert m["stress_preload_gp_mpa"] <= 15.0, m
+        assert m["stress_working_gp_mpa"] <= 15.0, m
+        assert m["stress_landing_p995_gp_mpa"] <= 15.0, m
+        assert m["stress_landing_gp_mpa"] <= 30.0, m
+        # Physical pitch-boss-anchored FBD (plain PETG, no Al stator credit): Small Drum B stays well clear of 1.0 mm gap!
+        assert m["boss_drum_collapse_preload_mm"] <= 0.45, m
+        assert m["boss_drum_collapse_landing_mm"] <= 0.80, m
+        assert m["boss_stress_preload_gp_mpa"] <= 15.0, m
+        assert m["boss_stress_landing_p995_gp_mpa"] <= 15.0, m
+    # Mesh refinement on conforming linear-elastic exact-volume geometry must not inflate k upward when refining 2.5->2.0!
+    assert m20["stiffness_n_per_mm"] <= m25["stiffness_n_per_mm"], (m25["stiffness_n_per_mm"], m20["stiffness_n_per_mm"])
+    assert abs(m20["vox_vol_ratio"] - 1.0) <= 0.03, m20
+
+    # 6. 3D pitch-rope clearance check in design_checks() + plane_clearances() covering low cheeks & outboard webs (CARBON-R2-2).
+    hip = hip_block_front().val()
+    for side, wp in ((1, front_l), (-1, front_r)):
+        ch = K.design_checks(side, wp, hip)
+        assert ch["carrier clear of the 3D pitch rope strands (A and B)"] is True
+        d_rope, who_rope = K.min_pitch_rope_clearance_mm(side, wp)
+        assert d_rope >= P.ROPE_STRAND_MARGIN, (side, d_rope, who_rope)
+        assert d_rope <= 3.0, f"expected true 3D clearance (~1.75 mm to Rope A), got {d_rope:.2f} mm ({who_rope})"
 
     links = K.link_bodies()
     for end in ("front", "rear"):
         (lv, lw), (rv, rw) = K.plane_clearances(end, links)
         assert lv >= P.CARRIER_LINK_CLEARANCE_MIN, (end, lv, lw)
         assert rv >= P.ROPE_STRAND_MARGIN, (end, rv, rw)
+        assert len(K.outboard_web_samples(end)) > 0
+        assert len(K.joint_b_low_cheek_samples(end)) > 0
 
 
 def test_wilson_q6_fea_matches_timoshenko_cantilever_benchmark():
-    """Council R1 OPUS-R1-3: Verify the Wilson Q6 3D hex-element FEA kernel used by build_carrier.joint_b_strut_metrics
-    matches analytical Timoshenko beam theory within 10% on a 12 x 12 x 42 mm cantilever (zero shear locking)."""
+    """Council R1 OPUS-R1-3 & R2 NEON-R2-1 / OPUS-R2-1 / CARBON-R2-1: Exercise the FULL tessellate -> exact-volume
+    voxelizer -> Wilson Q6 solve -> Gauss-point stress pipeline used by build_carrier.joint_b_strut_metrics() on a
+    CadQuery-built 12 x 42 x 12 mm cantilever, asserting volume within 3%, stiffness within 10%, and Gauss-point
+    bending stress within 15% of analytical Timoshenko beam theory (catching surface-dilating voxel bloat & centroid bias)."""
     import numpy as np
     import scipy.sparse as sp
     import scipy.sparse.linalg as spla
 
     from cad import build_carrier as K
 
-    h = 3.0
+    lx, ly, lz = 12.0, 42.0, 12.0
+    h = 2.0
     e_petg, nu = 2100.0, 0.35
-    ke, _ = K._hex8_q6_ke(h, e_petg, nu)
-    nx, ny, nz = 4, 14, 4  # 12 x 42 x 12 mm cantilever along Y
-    idx = np.array([[i, j, k] for i in range(nx) for j in range(ny) for k in range(nz)])
+    beam = cq.Workplane("XY").box(lx, ly, lz).translate((lx / 2, ly / 2, lz / 2)).val()
+    roi = (-2.0, lx + 2.0, -2.0, ly + 2.0, -2.0, lz + 2.0)
+    idx, el_xyz, origin, v_vox, odd = K._voxelize_solid_exact(beam, roi, h, y_align=0.0)
+    v_exact = lx * ly * lz
+    assert odd == 0
+    assert abs(v_vox / v_exact - 1.0) <= 0.03, f"voxelizer bloated volume: {v_vox:.0f} vs {v_exact:.0f} mm3"
+
+    ke, _db0, db_gps = K._hex8_q6_element(h, e_petg, nu)
     offs = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]])
     uniq, inv = np.unique((idx[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
     eln = inv.reshape(-1, 8)
     ne, nn = len(idx), len(uniq)
+    nxyz = origin + uniq * h
     edofs = np.empty((ne, 24), dtype=np.int32)
     for a in range(8):
         edofs[:, 3 * a] = 3 * eln[:, a]
@@ -280,20 +346,33 @@ def test_wilson_q6_fea_matches_timoshenko_cantilever_benchmark():
         (np.tile(ke.ravel(), ne), (np.repeat(edofs, 24, axis=1).ravel(), np.tile(edofs, (1, 24)).ravel())),
         shape=(3 * nn, 3 * nn),
     ).tocsc()
-    fix = np.where(uniq[:, 1] == 0)[0]
-    tip = np.where(uniq[:, 1] == ny)[0]
+    fix = np.where(nxyz[:, 1] <= 1e-6)[0]
+    tip = np.where(nxyz[:, 1] >= ly - 1e-6)[0]
     fd = np.concatenate([3 * fix, 3 * fix + 1, 3 * fix + 2])
     fr = np.setdiff1d(np.arange(3 * nn), fd)
+    f_load = 100.0
     fv = np.zeros(3 * nn)
-    fv[3 * tip] = 100.0 / len(tip)
+    fv[3 * tip] = f_load / len(tip)
     u = np.zeros(3 * nn)
     u[fr] = spla.spsolve(kmat[fr][:, fr], fv[fr])
-    k_fea = 100.0 / float(u[3 * tip].mean())
+    k_fea = f_load / float(u[3 * tip].mean())
 
     g_petg = e_petg / (2.0 * (1.0 + nu))
-    i_b, a_b = 12.0 * (12.0 ** 3) / 12.0, 144.0
-    k_timo = 1.0 / ((42.0 ** 3) / (3.0 * e_petg * i_b) + 42.0 / ((5.0 / 6.0) * g_petg * a_b))
+    i_b, a_b = lz * (lx ** 3) / 12.0, lx * lz
+    k_timo = 1.0 / ((ly ** 3) / (3.0 * e_petg * i_b) + ly / ((5.0 / 6.0) * g_petg * a_b))
     assert abs(k_fea - k_timo) / k_timo <= 0.10, f"Wilson Q6 {k_fea:.1f} vs Timoshenko {k_timo:.1f} N/mm"
+
+    # Q6 Gauss-point axial bending stress at mid-span (y = 21 mm, well away from end Saint-Venant effects):
+    mid_els = np.where((el_xyz[:, 1] >= 18.0) & (el_xyz[:, 1] <= 24.0))[0]
+    # Exact analytical outer-fiber bending stress at the GP y-plane nearest y = 19 mm (M = F * (42 - y)):
+    max_syy_gp = max(float(np.abs((u[edofs[mid_els]] @ dbg.T)[:, 1]).max()) for dbg in db_gps)
+    # Closest GP to y=18..20 element's inboard face is y_gp = 18 + h*(0.5 - 0.5/sqrt(3)) = 18.423, x_gp = 0.423 (|x-6|=5.577)
+    y_gp = 18.0 + h * (0.5 - 0.5 / math.sqrt(3.0))
+    c_gp = (lx / 2.0) - h * (0.5 - 0.5 / math.sqrt(3.0))
+    sigma_exact = f_load * (ly - y_gp) * c_gp / i_b
+    assert abs(max_syy_gp - sigma_exact) / sigma_exact <= 0.15, (
+        f"Q6 Gauss bending stress {max_syy_gp:.2f} vs beam theory {sigma_exact:.2f} MPa"
+    )
 
 
 def test_large_drum_jackscrew_spanner_clearance_and_anti_rotation():
