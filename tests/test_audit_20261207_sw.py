@@ -716,22 +716,69 @@ extern TwoWire Wire;
 
 
 def test_tof_gen_params_and_hw_enforce_vl53l1x_minimums(tmp_path):
-    """DOG1-FIRMWARE-PI-SIM-APP-3: gen_params.py and tof_hw.cpp must enforce ST UM2510
-    hardware minimums (>= 20 ms Short, >= 33 ms Long, period >= budget + 4 ms)."""
+    """DOG1-FIRMWARE-PI-SIM-APP-3 / OPUS-4: gen_params.py must FAIL loudly (raise ValueError / exit 1)
+    on sub-minimum VL53L1X timing rather than silently clamping and diverging from cad/parameters.py
+    and sim/; tof_hw.cpp keeps its runtime clamp as a last line of defense."""
+    import sys
+    import types
+
     from cad import parameters as P
 
     gp = _load_module("dog1_gen_params_test", ROOT / "firmware" / "gen_params.py")
-    assert hasattr(gp, "tof_timing"), "gen_params.py must expose tof_timing() validator/clamp"
-    assert gp.tof_timing(15000, 20, mode="short") == (20000, 24)
-    assert gp.tof_timing(15000, 20, mode="long") == (33000, 37)
-    assert gp.tof_timing(25000, 25, mode="short") == (25000, 29)
+    assert hasattr(gp, "tof_timing"), "gen_params.py must expose strict tof_timing() validator"
+
+    # OPUS-4: sub-minimum values MUST raise ValueError (never silently clamp!).
+    for bad_budget, bad_period, mode in (
+        (15000, 20, "short"),
+        (19999, 25, "short"),
+        (20000, 23, "short"),
+        (25000, 25, "short"),
+        (32999, 40, "long"),
+        (33000, 36, "long"),
+        (-1, 40, "short"),
+        (20000, -1, "short"),
+        (33000, 40, "bogus"),
+    ):
+        with pytest.raises(ValueError):
+            gp.tof_timing(bad_budget, bad_period, mode=mode)
+
+    # Valid values pass through verbatim with zero modification.
+    assert gp.tof_timing(20000, 24, mode="short") == (20000, 24)
+    assert gp.tof_timing(33000, 40, mode="short") == (33000, 40)
+    assert gp.tof_timing(33000, 40, mode="long") == (33000, 40)
     assert gp.tof_timing(40000, 50, mode="long") == (40000, 50)
 
+    # Parity assertion: gp.render(P) MUST emit exact P.TOF_TIMING_BUDGET_US and P.TOF_PERIOD_MS (zero divergence!).
     rendered = gp.render(P)
+    assert "clamped to VL53L1X min" not in rendered
     budget = int(re.search(r"TOF_TIMING_BUDGET_US = (\d+)u;", rendered).group(1))
     period = int(re.search(r"TOF_PERIOD_MS = (\d+)u;", rendered).group(1))
-    assert budget >= 20000, f"budget {budget} us violates VL53L1X Short minimum 20000 us"
-    assert period * 1000 >= budget + 4000, f"period {period} ms violates ST UM2510 budget + 4 ms guard"
+    assert budget == int(P.TOF_TIMING_BUDGET_US) >= 20000
+    assert period == int(P.TOF_PERIOD_MS) and period * 1000 >= budget + 4000
+
+    # Passing a sub-minimum parameters namespace to render() MUST fail loudly.
+    bad_P = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+    bad_P.TOF_TIMING_BUDGET_US = 15000
+    bad_P.TOF_PERIOD_MS = 20
+    with pytest.raises(ValueError, match="TOF_TIMING_BUDGET_US"):
+        gp.render(bad_P)
+
+    # Subprocess CLI exit code != 0 when cad.parameters has sub-minimum ToF timing.
+    fake_root = tmp_path / "bad_repo"
+    (fake_root / "cad").mkdir(parents=True)
+    (fake_root / "cad" / "__init__.py").write_text("")
+    bad_params_src = (ROOT / "cad" / "parameters.py").read_text()
+    bad_params_src = re.sub(r"^TOF_PERIOD_MS\s*=.*$", "TOF_PERIOD_MS = 20", bad_params_src, flags=re.M)
+    bad_params_src = re.sub(r"^TOF_TIMING_BUDGET_US\s*=.*$", "TOF_TIMING_BUDGET_US = 15000", bad_params_src, flags=re.M)
+    (fake_root / "cad" / "parameters.py").write_text(bad_params_src)
+    (fake_root / "firmware").mkdir()
+    (fake_root / "firmware" / "gen_params.py").write_text((ROOT / "firmware" / "gen_params.py").read_text())
+    cli = subprocess.run(
+        [sys.executable, str(fake_root / "firmware" / "gen_params.py")],
+        env={**os.environ, "PYTHONPATH": str(fake_root)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert cli.returncode != 0 and "ValueError" in cli.stderr, (cli.returncode, cli.stdout, cli.stderr)
 
     # Compile the real firmware/lib/sensors_hw/src/tof_hw.cpp against a recording fake VL53L1X.
     inc = tmp_path / "inc"

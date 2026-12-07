@@ -104,8 +104,8 @@ IMU_REPORT_INTERVAL_MS = max(1, 1000 // IMU_RATE_HZ)   # whole ms; the sensor ca
 IMU_STALE_MS = 50
 BALANCE_SHIFT_MAX = 30.0       # CoM shift clamp (mm)
 BALANCE_FILTER_S = 0.3
-TOF_PERIOD_MS = 20             # 50 Hz (spec 4.3)
-TOF_TIMING_BUDGET_US = 15000
+TOF_PERIOD_MS = 40             # 25 Hz: >= TOF_TIMING_BUDGET_US + 4 ms guard (ST VL53L1X UM2510; spec 4.3 had 50 Hz)
+TOF_TIMING_BUDGET_US = 33000   # >= 33 ms Long-mode minimum (also valid in Short mode; Audit 2026-12-07)
 TOF_ROI_SPADS = 8              # 8x8 of 16x16 SPADs: about half the 27 deg FOV
 # TOF_ROI_HALF_FOV_DEG is defined after TOF_FOV_DEG in the perception section.
 TOF_STALE_MS = 200
