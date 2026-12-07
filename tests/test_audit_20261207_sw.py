@@ -1173,5 +1173,106 @@ def test_pi_setup_script_and_systemd_unit_hardening():
         assert directive in svc_text, f"missing systemd hardening directive: {directive}"
 
 
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-5, -8, -10 & CROSS-13 (App side): Browser E2E tests
+# ---------------------------------------------------------------------------
+
+def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
+    """Verify DOG1-FIRMWARE-PI-SIM-APP-5 (modified shortcuts ignored, Meta+Esc still stops),
+    -8 (connect/disarm cleanup, viewer Clear fault blocked, Arm preconditions),
+    -10 (malformed #robot-url handled cleanly without stale status), and
+    CROSS-13 (?token= scrubbed via history.replaceState)."""
+    import shutil
+    import time
+
+    from conftest import PY, free_port, stop, wait_port
+    from tests.test_app import CHROME, NODE, _chrome_page
+
+    if NODE is None or CHROME is None:
+        pytest.skip("Node 22+ and Chrome required")
+
+    sim_port = free_port()
+    app_port = free_port()
+    sim_proc = subprocess.Popen(
+        [PY, "sim/sim_server.py", "--port", str(sim_port), "--fps", "0"],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    app_proc = subprocess.Popen(
+        [NODE, "app/serve.mjs", "--port", str(app_port)],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_port(sim_port, sim_proc, 120)
+        wait_port(app_port, app_proc, 20)
+        sim_url = f"ws://127.0.0.1:{sim_port}"
+        app_url = f"http://127.0.0.1:{app_port}"
+
+        with _chrome_page(tmp_path) as cdp:
+            # CROSS-13: ?token= must be stored in state.token and immediately stripped from location.href.
+            cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}&token=s3cret_tok")
+            cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                      15, "connected as driver")
+            assert cdp.eval("window.dog1.state.token") == "s3cret_tok"
+            href = cdp.eval("location.href")
+            assert "token" not in cdp.eval("location.search") and "s3cret_tok" not in href, href
+
+            # DOG1-FIRMWARE-PI-SIM-APP-5: Cmd/Ctrl/Alt modified shortcuts must never stick drive keys,
+            # switch gait, or arm; Meta+Escape must still disarm!
+            cdp.eval("document.activeElement && document.activeElement.blur()")
+            cdp.eval("""(() => {
+              for (const mod of ['metaKey', 'ctrlKey', 'altKey']) {
+                for (const key of ['w', 'a', 's', 'd', 'q', 'e', 't', ' ', 'Enter']) {
+                  window.dispatchEvent(new KeyboardEvent('keydown', {key, [mod]: true, bubbles: true, cancelable: true}));
+                }
+              }
+            })()""")
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "modified key stuck in state.keys"
+            assert cdp.eval("window.dog1.state.gait") == "stand", "modified shortcut changed gait"
+            assert cdp.eval("window.dog1.arm.state") == "off", "modified Enter armed robot"
+
+            # Arm normally, then verify Meta+Escape still disarms immediately.
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") != "off"
+            cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true, bubbles: true, cancelable: true}))")
+            assert cdp.eval("window.dog1.arm.state") == "off", "Meta+Escape failed to disarm"
+
+            # DOG1-FIRMWARE-PI-SIM-APP-8: Arm must refuse while faulted; viewer Clear fault must not fire
+            # or piggyback onto Disarm; connect() must clear keys and clearFault.
+            cdp.eval("window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'}")
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") == "off", "armed while telemetry.mode === 'fault'"
+
+            cdp.eval("window.dog1.state.link.driver = false; window.dog1.state.clearFault = 0;")
+            cdp.eval("document.getElementById('clear-fault').click()")
+            assert cdp.eval("window.dog1.state.clearFault") == 0, "viewer click set clearFault"
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") == "off", "viewer armed robot"
+
+            # Even if clearFault were somehow > 0, Disarm must clear it so stop never piggybacks clear_fault.
+            cdp.eval("window.dog1.state.clearFault = 5; document.getElementById('disarm').click()")
+            assert cdp.eval("window.dog1.state.clearFault") == 0
+            assert cdp.eval("window.dog1.state.lastCommand && window.dog1.state.lastCommand.clear_fault") is False
+
+            # connect() must clear stale keys and clearFault.
+            cdp.eval("window.dog1.state.keys.add('w'); window.dog1.state.clearFault = 4; document.getElementById('connect').click()")
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "connect() leaked keys"
+            assert cdp.eval("window.dog1.state.clearFault") == 0, "connect() leaked clearFault"
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                      15, "reconnected as driver")
+
+            # DOG1-FIRMWARE-PI-SIM-APP-10: invalid #robot-url must not throw uncaught or leave old status.
+            cdp.eval("document.getElementById('robot-url').value = 'dog1.local:8765'; document.getElementById('connect').click()")
+            status_text = cdp.eval("document.getElementById('link-status').textContent")
+            assert "driving" not in status_text and ("invalid" in status_text.lower() or "disconnected" in status_text.lower()), status_text
+            # Arming while disconnected must be ignored.
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") == "off", "armed while disconnected"
+    finally:
+        stop(app_proc)
+        stop(sim_proc)
+
+
+
 
 

@@ -6,13 +6,24 @@
 // "frame" (ArrayBuffer holding one JPEG), "status" ({control, video, driver}).
 import { parseMessage } from "./protocol.js";
 
+export function endpointUrl(baseUrl, endpoint, token = "") {
+  const url = new URL(baseUrl);
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") {
+    throw new Error(`expected ws:// or wss:// URL, got ${url.protocol}`);
+  }
+  const cleanPath = url.pathname.replace(/\/+$/, "").replace(/\/(control|video)$/, "");
+  url.pathname = `${cleanPath}/${endpoint}`;
+  if (token) url.searchParams.set("token", token);
+  return url.toString();
+}
+
 export class RobotLink extends EventTarget {
   // commandSource() returns the next command message; it is called every periodMs
   // while this client is the driver, and by sendNow() for a stop from any client. token is the Pi's access token (D41), if any.
   constructor(baseUrl, commandSource, periodMs, token = "") {
     super();
-    this.base = baseUrl.replace(/\/+$/, "");
-    this.query = token ? `?token=${encodeURIComponent(token)}` : "";
+    this.baseUrl = baseUrl;
+    this.token = token;
     this.commandSource = commandSource;
     this.periodMs = periodMs;
     this.control = null;
@@ -24,8 +35,10 @@ export class RobotLink extends EventTarget {
 
   connect() {
     this.close();
-    const c = new WebSocket(`${this.base}/control${this.query}`);
-    const v = new WebSocket(`${this.base}/video${this.query}`);
+    const controlUrl = endpointUrl(this.baseUrl, "control", this.token);
+    const videoUrl = endpointUrl(this.baseUrl, "video", this.token);
+    const c = new WebSocket(controlUrl);
+    const v = new WebSocket(videoUrl);
     v.binaryType = "arraybuffer";
     this.control = c;
     this.video = v;

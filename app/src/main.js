@@ -81,16 +81,23 @@ function currentCommand() {
 function connect() {
   if (state.link) state.link.close();
   arm.disarm();
-  // Nothing from the last link carries over: old readings, or joint mode from them (M25).
+  // Nothing from the last link carries over: old readings, held keys, pending fault clears, or joint mode.
+  state.hello = null;
   state.telemetry = null;
   state.telemetryAt = 0;
+  state.clearFault = 0;
+  state.keys.clear();
   $("telemetry").replaceChildren();  // no readings from the last link left on screen without a STALE mark
   setGait("stand");
+  renderStatus({ control: false, video: false, driver: false });
   const link = new RobotLink($("robot-url").value.trim(), currentCommand, state.limits.command_period_ms, state.token);
   link.addEventListener("hello", (e) => {
     if (state.link !== link) return;
     state.hello = e.detail;
-    if (e.detail.driver !== true) arm.disarm();  // another client took over with a stop
+    if (e.detail.driver !== true) {
+      arm.disarm();  // another client took over with a stop
+      state.clearFault = 0;
+    }
   });
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
@@ -101,11 +108,21 @@ function connect() {
   link.addEventListener("frame", (e) => { if (state.link === link) onFrame(e.detail); });
   link.addEventListener("status", (e) => {
     if (state.link !== link) return;
-    if (!e.detail.control || !e.detail.driver) arm.disarm();  // a dropped link never re-enables on its own
+    if (!e.detail.control || !e.detail.driver) {
+      arm.disarm();  // a dropped link never re-enables on its own
+      state.clearFault = 0;
+    }
     renderStatus(e.detail);
   });
   state.link = link;
-  link.connect();
+  try {
+    link.connect();
+  } catch {
+    state.link = null;
+    const pill = $("link-status");
+    pill.textContent = "invalid robot URL (use ws:// or wss://)";
+    pill.className = "pill warn";
+  }
 }
 
 function renderStatus(s) {
@@ -287,9 +304,10 @@ function typingIn(target) {
   return (target.tagName === "INPUT" && target.type !== "range") || target.tagName === "SELECT";
 }
 
-// Every stop: disarm, drop held keys, and send enable off now rather than at the next tick.
+// Every stop: disarm, drop held keys and any stale fault-clear request, and send enable off now.
 function disarmNow() {
   arm.disarm();
+  state.clearFault = 0;
   state.keys.clear();
   state.link?.sendNow();
 }
@@ -304,8 +322,10 @@ function nothingFocused(target) {
   return target === document.body || target === document.documentElement;
 }
 
-// No arming with a drive key held or a stick off centre: the robot would walk off at once (M25).
+// No arming unless connected as driver, not faulted, and drive input is neutral (M25, Audit 2026-12-07).
 function armIfNeutral() {
+  if (!state.link?.connected || !state.link?.driver) return;
+  if (state.telemetry?.mode === "fault") return;
   readPad();
   if (state.keys.size === 0 && !state.pad.active) arm.arm(state.telemetry?.mode);
 }
@@ -318,11 +338,12 @@ function dropDrive() {
 function wireInput() {
   window.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
-    if (k === "escape") {  // the keyboard stop works from any focus, the gait picker included (C30)
+    if (k === "escape") {  // the keyboard stop works from any focus and with any modifier (C30, Audit 2026-12-07)
       disarmNow();
       e.preventDefault();
       return;
     }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;  // never intercept browser/OS shortcuts (macOS suppresses Meta keyup)
     if (typingIn(e.target)) return;
     if (DRIVE_KEYS.has(k)) state.keys.add(k);
     else if (k === " " && !onButton(e.target)) setGait("stand");  // Space on a button presses it
@@ -337,7 +358,9 @@ function wireInput() {
   $("connect").addEventListener("click", connect);
   $("arm").addEventListener("click", armIfNeutral);
   $("disarm").addEventListener("click", disarmNow);
-  $("clear-fault").addEventListener("click", () => { state.clearFault = CLEAR_FAULT_CYCLES; });
+  $("clear-fault").addEventListener("click", () => {
+    if (state.link?.connected && state.link?.driver) state.clearFault = CLEAR_FAULT_CYCLES;
+  });
   $("gait").addEventListener("change", (e) => setGait(e.target.value));
   $("speed").addEventListener("input", (e) => {
     state.speedFrac = Number(e.target.value);
@@ -385,9 +408,13 @@ function everyTenth() {
 async function init() {
   state.limits = await (await fetch("./limits.json")).json();
   buildJointSliders();
-  const params = new URLSearchParams(location.search);
-  state.token = params.get("token") ?? "";
-  $("robot-url").value = params.get("robot") ?? `ws://${location.hostname || "127.0.0.1"}:${state.limits.stream_port}`;
+  const url = new URL(location.href);
+  state.token = url.searchParams.get("token") ?? "";
+  if (url.searchParams.has("token")) {
+    url.searchParams.delete("token");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+  $("robot-url").value = url.searchParams.get("robot") ?? `ws://${location.hostname || "127.0.0.1"}:${state.limits.stream_port}`;
   wireInput();
   connect();
   requestAnimationFrame(pollGamepad);

@@ -74,14 +74,15 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 9" in r.stdout, tail(r)
+    assert "# pass 10" in r.stdout, tail(r)
 
 
 class CDP:
     def __init__(self, ws_url: str):
         from websockets.sync.client import connect
 
-        self.ws = connect(ws_url, max_size=None)
+        self._cm = connect(ws_url, max_size=None)
+        self.ws = self._cm.__enter__()
         self.n = 0
 
     def call(self, method: str, **params):
@@ -110,7 +111,7 @@ class CDP:
         raise AssertionError(f"timed out waiting for {what}: {expr}")
 
     def close(self):
-        self.ws.close()
+        self._cm.__exit__(None, None, None)
 
 
 CANVAS_STD = """(() => {
@@ -183,6 +184,8 @@ def test_check5_app_page_in_headless_chrome(sim_url, app_url, tmp_path):
         assert abs(sent - moved["now"] * 3.141592653589793 / 180) < 1e-6
         cdp.until(f"window.dog1.state.telemetry.joints[1] - ({start}) > 0.07", 5, "FL joint A to follow the slider")
         assert cdp.eval("window.dog1.state.telemetry.mode") == "active"
+        cdp.eval("document.getElementById('disarm').click()")
+        cdp.until("window.dog1.state.telemetry.mode === 'idle'", 5, "idle after disarm")
 
 
 def _key(cdp, key: str, vk: int, text: str = "") -> None:
@@ -211,18 +214,19 @@ TELEMETRY = """(() => {
 
 
 @pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
-def test_app_drive_input_telemetry_and_arming_guards(app_url, tmp_path):
+def test_app_drive_input_telemetry_and_arming_guards(sim_url, app_url, tmp_path):
     """Neon review 2026-12-02 M25. The gamepad was read only on animation frames, which stop in a hidden tab while
     commands keep going, so the last stick position was sent on; it is now read at each send and drive is zero
     while the page is hidden. Arming went ahead with a drive key held. The joint table threw on fewer than 12
     readings (stopping every telemetry update), showed radians beside degree sliders, and never said when telemetry
     stopped. Joint mode could start from no or old readings."""
     with _chrome_page(tmp_path) as cdp:
-        cdp.call("Page.navigate", url=f"{app_url}/?robot=ws://127.0.0.1:9")
+        cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
         cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+        cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                  15, "connected as driver")
         cdp.call("Page.bringToFront")
         cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
-        time.sleep(1.5)
         cdp.eval(FAKE_PAD)
         assert cdp.eval("window.dog1.drive().vx") > 0, "the stick is read when a command is built"
         cdp.eval("Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});"
@@ -240,7 +244,7 @@ def test_app_drive_input_telemetry_and_arming_guards(app_url, tmp_path):
         _key_event(cdp, "keyDown", "Enter", "Enter", 13, "\r")
         _key_event(cdp, "keyUp", "Enter", "Enter", 13)
         assert cdp.eval("window.dog1.arm.state") != "off", "did not arm with nothing held"
-        cdp.eval("window.dog1.arm.disarm()")
+        cdp.eval("document.getElementById('disarm').click(); window.dog1.state.link.close()")
 
         cdp.eval(TELEMETRY)
         time.sleep(0.3)
@@ -253,17 +257,18 @@ def test_app_drive_input_telemetry_and_arming_guards(app_url, tmp_path):
 
 
 @pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
-def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(app_url, tmp_path):
+def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(sim_url, app_url, tmp_path):
     """Neon review 2026-12-02 C30 (1). Escape is the keyboard stop: it was dropped while the gait picker or a
     text box had focus, which is where focus stays after picking a gait. Enter was the arm key everywhere
     outside a text box, so Enter on a focused Disarm button armed the robot and cancelled the button's click.
     Now Escape disarms from any focus, and Enter on a button presses that button."""
     with _chrome_page(tmp_path) as cdp:
-        cdp.call("Page.navigate", url=f"{app_url}/?robot=ws://127.0.0.1:9")
+        cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
         cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+        cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                  15, "connected as driver")
         cdp.call("Page.bringToFront")
         cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
-        time.sleep(1.5)  # the link to nothing has failed and disarmed; from here only key presses change the state
         state = "window.dog1.arm.state"
 
         def focus(el_id):
@@ -294,3 +299,4 @@ def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(app_url,
         cdp.eval("window.dog1.arm.disarm(); document.activeElement.blur()")
         _key(cdp, "Enter", 13, "\r")
         assert cdp.eval(state) != "off", "Enter on the page no longer arms"
+        cdp.eval("document.getElementById('disarm').click()")
