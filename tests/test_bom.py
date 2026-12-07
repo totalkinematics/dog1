@@ -136,3 +136,54 @@ def test_pitch_shaft_collar_width_and_bar_stock_match_cad():
     assert pieces_per_bar * bar_qty >= 4, f"{bar_qty}x {bar_len} mm bars yield only {pieces_per_bar * bar_qty}x {cut_l} mm"
     assert 4 * P.PITCH_SHAFT_L + 3 * kerf <= bar_qty * bar_len
 
+
+def test_m4_structural_bolts_washers_and_nylocks_match_grips():
+    """Council R3 CARBON-R3-4: BOM and docs/assembly.md must specify explicit M4 x 25 hip-block bolts
+    (16.0 mm grip + 2x DIN 125 washers + DIN 985 nylock = 22.6 mm stack), M4 x 20 splice bolts
+    (10.0 mm grip -> 16.6 mm stack), DIN 125 M4 washers (>= 28), and DIN 985 M4 nylocks (>= 14)."""
+    import re
+
+    from cad import parameters as P
+
+    m4_w_t = P.M4_WASHER_T
+    m4_w_d = P.M4_WASHER_D
+    m4_ny_h = P.M4_NYLOCK_H
+
+    hip_grip = P.HIP_BLOCK_PLATE_T + P.CHASSIS_END_WALL
+    splice_grip = P.CHASSIS_SPLIT_FLANGE
+    hip_stack = hip_grip + 2 * m4_w_t + m4_ny_h
+    splice_stack = splice_grip + 2 * m4_w_t + m4_ny_h
+    assert hip_stack == pytest.approx(22.6)
+    assert splice_stack == pytest.approx(16.6)
+
+    # DIN 125 M4 flat washers (9.0 mm OD) must clear core side walls, lips, splice opening, and ToF flange.
+    inner_y = P.CHASSIS_CORE_WIDTH / 2 - P.CHASSIS_WALL
+    z_lip = P.BODY_HEIGHT / 2 - P.CHASSIS_LIP_THICK
+    assert P.HIP_BLOCK_BOLT_Y + m4_w_d / 2 <= inner_y - 1.0
+    assert P.HIP_BLOCK_BOLT_Z + m4_w_d / 2 <= z_lip - 1.0
+    assert P.CHASSIS_SPLICE_BOLT_Y + m4_w_d / 2 <= inner_y - 1.0
+    assert P.CHASSIS_SPLICE_BOLT_Y - m4_w_d / 2 >= P.CHASSIS_SPLICE_OPENING_W / 2 + 2.0
+    assert max(P.CHASSIS_SPLICE_BOLT_Z) + m4_w_d / 2 <= z_lip - 1.0
+
+    m4_25 = [r for r in ROWS if "m4 x 25" in r["part"].lower() and "socket head" in r["part"].lower()]
+    m4_20 = [r for r in ROWS if "m4 x 20" in r["part"].lower() and "socket head" in r["part"].lower()]
+    m4_w = [r for r in ROWS if "m4 flat washers din 125" in r["part"].lower()]
+    m4_ny = [r for r in ROWS if "m4 nylon-insert nuts din 985" in r["part"].lower()]
+    assert len(m4_25) == 1, "missing explicit M4 x 25 socket-head bolts for hip blocks"
+    assert len(m4_20) == 1, "missing explicit M4 x 20 socket-head bolts for chassis splice"
+    assert len(m4_w) == 1, "missing DIN 125 M4 flat washers"
+    assert len(m4_ny) == 1, "missing DIN 985 M4 nylon-insert locknuts"
+
+    assert 25.0 >= hip_stack + 1.5
+    assert 20.0 >= splice_stack + 1.5
+    for row, need in ((m4_25[0], 8), (m4_20[0], 6), (m4_w[0], 28), (m4_ny[0], 14)):
+        m_pack = re.search(r"\((\d+)\s*pack\)", row["part"], re.I)
+        assert m_pack and int(m_pack.group(1)) * int(row["qty"]) >= need, (row, need)
+        m_need = re.search(r"(\d+)\s*needed", row["note"], re.I)
+        assert m_need and int(m_need.group(1)) >= need, (row, need)
+
+    asm_txt = " ".join((ROOT / "docs" / "assembly.md").read_text().split())
+    assert "M4 x 20" in asm_txt and "M4 x 25" in asm_txt
+    assert "DIN 125" in asm_txt and "DIN 985" in asm_txt
+
+

@@ -2356,7 +2356,7 @@ its surface overlaps the corner by less than 0.15 mm, and with the screw drawn f
 and the surface overlaps it by 0.505 mm, measured toward the drum's axis (`rope_corner_overlap_mm()`, the same on
 the pitch drum and both ab/ad drums; one strand comes off the cap whichever turn it becomes, re-check
 dog1-hardware-4 R4-2). So the rope bears on that printed corner as it leaves the cap. A test holds the overlap to
-`ROPE_CORNER_BOUND`, 0.6 mm, so a change cannot deepen it unseen (re-check dog1-hardware-5 R5-2). It then turns 74 to 85 deg over the head-side washer's stamped rim into the clamp. Neither is
+`ROPE_CORNER_BOUND`, 0.6 mm, so a change cannot deepen it unseen (re-check dog1-hardware-5 R5-2; reduced to 0.195 mm after D59 lowered `axis_r` to 52.46 mm). It then turns 54.5 to 75.9 deg over the head-side washer's stamped rim into the clamp (was 74 to 85 deg before D59 lowered `axis_r` for 5.5 mm spanner clearance). Neither is
 in any check that passes: `rope_surface_open()` is a strict expected failure (`tests/test_cad.py`), and only the
 overlap's bound passes. A relief along
 the rope's run in the rim's inner face (a CAD change, the 8 pitch drums and 4 carriers reprinted, all held under
@@ -2519,59 +2519,26 @@ under the motor's torque).
   flips `soc_position()` Y to `+4.0 mm`, and adds a 4.0 mm coaxial M3 clearance relief below
   each 5.7 mm corner-post insert so the battery cradle's M3 x 25 screws have 4.2 mm bottoming
   margin instead of 0.20 mm.
-- **Hip block ab/ad web overhang & neck stress (`DOG1-CAD-BOM-DOCS-3`).** Each 20 x 4 mm
-  ab/ad motor-plate web overhung the 28 mm spine by 8.8 mm into air, leaving an 11.2 x 4.0 mm
-  neck at 73 MPa von Mises under 100 N preload (94-103 MPa working). Each web now seats 100%
-  inside the spine (`17 x 9 mm` with a 5 mm drum-side gusset above the motor washers), cutting
-  neck stress roughly 6.5x to ~11 MPa preload / ~16 MPa working with zero overhang.
-- **Carrier joint-B 693 portal bracing, boss-to-motor bypass arm & exact-volume 3D Q6 FEA (`DOG1-CAD-BOM-DOCS-6`, Council R1 `OPUS-R1-3`, Council R2 `NEON-R2-1/2`, `OPUS-R2-1/2/3`, `CARBON-R2-1/2`).**
-  Joint B's original 39 mm cantilevered 6 x 8 mm PETG strut (`15.3 N/mm`) carried only ~5.6%
-  of radial rope load against the 5 mm motor shaft; Round 1's 12 x 12 mm strut + unsupported
-  A-to-B bridge took 92.4% of B's radial load out-of-plane (`~184 N/mm`); and Round 2's
-  `trimesh.voxelized().fill()` FEA inflated PETG volume by 23-45%, hid an un-bridged 4 mm
-  motor-plate hinge at `r_boss = 65-68 mm` (`1.53-3.61 mm` Small Drum B collapse under the
-  pitch-boss-anchored FBD vs `CAPSTAN_RUNNING_GAP = 1.00 mm`), left a 90 deg cheek step notch
-  at `u_b = +4, y = 107.5`, and dropped D50's tangential (`v_b`) rope load.
-  `cad/build_carrier.py` now encloses Joint B's 693 bearing in a full-height closed portal
-  frame (`y = 98.75..145.75 mm`): twin 8 mm smooth-ramped cheek gussets (`|v_b| = 14.5..22.5`,
-  eliminating the 90 deg step notch), a 14 mm full-height rear tie flange, a thickened spine
-  base (`u_b = 14.5..40.5`), a 9 mm top portal cross-bridge at `y = 139.75..145.75` tying the
-  693 housing directly to both cheeks (clearing all 8 M3 washers by >= 1.5 mm and all 8 M3
-  socket-head/hex-key corridors to `y = 160 mm`), an 8 mm A-to-B triangulation bridge seated
-  on top of its 100% supported base plate (verified strictly below the bridge bottom; B-Rep
-  derived wall normals `|u_b . n| = 0.000` on radial webs and `1.000` on tangential webs),
-  and continuous flared outboard (`|v_b| <= 32 mm, y = 98.75..107.5`) + circularly motor-trimmed
-  inboard bypass beams (`22.75 mm` deep on `-v_b` and `10.75 mm` deep on `+v_b`, clearing all
-  ab/ad `+/-30 deg` sweeps and 3D pitch ropes by `1.75 mm >= 1.0 mm`).
-  Verified by exact centre-inside ray-parity 3D Wilson Q6 FEA (`odd_ray_cols = 0`, aligned to
-  `PITCH_MOTOR_FACE_Y = 98.75` so the 4.0 mm motor plate is exact at `h = 2.0 mm`) with full
-  condensed-bubble Gauss-point stress recovery and all 7 vector rope load cases (`100/100 N`
-  preload, D52 `167.7/32.3 N +/-` working, D50 `345/32.3 N +/-` and `345/0 N +/-` landing;
-  solid PETG `E = 2100 MPa`, plus explicit `0.75x` 4-perimeter/40%-infill estimate
-  `E_eff = 1575 MPa`):
-  - **Motor-pad-fixed (relative 693-to-motor stiffness & bracket stress):** at exact-plate
-    `h = 2.00 mm` (`26,187` hex, `V_vox/V_cad = 0.988`): **`k_u = 804 N/mm`**, **`k_v = 467 N/mm`**,
-    worst directional **`k_dir = 522 N/mm`** (D50 `345/0 +`; **`391 N/mm`** at `0.75x` printed
-    `E_eff`; bolted-stator BC `k_u = 857 / k_v = 493 N/mm`; refinement study `h = 2.50 / 2.00 /
-    1.50 mm` gives `V_vox/V_cad = 1.033 / 0.988 / 0.996`, `k_u = 973 / 804 / 932 N/mm`,
-    `k_v = 586 / 467 / 528 N/mm`, `k_dir_min = 658 / 522 / 610 N/mm`), with Q6 Gauss-point
-    von Mises **`5.1 MPa` preload / `7.7 MPa` D52 working** and mesh-convergent 99.5th-percentile
-    D50 landing **`7.7 MPa`** (`6.9 / 7.7 / 6.5 MPa` across `h = 2.5 / 2.0 / 1.5 mm`; single-voxel
-    re-entrant corner peak `13.9 / 15.6 / 24.7 MPa`, well below 50 MPa PETG yield).
-  - **Physical pitch-boss-anchored FBD (plain PETG, static 73.8%/26.2% split, no aluminum stator
-    credit):** at exact-plate `h = 2.00 mm`, Small Drum B inward collapse at `ROPE_PLANE_B_Y =
-    131.0 mm` drops 9x from `3.61 mm` to **`0.400 mm`** at preload (`0.344 mm` with 70 GPa
-    aluminum stator pad; `0.330 / 0.400 / 0.306 mm` across `h = 2.5 / 2.0 / 1.5 mm`) and
-    **`0.690 mm`** at D50 radial landing (safely inside `CAPSTAN_RUNNING_GAP = 1.00 mm`), motor
-    pad tilt **`0.63 deg`** (`0.51 deg` with Al stator), arm Q6 Gauss-point preload **`11.6 MPa`**
-    (`p99.5 = 4.5 MPa`) and D50 landing `p99.5 = 8.7 MPa` (`19.9 MPa` raw peak). Carriers remain
-    held with D36/D47/D54/D55/D56/D59.
-- **Large-drum jackscrew spanner room & anti-rotation stop (`DOG1-CAD-BOM-DOCS-7`).**
-  `tensioner_layout()` now reserves full `below = 5.75 mm` rim-side spanner clearance at the
-  hex head and clamp nut (`axis_r` lowered from 54.32 to 52.46 mm, which also reduces D55's
-  rope-corner overlap from 0.505 to 0.195 mm), and `_terminate()` adds a `-n` anti-rotation
-  shelf under the full-slack hex head so tightening the clamp nut never needs a spanner over
-  the routed rope.
+- **Hip block ab/ad frame, 693 portals & exact-volume 3D Q6 FEA (`DOG1-CAD-BOM-DOCS-3`, Council R3 `NEON-R3-3`, `CARBON-R3-2`).**
+  Each original 20 x 4 mm ab/ad motor-plate web overhung the 28 mm spine by 8.8 mm into air (`73 MPa` preload), and Round 3 exact-volume 3D Q6 FEA revealed that even after seating the webs under the spine (`11.1 / 16.5 MPa` 1D neck estimate), the cantilevered 28 x 20 mm spine, `z = -45 mm` 4 mm motor-plate transition, and unbraced 6 x 8 mm ab/ad 693 struts (`23.0-26.0 N/mm`) still collapsed `0.96-1.56 mm` at preload (`1.28-2.08 mm` printed) and yielded (`62-87 MPa`) under D50 landing.
+  `cad/build_hip.py` now reinforces `hip_block_front/rear` into a closed monolithic box frame (`261.1 cm3`, `5.9 deg >= 2.0 deg` ToF FOV margin, zero web overhang, and verified `>= 1.5 mm` clearance around all 8 ab/ad M3 motor washers and all 4 end-plate M4 washers): a tapered dorsal spine rib (`x = 160..220`, `z <= +6.0 mm`), lateral root gussets to the end plate/hip arms (`|y| <= 56 mm`), a lower `-Y` longitudinal keel (`x = 160..220.75`, `z = -55..-25`), monolithic cross-tied portal shear walls connecting Left 693 <-> Right motor plate (`+Y`) and Right 693 <-> Left motor plate (`-Y`) down to `z = -78 mm`, clamped center plate ribs between the upper M3 washers, and deepened 8 mm lower 693 struts.
+  Verified by exact-volume 3D Wilson Q6 FEA (`cad/build_hip.py:hip_block_fea_metrics`, `h = 2.0 mm`, `32,737` hex, `V_vox/V_cad = 1.003`, `odd_ray_cols = 0`, plain PETG `E = 2100 MPa`, zero Al stator credit, plus `0.75x` printed `E_eff = 1575 MPa`):
+  - **Pad-only fixed ab/ad 693 portals:** Left `k_printed = 449.9 N/mm` (`k_dir_min = 599.9 N/mm`), Right `k_printed = 458.6 N/mm` (`k_dir_min = 611.5 N/mm`) — both `>= 300 N/mm` (18-20x stiffer than the old 6 x 8 mm struts).
+  - **End-plate-fixed (`x <= 160.5 mm`, plain PETG, zero Al stator credit):** under the static pinned 693+plate split, worst-case `0.75x` printed gap loss across both-side preload, single-side roping, and asymmetric/simultaneous D50 landings (`345/32.3 N +/-`) is **`0.167 mm` preload / `0.222 mm` D50 landing** (GP VM **`7.1 MPa`** peak, **`p99.5 = 2.8 MPa`**); even under the conservative 100% motor-plate cantilever upper bound (zero 693 credit), `0.75x` printed gap loss stays **`0.420 mm` preload / `0.687 mm` D50 landing** (`<= 0.80 * CAPSTAN_RUNNING_GAP`, GP VM **`24.3 MPa`** peak, **`p99.5 = 8.7 MPa`**).
+- **Carrier Joint A & Joint B 693 portals, wrapped bypass box, coaxial set-screw windows & exact-volume 3D Q6 FEA (`DOG1-CAD-BOM-DOCS-6`, R1-R4 `OPUS-R1-3`, `NEON-R2-1/2`, `OPUS-R2-1/2/3`, `CARBON-R2-1/2`, `NEON-R3-1/2/4`, `CARBON-R3-1/3`).**
+  Joint B's original 39 mm cantilevered 6 x 8 mm PETG strut (`15.3 N/mm`) and Round 3's unbraced Joint A cap neck (`k_v = 97.6 N/mm`, `50.1-94.1 MPa` D50 sideways) failed D50 landing loads; Round 3's flared outboard arm sealed Small Drum B's M3 set screw (`y = 105.75 mm`, `0/72` open coaxial angles); and severing Motor B's `+v_b` inboard bypass beam at `CARRIER_X0 = 176.5 mm` allowed combined A+B D50 landing collapse at `y = 135.5 mm` (`0.75x` printed) to exceed `CAPSTAN_RUNNING_GAP = 1.00 mm`.
+  `cad/build_carrier.py` now builds (`302.0 / 304.7 cm3` FL/FR, `>= 2.02 mm` 3D link clearance to Crank A, `1.75 mm >= 1.0 mm` 3D pitch-rope clearance, `>= 1.5 mm` clearance to all 8 M3 washers, unobstructed M3 hex-key corridors to `y = 160 mm`):
+  - **Closed full-height portal frames around BOTH Joint A and Joint B 693 housings:** Joint B keeps its twin 8 mm smooth-ramped cheeks, 14 mm rear tie flange, and 9 mm top portal bridge; Joint A adds asymmetric twin cheeks (`4.5 mm` on `-v_a` clearing Crank A by `>= 2.02 mm`, `8.0 mm` on `+v_a`), a 9 mm rear tie flange, and a 7 mm top portal cross-bridge (`u_a = -2.0..+5.0`), tied by the 8 mm A-to-B triangulation bridge on its 100% supported base plate (`|u_b . n| = [0.000, 1.000]`).
+  - **Continuous wrapped inboard/outboard bypass box:** full-depth `22.75 mm` inboard bypass beams (`y = 76.0..98.75`, `PITCH_B_BYPASS_HALF_W = 36.0 mm` -> continuous `6.0 mm` arch past Motor B's `30 mm` cutout on both `-v_b` and `+v_b`, with aft trim at `CARRIER_X0 = 176.5 mm` restricted to `z <= -8.0 mm` around the hip boss and `CARRIER_UPPER_X0 = 168.0 mm` above), plus a `32 mm` inboard A-to-B tie web and `24 mm` inboard pitch-boss collar.
+  - **Radial coaxial hex-key access windows (`y >= 103.5 mm`) on BOTH small drums:** opens **`60 deg`** (`12/72` directions) on Small Drum A and **`45 deg`** (`9/72` directions) on Small Drum B for an unobstructed `0 deg`-tilt, `1.7 mm` dia x `100 mm` hex key at `y = 105.75 mm`.
+  Verified by exact centre-inside ray-parity 3D Wilson Q6 FEA (`odd_ray_cols = 0`, aligned to `PITCH_MOTOR_FACE_Y = 98.75` so the 4.0 mm motor plate has exact thickness at exact-plate resolutions `h = 2.00 mm` and `h = 4/3 = 1.333 mm`, avoiding non-integer 1.5 mm plate-thickness aliasing) with full condensed-bubble Gauss-point stress recovery, all vector rope loads (`100/100 N` preload, D52 `167.7/32.3 N +/-`, D50 `345/32.3 N +/-` and `345/0 N +/-`), simultaneous A+B loads, `y = 135.5 mm` flange-to-rim overlap station, and `0.75x` printed PETG `E_eff = 1575 MPa`:
+  - **Joint A motor-pad-fixed:** at exact-plate `h = 2.00 mm` (`33,433` hex, `V_vox/V_cad = 0.981`): **`k_u = 836.9 N/mm`**, **`k_v = 745.3 N/mm`**, **`k_dir_min = 710.6 N/mm`** (**`532.9 N/mm`** at `0.75x` printed `E_eff`), GP VM **`11.0 MPa` preload / `12.7 MPa` D52 working / `p99.5 = 7.8 MPa` D50 landing** (`25.2 MPa` peak); refining to exact-plate `h = 4/3 mm` (`116,634` hex, `V_vox/V_cad = 1.014`): `k_u = 1021.8`, `k_v = 871.1`, `k_dir_min = 846.8 N/mm` (**`635.1 N/mm`** printed), `p99.5 = 6.5 MPa` (`27.1 MPa` peak).
+  - **Joint B motor-pad-fixed:** at exact-plate `h = 2.00 mm` (`33,433` hex, `V_vox/V_cad = 0.981`): **`k_u = 852.1 N/mm`**, **`k_v = 500.9 N/mm`**, **`k_dir_min = 560.7 N/mm`** (**`420.5 N/mm`** at `0.75x` printed `E_eff`; FR mirror `k_u = 850.8 / k_v = 500.6 / k_printed = 419.8 N/mm`), GP VM **`5.2 MPa` preload / `7.6 MPa` D52 working / `p99.5 = 6.9 MPa` D50 landing** (`15.3 MPa` peak); at exact-plate `h = 4/3 mm` (`116,634` hex): `k_u = 955.8`, `k_v = 546.8`, `k_dir_min = 626.2 N/mm` (**`469.6 N/mm`** printed), `p99.5 = 5.8 MPa` (`26.0 MPa` peak).
+  - **Physical pitch-boss-anchored FBD (plain PETG, zero Al stator credit, full vector + 32.3 N slack + `y = 135.5 mm` flange overlap + simultaneous Joint A + Joint B loads + `0.75x` printed `E_eff`):** at exact-plate `h = 2.00 mm`, Small Drum B inward radial gap loss is **`0.202 mm` solid (`0.269 mm` printed)** at simultaneous A+B preload (`y = 131.0 mm`; `0.230 / 0.307 mm` at `y = 135.5 mm`), **`0.389 mm` solid (`0.518 mm` printed)** at worst-vector B-only D50 landing (`y = 135.5 mm`), and **`0.499 mm` solid (`0.665 mm` printed; FR `0.662 mm`)** under worst-case simultaneous A+B D50 landing at `y = 135.5 mm` (`<= 0.80 * CAPSTAN_RUNNING_GAP = 0.80 mm`), with motor pad tilt `0.27 deg` preload / `0.65 deg` landing, preload GP VM **`7.7 MPa`**, and worst combined A+B D50 landing GP VM **`16.8 MPa`** raw peak (**`p99.5 = 6.1 MPa`**); refining to exact-plate `h = 4/3 mm` converges to **`0.156 mm` (`0.208 mm` printed)** preload and **`0.379 mm` (`0.506 mm` printed)** worst combined A+B D50 landing at `y = 135.5 mm` (`18.5 MPa` peak, `p99.5 = 5.4 MPa`). Carriers remain held with D36/D47/D54/D55/D56/D59.
+- **Large-drum jackscrew spanner room & dual-flank Z-channel anti-rotation (`DOG1-CAD-BOM-DOCS-7`, `NEON-R3-5`).**
+  `tensioner_layout()` reserves full `below = 5.75 mm` rim-side spanner clearance at the hex head and clamp nut (`axis_r` lowered from 54.32 to 52.46 mm, cutting D55's rope-corner overlap from 0.505 to 0.195 mm and lowering washer bend angle from `74-85 deg` to `54.5-75.9 deg`), and `_terminate()` replaces the single-sided `-n` shelf with a **dual-flank `5.80 mm` Z-channel** (`z = 0..1.60` and `7.40..9.00 mm`, bridged from the web below to the inner rim wall, clearing the `1.0 mm` rope lane by `2.40 mm` on both sides) that captures both opposing `+/-Z` flats of the ISO 4017 M3 hex head with `+0.20 mm` guaranteed corner lock even under worst-case `e_min = 6.01 mm` and `4.1 deg` bore tilt / `+1.3 mm` `+n` rope pull (zero cam-out).
+- **Small Drum B extended 5 mm shaft bore, stepped hub & full-span D56 proof fixture (`CARBON-R3-5`).**
+  `capstan_small_drum_b` steps its upper hub above the set-screw boss (`z = 5.0..22.0 mm`) from `12.0` to **`16.0 mm` OD** (`2.35x` section modulus even un-shafted) and extends its blind 5 mm bore to **`SMALL_DRUM_B_BORE_DEPTH = 25.5 mm`** (`1.05 mm` inboard of the `1.4 mm` cross hole, `3.50 mm` wall to the `3 mm` dowel) so D36 path (a)'s cut-to-length 5 mm hardened silver-steel shaft carries bending past the `z = 22.0 mm` hub shoulder, slashing notched rotating inter-layer `sigma_zz` at the cross hole under a 345 N D50 landing 4.0x from `28.9 MPa` down to **`7.3 MPa`** (`3.2 MPa` nominal; `186 MPa` in the 5 mm silver-steel shaft). `docs/rope_routing.md` section 3 is updated to support `capstan_small_drum_b` across its real in-situ bearing span (`z = 0` rod clamp to `z = 38.0 mm` 693 bearing) so the proof pull applies 100% of the real bending moment instead of 22%.
 - **Chassis core cable pass-throughs (`DOG1-CAD-BOM-DOCS-8`).** `cad/build_chassis.py` cuts
   an aligned 12 x 8 mm ToF cable slot through the front core end wall and `tof_mount` flange
   (inside the hip block's ToF notch) and self-supporting 45 deg-roofed leg harness cutouts in
@@ -2599,11 +2566,14 @@ under the motor's torque).
   female-to-female Dupont jumpers covering the 8-wire SPI0 BNO086 IMU, VL53L1X extension,
   UART3 and fan leads, bumped DIN 125
   M3 washers to qty 2 (200 >= 128 needed), added dedicated M3 x 8, M3 x 10 and M3 x 25/30
-  socket-head screw packs, added the mandatory 5 mm silver-steel drill rod (D56), specified the
-  DIN 705 20 x 32 x 14 mm shaft collar and bumped the 20 mm x 300 mm pitch-shaft bar to qty 2
-  (for 4x 80.0 mm + kerfs), and fixed a
-  stray "forearm" typo. Totals (`bom/total.py`): **$2,370.53** as bought and **$2,425.53**
-  with Pi 4 replacement (over the $2,200 D34 ceiling, D46 owner's call).
+  socket-head screw packs, replaced the generic M4 assortment with dedicated ISO 4762
+  **M4 x 20** (6 needed, 10.0 mm core splice -> 16.6 mm stack) and **M4 x 25** (8 needed,
+  16.0 mm hip-block end wall -> 22.6 mm stack) bolt packs plus **DIN 125 M4 flat washers**
+  (28 needed) and **DIN 985 M4 nylon-insert locknuts** (14 needed; `CARBON-R3-4`), added the
+  mandatory 5 mm silver-steel drill rod (D56), specified the DIN 705 20 x 32 x 14 mm shaft
+  collar and bumped the 20 mm x 300 mm pitch-shaft bar to qty 2 (for 4x 80.0 mm + kerfs), and
+  fixed a stray "forearm" typo. Totals (`bom/total.py`, 69 lines): **$2,380.50** as bought and
+  **$2,435.50** with Pi 4 replacement (over the $2,200 D34 ceiling, D46 owner's call).
 - **Calibration, wiring, safety and assembly docs (`DOG1-CAD-BOM-DOCS-4`, `-9`, `-10`, `-11`,
   `-13`, firmware R2/R3 handoffs).** Fixed `docs/calibration.md` section 3 from radians to
   degrees (`value_deg x 9.6 / 360`) matching `app/src/main.js` M25; removed `docs/wiring.md`

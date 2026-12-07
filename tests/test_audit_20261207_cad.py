@@ -233,20 +233,28 @@ def test_carrier_joint_b_strut_triangulated_and_stiff():
     assert radial_area >= 3000.0, f"insufficient B-Rep in-plane radial web area: {radial_area:.1f} mm2"
     assert tang_area >= 1500.0, f"insufficient B-Rep tangential web area: {tang_area:.1f} mm2"
 
-    # 3. B-Rep continuity across the boss-to-Motor-B arm (NEON-R2-2: zero 4 mm motor-plate hinge at r_boss = 65-68 mm).
+    # 3. B-Rep continuity across the boss-to-Motor-B arm (NEON-R2-2, NEON-R3-1/2: zero 4 mm motor-plate hinge;
+    #    -v_b keeps full outboard shoulder + deep inboard bypass beam, while +v_b opens the 122..168 deg hex-key
+    #    window at y >= 103.5 backed by a continuous wrapped 22.75 mm deep inboard arch at v_b = +33 mm past Motor B).
     for r_boss in (50.0, 60.0, 65.0, 67.0, 70.0):
         u_loc = r_boss - P.CAPSTAN_CENTRE_DIST
         for sgn in (-1.0, 1.0):
             px = c_b[0] + u_loc * u_b[0] + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[0]
             pz = c_b[1] + u_loc * u_b[1] + sgn * P.PITCH_B_CHEEK_OFFSET * v_b[1]
-            # Must be solid both inside the motor plate AND outboard to y = CARRIER_PITCH_BOSS_Y1 - 0.5 (>= 8.75 mm deep).
             assert s.isInside(cq.Vector(px, P.PITCH_MOTOR_FACE_Y + 1.0, pz)), (r_boss, sgn, "plate")
-            assert s.isInside(cq.Vector(px, P.CARRIER_PITCH_BOSS_Y1 - 0.5, pz)), (r_boss, sgn, "cheek_shoulder")
+            if sgn < 0 or r_boss >= 70.0:
+                assert s.isInside(cq.Vector(px, P.CARRIER_PITCH_BOSS_Y1 - 0.5, pz)), (r_boss, sgn, "cheek_shoulder")
         if r_boss <= 67.0:
-            # Deep continuous inboard bypass beam on -v_b side (y = BOSS_Y0..PITCH_MOTOR_FACE_Y)
-            px_in = c_b[0] + u_loc * u_b[0] - 27.0 * v_b[0]
-            pz_in = c_b[1] + u_loc * u_b[1] - 27.0 * v_b[1]
-            assert s.isInside(cq.Vector(px_in, P.CARRIER_PITCH_BOSS_Y0 + 2.0, pz_in)), (r_boss, "inboard_beam")
+            # Deep continuous inboard bypass beam on -v_b (clear of Motor A's 60 mm cutout) and +v_b (inside x >= 168 mm).
+            for v_probe in (-27.0, 27.0 if r_boss < 60.0 else 31.5):
+                px_in = c_b[0] + u_loc * u_b[0] + v_probe * v_b[0]
+                pz_in = c_b[1] + u_loc * u_b[1] + v_probe * v_b[1]
+                assert s.isInside(cq.Vector(px_in, P.CARRIER_PITCH_BOSS_Y0 + 2.0, pz_in)), (r_boss, v_probe, "inboard_arch")
+    # Continuous +v_b wrapped arch right alongside Motor B centre (u_b = 0, v_b = +33 mm -> x ~ 171.6 >= 168.0):
+    px_arch = c_b[0] + 33.0 * v_b[0]
+    pz_arch = c_b[1] + 33.0 * v_b[1]
+    assert s.isInside(cq.Vector(px_arch, P.CARRIER_PITCH_BOSS_Y0 + 2.0, pz_arch)), "severed +v_b inboard arch at Motor B"
+    assert s.isInside(cq.Vector(px_arch, P.PITCH_MOTOR_FACE_Y + 1.0, pz_arch)), "severed +v_b plate arch at Motor B"
 
     # 4. All 8 pitch-motor M3 washers (>= 1.5 mm radial) AND full axial M3 socket-head/hex-key corridors to y = 160 mm.
     for side, wp in ((1, front_l), (-1, front_r)):
@@ -697,3 +705,198 @@ def test_motor_and_small_drum_assembly_clearance_no_deadlock():
         f"assembly deadlock: motor-first room {avail_past_shaft:.1f} < {P.small_drum_length():.1f} mm; "
         f"drum-first flange R={flange_r:.2f} overlaps washer R_in={washer_inner_r:.2f} at {axial_to_flange:.1f} mm gap"
     )
+
+
+def test_carrier_small_drums_have_coaxial_set_screw_hex_key_access():
+    """Council R3 NEON-R3-1: Both Small Drum A and Small Drum B M3 set screws (y = 105.75 mm) must have
+    >= 35 deg of unobstructed 0-deg coaxial 1.7 mm hex-key access (100 mm ray) on both left and right carriers."""
+    from cad import build_carrier as K
+
+    for side in (1, -1):
+        wp = K.carrier_front(side)
+        for j in ("A", "B"):
+            open_deg = K.set_screw_coaxial_open_angles_deg(side, j, wp)
+            assert len(open_deg) * 5 >= 35, (
+                f"side={side} joint {j} set-screw coaxial hex-key access too narrow: {len(open_deg)*5} deg ({open_deg})"
+            )
+
+
+def test_carrier_joint_a_and_combined_boss_fea_with_doc_parity():
+    """Council R3 NEON-R3-2, NEON-R3-4, CARBON-R3-1, CARBON-R3-3:
+    1. Carrier Pitch Joint A's 693 support must pass exact-volume 3D Q6 FEA (k_printed_dir_min >= 300 N/mm,
+       GP VM <= 15 MPa preload/working/p99.5 landing, <= 30 MPa landing peak).
+    2. Boss-fixed collapse must include full vector (-u_b, +/-v_b) + 32.3 N slack + y = 135.5 mm flange station +
+       0.75x printed E_eff + simultaneous Joint A + Joint B loading, staying <= 0.80 * CAPSTAN_RUNNING_GAP on both
+       left and right carriers.
+    3. docs/decisions.md D59 must match live exact-plate h = 2.0 mm code output with zero stale h = 1.5 mm or
+       under-reported stress numbers."""
+    from pathlib import Path
+
+    from cad import build_carrier as K
+
+    front_l = K.carrier_front(1)
+    front_r = K.carrier_front(-1)
+    m_a = K.joint_a_strut_metrics(front_l, voxel_mm=2.0)
+    assert m_a["odd_ray_cols"] == 0.0
+    assert abs(m_a["vox_vol_ratio"] - 1.0) <= 0.04, m_a
+    assert m_a["stiffness_n_per_mm"] >= 300.0, m_a
+    assert m_a["stiffness_v_n_per_mm"] >= 300.0, m_a
+    assert m_a["stiffness_dir_min_n_per_mm"] >= 300.0, m_a
+    assert m_a["stiffness_printed_dir_min_n_per_mm"] >= 300.0, m_a
+    assert m_a["stress_preload_gp_mpa"] <= 15.0, m_a
+    assert m_a["stress_working_gp_mpa"] <= 15.0, m_a
+    assert m_a["stress_landing_p995_gp_mpa"] <= 15.0, m_a
+    assert m_a["stress_landing_gp_mpa"] <= 30.0, m_a
+
+    m_bl = K.joint_b_strut_metrics(front_l, voxel_mm=2.0)
+    m_br = K.joint_b_strut_metrics(front_r, voxel_mm=2.0, side=-1)
+    for tag, m in (("FL", m_bl), ("FR", m_br)):
+        assert m["boss_drum_collapse_preload_mm"] <= 0.45, (tag, m)
+        assert m["boss_drum_collapse_printed_preload_mm"] <= 0.45, (tag, m)
+        assert m["boss_drum_collapse_landing_mm"] <= 0.80, (tag, m)
+        assert m["boss_drum_collapse_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        assert m["boss_flange_collapse_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        assert m["boss_combined_ab_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        assert m["boss_stress_preload_gp_mpa"] <= 15.0, (tag, m)
+        assert m["boss_stress_landing_gp_mpa"] <= 30.0, (tag, m)
+        assert m["boss_stress_landing_p995_gp_mpa"] <= 15.0, (tag, m)
+
+    # Pin exact numeric parity in docs/decisions.md D59 carrier section against live h = 2.0 mm code output!
+    dec_txt = (Path(__file__).resolve().parent.parent / "docs" / "decisions.md").read_text()
+    d59 = dec_txt[dec_txt.index("## D59."):]
+    carrier_sec = d59[d59.index("- **Carrier Joint A"):d59.index("- **Large-drum jackscrew")]
+    assert "h = 1.50 mm" not in carrier_sec and "h = 2.5 / 2.0 / 1.5 mm" not in carrier_sec
+    assert "p99.5 = 8.7 MPa" not in carrier_sec and "19.9 MPa raw peak" not in carrier_sec
+    assert f"k_u = {m_bl['stiffness_n_per_mm']:.1f} N/mm" in carrier_sec
+    assert f"{m_bl['boss_combined_ab_flange_printed_landing_mm']:.3f} mm" in carrier_sec
+    assert f"{m_bl['boss_stress_landing_gp_mpa']:.1f} MPa" in carrier_sec
+    assert f"{m_a['stiffness_printed_dir_min_n_per_mm']:.1f} N/mm" in carrier_sec
+
+
+def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
+    """Council R3 NEON-R3-3 & CARBON-R3-2: Reinforced hip_block must pass exact-volume 3D Wilson Q6 FEA
+    on both left and right ab/ad 693 supports (pad-only fixed k_printed_dir_min >= 300 N/mm) and end-plate-fixed
+    full frame (plain PETG, 0.75x printed E_eff, preload <= 0.45 mm, D50 landing <= 0.80 mm, GP VM <= 30 MPa),
+    verify M3/M4 washer clearances, and sync exact verified FEA numbers in docs/decisions.md D59."""
+    from pathlib import Path
+
+    from cad import build_hip as H
+
+    front = H.hip_block_front()
+    rear = H.hip_block_rear()
+    ch = H.design_checks(front, rear)
+    assert ch["hip block clears all 8 ab/ad motor M3 washers by >= 1.5 mm"] is True
+    assert ch["hip block clears all 4 end-plate M4 washers"] is True
+    assert all(ch.values()), [k for k, ok in ch.items() if not ok]
+
+    m = H.hip_block_fea_metrics(front, voxel_mm=2.0)
+    assert m["odd_ray_cols"] == 0.0
+    assert abs(m["vox_vol_ratio"] - 1.0) <= 0.04, m
+    for tag in ("left", "right"):
+        assert m[f"pad_{tag}_k_printed_dir_min_n_per_mm"] >= 300.0, (tag, m)
+        assert m[f"pad_{tag}_stress_preload_gp_mpa"] <= 15.0, (tag, m)
+        assert m[f"pad_{tag}_stress_working_gp_mpa"] <= 15.0, (tag, m)
+        assert m[f"pad_{tag}_stress_landing_p995_gp_mpa"] <= 15.0, (tag, m)
+        assert m[f"pad_{tag}_stress_landing_gp_mpa"] <= 30.0, (tag, m)
+    assert m["pinned_preload_printed_gap_loss_mm"] <= 0.45, m
+    assert m["pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
+    assert m["pinned_landing_stress_gp_mpa"] <= 30.0, m
+    assert m["pinned_landing_stress_p995_gp_mpa"] <= 15.0, m
+    assert m["cantilever_preload_printed_gap_loss_mm"] <= 0.45, m
+    assert m["cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
+    assert m["cantilever_landing_stress_gp_mpa"] <= 30.0, m
+    assert m["cantilever_landing_stress_p995_gp_mpa"] <= 15.0, m
+
+    dec_txt = (Path(__file__).resolve().parent.parent / "docs" / "decisions.md").read_text()
+    d59 = dec_txt[dec_txt.index("## D59."):]
+    assert f"{m['pinned_landing_printed_gap_loss_mm']:.3f} mm" in d59
+    assert f"{m['cantilever_landing_printed_gap_loss_mm']:.3f} mm" in d59
+    assert f"{m['cantilever_landing_stress_gp_mpa']:.1f} MPa" in d59
+
+
+def test_jackscrew_dual_flank_anti_rotation_cannot_cam_out():
+    """Council R3 NEON-R3-5: Full-slack hex-head anti-rotation must capture BOTH opposing flanks (-z and +z)
+    across the full bore-tilt / rope-pull radial lift (+1.3 mm in +n) with gap < ISO 4017 e_min * cos(4.1 deg)
+    so the M3 hex head cannot cam out while sliding cleanly on its 5.50 mm flats and clearing the 1.0 mm rope."""
+    from cad import build_capstan as C
+
+    lay = C.tensioner_layout()
+    r_s = lay["axis_r"]
+    zm = P.LARGE_DRUM_RIM_THICK / 2
+    s_mid = (lay["head_top"] + lay["head"]) / 2
+    af_half = P.M3_NUT_AF / 2  # 2.75 mm
+    e_min_half_tilted = 6.01 / 2 * math.cos(math.radians(4.1))  # 2.997 mm worst-case ISO 4017 corner under 4.1 deg tilt
+
+    drum = C.pitch_drum("FL", "A").val()
+    centre = C.pitch_drum_centre_deg("FL", "A")
+    half = P.PITCH_DRUM_SECTOR_DEG / 2
+    for end in (1, -1):
+        xy, _ = C._end_frame(centre, half, end)
+        # Check across nominal n = r_s AND full +1.30 mm radial lift toward +n from bore tilt + rope pull!
+        for dn in (0.0, 0.5, 1.3):
+            px, py = xy(s_mid, r_s + dn)
+            # Hex flats (+/-2.75 mm) must slide cleanly inside both Z-walls:
+            assert not drum.isInside(cq.Vector(px, py, zm - af_half)), (end, dn, "-z flat binds")
+            assert not drum.isInside(cq.Vector(px, py, zm + af_half)), (end, dn, "+z flat binds")
+            # BOTH -z and +z walls must be solid inside worst-case tilted ISO 4017 corner radius (2.997 mm):
+            assert drum.isInside(cq.Vector(px, py, zm - e_min_half_tilted)), (end, dn, "-z wall missing -> cam-out")
+            assert drum.isInside(cq.Vector(px, py, zm + e_min_half_tilted)), (end, dn, "+z wall missing -> cam-out")
+            # Rope plane (zm +/- 2.0 mm) must be completely open (zero rope interference):
+            assert not drum.isInside(cq.Vector(px, py, zm - 2.0)), (end, dn, "rope lane -z")
+            assert not drum.isInside(cq.Vector(px, py, zm + 2.0)), (end, dn, "rope lane +z")
+
+
+def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
+    """Council R3 CARBON-R3-5: capstan_small_drum_b must extend its 5 mm shaft bore past the hub shoulder
+    (>= 25.0 mm) and step/thicken its upper hub so D50 notched rotating inter-layer sigma_zz at the 1.4 mm
+    cross-hole drops from 28.9 MPa to <= 12.0 MPa under continuous 5 mm silver-steel shaft support, and
+    docs/rope_routing.md must test 100% of the real bearing span rather than clamping the hub to z = 22 mm."""
+    from pathlib import Path
+
+    from cad import build_capstan as C
+
+    assert P.SMALL_DRUM_B_BORE_DEPTH >= 25.0
+    assert P.SMALL_DRUM_B_HUB_UPPER_D >= 15.5
+    drum_b = C.small_drum(P.SMALL_DRUM_B_HUB_EXT).val()
+    assert drum_b.isValid() and len(drum_b.Solids()) == 1
+    # Extended 5 mm bore must be open at z = 24.5 mm and closed before the 1.4 mm cross hole (z = 26.55 mm).
+    assert not drum_b.isInside(cq.Vector(0.0, 0.0, 24.5)), "small_drum_b missing extended 5 mm shaft bore"
+    assert drum_b.isInside(cq.Vector(2.0, 0.0, 26.0)), "small_drum_b missing PET-CF wall before cross hole"
+    # Stepped upper hub (z = 12 mm) must be solid out to r = 7.5 mm (16.0 mm OD vs 12.0 mm old).
+    assert drum_b.isInside(cq.Vector(7.5, 0.0, 12.0)), "small_drum_b missing stepped upper hub reinforcement"
+
+    sig_nom, sig_notched = C.small_drum_b_bending_stress_mpa()
+    assert sig_nom <= 6.0 and sig_notched <= 12.0, (sig_nom, sig_notched)
+
+    rr_txt = " ".join((Path(__file__).resolve().parent.parent / "docs" / "rope_routing.md").read_text().split())
+    assert "from 6 mm past the set screw's hole to its end" not in rr_txt
+    assert "693" in rr_txt and "38.0 mm" in rr_txt or "bearing span" in rr_txt
+
+
+def test_stale_comments_dead_params_and_washer_bend_angle_parity():
+    """Council R3 NEON-R3-6: Eliminate stale doc/comment numbers and dead parameters."""
+    from pathlib import Path
+
+    from cad import build_capstan as C
+
+    root = Path(__file__).resolve().parent.parent
+    bend_lo = C.rope_washer_bend_deg(0.0)
+    bend_hi = C.rope_washer_bend_deg(P.TENSIONER_TRAVEL)
+    assert abs(bend_lo - 54.5) < 0.2 and abs(bend_hi - 75.9) < 0.2
+
+    rr_txt = (root / "docs" / "rope_routing.md").read_text()
+    dec_txt = (root / "docs" / "decisions.md").read_text()
+    tcad_txt = (root / "tests" / "test_cad.py").read_text()
+    params_txt = (root / "cad" / "parameters.py").read_text()
+
+    assert "74 to 85 deg" not in rr_txt
+    assert "54.5 to 75.9 deg" in rr_txt
+    assert "54.5 to 75.9 deg" in dec_txt
+    assert "0.505 mm" not in tcad_txt
+    assert "0.195 mm" in tcad_txt
+    assert not hasattr(P, "PITCH_WEB_INBOARD_R1")
+    assert not hasattr(P, "PITCH_WEB_INBOARD_W")
+    assert "clears M3 bolt heads by >= 3.3 mm" not in params_txt
+    assert "x in [124, 134], roof peak at x = 141" not in params_txt
+    assert "x in [125, 135], roof peak at x = 142" in params_txt
+

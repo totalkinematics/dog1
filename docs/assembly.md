@@ -68,9 +68,11 @@ the knee pin's edge pressure and the rear links' bending at the FSR groove are
 the owner's call (D58, decision 6), and either fix redraws them. **Hold**
 `battery_cradle` while where the fuse goes is open (D53). **Hold** the
 carriers (they carry the ab/ad drums), both hip blocks, both small drums and
-the eight pitch drums: even though the hip-block web overhang, carrier
-joint-B 693 strut stiffness, and large-drum jackscrew spanner/anti-rotation
-bugs are fixed in CAD (D59), the small drum's rope travel, its drive, where
+the eight pitch drums: even though the hip-block structural frame & 693
+portals, carrier Joint A & B 693 portals, bypass box & coaxial set-screw
+windows, Small Drum B extended shaft bore, and large-drum jackscrew
+spanner/Z-channel anti-rotation bugs are fixed in CAD (D59), the small drum's
+rope travel, its drive, where
 the XDrive boards go, and the 12-motor small-drum assembly Catch-22 remain
 blocked on the unified D36/D47/D54/D55/D56 drive redraw. Buy two motors and
 two drivers first, not twelve.
@@ -121,7 +123,10 @@ drums and four carriers are all different.
 ## 3. Chassis core
 
 1. Join `chassis_core_front` and `chassis_core_rear` at the splice with
-   **6x M4** through-bolts, nuts inside.
+   **6x M4 x 20** ISO 4762 socket-head through-bolts, two **DIN 125 M4 flat
+   washers** per bolt (under head and nut), and **DIN 985 M4 nylon-insert
+   locknuts** inside (10.0 mm grip + 1.6 mm washers + 5.0 mm nylock = 16.6 mm
+   stack).
 2. IMU: SparkFun BNO086 on the four standoffs in the front half, flat, x
    forward (D8).
 3. `tof_mount` on the front end wall with 2x M3 into the inserts; VL53L1X on
@@ -135,7 +140,10 @@ drums and four carriers are all different.
 
 1. Press two 6801s into each boss of both blocks.
 2. Bolt `hip_block_front` to the front end wall and `hip_block_rear` to the
-   rear one, **4x M4** each. The rear block is the front block mirrored
+   rear one, **4x M4 x 25** ISO 4762 socket-head through-bolts each, with two
+   **DIN 125 M4 flat washers** per bolt and **DIN 985 M4 nylon-insert
+   locknuts** inside the core (16.0 mm grip + 1.6 mm washers + 5.0 mm nylock
+   = 22.6 mm stack). The rear block is the front block mirrored
    fore-aft (D15); do not swap them.
 3. **Ab/ad motors and small drums (BLOCKED on D36/D47/D59 — do not print hip
    blocks yet):** the monolithic 693 housings create an assembly Catch-22

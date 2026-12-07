@@ -188,9 +188,9 @@ def test_the_rope_overlaps_the_rim_corner_by_a_bounded_amount():
         assert C.rope_corner_overlap_mm(*args) <= P.ROPE_CORNER_BOUND
 
 
-@pytest.mark.xfail(strict=True, reason="owner's decision (D55, Neon re-check 2026-12-02, dog1-hardware-3 R3-1): off the "
-                   "cap the rope's straight run crosses the rim's inner corner, its surface by up to 0.505 mm toward the "
-                   "axis at full travel; a relief in the rim or the steel pin in the cap changes the drums")
+@pytest.mark.xfail(strict=True, reason="owner's decision (D55, Neon re-check 2026-12-02, dog1-hardware-3 R3-1; D59): off the "
+                   "cap the rope's straight run crosses the rim's inner corner, its surface by up to 0.195 mm toward the "
+                   "axis at full travel after D59 lowered axis_r to 52.46 mm; a relief in the rim or the steel pin in the cap changes the drums")
 def test_the_rope_surface_clears_the_drum_off_the_cap():
     import cadquery as cq
 
