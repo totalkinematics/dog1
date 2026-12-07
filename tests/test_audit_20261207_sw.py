@@ -568,3 +568,278 @@ int main() {
     res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
     assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
 
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-6: Stand/Trot -> Joint settles at 1 rad/s
+# ---------------------------------------------------------------------------
+
+def test_entering_joint_mode_from_trot_settles_at_arming_rate():
+    """DOG1-FIRMWARE-PI-SIM-APP-6: both entering AND leaving Joint mode while armed must
+    trigger the 1 rad/s settling ramp so stale telemetry never snaps legs at 15 rad/s."""
+    import numpy as np
+
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    tick = main.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
+    assert "(gLastGait == lk::GaitMode::Joint) != joint_mode" in tick, (
+        "controlTick must settle on both Joint->Stand/Trot and Stand/Trot->Joint transitions"
+    )
+    assert "gSettling = true;" in tick and "gGait.reset();" in tick
+
+    # Verify settling step size from a real mid-trot pose to a stale snapshot stays <= ARM_SPEED_MAX_RAD_S * dt.
+    stance = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)])
+    g = fw.Gait()
+    for _ in range(150):
+        feet = g.step(0.001, 400.0, 0.0, 0.0, True)
+    mid_stride = np.array([fw.ik(leg, feet[leg]) for leg in range(4)])
+    assert all(fw.allowed(leg, mid_stride[leg]) for leg in range(4))
+    arm_step = P.ARM_SPEED_MAX_RAD_S * 0.001
+    nxt, reached, rejected = fw.step_targets(mid_stride, stance, [True] * 4, arm_step)
+    assert not reached and rejected == 0
+    assert np.abs(nxt - mid_stride).max() <= arm_step + 1e-6
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-12: pollTof passes NAN pitch when IMU is stale
+# ---------------------------------------------------------------------------
+
+def test_poll_tof_passes_nan_pitch_when_imu_stale():
+    """DOG1-FIRMWARE-PI-SIM-APP-12: pollTof() must pass NAN (fail-cautious range cap) instead of
+    stale nose-down gPitchUp when IMU data is stale."""
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    poll_tof = main.split("void pollTof", 1)[1].split("\n}\n", 1)[0]
+    assert "imuFresh(now_ms) ? gPitchUp : NAN" in poll_tof
+
+    # Behavioral check: a 700 mm obstacle is missed under a stale -0.35 rad nose-down pitch,
+    # whereas passing NAN uses the cautious OBSTACLE_RANGE_MAX (1000 mm) and blocks!
+    stale_thresh = fw.obstacle_threshold(-0.35)
+    nan_thresh = fw.obstacle_threshold(float("nan"))
+    assert stale_thresh < 700.0 < nan_thresh == P.OBSTACLE_RANGE_MAX
+    obs = fw.ObstacleStop()
+    obs.on_reading(0, True, 700.0, float("nan"))
+    assert obs.blocked(1)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-13: Clear grace window & pre-reading DriverJoint::joint()
+# ---------------------------------------------------------------------------
+
+def test_fault_clear_ignores_in_flight_pre_clear_heartbeats():
+    """DOG1-FIRMWARE-PI-SIM-APP-13 (1): heartbeats arriving within the CAN Clear_Errors drain
+    window after Fault -> Idle must not latch pre-clear ESTOP_REQUESTED or satisfy beat_after_clear_."""
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    estop = 0x4000
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+
+    def drivers(t, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err)
+            s.encoder(n, t)
+
+    drivers(0)
+    s.command(0, False)
+    s.command(10, True)
+    assert s.update(10) == 1
+    drivers(20, err=1)
+    assert s.update(20) == 3  # Fault
+    drivers(90, err=estop)
+    s.command(100, False)
+    s.clear_fault(100)
+    assert s.update(100) == 0  # Fault -> Idle at t = 100
+
+    # Pre-clear in-flight heartbeat arrives 2 ms later (while Clear_Errors is still draining on CAN).
+    drivers(102, err=estop)
+    s.command(105, True)
+    assert s.update(105) == 0, "pre-clear in-flight heartbeat must not cause spurious DriverError or premature arm"
+
+    # Once genuine post-clear error-free heartbeats arrive (>= 15 ms after clear), arm succeeds.
+    drivers(120, err=0)
+    assert s.update(120) == 1
+
+    # Conversely, a persistent error reported AFTER the clear drain window MUST still refuse arming.
+    drivers(130, err=1)
+    assert s.update(130) == 3
+    drivers(140, err=estop)
+    s.command(150, False)
+    s.clear_fault(150)
+    assert s.update(150) == 0
+    s.command(155, True)
+    drivers(170, err=estop)  # 20 ms after clear: genuine un-cleared error
+    assert s.update(170) == 3 and (s.fault(), s.fault_node()) == (2, 1)
+
+
+def test_driver_joint_reports_zero_before_first_reading_with_nonzero_zero_turns():
+    """DOG1-FIRMWARE-PI-SIM-APP-13 (2): DriverJoint::joint() must return 0.0 before the first
+    encoder frame arrives, even when bench calibration sets zero_turns != 0."""
+    from sim import firmware_lib as fw
+
+    for zero in (0.4, -0.45, 3.3, -1.9):
+        for direction in (1.0, -1.0):
+            dj = fw.DriverJoint(zero, direction)
+            assert dj.joint() == 0.0, (zero, direction, dj.joint())
+            # After first reading at calibrated zero, joint() still returns ~0.0.
+            assert dj.reading(zero % 1.0, 0)
+            assert dj.joint() == pytest.approx(0.0, abs=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-15: FlexCAN_T4 RX FIFO + ISR ring + Bus-Off check
+# ---------------------------------------------------------------------------
+
+def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
+    """DOG1-FIRMWARE-PI-SIM-APP-15: can_hw.cpp must enable FlexCAN RX FIFO + FIFO interrupt
+    (absorbing >4-frame bursts) and check CAN3 ESR1 Bus-Off before reporting write() success."""
+    src = (ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp").read_text()
+    assert "TX_SIZE_32" in src
+    assert "enableFIFO()" in src
+    assert "enableFIFOInterrupt()" in src
+    assert "onReceive(" in src
+    assert "ESR1" in src
+    assert ".events()" not in src, "FlexCAN_T4::events() has a TX duplicate/underflow bug"
+
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "imxrt_flexcan.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+namespace can_spy { extern volatile uint32_t gEsr1; }
+#define CAN3 0x401D8000u
+#define FLEXCANb_ESR1(b) (can_spy::gEsr1)
+"""
+    )
+    (inc / "FlexCAN_T4.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+#include "imxrt_flexcan.h"
+
+enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_256 = 256 };
+enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_32 = 32 };
+enum FLEXCAN_MAILBOX { FIFO = 99 };
+
+struct CAN_message_t {
+  uint32_t id = 0;
+  struct { bool extended = false; bool remote = false; } flags;
+  uint8_t len = 8;
+  uint8_t buf[8] = {0};
+};
+typedef void (*_MB_ptr)(const CAN_message_t&);
+
+namespace can_spy {
+extern bool gFifoEnabled;
+extern bool gFifoIntEnabled;
+extern uint32_t gBaud;
+extern _MB_ptr gRxHandler;
+extern int gWriteCalls;
+}
+
+template<uint32_t _bus, FLEXCAN_RXQUEUE_TABLE _rx, FLEXCAN_TXQUEUE_TABLE _tx>
+class FlexCAN_T4 {
+ public:
+  void begin() {}
+  void setBaudRate(uint32_t b) { can_spy::gBaud = b; }
+  void enableFIFO(bool s = true) { can_spy::gFifoEnabled = s; }
+  void enableFIFOInterrupt(bool s = true) { can_spy::gFifoIntEnabled = s; }
+  void onReceive(FLEXCAN_MAILBOX mb, _MB_ptr h) { if (mb == FIFO) can_spy::gRxHandler = h; }
+  // Mimic FlexCAN_T4 bug: returns 1 even on Bus-Off (bool(-2) == true -> 1).
+  int write(const CAN_message_t&) { ++can_spy::gWriteCalls; return 1; }
+  int read(CAN_message_t&) { return 0; }
+};
+"""
+    )
+    harness = tmp_path / "can_harness.cpp"
+    harness.write_text(
+        r"""#include <cstdio>
+#include <cstring>
+#include "FlexCAN_T4.h"
+#include "can_hw.h"
+
+namespace can_spy {
+volatile uint32_t gEsr1 = 0;
+bool gFifoEnabled = false;
+bool gFifoIntEnabled = false;
+uint32_t gBaud = 0;
+_MB_ptr gRxHandler = nullptr;
+int gWriteCalls = 0;
+}
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
+
+int main() {
+  dog1::canhw::begin(1000000u);
+  CHECK(can_spy::gBaud == 1000000u, "baud not set");
+  CHECK(can_spy::gFifoEnabled && can_spy::gFifoIntEnabled, "RX FIFO + interrupt not enabled");
+  CHECK(can_spy::gRxHandler != nullptr, "FIFO onReceive handler not registered");
+
+  // Inject a 64-frame standard burst + 4 extended frames (far exceeding the old 4-mailbox limit).
+  for (uint32_t i = 0; i < 64u; ++i) {
+    CAN_message_t m{};
+    m.id = 0x100u + i;
+    m.len = 8;
+    m.buf[0] = static_cast<uint8_t>(i);
+    can_spy::gRxHandler(m);
+  }
+  for (uint32_t i = 0; i < 4u; ++i) {
+    CAN_message_t ext{};
+    ext.id = 0x123456u + i;
+    ext.flags.extended = true;
+    ext.len = 8;
+    can_spy::gRxHandler(ext);
+  }
+  dog1::odrive::Frame out{};
+  for (uint32_t i = 0; i < 64u; ++i) {
+    CHECK(dog1::canhw::read(out), "dropped frame in 64-frame burst");
+    CHECK(out.id == 0x100u + i && out.data[0] == static_cast<uint8_t>(i), "frame order/payload mismatch");
+  }
+  CHECK(!dog1::canhw::read(out), "extended frames must be filtered out");
+
+  // Bus-Off check: ESR1 bit 5 (0x20) set -> write() must return false without reporting false success.
+  dog1::odrive::Frame tx{};
+  tx.id = 0x02C;
+  tx.len = 8;
+  can_spy::gEsr1 = 0x20u;
+  CHECK(!dog1::canhw::write(tx), "write() must return false during CAN Bus-Off");
+  can_spy::gEsr1 = 0x00u;
+  CHECK(dog1::canhw::write(tx), "write() must return true when bus is healthy");
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "can_test"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'can_hw' / 'src'}",
+            str(ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-16: forwardKinematics rejects non-finite q.abad
+# ---------------------------------------------------------------------------
+
+def test_forward_kinematics_rejects_nonfinite_abad():
+    """DOG1-FIRMWARE-PI-SIM-APP-16: forwardKinematics() must return false for NaN or +/-inf q.abad."""
+    from sim import firmware_lib as fw
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert fw.fk(0, [bad, 0.0, 0.0]) is None, bad
+
+
