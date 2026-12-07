@@ -817,6 +817,39 @@ def test_xdrive_check_stage_executes_and_reports_all_32_checks():
     with pytest.raises(ValueError):
         xc.settings(5, cs_pin=-1)
 
+    # OPUS-1: Pasting --stage check a second time into the SAME odrivetool InteractiveConsole session
+    # when odrv0 raises (e.g. ObjectLostError after reboot/USB drop) must NEVER reuse stale _checks
+    # from the earlier passing paste or print ALL 32 CHECKS PASSED!
+    import code
+
+    class LostOdrv0:
+        def __getattr__(self, name):
+            raise RuntimeError("ObjectLostError: the device was disconnected")
+
+    odrv5, enums = _fake_odrv0(xc, node=5)
+    shared_ns = {"odrv0": odrv5, **enums}
+    console = code.InteractiveConsole(locals=shared_ns)
+
+    def feed_console(src_script: str) -> tuple[str, str]:
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            more = False
+            for line in src_script.splitlines():
+                more = console.push(line)
+            if more:
+                console.push("")
+        return out_buf.getvalue(), err_buf.getvalue()
+
+    out1, err1 = feed_console(xc.render(5, stage="check"))
+    assert err1 == "" and "ALL 32 CHECKS PASSED" in out1, (out1, err1)
+
+    # Paste 2 in the SAME session after odrv0 disconnects.
+    shared_ns["odrv0"] = LostOdrv0()
+    out2, err2 = feed_console(xc.render(6, stage="check"))
+    assert "ALL 32 CHECKS PASSED" not in out2, f"OPUS-1: reused stale _checks from earlier paste!\n{out2}"
+    assert "True odrv0." not in out2, f"OPUS-1: printed stale True lines from earlier paste!\n{out2}"
+    assert "ObjectLostError" in err2 and ("FAILED" in out2 or "Error" in err2), (out2, err2)
+
 
 # ---------------------------------------------------------------------------
 # DOG1-FIRMWARE-PI-SIM-APP-3: VL53L1X timing budget & period hardware minimums

@@ -130,10 +130,14 @@ def render(node: int, commissioning: bool = False, stage: str = "settings", cs_p
             ("odrv0.axis0.encoder.config.pre_calibrated", True),
         ]
         # Pure simple statements (no compound `for` needing a blank line on raw REPL paste) plus a
-        # conditional summary before `assert`, so line-by-line interactive paste never hits SyntaxError
-        # and never prints ALL PASSED when any check fails (Audit 2026-12-07, NEON-3).
-        lines = [f"{head}; stage 3 of 3, after the reboot: every check must print True and finish with ALL PASSED"]
-        lines.append("_checks = [")
+        # leading reset of `_checks`/`_failed` and a conditional summary before `assert`, so line-by-line
+        # interactive paste never hits SyntaxError, never reuses stale state from an earlier paste on
+        # board disconnect (OPUS-1), and never prints ALL PASSED when any check fails (NEON-3).
+        lines = [
+            f"{head}; stage 3 of 3, after the reboot: every check must print True and finish with ALL PASSED",
+            "_checks = _failed = None",
+            "_checks = [",
+        ]
         for name, value in checks:
             lines.append(f"    ({name!r}, {_check(name, value)}),")
         lines.append("]")
@@ -142,7 +146,10 @@ def render(node: int, commissioning: bool = False, stage: str = "settings", cs_p
         lines.append(
             'print(f"FAILED ({len(_failed)}/{len(_checks)}): {_failed}" if _failed else f"ALL {len(_checks)} CHECKS PASSED")'
         )
-        lines.append('assert not _failed, f"FAILED ({len(_failed)}/{len(_checks)}): {_failed}"')
+        lines.append(
+            'assert _checks is not None and not _failed, '
+            '"CHECK ABORTED (board read failed)" if _checks is None else f"FAILED ({len(_failed)}/{len(_checks)}): {_failed}"'
+        )
     else:
         raise ValueError(f"stage is one of {STAGES}")
     return "\n".join(lines)
