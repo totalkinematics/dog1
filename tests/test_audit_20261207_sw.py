@@ -843,3 +843,173 @@ def test_forward_kinematics_rejects_nonfinite_abad():
         assert fw.fk(0, [bad, 0.0, 0.0]) is None, bad
 
 
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-7: sim_server D44 arm-pose & 1 rad/s settling parity
+# ---------------------------------------------------------------------------
+
+def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
+    """DOG1-FIRMWARE-PI-SIM-APP-7: SimRobot must mirror firmware D44 arm_pose_allowed rejection,
+    1 rad/s arming settling, and 1 rad/s Joint <-> Stand/Trot settling."""
+    import math
+    import socket
+
+    import mujoco
+    import numpy as np
+
+    from cad import parameters as P
+    from dog1_pi.link import FLAG_ENABLE, Command, GaitMode, i16
+    from sim import firmware_lib as fw
+    from sim import model as M
+    from sim.sim_server import MODE_ACTIVE, MODE_FAULT, SimRobot
+
+    a, b = socket.socketpair()
+    for s in (a, b):
+        s.setblocking(False)
+    try:
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+
+        # (A) Fold FR leg outside arm_pose_allowed -> arming must fault Pose (3) on node 4 (FR ab/ad).
+        folded = np.radians([0.0, 80.0, -70.0])
+        assert not fw.arm_pose_allowed(1, folded)
+        for j, val in zip(("abad", "a", "b"), folded):
+            robot.data.qpos[robot.model.joint(f"FR_{j}").qposadr[0]] = float(val)
+        robot.ctl.targets["FR"] = folded.copy()
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=1, flags=0, gait=GaitMode.STAND).encode())
+        for _ in range(12):
+            robot._tick()
+        a.send(Command(seq=2, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        for _ in range(5):
+            robot._tick()
+        assert robot.mode == MODE_FAULT, f"expected Pose fault on folded FR leg, got mode {robot.mode}"
+        assert (robot.sup.fault(), robot.sup.fault_node()) == (3, 4), (robot.sup.fault(), robot.sup.fault_node())
+
+        # (B) Fresh robot in an allowed pose offset from neutral -> arming must settle at <= 1 rad/s.
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+        stance = M.stand_joints()
+        offset_q = {leg: stance[leg] + np.radians([0.0, -15.0, 15.0]) for leg in M.LEGS}
+        assert all(fw.allowed(i, offset_q[leg]) for i, leg in enumerate(M.LEGS))
+        for leg, q in offset_q.items():
+            M.set_leg(robot.model, robot.data, leg, q)
+            robot.ctl.targets[leg] = q.copy()
+            for j, val in zip(M.JOINTS, q):
+                robot.data.ctrl[M.ctrl_index(robot.model, leg, j)] = float(val)
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=3, flags=0, gait=GaitMode.STAND).encode())
+        for _ in range(12):
+            robot._tick()
+        a.send(Command(seq=4, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        # Wait for Idle -> Active (which captures measured qpos into targets) and closed_loop_confirmed().
+        for _ in range(15):
+            robot._tick()
+            if robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed():
+                break
+        assert robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed()
+        arm_step = P.ARM_SPEED_MAX_RAD_S * robot.ctl.dt
+        moved = False
+        for k in range(30):
+            prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            robot._tick()
+            cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            step = float(np.abs(cur - prev).max())
+            if step > 1e-6:
+                moved = True
+                assert step <= arm_step + 1e-5, f"arming slewed at {step / robot.ctl.dt:.2f} rad/s (expected <= 1.0)"
+        assert robot.mode == MODE_ACTIVE and moved and getattr(robot, "settling", False) is True
+
+        # Finish settling into Stand.
+        seq = 5
+        for k in range(600):
+            if k % 50 == 0:
+                a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+                seq += 1
+            robot._tick()
+            if not robot.settling:
+                break
+        assert robot.settling is False
+
+        # (C) Stand -> Joint with a +0.3 rad step must settle at 1 rad/s (not snap at 15 rad/s).
+        req = {leg: stance[leg].copy() for leg in M.LEGS}
+        req["FL"][1] += 0.3
+        assert fw.allowed(0, req["FL"])
+        jmrad = tuple(i16(1000.0 * float(v)) for leg in M.LEGS for v in req[leg])
+        a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.JOINT, joint_mrad=jmrad).encode())
+        seq += 1
+        moved_joint = False
+        for _ in range(20):
+            prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            robot._tick()
+            cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            step = float(np.abs(cur - prev).max())
+            if step > 1e-6:
+                moved_joint = True
+                assert step <= arm_step + 1e-5, f"Stand->Joint snapped at {step / robot.ctl.dt:.2f} rad/s"
+        assert moved_joint and robot.settling is True
+
+        # Finish Joint settling, then switch Joint -> Stand: must also settle at <= 1 rad/s.
+        for k in range(600):
+            if k % 50 == 0:
+                a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.JOINT, joint_mrad=jmrad).encode())
+                seq += 1
+            robot._tick()
+            if not robot.settling:
+                break
+        assert robot.settling is False
+
+        a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        moved_back = False
+        for _ in range(20):
+            prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            robot._tick()
+            cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            step = float(np.abs(cur - prev).max())
+            if step > 1e-6:
+                moved_back = True
+                assert step <= arm_step + 1e-5, f"Joint->Stand snapped at {step / robot.ctl.dt:.2f} rad/s"
+        assert moved_back and robot.settling is True
+    finally:
+        a.close()
+        b.close()
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-11: sim/model.py includes protruding right ab/ad motor
+# ---------------------------------------------------------------------------
+
+def test_sim_model_hull_includes_protruding_right_abad_motor():
+    """DOG1-FIRMWARE-PI-SIM-APP-11: torso hull boxes must include the 30.7 mm protruding
+    right ab/ad motor body so collision geoms and hull_clearance_mm() reflect true length."""
+    import math
+
+    import mujoco
+
+    from cad import parameters as P
+    from sim import dog1_sim as S
+    from sim import model as M
+
+    model = M.load()
+    data = mujoco.MjData(model)
+    M.reset_stand(model, data)
+    right = P.abad_drive(-1)
+    want_x1 = (right["motor_face_x"] + P.MOTOR_HEIGHT) / 1000.0
+
+    hull_ids = [model.geom(n).id for n in S.HULL]
+    max_x = max(float(data.geom_xpos[g][0] + model.geom_size[g][0]) for g in hull_ids)
+    min_x = min(float(data.geom_xpos[g][0] - model.geom_size[g][0]) for g in hull_ids)
+    assert max_x >= want_x1 - 1e-5, f"front hull stops at {max_x * 1000:.2f} mm, motor reaches {want_x1 * 1000:.2f} mm"
+    assert min_x <= -want_x1 + 1e-5, f"rear hull stops at {min_x * 1000:.2f} mm, motor reaches {-want_x1 * 1000:.2f} mm"
+
+    # Pitch 10 deg nose-down (+Y rotation lowers nose): protruding motor lowers front clearance by ~5.3 mm.
+    pitch = math.radians(10.0)
+    data.qpos[3:7] = (math.cos(pitch / 2), 0.0, math.sin(pitch / 2), 0.0)
+    mujoco.mj_forward(model, data)
+    all_clear = S.hull_clearance_mm(model, data, hull_ids)
+    no_motor_clear = S.hull_clearance_mm(model, data, [model.geom(n).id for n in ("core", "ebox", "battery", "hip_front", "hip_rear")])
+    assert no_motor_clear - all_clear >= 4.5, (all_clear, no_motor_clear)
+
+
+

@@ -115,6 +115,8 @@ class SimRobot(threading.Thread):
         self.dec = SlipDecoder()
         self.cmd = Command()
         self.mode = MODE_IDLE
+        self.settling = False
+        self.last_gait = GaitMode.STAND
         self.qadr = [int(self.model.joint(f"{leg}_{j}").qposadr[0]) for leg in M.LEGS for j in M.JOINTS]
         self.dadr = [int(self.model.joint(f"{leg}_{j}").dofadr[0]) for leg in M.LEGS for j in M.JOINTS]
         self.touch = [int(self.model.sensor(f"{leg}_touch").adr[0]) for leg in M.LEGS]
@@ -161,6 +163,21 @@ class SimRobot(threading.Thread):
             if c.flags & FLAG_CLEAR_FAULT:
                 self.sup.clear_fault(now)
 
+    def _capture_targets(self) -> None:
+        """As the firmware's captureTargets(): hold measured joint angles on arming."""
+        q = self.data.qpos[self.qadr]
+        for i, leg in enumerate(M.LEGS):
+            self.ctl.targets[leg] = np.array(q[3 * i:3 * i + 3], dtype=float)
+
+    def _check_arm_pose(self) -> None:
+        """As the firmware's checkArmPose() (D44): reject arming from poses outside armPoseAllowed."""
+        q = self.data.qpos[self.qadr]
+        for i in range(len(M.LEGS)):
+            if not fw.arm_pose_allowed(i, q[3 * i:3 * i + 3]):
+                self.sup.arm_pose(False, 1 + 3 * i)
+                return
+        self.sup.arm_pose(True, 0)
+
     def _tick(self) -> None:
         now = self.ctl.t_ms
         self._read_link(now)
@@ -169,19 +186,36 @@ class SimRobot(threading.Thread):
             for node in NODES:
                 self.sup.heartbeat(node, now, 0, state)
                 self.sup.encoder(node, now)
+        self._check_arm_pose()
         self._check_motion(now)
         mode = self.sup.update(now)
         if mode != self.mode:
             if mode == MODE_ACTIVE:
+                if self.mode == MODE_IDLE:
+                    self._capture_targets()
+                self.settling = True  # from Idle or Holding: settle at ARM_SPEED_MAX_RAD_S (D44)
                 self.ctl.gait.reset()  # as the firmware does on every entry to Active
             self.mode = mode
         if mode == MODE_ACTIVE and self.sup.closed_loop_confirmed():  # as controlTick: nothing moves before (dog1-code-1 F2)
             c = self.cmd
-            if c.gait == GaitMode.JOINT:
+            joint_mode = c.gait == GaitMode.JOINT
+            if (self.last_gait == GaitMode.JOINT) != joint_mode:
+                self.settling = True
+                self.ctl.gait.reset()
+            self.last_gait = c.gait
+            if joint_mode:
                 j = np.asarray(c.joint_mrad, dtype=float) / 1000.0
-                self.ctl.step(joints={leg: j[3 * i:3 * i + 3] for i, leg in enumerate(M.LEGS)})
+                reached = self.ctl.step(
+                    joints={leg: j[3 * i:3 * i + 3] for i, leg in enumerate(M.LEGS)},
+                    settling=self.settling,
+                )
             else:
-                self.ctl.step(float(c.vx_mm_s), float(c.vy_mm_s), c.wz_mrad_s / 1000.0, c.gait == GaitMode.TROT)
+                reached = self.ctl.step(
+                    float(c.vx_mm_s), float(c.vy_mm_s), c.wz_mrad_s / 1000.0,
+                    c.gait == GaitMode.TROT, settling=self.settling,
+                )
+            if reached:
+                self.settling = False
         else:
             self.ctl.hold()
         if now >= self.next_tel_ms:
