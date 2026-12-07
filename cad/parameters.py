@@ -739,7 +739,8 @@ CARRIER_WEB_W = 20.0                              # webs in the pitch motor plat
 PITCH_MOTOR_PLATE_DISC_D = ABAD_MOTOR_PLATE_D
 PITCH_SHAFT_Y0 = CARRIER_PITCH_BOSS_Y0 + 2.0      # 20 mm pitch shaft, inboard end
 PITCH_COLLAR_CLEAR = 0.5                          # axial gap between rotating Crank B and stationary shaft collar
-PITCH_COLLAR_L = 6.0                              # shaft collar outboard of crank B
+PITCH_COLLAR_OD = 32.0                            # DIN 705 Form A 20 mm bore collar OD (M6 set screw at mid-width)
+PITCH_COLLAR_L = 14.0                             # DIN 705 Form A 20 mm bore collar width outboard of crank B
 PITCH_SHAFT_Y1 = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_CLEAR + PITCH_COLLAR_L
 PITCH_SHAFT_L = PITCH_SHAFT_Y1 - PITCH_SHAFT_Y0
 # Inner-ring axial spacers on the 20 mm pitch shaft: 22 mm OD x 0.9 mm wall tube (20.2 mm ID, slides on the shaft and

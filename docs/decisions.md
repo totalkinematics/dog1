@@ -2484,8 +2484,11 @@ under the motor's torque).
   `leg_crank` cuts 6.0 x 3.5 mm counterbores on `+Z` (0.5 mm below outboard face; 4.5 mm
   flange; symmetric 180 deg flip around `+X` serves both left and right legs), `CRANK_BORE_D`
   is 25.5 mm, `large_drum` adds a coaxial 3.4 mm clearance bore behind its 5.7 mm inserts
-  so M3 x 10 (or M3 x 12) screws never bottom out, `PITCH_SHAFT_L` grows 0.5 mm to 72.0 mm
-  (`PITCH_COLLAR_CLEAR = 0.5`), and five 22 mm OD x 0.9 mm wall (20.2 mm ID) inner-ring
+  so M3 x 10 (or M3 x 12) screws never bottom out, `PITCH_COLLAR_L` is set to the real
+  DIN 705 Form A 20 mm bore collar width (**14.0 mm**, 32 mm OD, M6 set screw at mid-width;
+  `PITCH_COLLAR_OD = 32.0`, `PITCH_COLLAR_CLEAR = 0.5`), lengthening `PITCH_SHAFT_L` from
+  71.5 to **80.0 mm** (`y = 78.0..158.0`, clearing the rear distal link by 90.1 mm and bought
+  as qty 2 of 20 mm x 300 mm bar stock), and five 22 mm OD x 0.9 mm wall (20.2 mm ID) inner-ring
   spacers per leg clamp only the stationary 6704 inner rings.
 - **E-box Pi 4 chirality & M3 x 25 corner-post relief (`DOG1-CAD-BOM-DOCS-2`, `-12`).**
   Mounting a Pi 4 components-up (`+Z`) with USB/Ethernet aft (`-X`) is a 180 deg rotation
@@ -2524,8 +2527,10 @@ under the motor's torque).
   pitch-shaft spacer tube, upgraded the VL53L1X Qwiic cable from 150 to 300 mm (`PRT-17259`),
   added 200 mm female-to-female Dupont jumpers for the 8-wire SPI0 BNO086 IMU, bumped DIN 125
   M3 washers to qty 2 (200 >= 128 needed), added dedicated M3 x 8, M3 x 10 and M3 x 25/30
-  socket-head screw packs, added the mandatory 5 mm silver-steel drill rod (D56), and fixed a
-  stray "forearm" typo. Totals (`bom/total.py`): **$2,356.54** as bought and **$2,411.54**
+  socket-head screw packs, added the mandatory 5 mm silver-steel drill rod (D56), specified the
+  DIN 705 20 x 32 x 14 mm shaft collar and bumped the 20 mm x 300 mm pitch-shaft bar to qty 2
+  (for 4x 80.0 mm + kerfs), and fixed a
+  stray "forearm" typo. Totals (`bom/total.py`): **$2,370.53** as bought and **$2,425.53**
   with Pi 4 replacement (over the $2,200 D34 ceiling, D46 owner's call).
 - **Calibration, wiring, safety and assembly docs (`DOG1-CAD-BOM-DOCS-4`, `-9`, `-10`, `-11`,
   `-13`).** Fixed `docs/calibration.md` section 3 from radians to degrees (`value_deg x 9.6 /

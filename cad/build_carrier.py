@@ -322,6 +322,11 @@ def pitch_shaft(side: int):
     return _ycyl(side * P.PITCH_SHAFT_Y0, side * P.PITCH_SHAFT_Y1, XH, ZA, P.HIP_SHAFT_D / 2)
 
 
+def pitch_collar(side: int):
+    y0 = P.CRANK_B_Y0 + P.LINK_THICK + P.PITCH_COLLAR_CLEAR
+    return _ycyl(side * y0, side * (y0 + P.PITCH_COLLAR_L), XH, ZA, P.PITCH_COLLAR_OD / 2)
+
+
 def _bb_overlap(a, b) -> bool:
     p, q = a.BoundingBox(), b.BoundingBox()
     return not (p.xmax < q.xmin or q.xmax < p.xmin or p.ymax < q.ymin or q.ymax < p.ymin
@@ -341,12 +346,14 @@ def design_checks(side: int, wp: cq.Workplane, hip) -> dict[str, bool]:
               ("other ab/ad small drum (1.5 mm)", small_drum_envelope(-side))]
     strands = abad_strands(side, P.ABAD_STRAND_TRIM) + abad_strands(-side, 0.0)
     shaft = pitch_shaft(side)
+    collar = pitch_collar(side)
     hit = set()
     for a in SWEEP:
         sw = _swept(s, side, float(a))
         sh = _swept(shaft, side, float(a))
+        cl = _swept(collar, side, float(a))
         for name, o in statics + drives:
-            if name not in hit and (_hits(sw, o) or _hits(sh, o)):
+            if name not in hit and (_hits(sw, o) or _hits(sh, o) or _hits(cl, o)):
                 hit.add(name)
         if "strands" not in hit and any(_hits(sw, x) for x in strands):
             hit.add("strands")
@@ -495,7 +502,13 @@ def plane_clearances(end: str, links: list):
     worst_link, worst_rope = (99.0, "none"), (99.0, "none")
     strands = rope_strand_segments(end)
     st_a = pitch_stations("A")
-    components = [("strut bridge A-B", P.PITCH_MOTOR_PLATE_Y1, st_a["back"], bridge_samples(end))]
+    y_col0 = P.CRANK_B_Y0 + P.LINK_THICK + P.PITCH_COLLAR_CLEAR
+    a_col = np.radians(np.arange(0.0, 360.0, 10.0))
+    collar_pts = np.array([[P.PITCH_COLLAR_OD / 2 * math.cos(t), P.PITCH_COLLAR_OD / 2 * math.sin(t)] for t in a_col])
+    components = [
+        ("strut bridge A-B", P.PITCH_MOTOR_PLATE_Y1, st_a["back"], bridge_samples(end)),
+        ("pitch shaft collar", y_col0, y_col0 + P.PITCH_COLLAR_L, collar_pts),
+    ]
     for j in JOINTS:
         st = pitch_stations(j)
         housing, strut = plane_samples(P.pitch_motor_clock_deg(end, j), j)

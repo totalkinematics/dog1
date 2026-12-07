@@ -67,6 +67,45 @@ def test_crank_counterbores_clear_drum_b_and_pitch_stack_clears_6704_seals():
         assert not drum.isInside(cq.Vector(bx, by, P.LARGE_DRUM_RIM_THICK - 7.8)), "drum crank hole bottoms out M3x12"
 
 
+def test_pitch_shaft_collar_clears_links_and_ab_ad_sweep():
+    """Council R1 OPUS-R1-1: The DIN 705 20 x 32 x 14 mm shaft collar outboard of Crank B on the 80.0 mm pitch shaft
+    must clear the rear distal link and foot over all D12/D19 poses and clear torso/ab-ad parts over ab/ad +/-30 deg."""
+    import numpy as np
+
+    from cad import build_carrier as K
+    from cad.build_chassis import cam_mount, core_half, tof_mount
+    from cad.build_hip import _swept, abad_motor, hip_block_front, small_drum_envelope
+
+    assert P.PITCH_COLLAR_L >= 14.0
+    assert P.PITCH_COLLAR_OD >= 32.0
+    y0 = P.CRANK_B_Y0 + P.LINK_THICK + P.PITCH_COLLAR_CLEAR
+    y1 = y0 + P.PITCH_COLLAR_L
+    assert P.PITCH_SHAFT_Y1 >= y1 - 1e-9
+
+    # Link sweep over all allowed D12/D19 poses (rear distal link overlaps y0..y1).
+    angles = np.linspace(0.0, 2.0 * math.pi, 72, endpoint=False)
+    r_col = P.PITCH_COLLAR_OD / 2
+    pts = np.array([[r_col * math.cos(a), r_col * math.sin(a)] for a in angles] + [[0.0, 0.0]])
+    for lname, ly0, ly1, fn in K.link_bodies():
+        if y0 < ly1 and y1 > ly0:
+            clear = float(fn(pts).min())
+            assert clear >= P.CARRIER_LINK_CLEARANCE_MIN, f"pitch collar clashes with {lname}: {clear:.2f} mm"
+
+    # Ab/ad +/-30 deg sweep of the collar cylinder + lengthened pitch shaft against body & ab/ad hardware.
+    hip = hip_block_front().val()
+    statics = [hip, core_half(front=True).val(), tof_mount().val(), cam_mount().val(),
+               abad_motor(1), abad_motor(-1), small_drum_envelope(1, 0.5), small_drum_envelope(-1)]
+    collar = K.pitch_collar(1)
+    shaft = K.pitch_shaft(1)
+    for a in K.SWEEP:
+        sw_c = _swept(collar, 1, float(a))
+        sw_s = _swept(shaft, 1, float(a))
+        for o in statics:
+            assert not K._hits(sw_c, o), f"pitch collar hits static/drive at ab/ad {a:.0f} deg"
+            assert not K._hits(sw_s, o), f"pitch shaft hits static/drive at ab/ad {a:.0f} deg"
+
+
+
 def test_ebox_pi4_chirality_and_corner_post_m3x25_margin():
     """DOG1-CAD-BOM-DOCS-2 & DOG1-CAD-BOM-DOCS-12: With Pi 4 components up (+Z) and USB/Ethernet facing aft (-X),
     the board is rotated 180 deg about +Z from the standard drawing, placing the GPIO header on -Y, the USB-C power
