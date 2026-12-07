@@ -20,16 +20,39 @@ constexpr uint32_t kImuSpiHz = 3000000u;
 constexpr uint32_t kBeginOpenTimeoutUs = 200000u;
 constexpr uint32_t kBeginWriteTimeoutUs = 50000u;
 constexpr uint32_t kBeginConfigTimeoutUs = 100000u;
+constexpr uint8_t kBeginMaxAttempts = 2u;
 constexpr uint8_t kMaxPacketsPerPoll = 4u;
+// Non-blocking mid-run reset recovery timings (zero delay() calls inside poll()).
+constexpr uint32_t kReenableGraceUs = 25000u;    // wait for trailing boot packet before pulsing RST
+constexpr uint32_t kConfirmTimeoutUs = 50000u;   // wait for GetFeatureResp / GRV after SetFeature
+constexpr uint32_t kRstPulseUs = 10000u;         // BNO086 hardware RST low hold time
+constexpr uint32_t kRstBootTimeoutUs = 250000u;  // max wait for BNO086 INT LOW after RST release
+
+enum class ResetState : uint8_t { Idle, PulseLow, WaitBoot };
 
 sh2_Hal_t gHal = {};
 uint32_t gIntervalUs = 10000u;
+bool gSh2Open = false;
 bool gInBegin = false;
 bool gResetSeen = false;
 bool gNeedReenable = false;
+bool gReenableSent = false;
+bool gWaitFreshReset = false;
+uint32_t gReenableWaitStartUs = 0;
+ResetState gResetState = ResetState::Idle;
+uint32_t gResetStateStartUs = 0;
 bool gHaveSample = false;
 uint32_t gReadCount = 0;
 sh2_SensorValue_t gSample = {};
+
+// BNO086 datasheet Figure 6-6 requires t_cssu >= 100 ns between CS falling and first SCK edge.
+inline void csSetupDelay() {
+#if defined(TEENSYDUINO)
+  delayNanoseconds(200);
+#else
+  delayMicroseconds(1);
+#endif
+}
 
 bool waitForIntUs(uint32_t timeout_us) {
   const uint32_t t0 = micros();
@@ -61,6 +84,7 @@ int spihalRead(sh2_Hal_t*, uint8_t* pBuffer, unsigned len, uint32_t* t_us) {
 
   SPI.beginTransaction(SPISettings(kImuSpiHz, MSBFIRST, SPI_MODE3));
   digitalWrite(pins::kImuCs, LOW);
+  csSetupDelay();
 
   for (uint8_t i = 0; i < 4u; ++i) pBuffer[i] = SPI.transfer(0x00u);
   const uint16_t pkt =
@@ -88,6 +112,7 @@ int spihalWrite(sh2_Hal_t*, uint8_t* pBuffer, unsigned len) {
 
   SPI.beginTransaction(SPISettings(kImuSpiHz, MSBFIRST, SPI_MODE3));
   digitalWrite(pins::kImuCs, LOW);
+  csSetupDelay();
   for (unsigned i = 0; i < len; ++i) SPI.transfer(pBuffer[i]);
   digitalWrite(pins::kImuCs, HIGH);
   SPI.endTransaction();
@@ -95,9 +120,19 @@ int spihalWrite(sh2_Hal_t*, uint8_t* pBuffer, unsigned len) {
 }
 
 void onEvent(void*, sh2_AsyncEvent_t* pEvent) {
-  if (pEvent && pEvent->eventId == SH2_RESET) {
+  if (!pEvent) return;
+  if (pEvent->eventId == SH2_RESET) {
     gResetSeen = true;
+    gWaitFreshReset = false;
     gNeedReenable = true;
+    gReenableSent = false;
+    gReenableWaitStartUs = micros();
+  } else if (pEvent->eventId == SH2_GET_FEATURE_RESP &&
+             pEvent->sh2SensorConfigResp.sensorId == SH2_GAME_ROTATION_VECTOR &&
+             pEvent->sh2SensorConfigResp.sensorConfig.reportInterval_us > 0u) {
+    gNeedReenable = false;
+    gReenableSent = false;
+    gResetState = ResetState::Idle;
   }
 }
 
@@ -107,6 +142,9 @@ void onSensor(void*, sh2_SensorEvent_t* pEvent) {
   if (sh2_decodeSensorEvent(&val, pEvent) == SH2_OK && val.sensorId == SH2_GAME_ROTATION_VECTOR) {
     gSample = val;
     gHaveSample = true;
+    gNeedReenable = false;
+    gReenableSent = false;
+    gResetState = ResetState::Idle;
   }
 }
 
@@ -114,6 +152,13 @@ int enableGameRotation() {
   sh2_SensorConfig_t cfg{};
   cfg.reportInterval_us = gIntervalUs;
   return sh2_setSensorConfig(SH2_GAME_ROTATION_VECTOR, &cfg);
+}
+
+void closeIfOpen() {
+  if (gSh2Open) {
+    sh2_close();
+    gSh2Open = false;
+  }
 }
 
 }  // namespace
@@ -134,39 +179,100 @@ bool begin(uint16_t interval_ms) {
   gHal.write = spihalWrite;
   gHal.getTimeUs = spihalGetTimeUs;
 
-  gInBegin = true;
-  gResetSeen = false;
-  gNeedReenable = false;
-  gHaveSample = false;
-  gReadCount = 0;
+  closeIfOpen();
 
-  if (sh2_open(&gHal, onEvent, nullptr) != SH2_OK || !gResetSeen) {
-    sh2_close();
+  for (uint8_t attempt = 0; attempt < kBeginMaxAttempts; ++attempt) {
+    gInBegin = true;
+    gResetSeen = false;
+    gNeedReenable = false;
+    gReenableSent = false;
+    gWaitFreshReset = false;
+    gResetState = ResetState::Idle;
+    gHaveSample = false;
+    gReadCount = 0;
+
+    const int open_rc = sh2_open(&gHal, onEvent, nullptr);
+    if (open_rc != SH2_OK) {
+      // Never call sh2_close() when sh2_open() failed: _sh2.pShtp may be NULL (sh2.c:1724-1726, NEON-2).
+      gInBegin = false;
+      return false;
+    }
+    gSh2Open = true;
+    if (!gResetSeen) {
+      closeIfOpen();
+      gInBegin = false;
+      return false;
+    }
+
+    sh2_setSensorCallback(onSensor, nullptr);
+    const uint32_t t0 = micros();
+    int rc = enableGameRotation();
+    while (rc != SH2_OK && (micros() - t0) < kBeginConfigTimeoutUs) {
+      if (digitalRead(pins::kImuInt) == LOW) {
+        sh2_service();
+      }
+      rc = enableGameRotation();
+    }
     gInBegin = false;
-    return false;
+    if (rc == SH2_OK) {
+      gNeedReenable = false;
+      gReenableSent = false;
+      return true;
+    }
+    // Boot packets drained before SetFeature succeeded (e.g. ResetComplete preceded Advert and left
+    // INT HIGH): close cleanly and retry once with a fresh hardware reset inside spihalOpen().
+    closeIfOpen();
   }
-
-  sh2_setSensorCallback(onSensor, nullptr);
-  const uint32_t t0 = micros();
-  int rc = enableGameRotation();
-  while (rc != SH2_OK && (micros() - t0) < kBeginConfigTimeoutUs) {
-    sh2_service();
-    rc = enableGameRotation();
-  }
-  gInBegin = false;
-  if (rc != SH2_OK) {
-    sh2_close();
-    return false;
-  }
-  gNeedReenable = false;
-  return true;
+  return false;
 }
 
 bool poll(float& roll_rad, float& pitch_rad) {
-  if (digitalRead(pins::kImuInt) != LOW) return false;
+  const uint32_t now_us = micros();
 
-  if (gNeedReenable) {
-    if (enableGameRotation() == SH2_OK) gNeedReenable = false;
+  // Strictly non-blocking hardware RST recovery state machine (zero delay() calls):
+  // if a mid-run reset drained all boot packets with INT HIGH before SetFeature(0x08) was
+  // confirmed, pulse kImuRst across successive 1 kHz ticks so BNO086 emits a fresh boot burst.
+  if (gResetState == ResetState::PulseLow) {
+    if ((now_us - gResetStateStartUs) >= kRstPulseUs) {
+      digitalWrite(pins::kImuRst, HIGH);
+      gResetState = ResetState::WaitBoot;
+      gResetStateStartUs = now_us;
+    }
+    return false;
+  }
+  if (gResetState == ResetState::WaitBoot) {
+    if (digitalRead(pins::kImuInt) == LOW) {
+      gResetState = ResetState::Idle;
+    } else {
+      if ((now_us - gResetStateStartUs) >= kRstBootTimeoutUs) {
+        gResetState = ResetState::Idle;
+        gReenableWaitStartUs = now_us;
+      }
+      return false;
+    }
+  }
+
+  if (digitalRead(pins::kImuInt) != LOW) {
+    if (gNeedReenable) {
+      const uint32_t wait_us = gReenableSent ? kConfirmTimeoutUs : kReenableGraceUs;
+      if ((now_us - gReenableWaitStartUs) >= wait_us) {
+        digitalWrite(pins::kImuRst, LOW);
+        gResetState = ResetState::PulseLow;
+        gResetStateStartUs = now_us;
+        gReenableSent = false;
+        gWaitFreshReset = true;
+      }
+    }
+    return false;
+  }
+
+  // If a prior tick saw SH2_RESET and left SetFeature pending, send it now while INT is LOW
+  // (unless we pulsed RST and are waiting for the fresh SH2_RESET after Advert).
+  if (gNeedReenable && !gReenableSent && !gWaitFreshReset) {
+    if (enableGameRotation() == SH2_OK) {
+      gReenableSent = true;
+      gReenableWaitStartUs = micros();
+    }
   }
 
   gHaveSample = false;
@@ -174,6 +280,15 @@ bool poll(float& roll_rad, float& pitch_rad) {
     const uint32_t before = gReadCount;
     sh2_service();
     if (gHaveSample) break;
+    // Send SetFeature(0x08) immediately when SH2_RESET arrives during a multi-packet boot burst
+    // ([Advert, ResetComplete, UnsolicitedInit]) while INT is still LOW (NEON-2, OPUS-1).
+    if (gNeedReenable && !gReenableSent && !gWaitFreshReset && digitalRead(pins::kImuInt) == LOW) {
+      if (enableGameRotation() == SH2_OK) {
+        gReenableSent = true;
+        gReenableWaitStartUs = micros();
+        break;
+      }
+    }
     if (gReadCount == before) break;  // INT stuck low with invalid SPI frame: avoid spinning
   }
   if (!gHaveSample) return false;

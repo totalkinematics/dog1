@@ -39,6 +39,9 @@ IMU_HOST_HARNESS = r"""
 #include "SPI.h"
 #include "board_pins.h"
 #include "sensors_hw.h"
+extern "C" {
+#include "shtp.h"
+}
 
 namespace fake {
 uint32_t gMillis = 0;
@@ -48,8 +51,17 @@ uint32_t gSpiTxCount = 0;
 uint32_t gLastSpiHz = 0;
 uint8_t gLastSpiMode = 0;
 int gIntLevel = HIGH;
+int gRstLevel = HIGH;
+uint32_t gRstLowPulses = 0;
 bool gStuckLowJunk = false;
 uint8_t gJunkByte = 0xFF;
+
+// Track CS setup delay (t_cssu >= 100 ns, BNO086 datasheet Figure 6-6).
+bool gCsWaitingForSetupDelay = false;
+bool gSawSetupDelayBeforeFirstByte = true;
+
+// Optional callback when kImuRst goes LOW -> HIGH (simulating BNO086 rebooting after RST).
+void (*gOnHardwareReset)() = nullptr;
 
 struct Packet {
   std::vector<uint8_t> bytes;
@@ -79,7 +91,7 @@ std::vector<uint8_t> makeShtp(uint8_t chan, uint8_t seq, const std::vector<uint8
 }
 
 // Minimal SHTP advertisement exposing executable/device (ch 1), sensorhub/control (ch 2),
-// sensorhub/inputNormal (ch 3) with Game Rotation Vector report 0x08 length 16.
+// sensorhub/inputNormal (ch 3) with Game Rotation Vector report 0x08 length 16 & GetFeatureResp 0xFC length 17.
 std::vector<uint8_t> makeAdvert(uint8_t seq) {
   std::vector<uint8_t> p;
   p.push_back(0x00); // RESP_ADVERTISE
@@ -102,7 +114,43 @@ std::vector<uint8_t> makeAdvert(uint8_t seq) {
   tlv(0x06, {0x03});                   // TAG_NORMAL_CHANNEL
   tlv(0x09, str("inputNormal"));       // TAG_CHANNEL_NAME
   // Sensorhub report lengths (TAG_SH2_REPORT_LENGTHS = 0x81): (reportId, len) pairs
-  tlv(0x81, {0x08, 16, 0xFB, 5});
+  tlv(0x81, {0x08, 16, 0xFB, 5, 0xFC, 17, 0xF1, 16});
+  return makeShtp(0, seq, p);
+}
+
+// Split SHTP advertisements to test controlChan == 0xFF when ResetComplete arrives before sensorhub Advert.
+std::vector<uint8_t> makeExecOnlyAdvert(uint8_t seq) {
+  std::vector<uint8_t> p;
+  p.push_back(0x00); // RESP_ADVERTISE
+  auto tlv = [&](uint8_t tag, const std::vector<uint8_t>& v) {
+    p.push_back(tag);
+    p.push_back(static_cast<uint8_t>(v.size()));
+    p.insert(p.end(), v.begin(), v.end());
+  };
+  auto str = [](const char* s) { return std::vector<uint8_t>(s, s + std::strlen(s) + 1); };
+  tlv(0x01, {0x01, 0x00, 0x00, 0x00}); // TAG_GUID: executable
+  tlv(0x08, str("executable"));
+  tlv(0x06, {0x01});
+  tlv(0x09, str("device"));
+  return makeShtp(0, seq, p);
+}
+
+std::vector<uint8_t> makeSensorhubAdvert(uint8_t seq) {
+  std::vector<uint8_t> p;
+  p.push_back(0x00); // RESP_ADVERTISE
+  auto tlv = [&](uint8_t tag, const std::vector<uint8_t>& v) {
+    p.push_back(tag);
+    p.push_back(static_cast<uint8_t>(v.size()));
+    p.insert(p.end(), v.begin(), v.end());
+  };
+  auto str = [](const char* s) { return std::vector<uint8_t>(s, s + std::strlen(s) + 1); };
+  tlv(0x01, {0x02, 0x00, 0x00, 0x00}); // TAG_GUID: sensorhub
+  tlv(0x08, str("sensorhub"));
+  tlv(0x06, {0x02});
+  tlv(0x09, str("control"));
+  tlv(0x06, {0x03});
+  tlv(0x09, str("inputNormal"));
+  tlv(0x81, {0x08, 16, 0xFB, 5, 0xFC, 17, 0xF1, 16});
   return makeShtp(0, seq, p);
 }
 
@@ -111,7 +159,23 @@ std::vector<uint8_t> makeResetComplete(uint8_t seq) {
 }
 
 std::vector<uint8_t> makeUnsolicitedInit(uint8_t seq) {
-  return makeShtp(2, seq, {0xF1, 0x84, 0x00, 0x01});
+  std::vector<uint8_t> p(16, 0);
+  p[0] = 0xF1; // SENSORHUB_COMMAND_RESP
+  p[1] = seq;
+  p[2] = 0x84; // SH2_CMD_INITIALIZE | SH2_INIT_UNSOLICITED
+  p[6] = 0x01; // SH2_INIT_SYSTEM
+  return makeShtp(2, seq, p);
+}
+
+std::vector<uint8_t> makeGetFeatureResp(uint8_t seq, uint8_t reportId, uint32_t interval_us) {
+  std::vector<uint8_t> p(17, 0);
+  p[0] = 0xFC; // SENSORHUB_GET_FEATURE_RESP
+  p[1] = reportId;
+  p[5] = static_cast<uint8_t>(interval_us & 0xFF);
+  p[6] = static_cast<uint8_t>((interval_us >> 8) & 0xFF);
+  p[7] = static_cast<uint8_t>((interval_us >> 16) & 0xFF);
+  p[8] = static_cast<uint8_t>((interval_us >> 24) & 0xFF);
+  return makeShtp(2, seq, p);
 }
 
 // Encode a Game Rotation Vector report (0x08, 16 bytes) for quaternion (i, j, k, real) in Q14.
@@ -130,19 +194,33 @@ std::vector<uint8_t> makeGameRv(uint8_t seq, float qi, float qj, float qk, float
   return makeShtp(3, seq, payload);
 }
 
-bool sawSetFeature(uint8_t reportId) {
+size_t countSetFeature(uint8_t reportId) {
+  size_t n = 0;
   for (const auto& tx : gTxLog) {
-    if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == reportId) return true;
+    if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == reportId) ++n;
   }
-  return false;
+  return n;
 }
+bool sawSetFeature(uint8_t reportId) { return countSetFeature(reportId) > 0; }
 } // namespace fake
 
 void pinMode(uint8_t, uint8_t) {}
 void digitalWrite(uint8_t pin, uint8_t val) {
+  if (pin == dog1::pins::kImuRst) {
+    if (fake::gRstLevel == HIGH && val == LOW) {
+      ++fake::gRstLowPulses;
+      fake::gRxQueue.clear();
+      fake::gIntLevel = HIGH;
+    } else if (fake::gRstLevel == LOW && val == HIGH) {
+      if (fake::gOnHardwareReset) fake::gOnHardwareReset();
+    }
+    fake::gRstLevel = val;
+    return;
+  }
   if (pin == dog1::pins::kImuCs) {
     if (val == LOW) {
       fake::gInTransfer = true;
+      fake::gCsWaitingForSetupDelay = true;
       fake::gCurPos = 0;
       fake::gCurTx.clear();
       if (!fake::gRxQueue.empty()) {
@@ -155,6 +233,7 @@ void digitalWrite(uint8_t pin, uint8_t val) {
       ++fake::gSpiTxCount;
     } else if (fake::gInTransfer) {
       fake::gInTransfer = false;
+      fake::gCsWaitingForSetupDelay = false;
       bool nonzero = false;
       for (uint8_t b : fake::gCurTx) if (b != 0) nonzero = true;
       if (nonzero) {
@@ -186,6 +265,7 @@ void delay(uint32_t ms) {
   fake::gMicros += ms * 1000u;
 }
 void delayMicroseconds(uint32_t us) {
+  if (fake::gCsWaitingForSetupDelay && us >= 1u) fake::gCsWaitingForSetupDelay = false;
   fake::gMicros += us;
   fake::gMillis = fake::gMicros / 1000;
 }
@@ -198,6 +278,7 @@ void SPIClass::beginTransaction(const SPISettings& s) {
 }
 void SPIClass::endTransaction() {}
 uint8_t SPIClass::transfer(uint8_t b) {
+  if (fake::gCsWaitingForSetupDelay) fake::gSawSetupDelayBeforeFirstByte = false;
   fake::gCurTx.push_back(b);
   uint8_t out = fake::gStuckLowJunk ? fake::gJunkByte : 0x00;
   if (!fake::gStuckLowJunk && fake::gCurPos < fake::gCurRx.size()) out = fake::gCurRx[fake::gCurPos];
@@ -209,28 +290,58 @@ void SPIClass::transfer(void* buf, size_t len) {
   for (size_t i = 0; i < len; ++i) p[i] = transfer(p[i]);
 }
 
+static int dummyOpen(sh2_Hal_t*) { return 0; }
+static void dummyClose(sh2_Hal_t*) {}
+static int dummyRead(sh2_Hal_t*, uint8_t*, unsigned, uint32_t*) { return 0; }
+static int dummyWrite(sh2_Hal_t*, uint8_t*, unsigned len) { return static_cast<int>(len); }
+static uint32_t dummyTime(sh2_Hal_t*) { return 0; }
+
 #define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); return 1; } } while (0)
 
 int main() {
   float roll = 0.0f, pitch = 0.0f;
 
+  // 0. NEON-2: sh2_open() failure (pShtp == nullptr when SHTP instance pool exhausted) must NOT crash sh2_close().
+  sh2_Hal_t dummyHal{dummyOpen, dummyClose, dummyRead, dummyWrite, dummyTime};
+  void* held = shtp_open(&dummyHal);
+  CHECK(held != nullptr, "failed to occupy SHTP instance for null-close test");
+  CHECK(!dog1::imuhw::begin(2), "begin() must return false cleanly when sh2_open() fails");
+  shtp_close(held);
+
   // 1. Unplugged IMU: begin() returns false without hanging.
+  fake::gOnHardwareReset = nullptr;
   fake::gRxQueue.clear();
   fake::gIntLevel = HIGH;
   CHECK(!dog1::imuhw::begin(2), "unplugged IMU must fail begin()");
 
-  // 2. Connected IMU: begin() succeeds at 3 MHz SPI_MODE3 and enables Game Rotation Vector (0x08).
+  // 2a. NEON-2: begin() startup-drain recovery: first reset yields only [Advert, ResetComplete]
+  // (draining INT HIGH before SetFeature); retry hardware reset yields full 3-packet boot burst.
+  static int bootAttempt = 0;
+  bootAttempt = 0;
+  fake::gOnHardwareReset = []() {
+    ++bootAttempt;
+    if (bootAttempt == 1) {
+      fake::pushPacket(fake::makeAdvert(0));
+      fake::pushPacket(fake::makeResetComplete(0));
+    } else {
+      // ResetComplete arrives while controlChan is still 0xFF; sensorhub advert follows before UnsolicitedInit.
+      fake::pushPacket(fake::makeExecOnlyAdvert(0));
+      fake::pushPacket(fake::makeResetComplete(0));
+      fake::pushPacket(fake::makeSensorhubAdvert(1));
+      fake::pushPacket(fake::makeUnsolicitedInit(0));
+    }
+  };
   fake::gTxLog.clear();
-  fake::gRxQueue.clear();
-  fake::pushPacket(fake::makeAdvert(0));
-  fake::pushPacket(fake::makeResetComplete(0));
-  fake::pushPacket(fake::makeUnsolicitedInit(0));
-  CHECK(dog1::imuhw::begin(2), "connected IMU must pass begin()");
+  fake::gSawSetupDelayBeforeFirstByte = true;
+  CHECK(dog1::imuhw::begin(2), "begin() must recover from startup-drain & reversed ResetComplete/Advert order");
+  CHECK(bootAttempt == 2, "begin() should have retried via hardware reset on drained boot burst");
   CHECK(fake::gLastSpiHz == 3000000u, "SPI must run at 3 MHz");
   CHECK(fake::gLastSpiMode == SPI_MODE3, "SPI must use MODE3");
   CHECK(fake::sawSetFeature(0x08), "must enable SH2_GAME_ROTATION_VECTOR (0x08)");
+  CHECK(fake::gSawSetupDelayBeforeFirstByte, "NEON-2: must wait t_cssu >= 100 ns after CS LOW before SPI.transfer()");
 
   // 3. Idle INT == HIGH: poll() must do 0 SPI transfers and 0 delay() calls.
+  fake::gOnHardwareReset = nullptr;
   fake::gRxQueue.clear();
   fake::gIntLevel = HIGH;
   fake::gDelayCalls = 0;
@@ -246,26 +357,104 @@ int main() {
   CHECK(fake::gDelayCalls == 0, "poll read must never call delay()");
   CHECK(std::fabs(roll - wantRoll) < 1e-3f && std::fabs(pitch) < 1e-3f, "roll/pitch mismatch");
 
-  // 5. Mid-run reset followed by disconnect (INT HIGH): must NOT hang or delay().
+  // 5. NEON-2 & OPUS-1 (CRITICAL): Realistic single-tick mid-run reset burst [Advert, ResetComplete, UnsolicitedInit].
+  // Must send SetFeature(0x08) immediately during the same poll() tick (while INT is still LOW) with 0 delay() calls,
+  // and decode subsequent Game Rotation Vector packets cleanly!
   fake::gTxLog.clear();
-  fake::pushPacket(fake::makeResetComplete(1)); // after this packet is read, INT goes HIGH (disconnected!)
-  CHECK(!dog1::imuhw::poll(roll, pitch), "reset packet itself is not a sensor sample");
-  CHECK(!dog1::imuhw::poll(roll, pitch), "disconnected after reset must return false immediately");
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::pushPacket(fake::makeAdvert(1));
+  fake::pushPacket(fake::makeResetComplete(1));
+  fake::pushPacket(fake::makeUnsolicitedInit(1));
+  CHECK(!dog1::imuhw::poll(roll, pitch), "reset burst tick itself has no GRV sample");
+  CHECK(fake::gDelayCalls == 0, "mid-run reset burst recovery must never call delay()");
+  CHECK(fake::sawSetFeature(0x08), "NEON-2/OPUS-1: single-tick [Advert, ResetComplete, UnsolicitedInit] burst MUST send SetFeature(0x08)");
+  // Queue a GRV sample to confirm recovery & clear gNeedReenable.
+  const float wantPitch = -0.15f;
+  fake::pushPacket(fake::makeGameRv(2, 0.0f, std::sin(wantPitch / 2.0f), 0.0f, std::cos(wantPitch / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "GRV sample after mid-run reset must decode");
+  CHECK(std::fabs(pitch - wantPitch) < 1e-3f && std::fabs(roll) < 1e-3f, "post-reset pitch/roll mismatch");
+  // Now idle for 200 ms: since GRV confirmed re-enable, zero RST pulses should happen.
+  for (int t = 0; t < 200; ++t) {
+    fake::gMicros += 1000;
+    CHECK(!dog1::imuhw::poll(roll, pitch), "idle tick must return false");
+  }
+  CHECK(fake::gRstLowPulses == 0u, "confirmed re-enable must not spuriously pulse kImuRst");
+
+  // 6. NEON-2 & OPUS-1: Drained mid-run reset ([Advert, ResetComplete] only, INT goes HIGH immediately!).
+  // Non-blocking kImuRst state machine must asynchronously pulse RST (0 delay() calls) so BNO086 emits
+  // a fresh boot burst and SetFeature(0x08) succeeds!
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = []() {
+    fake::pushPacket(fake::makeAdvert(3));
+    fake::pushPacket(fake::makeResetComplete(3));
+    fake::pushPacket(fake::makeUnsolicitedInit(3));
+  };
+  fake::pushPacket(fake::makeAdvert(2));
+  fake::pushPacket(fake::makeResetComplete(2));
+  CHECK(!dog1::imuhw::poll(roll, pitch), "2-packet reset burst has no GRV sample");
+  CHECK(fake::gIntLevel == HIGH, "2-packet burst leaves INT HIGH");
+  for (int t = 0; t < 60 && !fake::sawSetFeature(0x08); ++t) {
+    fake::gMicros += 1000;
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gDelayCalls == 0, "async RST recovery must never call delay()");
+  CHECK(fake::gRstLowPulses >= 1u, "drained mid-run reset must pulse kImuRst asynchronously");
+  CHECK(fake::sawSetFeature(0x08), "async RST recovery must send SetFeature(0x08) on fresh boot burst");
+  // Confirm GetFeatureResp(0x08) clears gNeedReenable even before the first GRV sample.
+  fake::pushPacket(fake::makeGetFeatureResp(4, 0x08, 2000u));
+  (void)dog1::imuhw::poll(roll, pitch);
+  const uint32_t rstAfterConfirm = fake::gRstLowPulses;
+  for (int t = 0; t < 100; ++t) {
+    fake::gMicros += 1000;
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gRstLowPulses == rstAfterConfirm, "GetFeatureResp(0x08) must clear re-enable pending state");
+
+  // 7. OPUS-1: Unconfirmed SetFeature(0x08) (bus glitch dropped write, no GetFeatureResp / GRV arrives)
+  // must re-trigger non-blocking RST recovery and re-send SetFeature(0x08).
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::pushPacket(fake::makeAdvert(5));
+  fake::pushPacket(fake::makeResetComplete(5));
+  fake::pushPacket(fake::makeUnsolicitedInit(5));
+  (void)dog1::imuhw::poll(roll, pitch);
+  CHECK(fake::countSetFeature(0x08) == 1u, "first SetFeature sent immediately");
+  for (int t = 0; t < 100 && fake::countSetFeature(0x08) < 2u; ++t) {
+    fake::gMicros += 1000;
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gDelayCalls == 0, "unconfirmed re-enable retry must never call delay()");
+  CHECK(fake::countSetFeature(0x08) >= 2u, "unconfirmed SetFeature must retry via async RST");
+  fake::pushPacket(fake::makeGameRv(6, std::sin(wantRoll / 2.0f), 0.0f, 0.0f, std::cos(wantRoll / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "GRV after unconfirmed retry must decode");
+
+  // 8. Mid-run reset followed by permanent disconnect (INT stays HIGH, RST gets no response): 0 delays, no hang.
+  fake::gOnHardwareReset = nullptr;
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gDelayCalls = 0;
+  fake::pushPacket(fake::makeResetComplete(7));
+  CHECK(!dog1::imuhw::poll(roll, pitch), "reset+disconnect tick 1 must return false");
+  for (int t = 0; t < 50; ++t) {
+    fake::gMicros += 1000;
+    CHECK(!dog1::imuhw::poll(roll, pitch), "disconnected IMU must return false immediately");
+  }
   CHECK(fake::gDelayCalls == 0, "reset+disconnect must never block or call delay()");
 
-  // 6. Mid-run reset while connected: next INT LOW re-enables 0x08 asynchronously with 0 delays!
-  fake::gTxLog.clear();
-  fake::pushPacket(fake::makeUnsolicitedInit(2));
-  (void)dog1::imuhw::poll(roll, pitch);
-  CHECK(fake::gDelayCalls == 0, "async re-enable must never call delay()");
-  CHECK(fake::sawSetFeature(0x08), "async re-enable must send SetFeature(0x08) on next INT LOW");
-
-  // 7. INT stuck LOW with garbage 0xFF on MISO: bounded work, 0 delays.
+  // 9. INT stuck LOW with garbage 0xFF on MISO: bounded work, 0 delays.
   fake::gStuckLowJunk = true;
   fake::gSpiTxCount = 0;
+  fake::gDelayCalls = 0;
   CHECK(!dog1::imuhw::poll(roll, pitch), "junk 0xFFFF must not report valid sample");
   CHECK(fake::gDelayCalls == 0, "junk INT LOW must never call delay()");
   CHECK(fake::gSpiTxCount <= 4u, "poll work must be strictly bounded per tick");
+  CHECK(fake::gSawSetupDelayBeforeFirstByte, "every SPI transfer must observe t_cssu setup delay");
 
   std::printf("OK\n");
   return 0;
