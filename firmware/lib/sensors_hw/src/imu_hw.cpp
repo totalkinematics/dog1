@@ -236,8 +236,13 @@ bool begin(uint16_t interval_ms) {
     }
     gInBegin = false;
     if (rc == SH2_OK) {
-      gNeedReenable = false;
-      gReenableSent = false;
+      // SH2_OK only proves SetFeature(0x08) bytes were clocked out over SPI, not that BNO086
+      // received and enabled GRV (sh2.c:837-840, OPUS-R5-1). Arm the same non-blocking
+      // confirmation window used for mid-run resets so a dropped boot write recovers via async RST.
+      gNeedReenable = true;
+      gReenableSent = true;
+      gWaitFreshReset = false;
+      gReenableWaitStartUs = micros();
       return true;
     }
     // Boot packets drained before SetFeature succeeded (e.g. ResetComplete preceded Advert and left
@@ -254,8 +259,8 @@ bool poll(float& roll_rad, float& pitch_rad) {
   const uint32_t now_us = micros();
 
   // Strictly non-blocking hardware RST recovery state machine (zero delay() calls):
-  // if a mid-run reset drained all boot packets with INT HIGH before SetFeature(0x08) was
-  // confirmed, pulse kImuRst across successive 1 kHz ticks so BNO086 emits a fresh boot burst.
+  // if a boot or mid-run SetFeature(0x08) goes unconfirmed (or a mid-run reset drained all boot
+  // packets with INT HIGH), pulse kImuRst across successive 1 kHz ticks for a fresh boot burst.
   if (gResetState == ResetState::PulseLow) {
     if ((now_us - gResetStateStartUs) >= kRstPulseUs) {
       digitalWrite(pins::kImuRst, HIGH);

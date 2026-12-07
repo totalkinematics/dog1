@@ -62,6 +62,8 @@ bool gSawSetupDelayBeforeFirstByte = true;
 
 // Optional callback when kImuRst goes LOW -> HIGH (simulating BNO086 rebooting after RST).
 void (*gOnHardwareReset)() = nullptr;
+// Optional callback when a non-zero SPI TX packet finishes (CS goes HIGH).
+void (*gOnTxPacket)(const std::vector<uint8_t>&) = nullptr;
 
 struct Packet {
   std::vector<uint8_t> bytes;
@@ -269,6 +271,7 @@ void digitalWrite(uint8_t pin, uint8_t val) {
         if (fake::gCurTx.size() >= 6 && fake::gCurTx[2] == 0 && fake::gCurTx[4] == 0x00 && fake::gCurTx[5] == 0x01) {
           fake::pushPacket(fake::makeAdvert(1));
         }
+        if (fake::gOnTxPacket) fake::gOnTxPacket(fake::gCurTx);
       }
     }
   }
@@ -637,6 +640,106 @@ int main() {
   CHECK(!dog1::imuhw::poll(roll, pitch), "CARBON-1: poll() after failed begin() must return false");
   CHECK(fake::gSpiTxCount == 0u, "CARBON-1: poll() when closed must not issue SPI transactions");
   CHECK(fake::gDelayCalls == 0, "CARBON-1: poll() when closed must never call delay()");
+
+  // 11a. OPUS-R5-1: Dropped boot SetFeature(0x08) (wire glitch during setup(), never confirmed by
+  // GetFeatureResp or GRV) must trigger non-blocking async RST recovery and deliver valid GRV
+  // within 100 ms with 0 delay() calls (no permanent ImuStale lockup until power cycle).
+  static int opusr5RstCount = 0;
+  static int opusr5SfSeen = 0;
+  static uint8_t opusr5GrvSeq = 100u;
+  opusr5RstCount = 0;
+  opusr5SfSeen = 0;
+  opusr5GrvSeq = 100u;
+  fake::gStuckLowJunk = false;
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gTxLog.clear();
+  fake::gOnHardwareReset = []() {
+    ++opusr5RstCount;
+    const uint8_t seq = static_cast<uint8_t>(20u + opusr5RstCount);
+    if (opusr5RstCount == 1) {
+      fake::pushPacket(fake::makeAdvert(seq));
+      fake::pushPacket(fake::makeResetComplete(seq));
+      fake::pushPacket(fake::makeUnsolicitedInit(seq));
+    } else {
+      fake::schedulePacket(5000u, fake::makeAdvert(seq));
+      fake::schedulePacket(5000u, fake::makeResetComplete(seq));
+      fake::schedulePacket(5000u, fake::makeUnsolicitedInit(seq));
+    }
+  };
+  fake::gOnTxPacket = [](const std::vector<uint8_t>& tx) {
+    if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == 0x08) {
+      ++opusr5SfSeen;
+      if (opusr5SfSeen >= 2) {
+        // First (boot) SetFeature is dropped; second (post-RST) is honoured and emits GRV.
+        fake::schedulePacket(
+            2000u, fake::makeGameRv(opusr5GrvSeq++, std::sin(0.2f / 2.0f), 0.0f, 0.0f, std::cos(0.2f / 2.0f)));
+      }
+    }
+  };
+  CHECK(dog1::imuhw::begin(2u), "OPUS-R5-1(a): begin() should succeed after clocking out SetFeature(0x08)");
+  CHECK(fake::countSetFeature(0x08) == 1u, "OPUS-R5-1(a): begin() must send initial SetFeature(0x08)");
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  const uint32_t bootDropStartUs = fake::gMicros;
+  bool recoveredGrv = false;
+  roll = 0.0f;
+  pitch = 0.0f;
+  for (int t = 0; t < 100 && !recoveredGrv; ++t) {
+    fake::advanceTick(1000u);
+    if (dog1::imuhw::poll(roll, pitch)) recoveredGrv = true;
+  }
+  const uint32_t bootDropElapsedUs = fake::gMicros - bootDropStartUs;
+  CHECK(recoveredGrv, "OPUS-R5-1(a): dropped boot SetFeature(0x08) must recover GRV within 100 ms");
+  CHECK(bootDropElapsedUs <= 100000u, "OPUS-R5-1(a): boot recovery exceeded 100 ms");
+  CHECK(fake::gDelayCalls == 0u, "OPUS-R5-1(a): boot recovery must never call delay()");
+  CHECK(fake::gRstLowPulses == 1u, "OPUS-R5-1(a): dropped boot SetFeature must recover in exactly 1 RST pulse");
+  CHECK(fake::countSetFeature(0x08) == 2u, "OPUS-R5-1(a): dropped boot SetFeature must re-issue SetFeature(0x08)");
+  CHECK(std::fabs(roll - wantRoll) < 1e-3f && std::fabs(pitch) < 1e-3f, "OPUS-R5-1(a): recovered roll/pitch mismatch");
+  // Once GRV confirms recovery, staying idle for 120 ms must trigger 0 additional RST pulses.
+  for (int t = 0; t < 120; ++t) {
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gRstLowPulses == 1u, "OPUS-R5-1(a): post-recovery idle must not emit spurious RST pulses");
+
+  // 11b. OPUS-R5-1: Honoured boot SetFeature(0x08) (GRV arrives promptly at +2 ms) must clear
+  // boot confirmation cleanly with 0 RST pulses and 0 extra SetFeature writes.
+  opusr5RstCount = 0;
+  opusr5SfSeen = 0;
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gTxLog.clear();
+  fake::gOnHardwareReset = []() {
+    ++opusr5RstCount;
+    fake::pushPacket(fake::makeAdvert(30));
+    fake::pushPacket(fake::makeResetComplete(30));
+    fake::pushPacket(fake::makeUnsolicitedInit(30));
+  };
+  fake::gOnTxPacket = [](const std::vector<uint8_t>& tx) {
+    if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == 0x08) {
+      ++opusr5SfSeen;
+      fake::schedulePacket(
+          2000u, fake::makeGameRv(opusr5GrvSeq++, 0.0f, std::sin(-0.15f / 2.0f), 0.0f, std::cos(-0.15f / 2.0f)));
+    }
+  };
+  CHECK(dog1::imuhw::begin(2u), "OPUS-R5-1(b): begin() should succeed");
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  bool honouredGrv = false;
+  roll = 0.0f;
+  pitch = 0.0f;
+  for (int t = 0; t < 200; ++t) {
+    fake::advanceTick(1000u);
+    if (dog1::imuhw::poll(roll, pitch)) honouredGrv = true;
+  }
+  CHECK(honouredGrv, "OPUS-R5-1(b): honoured boot SetFeature must deliver GRV");
+  CHECK(std::fabs(pitch - wantPitch) < 1e-3f && std::fabs(roll) < 1e-3f, "OPUS-R5-1(b): roll/pitch mismatch");
+  CHECK(fake::gRstLowPulses == 0u, "OPUS-R5-1(b): honoured boot SetFeature must emit 0 RST pulses");
+  CHECK(fake::countSetFeature(0x08) == 1u, "OPUS-R5-1(b): honoured boot SetFeature must not re-send SetFeature");
+  CHECK(fake::gDelayCalls == 0u, "OPUS-R5-1(b): honoured boot polling must never call delay()");
+  fake::gOnTxPacket = nullptr;
+  fake::gOnHardwareReset = nullptr;
 
   std::printf("OK\n");
   return 0;
