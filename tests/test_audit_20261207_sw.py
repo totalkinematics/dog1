@@ -1196,6 +1196,7 @@ def test_entering_joint_mode_from_trot_settles_at_arming_rate():
         "controlTick must settle on both Joint->Stand/Trot and Stand/Trot->Joint transitions"
     )
     assert "gSettling = true;" in tick and "gGait.reset();" in tick
+    assert "dog1::stepTargets(gTarget, req, have, kDt, gSettling, gRejected)" in tick
 
     # Verify settling step size from a real mid-trot pose to a stale snapshot stays <= ARM_SPEED_MAX_RAD_S * dt.
     stance = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)])
@@ -1205,7 +1206,7 @@ def test_entering_joint_mode_from_trot_settles_at_arming_rate():
     mid_stride = np.array([fw.ik(leg, feet[leg]) for leg in range(4)])
     assert all(fw.allowed(leg, mid_stride[leg]) for leg in range(4))
     arm_step = P.ARM_SPEED_MAX_RAD_S * 0.001
-    nxt, reached, rejected = fw.step_targets(mid_stride, stance, [True] * 4, arm_step)
+    nxt, reached, rejected = fw.step_targets(mid_stride, stance, [True] * 4, 0.001, settling=True)
     assert not reached and rejected == 0
     assert np.abs(nxt - mid_stride).max() <= arm_step + 1e-6
 
@@ -1321,7 +1322,8 @@ def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
 
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
     report = main_src.split("lastReport = nowMs;", 1)[1]
-    assert "CAN rx dropped" in report and "dog1::canhw::rxDropped()" in report
+    usb_fmt = (ROOT / "firmware" / "src" / "usb_report.cpp").read_text()
+    assert "CAN rx dropped" in usb_fmt and "dog1::canhw::rxDropped()" in report
 
     inc = tmp_path / "inc"
     inc.mkdir()
@@ -1662,7 +1664,7 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
     from dog1_pi.link import FLAG_ENABLE, Command, GaitMode, i16
     from sim import firmware_lib as fw
     from sim import model as M
-    from sim.sim_server import MODE_ACTIVE, MODE_FAULT, SimRobot
+    from sim.sim_server import MODE_ACTIVE, MODE_FAULT, MODE_HOLDING, SimRobot
 
     a, b = socket.socketpair()
     for s in (a, b):
@@ -1688,40 +1690,57 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
         assert robot.mode == MODE_FAULT, f"expected Pose fault on folded FR leg, got mode {robot.mode}"
         assert (robot.sup.fault(), robot.sup.fault_node()) == (3, 4), (robot.sup.fault(), robot.sup.fault_node())
 
-        # (B) Fresh robot in an allowed pose offset from neutral -> arming must settle at <= 1 rad/s.
+        # (B) Fresh robot in an allowed pose offset from neutral -> Idle->Active MUST capture
+        # measured qpos into targets (do NOT hand-set ctl.targets; OPUS-R4-6 M1) and settle <= 1 rad/s.
         robot = SimRobot(b, lambda _: None, fps=0.0)
         robot._setup()
         stance = M.stand_joints()
         offset_q = {leg: stance[leg] + np.radians([0.0, -15.0, 15.0]) for leg in M.LEGS}
         assert all(fw.allowed(i, offset_q[leg]) for i, leg in enumerate(M.LEGS))
-        for leg, q in offset_q.items():
-            M.set_leg(robot.model, robot.data, leg, q)
-            robot.ctl.targets[leg] = q.copy()
-            for j, val in zip(M.JOINTS, q):
-                robot.data.ctrl[M.ctrl_index(robot.model, leg, j)] = float(val)
-        mujoco.mj_forward(robot.model, robot.data)
 
+        # Let supervisor see initial disable in Idle while ctl.targets remains at stale stance.
         a.send(Command(seq=3, flags=0, gait=GaitMode.STAND).encode())
         for _ in range(12):
             robot._tick()
+
+        # Place measured leg qpos at offset_q while leaving ctl.targets stale at stance.
+        for leg, q in offset_q.items():
+            M.set_leg(robot.model, robot.data, leg, q)
+        mujoco.mj_forward(robot.model, robot.data)
+        stale_gap = max(float(np.abs(robot.ctl.targets[leg] - offset_q[leg]).max()) for leg in M.LEGS)
+        assert stale_gap > math.radians(10.0), "setup must leave ctl.targets stale before arming"
+
         a.send(Command(seq=4, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
-        # Wait for Idle -> Active (which captures measured qpos into targets) and closed_loop_confirmed().
+        # First tick with enable transitions Idle -> Active and must capture measured qpos (< 1 deg).
+        robot._tick()
+        assert robot.mode == MODE_ACTIVE and robot.settling is True
+        captured_targets = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+        measured_offset = np.concatenate([offset_q[leg] for leg in M.LEGS])
+        stance_vec = np.concatenate([stance[leg] for leg in M.LEGS])
+        assert float(np.abs(captured_targets - measured_offset).max()) < math.radians(1.0), (
+            "OPUS-R4-6 M1: Idle->Active did not capture measured qpos into ctl.targets"
+        )
+        assert float(np.abs(captured_targets - stance_vec).max()) > math.radians(10.0), (
+            "OPUS-R4-6 M1: ctl.targets stayed at stale stance instead of captured pose"
+        )
+
+        # Wait for closed_loop_confirmed() so active control ticks begin settling.
         for _ in range(15):
-            robot._tick()
-            if robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed():
+            if robot.sup.closed_loop_confirmed():
                 break
+            robot._tick()
         assert robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed()
         arm_step = P.ARM_SPEED_MAX_RAD_S * robot.ctl.dt
-        moved = False
-        for k in range(30):
+        peak_step = 0.0
+        for _ in range(30):
             prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
             robot._tick()
             cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
             step = float(np.abs(cur - prev).max())
+            peak_step = max(peak_step, step)
             if step > 1e-6:
-                moved = True
                 assert step <= arm_step + 1e-5, f"arming slewed at {step / robot.ctl.dt:.2f} rad/s (expected <= 1.0)"
-        assert robot.mode == MODE_ACTIVE and moved and getattr(robot, "settling", False) is True
+        assert robot.mode == MODE_ACTIVE and peak_step >= 0.5 * arm_step and robot.settling is True
 
         # Finish settling into Stand.
         seq = 5
@@ -1763,6 +1782,7 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
         assert robot.settling is False
 
         a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        seq += 1
         moved_back = False
         for _ in range(20):
             prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
@@ -1773,6 +1793,63 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
                 moved_back = True
                 assert step <= arm_step + 1e-5, f"Joint->Stand snapped at {step / robot.ctl.dt:.2f} rad/s"
         assert moved_back and robot.settling is True
+
+        # Finish Joint -> Stand settling before testing Holding -> Active.
+        for k in range(600):
+            if k % 50 == 0:
+                a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+                seq += 1
+            robot._tick()
+            if not robot.settling:
+                break
+        assert robot.settling is False
+
+        # (D) Holding -> Active (OPUS-R4-6 M2, M3): trot mid-stride, let commands lapse into Holding,
+        # then re-arm directly Holding -> Active via an in-tick enable edge. Must re-enter settling
+        # (<= 1 rad/s) AND reset the gait phase to 0.
+        for k in range(200):
+            if k % 40 == 0:
+                a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.TROT, vx_mm_s=400).encode())
+                seq += 1
+            robot._tick()
+        assert robot.mode == MODE_ACTIVE and robot.ctl.gait.moving and robot.ctl.gait.phase > 0.1
+        mid_trot_gap = float(np.abs(np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS]) - stance_vec).max())
+        assert mid_trot_gap > 0.05, f"expected mid-trot displacement from stance, got {mid_trot_gap}"
+
+        # Lapse commands past COMMAND_TIMEOUT_MS -> enter Holding with non-zero gait phase.
+        for _ in range(int(P.COMMAND_TIMEOUT_MS) + 20):
+            robot._tick()
+            if robot.mode == MODE_HOLDING:
+                break
+        assert robot.mode == MODE_HOLDING, f"expected MODE_HOLDING after timeout, got {robot.mode}"
+        assert robot.ctl.gait.moving and robot.ctl.gait.phase > 0.1
+
+        # Queue disable + enable back-to-back so Supervisor transitions directly Holding -> Active.
+        a.send(
+            Command(seq=seq & 0xFF, flags=0, gait=GaitMode.TROT, vx_mm_s=400).encode()
+            + Command(seq=(seq + 1) & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.TROT, vx_mm_s=400).encode()
+        )
+        seq += 2
+        prev_hold = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+        robot._tick()
+        assert robot.mode == MODE_ACTIVE, f"expected direct Holding->Active, got {robot.mode}"
+        assert robot.settling is True, "OPUS-R4-6 M2: Holding->Active did not enter settling"
+        assert robot.ctl.gait.phase == 0.0 and not robot.ctl.gait.moving, (
+            f"OPUS-R4-6 M3: Holding->Active did not reset gait (phase={robot.ctl.gait.phase}, moving={robot.ctl.gait.moving})"
+        )
+        first_hold_step = float(np.abs(np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS]) - prev_hold).max())
+        assert first_hold_step <= arm_step + 1e-5, f"Holding->Active snapped at {first_hold_step / robot.ctl.dt:.2f} rad/s"
+
+        peak_hold_step = first_hold_step
+        for _ in range(25):
+            prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            robot._tick()
+            cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            step = float(np.abs(cur - prev).max())
+            peak_hold_step = max(peak_hold_step, step)
+            assert step <= arm_step + 1e-5, f"OPUS-R4-6 M2: Holding->Active slewed at {step / robot.ctl.dt:.2f} rad/s"
+        assert peak_hold_step >= 0.5 * arm_step and robot.settling is True
+        assert robot.ctl.gait.phase == 0.0, "OPUS-R4-6 M3: gait advanced while still settling after Holding->Active"
     finally:
         a.close()
         b.close()
@@ -2197,7 +2274,6 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
     -8 (connect/disarm cleanup, viewer Clear fault blocked, Arm preconditions),
     -10 (malformed #robot-url handled cleanly without stale status), and
     CROSS-13 (?token= scrubbed via history.replaceState)."""
-    import shutil
     import time
 
     from conftest import PY, free_port, stop, wait_port
@@ -2245,6 +2321,55 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             assert cdp.eval("window.dog1.state.keys.size") == 0, "modified key stuck in state.keys"
             assert cdp.eval("window.dog1.state.gait") == "stand", "modified shortcut changed gait"
             assert cdp.eval("window.dog1.arm.state") == "off", "modified Enter armed robot"
+
+            # OPUS-R4-3: holding a drive key while touching Option or Cmd (macOS mutates keyup to '∑'
+            # under Option and suppresses keyup completely under Meta) must never leave a drive key held.
+            cdp.call("Page.bringToFront")
+            cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
+
+            def disp(kind, key, code, vk, modifiers=0, text=""):
+                params = {
+                    "type": kind,
+                    "key": key,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                    "nativeVirtualKeyCode": vk,
+                    "modifiers": modifiers,
+                }
+                if text:
+                    params["text"] = text
+                cdp.call("Input.dispatchKeyEvent", **params)
+
+            # (a) Option+W full sequence: W down, Alt down, keyUp('∑', 'KeyW'), Alt up.
+            disp("keyDown", "w", "KeyW", 87, 0, "w")
+            assert cdp.eval("window.dog1.state.keys.size") == 1 and cdp.eval("window.dog1.drive().vx") > 0
+            disp("keyDown", "Alt", "AltLeft", 18, 1)
+            disp("keyUp", "∑", "KeyW", 87, 1)
+            disp("keyUp", "Alt", "AltLeft", 18, 0)
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "OPUS-R4-3: W stuck after Option sequence"
+            assert cdp.eval("window.dog1.drive()") == {"vx": 0, "vy": 0, "wz": 0}
+
+            # (a2) Option-mutated keyUp alone (no Alt keyDown) still clears via physical e.code.
+            disp("keyDown", "w", "KeyW", 87, 0, "w")
+            assert cdp.eval("window.dog1.state.keys.size") == 1
+            disp("keyUp", "∑", "KeyW", 87, 1)
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "OPUS-R4-3: W stuck after Option-mutated keyUp"
+            assert cdp.eval("window.dog1.drive()") == {"vx": 0, "vy": 0, "wz": 0}
+
+            # (b) Cmd+W sequence (macOS suppresses keyUp for W while Meta is held).
+            disp("keyDown", "w", "KeyW", 87, 0, "w")
+            assert cdp.eval("window.dog1.state.keys.size") == 1 and cdp.eval("window.dog1.drive().vx") > 0
+            disp("keyDown", "Meta", "MetaLeft", 91, 4)
+            disp("keyUp", "Meta", "MetaLeft", 91, 0)
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "OPUS-R4-3: W stuck after Cmd sequence"
+            assert cdp.eval("window.dog1.drive()") == {"vx": 0, "vy": 0, "wz": 0}
+
+            # (c) Window blur drops held drive keys.
+            disp("keyDown", "w", "KeyW", 87, 0, "w")
+            assert cdp.eval("window.dog1.state.keys.size") == 1
+            cdp.eval("window.dispatchEvent(new Event('blur'))")
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "OPUS-R4-3: blur did not drop held drive keys"
+            assert cdp.eval("window.dog1.drive()") == {"vx": 0, "vy": 0, "wz": 0}
 
             # Arm normally, then verify Meta+Escape still disarms immediately.
             cdp.eval("document.getElementById('arm').click()")
@@ -2326,9 +2451,89 @@ def test_main_usb_serial_prints_raw_fsr_counts():
     assert "analogRead(dog1::pins::kFsr[l])" in sense
     assert "gFsrRaw[l]" in sense
     report = main.split("lastReport = nowMs;", 1)[1]
-    assert '", fsr "' in report
+    usb_fmt = (ROOT / "firmware" / "src" / "usb_report.cpp").read_text()
+    assert ", fsr %u %u %u %u" in usb_fmt
     for idx in range(4):
         assert f"gFsrRaw[{idx}]" in report, f"missing gFsrRaw[{idx}] on 1 Hz USB telemetry line"
+
+
+# ---------------------------------------------------------------------------
+# Council R4 doc-sync contracts (OPUS-R4-1, OPUS-R4-4, OPUS-R4-8)
+# ---------------------------------------------------------------------------
+
+def test_docs_match_tof_parameters_single_source_of_truth():
+    """OPUS-R4-1 & OPUS-R4-9: docs/perception.md and docs/decisions.md (D24) must stay aligned
+    with cad/parameters.py VL53L1X distance mode, timing budget, rate, and Short-mode max range."""
+    from cad import parameters as P
+
+    mode = P.TOF_DISTANCE_MODE.lower()
+    budget_ms = P.TOF_TIMING_BUDGET_US // 1000
+    rate_hz = 1000 // P.TOF_PERIOD_MS
+    range_max_mm = int(P.TOF_RANGE_MAX_MM)
+
+    perception = (ROOT / "docs" / "perception.md").read_text()
+    tof_row = next(line for line in perception.splitlines() if line.startswith("| VL53L1X range sensor |"))
+    assert f"| {rate_hz} Hz |" in tof_row, f"perception.md sensor table drifted: {tof_row!r}"
+
+    settings_match = re.search(r"- \*\*Settings\.\*\*(.*?)(?=\n- \*\*|\n---)", perception, re.S)
+    assert settings_match, "missing Settings bullet in docs/perception.md"
+    settings_block = settings_match.group(1)
+    assert f"{mode} distance mode" in settings_block.lower(), settings_block
+    assert f"{budget_ms} ms timing budget" in settings_block, settings_block
+    assert f"{rate_hz} Hz" in settings_block, settings_block
+    assert "15 ms timing budget" not in settings_block
+
+    sim_row = next(line for line in perception.splitlines() if line.startswith("| VL53L1X |"))
+    assert "TOF_RANGE_MAX_MM" in sim_row and str(range_max_mm) in sim_row, sim_row
+
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    d24 = decisions.split("## D24.", 1)[1].split("## D25.", 1)[0]
+    range_match = re.search(r"- \*\*Range\.\*\*(.*?)(?=\n\n|\n\*\*)", d24, re.S)
+    assert range_match, "missing Range bullet in D24"
+    range_block = range_match.group(1)
+    assert f"{mode} distance mode" in range_block.lower(), range_block
+    assert f"{budget_ms} ms timing budget" in range_block, range_block
+    assert f"{rate_hz} Hz" in range_block, range_block
+    assert "15 ms timing budget" not in range_block
+
+
+def test_docs_do_not_claim_unimplemented_usb_link_fallback():
+    """OPUS-R4-4: unless firmware/src/main.cpp reads Pi-Teensy link bytes from USB Serial,
+    docs/wiring.md and docs/decisions.md must state Serial1 (UART) only and USB debug only."""
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    usb_link_implemented = bool(re.search(r"\bSerial\.(?:available|read)\s*\(", main_src))
+    assert not usb_link_implemented, "update this test if a real USB link fallback is added"
+
+    wiring = (ROOT / "docs" / "wiring.md").read_text()
+    sec3 = wiring.split("## 3. Raspberry Pi 4 to Teensy", 1)[1].split("## 4.", 1)[0]
+    assert "or a USB cable" not in sec3, sec3
+    assert "Serial1" in sec3 and "no USB link fallback" in sec3, sec3
+
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    d2 = decisions.split("## D2.", 1)[1].split("## D3.", 1)[0]
+    assert "A USB link" not in d2, d2
+    assert "Serial1" in d2 and "no USB link fallback" in d2, d2
+
+
+def test_docs_d41_matches_systemd_service_sandboxing():
+    """OPUS-R4-8: docs/decisions.md (D41) must accurately describe the systemd sandboxing
+    implemented in firmware/pi/dog1-pi.service and must not claim 'no systemd sandboxing'."""
+    svc = (ROOT / "firmware" / "pi" / "dog1-pi.service").read_text()
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    if "ProtectSystem=" in svc:
+        assert "no systemd sandboxing" not in decisions.lower(), (
+            "docs/decisions.md still says 'no systemd sandboxing' while dog1-pi.service is sandboxed"
+        )
+        d41 = decisions.split("## D41.", 1)[1].split("## D42.", 1)[0]
+        for directive in (
+            "NoNewPrivileges=yes",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "PrivateTmp=yes",
+            "ReadOnlyPaths=/opt/dog1",
+            "RestrictAddressFamilies=",
+        ):
+            assert directive in svc and directive in d41, f"D41 missing systemd directive {directive}"
 
 
 

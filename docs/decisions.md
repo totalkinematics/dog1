@@ -129,9 +129,10 @@ encoding.
 - **Bluetooth stays on.** The primary PL011 on GPIO14/15 keeps serving
   Bluetooth, so a Bluetooth gamepad can pair with the Pi. Wi-Fi carries the
   camera stream and app traffic.
-- **Fallbacks.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8, 10) for the
-  link instead, at the cost of Bluetooth. A USB link (Pi 4 USB-A to the
-  Teensy's micro-USB) also works.
+- **Fallback.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8, 10) for the
+  link instead, at the cost of Bluetooth. The firmware runs the Pi–Teensy link
+  on `Serial1` (UART) only; the Teensy's micro-USB carries the 1 Hz debug text
+  report only (no USB link fallback is implemented).
 
 **Camera software target.**
 
@@ -1128,7 +1129,11 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   than 200 ms, forward motion is blocked. The sensor looks down at the floor, so a
   healthy one always has a return; a reading it marks invalid (covered, blinded, no
   return) is not counted as data (Neon review 2026-12-02, C29).
-- **Range.** 50 Hz, 15 ms timing budget, long distance mode.
+- **Range.** 25 Hz (40 ms period), 33 ms timing budget, Short distance mode (up
+  to 1.36 m dark / 1.35 m bright ambient; amended from the spec's 50 Hz / 15 ms
+  / Long because ST UM2510 requires at least 20 ms Short or 33 ms Long plus a
+  4 ms inter-measurement guard, and Long drops to ~0.73 m in bright ambient,
+  below the 0.965 m beam-centre slant range).
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
@@ -1236,9 +1241,11 @@ it out for inspection.
 carrier and both pitch motors at their D12 clocks (rear carriers mirrored
 fore-aft). Two coaxial crank hinges sit on the pitch axis, a passive hinge at
 each crank tip carries the distal links, and a MuJoCo `connect` equality closes
-the knee. The foot sphere sits at the D11 lateral offset. Joint ranges are the
-spec's per-joint ranges; the coupled D12/D19 limits are applied by the
-firmware guard, as on the robot.
+the knee. The foot sphere sits at the D11 lateral offset. The 12 actuated joints
+carry no MuJoCo `range` or `ctrlrange` hard stops (dog1 has no physical hard
+stops, D43; OPUS-R4-7): the firmware joint guard and D44 arm-pose check are the
+only joint limits, as on the robot, while actuator `forcerange` stays capped at
+`JOINT_TORQUE_MAX`.
 
 **Actuators.** Position actuators at the joints: kp 80 Nm/rad, kv 1 Nm s/rad,
 force limited to the spec's 12 Nm peak, with 0.003 kg m^2 of armature for the
@@ -1674,7 +1681,10 @@ axis watchdog (`axis.hpp`: `enable_watchdog`, `watchdog_timeout`, off by default
 the axis feeds it (`can_simple.cpp`), and when it trips the axis leaves closed loop and sets
 `ERROR_WATCHDOG_TIMER_EXPIRED`. Each driver now runs it at `DRIVER_WATCHDOG_S` = 0.1 s (`docs/calibration.md`
 section 1). The Teensy addresses every node at least every 10 ms in every mode (encoder poll, D37), so only a
-silent Teensy or a broken bus trips it.
+silent Teensy or a broken bus trips it. **Non-blocking `loop()` rule (Council R4, OPUS-R4-2):** no call in
+`loop()` may block for more than a few ms; in particular, the 1 Hz USB debug report formats into a fixed stack
+buffer and writes only when USB is connected (`bool(Serial)`) and `Serial.availableForWrite()` fits the entire
+line, cleanly dropping the debug line otherwise rather than spinning on Teensy's 120 ms USB CDC TX timeout.
 
 **Idle means idle.** The firmware sends Clear_Errors and Set_Axis_State(IDLE) to every node at boot and every
 100 ms while in Idle. A lost Idle frame can no longer leave a joint powered while the app says idle, and the
@@ -1790,8 +1800,17 @@ On loopback with no token, a handshake whose `Origin` is not loopback is refused
 operator's browser cannot drive the robot through an SSH forward or the simulator (Neon review 2026-12-02, M25).
 A forgotten tab still holds the controls, but any other client can stop the robot and take them (D25).
 
+**Systemd sandboxing (Audit 2026-12-07, CROSS-13).** `firmware/pi/dog1-pi.service` still runs as the login user
+(with `SupplementaryGroups=dialout video` for UART3 and the camera) under `NoNewPrivileges=yes`,
+`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `ReadOnlyPaths=/opt/dog1`,
+`ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `RestrictSUIDSGID=yes`,
+`LockPersonality=yes`, and `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK`. That keeps the root
+filesystem, `/opt/dog1`, and user home directories read-only or hidden, blocks privilege escalation and kernel
+changes, and restricts sockets to IP/Unix/netlink while preserving `/dev/video*` and `/dev/tty*`.
+
 Not done, the owner's call: the token goes over the network in clear (`ws://`, in the URL and so in browser
-history), and the service runs as the login user with no systemd sandboxing. Use a network you control.
+history; the app strips `?token=` from the address bar with `history.replaceState` after reading it). Use a
+network you control.
 
 ## D42. Main switch, fuse and trunk wire named (amends D29 wiring; review 2026-12-01, D1E-11)
 

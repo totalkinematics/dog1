@@ -158,9 +158,10 @@ disarm first, so the key does not break the motors' current.
 - **Pi setup.** `firmware/pi/setup_pi.sh` adds `dtoverlay=uart3` and turns off
   the serial console. Bluetooth keeps the primary UART, so a Bluetooth gamepad
   can still pair with the Pi.
-- **Fallbacks.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8 and 10)
-  instead, at the cost of Bluetooth; or a USB cable from a Pi USB-A port to
-  the Teensy's micro-USB.
+- **Fallback.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8 and 10)
+  instead, at the cost of Bluetooth. The firmware runs the Pi–Teensy
+  command/telemetry link on `Serial1` (UART) only; the Teensy's micro-USB
+  carries the 1 Hz debug text report only (no USB link fallback is implemented).
 
 ---
 
