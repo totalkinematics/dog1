@@ -346,6 +346,7 @@ VENT_SLOT_COUNT = 6
 EBOX_FLOOR = 3.0
 EBOX_LID_THICK = 3.0
 EBOX_CORNER_POST = 8.0         # square corner posts carry the lid's M3 inserts
+EBOX_POST_SCREW_RELIEF = 4.0   # coaxial M3 clearance bore below the insert so M3x25 cradle bolts cannot bottom out
 EBOX_MOUNT_X = 80.0            # 4x M3 floor holes into the chassis core top
 EBOX_MOUNT_Y = 38.0
 EBOX_HARNESS_SLOT_X = 50.0     # floor pass-through to the chassis core
@@ -354,7 +355,7 @@ EBOX_HARNESS_SLOT_W = 14.0
 EBOX_SIDE_VENT_Z0 = 4.0        # side and aft vent slot bottom above the floor top
 EBOX_AFT_VENTS_PER_SIDE = 2    # outlet slots each side of the port cutout
 PI4_PORT_CUTOUT_W = 54.0       # aft wall opening for the USB-A / Ethernet stack
-PI4_USBC_FROM_HOLE_END = 11.2  # USB-C centre from the hole-end board edge (-Y edge)
+PI4_USBC_FROM_HOLE_END = 11.2  # USB-C centre from the hole-end board edge (+Y edge when ports face aft)
 PI4_USBC_CUTOUT_W = 14.0       # side wall opening the USB-C plug passes through
 PI4_USBC_CUTOUT_H = 9.0
 PI4_USBC_ABOVE_PCB = 1.6       # USB-C receptacle centre above the PCB top
@@ -472,7 +473,9 @@ LINK_PIN_PRESS_D = LINK_PIN_D - 0.1   # 6 mm pin pressed into a link end
 CRANK_HUB_D = LARGE_DRUM_HUB_D  # crank hub, bolts face to face onto the drum hub
 CRANK_BOLT_CIRCLE_D = 46.0     # 3x M3 into the large drum web
 CRANK_BOLT_COUNT = 3
-CRANK_BORE_D = HIP_SHAFT_D + 2.0   # clears the hip shaft; the drum carries the bearings
+CRANK_BORE_D = 25.5            # clears stationary 6704-2RS inner ring, seal (~25 mm) and 22 mm pitch-shaft spacers
+CRANK_CBORE_D = 6.0            # counterbore for ISO 4762 M3 socket head (5.5 mm OD)
+CRANK_CBORE_DEPTH = 3.5        # recesses 3.0 mm head 0.5 mm below outboard face so Crank A clears Drum B's hub
 
 # Foot (decisions D7): the squash ball sits outboard of the rear distal link,
 # clamped against a TPU cup on a spigot; the FSR sits in the cup under the ball.
@@ -494,7 +497,8 @@ FSR_WIRE_GROOVE_Y = -5.5       # groove offset from the link centreline (foot si
 # --------------------------------------------------------------------------
 M2_CLEAR = 2.4
 M3_CLEAR = 3.4
-M3_HEAD_D = 5.5                # ISO 4762 socket head
+M3_HEAD_D = 5.5                # ISO 4762 socket head diameter
+M3_HEAD_H = 3.0                # ISO 4762 socket head height
 M4_CLEAR = 4.5
 M3_TAP_D = 2.5                 # M3 tapped (self-threading) hole
 M3_INSERT_D = 4.0              # heat-set insert pilot hole
@@ -695,8 +699,10 @@ def abad_drive(side):
 HIP_SPINE_HALF_W = 14.0           # central spine |y| <= this; no ab/ad rim reaches |y| < 20.3
 HIP_SPINE_Z0 = -26.0              # about 4.3 mm above the left ab/ad motor
 HIP_SPINE_Z1 = -6.0               # below the ToF field of view at the spine's front end
-ABAD_PLATE_WEB_W = 20.0           # web from each ab/ad motor plate up to the spine
-ABAD_PLATE_WEB_Z0 = -45.0         # web bottom, inside the plate disc
+ABAD_PLATE_WEB_Y_IN = 3.0         # web inner edge past y = 0 (opposite centreline), 100% inside the spine
+ABAD_PLATE_WEB_W = HIP_SPINE_HALF_W + ABAD_PLATE_WEB_Y_IN   # 17 mm web seated flush under the spine (zero overhang)
+ABAD_PLATE_WEB_Z0 = -45.0         # web bottom, inside the plate disc and 2 mm above the upper M3 motor washers
+ABAD_PLATE_GUSSET_T = 5.0         # drum-side web thickening above the motor bolts/flange (9 mm total neck along X)
 # Outboard 693 support for each ab/ad small drum: a strut parallel to X from the
 # motor plate to a bearing housing past the drum's dowel boss. Clock around the
 # small drum axis, from +Y toward +Z, left side (right side mirrored).
@@ -722,9 +728,18 @@ CARRIER_PITCH_BOSS_Y1 = PITCH_DRUM_INNER_Y - 1.0
 CARRIER_WEB_W = 20.0                              # webs in the pitch motor plate
 PITCH_MOTOR_PLATE_DISC_D = ABAD_MOTOR_PLATE_D
 PITCH_SHAFT_Y0 = CARRIER_PITCH_BOSS_Y0 + 2.0      # 20 mm pitch shaft, inboard end
+PITCH_COLLAR_CLEAR = 0.5                          # axial gap between rotating Crank B and stationary shaft collar
 PITCH_COLLAR_L = 6.0                              # shaft collar outboard of crank B
-PITCH_SHAFT_Y1 = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_L
+PITCH_SHAFT_Y1 = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_CLEAR + PITCH_COLLAR_L
 PITCH_SHAFT_L = PITCH_SHAFT_Y1 - PITCH_SHAFT_Y0
+# Inner-ring axial spacers on the 20 mm pitch shaft: 22 mm OD x 0.9 mm wall tube (20.2 mm ID, slides on the shaft and
+# bears only on the stationary 6704-2RS inner ring land ~22.2 mm, clearing seals, drum shoulders and 25.5 mm crank bores).
+PITCH_SPACER_OD = 22.0
+PITCH_SPACER_ID = 20.2
+PITCH_SPACER_INBOARD_L = PITCH_DRUM_INNER_Y - CARRIER_PITCH_BOSS_Y1                      # 1.0 mm: boss to drum A
+PITCH_SPACER_INTERNAL_L = LARGE_DRUM_RIM_THICK - 2 * BEARING_6704[2]                     # 1.0 mm: between 6704s in each drum
+PITCH_SPACER_CRANK_A_L = DRUM_B_Y0 - (PITCH_DRUM_INNER_Y + LARGE_DRUM_RIM_THICK)         # 9.0 mm: through Crank A
+PITCH_SPACER_CRANK_B_L = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_CLEAR - (DRUM_B_Y0 + LARGE_DRUM_RIM_THICK)  # 8.5 mm: through Crank B to collar
 ABAD_SHAFT_CROSS_HOLE_D = ABAD_SHAFT_D + 0.2      # through the pitch shaft at the axis crossing
 ABAD_SHAFT_X0 = HIP_BLOCK_X0 - 2.0                # retaining clip behind the aft 6801
 ABAD_SHAFT_END_GAP = 3.0                          # shaft end to the ab/ad drum face

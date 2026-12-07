@@ -117,13 +117,15 @@ def hip_block_front() -> cq.Workplane:
         _box(X0, spine_x1, -P.HIP_SPINE_HALF_W, P.HIP_SPINE_HALF_W, P.HIP_SPINE_Z0, P.HIP_SPINE_Z1)
     )
 
-    # Motor plates, webs to the spine, struts and 693 housings.
+    # Motor plates, reinforced webs seated 100% under the spine (zero overhang), struts and 693 housings.
     for side, v in st.items():
         ym, zm = v["motor_y"], v["motor_z"]
-        p0, p1 = v["plate"]
+        p0, p1 = sorted(v["plate"])
+        s = v["facing"]
+        gx0, gx1 = (p0, p1 + P.ABAD_PLATE_GUSSET_T) if s < 0 else (p0 - P.ABAD_PLATE_GUSSET_T, p1)
+        gy0, gy1 = (-P.ABAD_PLATE_WEB_Y_IN, P.HIP_SPINE_HALF_W) if side > 0 else (-P.HIP_SPINE_HALF_W, P.ABAD_PLATE_WEB_Y_IN)
         body = body.union(_xcyl(p0, p1, ym, zm, P.ABAD_MOTOR_PLATE_D / 2))
-        body = body.union(_box(p0, p1, ym - P.ABAD_PLATE_WEB_W / 2, ym + P.ABAD_PLATE_WEB_W / 2,
-                               P.ABAD_PLATE_WEB_Z0, P.HIP_SPINE_Z0 + 1.0))
+        body = body.union(_box(gx0, gx1, gy0, gy1, P.ABAD_PLATE_WEB_Z0, P.HIP_SPINE_Z0 + 1.0))
         body = body.union(_strut_box(side, v, (p0 + p1) / 2, v["back"], P.OUTBOARD_STRUT_R0, P.OUTBOARD_STRUT_R1))
         body = body.union(_xcyl(v["brg0"], v["back"], ym, zm, P.OUTBOARD_HOUSING_R))
         body = body.union(_strut_box(side, v, v["brg0"], v["back"], 0.0, P.OUTBOARD_STRUT_R1))
@@ -279,6 +281,39 @@ def tof_fov_margin_deg() -> float:
     return float(ang.min() - P.TOF_FOV_DEG / 2)
 
 
+def abad_neck_stress_mpa() -> tuple[float, float]:
+    """Analytical von Mises stress (MPa) at the ab/ad motor-plate web neck (z = HIP_SPINE_Z0)
+    under 100 N rope preload and under 9.4 Nm working torque."""
+    v = drive_stations(1)
+    p0, p1 = sorted(v["plate"])
+    neck_t = P.ABAD_MOTOR_PLATE_T + P.ABAD_PLATE_GUSSET_T
+    web_w = P.HIP_SPINE_HALF_W + P.ABAD_PLATE_WEB_Y_IN
+    x_mid = (p0 + (p1 + P.ABAD_PLATE_GUSSET_T)) / 2
+    arm_z = P.HIP_SPINE_Z0 - v["motor_z"]
+    arm_x = abs(v["rope_x"] - x_mid)
+    # Bending modulus about X (for lateral rope force Fy) and Saint-Venant rectangular torsion modulus.
+    sx = neck_t * (web_w ** 2) / 6.0
+    b, t = max(web_w, neck_t), min(web_w, neck_t)
+    # Roark's approximation for thin/medium rectangular bar in torsion: alpha = 1 / (3 + 1.8 * t / b)
+    wt = b * (t ** 2) / (3.0 + 1.8 * t / b)
+    # Rope resultant at 100 N preload (symmetric strands) and 9.4 Nm working torque.
+    cos_half = math.sin(math.radians(P.CAPSTAN_TANGENT_DEG))
+    f_rad_pre = 2.0 * 100.0 * cos_half
+    d_t = P.JOINT_TORQUE_MAX / (P.CAPSTAN_LARGE_DRUM_D_EFF / 2000.0) / 2.0
+    f_tan_work = 2.0 * d_t * math.cos(math.radians(P.CAPSTAN_TANGENT_DEG))
+    f_res_work = math.hypot(f_rad_pre, f_tan_work)
+    motor_torque_nmm = P.MOTOR_TESTED_TORQUE_NM * 1000.0
+    fy_pre = f_rad_pre * abs(math.cos(math.radians(P.ABAD_DRIVE_CLOCK_DEG)))
+    fy_work = f_res_work * abs(math.cos(math.radians(P.ABAD_DRIVE_CLOCK_DEG)))
+
+    def vm(fy, m_extra):
+        sigma_b = (fy * arm_z + m_extra) / sx
+        tau_t = (fy * arm_x) / wt
+        return math.hypot(sigma_b, math.sqrt(3.0) * tau_t)
+
+    return vm(fy_pre, 0.0), vm(fy_work, motor_torque_nmm)
+
+
 def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
     s = front.val()
 
@@ -334,6 +369,19 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
     checks["rear block mirrors the front block"] = (
         abs(r.Volume() - s.Volume()) <= 1e-6 * s.Volume()
         and abs(r.BoundingBox().xmax + s.BoundingBox().xmin) < 1e-6
+    )
+    web_overhang_ok = True
+    for side, v in st.items():
+        p0, p1 = sorted(v["plate"])
+        xm = (p0 + p1) / 2
+        for y in np.linspace(-30.0, 30.0, 121):
+            if s.isInside(cq.Vector(xm, float(y), P.HIP_SPINE_Z0 - 0.5)):
+                if not s.isInside(cq.Vector(xm, float(y), P.HIP_SPINE_Z0 + 2.0)):
+                    web_overhang_ok = False
+    vm_pre, vm_work = abad_neck_stress_mpa()
+    checks["ab/ad motor-plate webs seat inside the spine (zero overhang)"] = web_overhang_ok
+    checks["ab/ad motor-plate web neck stress <= 25 MPa preload / 35 MPa working"] = (
+        vm_pre <= 25.0 and vm_work <= 35.0
     )
     return checks
 

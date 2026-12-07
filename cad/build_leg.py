@@ -46,9 +46,12 @@ def crank() -> cq.Workplane:
     )
     r = P.CRANK_BOLT_CIRCLE_D / 2
     for i in range(P.CRANK_BOLT_COUNT):
-        # Offset half a pitch so no bolt lands under the arm.
+        # Offset half a pitch so no bolt lands under the arm. Counterbore on +Z recesses the M3 socket head
+        # below the outboard face so Crank A clears Drum B's 56 mm hub across LINK_PLANE_GAP (1.0 mm).
         a = 2 * math.pi * i / P.CRANK_BOLT_COUNT + math.pi / P.CRANK_BOLT_COUNT
-        body = body.cut(_disc(r * math.cos(a), r * math.sin(a), P.M3_CLEAR, t))
+        bx, by = r * math.cos(a), r * math.sin(a)
+        body = body.cut(_disc(bx, by, P.M3_CLEAR, t))
+        body = body.cut(_disc(bx, by, P.CRANK_CBORE_D, P.CRANK_CBORE_DEPTH, z0=t - P.CRANK_CBORE_DEPTH))
     return _bearing_seat(body, c, P.BEARING_MR106, t)
 
 
@@ -154,6 +157,51 @@ def parts() -> dict[str, cq.Workplane]:
     }
 
 
+def design_checks(built: dict[str, cq.Workplane] | None = None) -> dict[str, bool]:
+    """Fastener-head and pitch-shaft axial-stack checks for the leg cranks."""
+    built = built or parts()
+    crank_s = built["leg_crank"].val()
+    r = P.CRANK_BOLT_CIRCLE_D / 2
+    t = P.LINK_THICK
+    flange = t - P.CRANK_CBORE_DEPTH
+    cbore_open = True
+    for i in range(P.CRANK_BOLT_COUNT):
+        a = 2 * math.pi * i / P.CRANK_BOLT_COUNT + math.pi / P.CRANK_BOLT_COUNT
+        bx, by = r * math.cos(a), r * math.sin(a)
+        for ang in (0.0, math.pi / 2, math.pi, 3 * math.pi / 2):
+            px = bx + (P.M3_HEAD_D / 2 - 0.1) * math.cos(ang)
+            py = by + (P.M3_HEAD_D / 2 - 0.1) * math.sin(ang)
+            cbore_open &= not crank_s.isInside(cq.Vector(px, py, t - 0.5))
+            cbore_open &= not crank_s.isInside(cq.Vector(px, py, t - P.M3_HEAD_H))
+            cbore_open &= crank_s.isInside(cq.Vector(px, py, flange - 0.5))
+    return {
+        "crank M3 socket heads sit recessed inside counterbores": (
+            P.CRANK_CBORE_D >= P.M3_HEAD_D + 0.4
+            and P.CRANK_CBORE_DEPTH >= P.M3_HEAD_H + 0.4
+            and flange >= 4.0
+            and cbore_open
+        ),
+        "crank A bolt heads clear Drum B hub across LINK_PLANE_GAP": (
+            P.DRUM_B_Y0 - (P.CRANK_A_Y0 + t + max(0.0, P.M3_HEAD_H - P.CRANK_CBORE_DEPTH)) >= P.LINK_PLANE_GAP - 1e-9
+        ),
+        "crank bore clears 6704-2RS inner ring, seal and 22 mm spacer": (
+            P.PITCH_SPACER_OD + 2.0 < P.CRANK_BORE_D < P.BEARING_6704[1]
+            and P.CRANK_BORE_D >= 25.0
+        ),
+        "pitch-shaft spacers clamp only stationary 6704 inner rings and hold collar off Crank B": (
+            P.HIP_SHAFT_D < P.PITCH_SPACER_ID < P.PITCH_SPACER_OD <= 22.2
+            and P.PITCH_SPACER_OD < P.BEARING_6704[1] - 4.0
+            and P.PITCH_COLLAR_CLEAR >= 0.4
+            and abs(
+                P.PITCH_SPACER_INBOARD_L + 2 * P.BEARING_6704[2] + P.PITCH_SPACER_INTERNAL_L
+                + P.PITCH_SPACER_CRANK_A_L + 2 * P.BEARING_6704[2] + P.PITCH_SPACER_INTERNAL_L
+                + P.PITCH_SPACER_CRANK_B_L
+                - (P.CRANK_B_Y0 + t + P.PITCH_COLLAR_CLEAR - P.CARRIER_PITCH_BOSS_Y1)
+            ) < 1e-6
+        ),
+    }
+
+
 if __name__ == "__main__":
     built = parts()
     failures = []
@@ -175,6 +223,10 @@ if __name__ == "__main__":
     if not (same_vol and flipped):
         failures.append("mirror")
     print(f"foot lateral offset: {P.FOOT_LATERAL_OFFSET:.1f} mm")
+    for check, ok in design_checks(built).items():
+        print(f"check {check}: {ok}")
+        if not ok:
+            failures.append(check)
     if failures:
         print("FAILED:", ", ".join(failures))
         sys.exit(1)

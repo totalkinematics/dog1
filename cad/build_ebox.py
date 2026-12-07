@@ -1,11 +1,11 @@
 """Top e-box and lid: Raspberry Pi 4 mount with through-airflow (decisions D2).
 
 Every dimension comes from cad/parameters.py. E-box frame: origin at the
-underside of the floor, at the box centre, +X forward, +Y left (GPIO header
-side of the Pi). The Pi 4 lies flat at the aft end with its USB/Ethernet
-ports through the aft wall and its USB-C input facing the -Y wall. The lid
-carries a 30 mm fan over the SoC, exhausting upward; air enters through the
-floor slots under the board and the side wall slots.
+underside of the floor, at the box centre, +X forward, +Y left (USB-C power
+side of the Pi; GPIO header lies along -Y when mounted components-up with the
+USB/Ethernet ports facing aft). The lid carries a 30 mm fan over the SoC,
+exhausting upward; air enters through the floor slots under the board and the
+side wall slots.
 """
 
 import sys
@@ -46,9 +46,10 @@ def pi4_hole_positions() -> list[tuple[float, float]]:
 
 
 def soc_position() -> tuple[float, float]:
+    # Pi 4 rotated 180 deg around +Z (ports aft at -X): GPIO edge is at -Y, USB-C edge at +Y.
     return (
         board_fore_x() - P.PI4_SOC_FROM_HOLE_END,
-        P.PI4_MOUNT_Y + P.PI4_BOARD_W / 2 - P.PI4_SOC_FROM_SIDE,
+        P.PI4_MOUNT_Y - P.PI4_BOARD_W / 2 + P.PI4_SOC_FROM_SIDE,
     )
 
 
@@ -73,13 +74,15 @@ def ebox() -> cq.Workplane:
         .box(2 * INNER_X, 2 * INNER_Y, H, centered=(True, True, False))
     )
 
-    # Corner posts with M3 heat-set inserts for the lid.
+    # Corner posts with M3 heat-set inserts for the lid and a coaxial relief bore so M3x25 cradle bolts cannot bottom out.
     post_h = H - P.EBOX_FLOOR
+    relief_depth = P.M3_INSERT_DEPTH + P.EBOX_POST_SCREW_RELIEF
     for x, y in corner_post_positions():
         body = body.union(
             _block(x, y, P.EBOX_FLOOR + post_h / 2, P.EBOX_CORNER_POST, P.EBOX_CORNER_POST, post_h)
         )
         body = body.cut(_cyl(x, y, P.M3_INSERT_D, P.M3_INSERT_DEPTH, z0=H - P.M3_INSERT_DEPTH))
+        body = body.cut(_cyl(x, y, P.M3_CLEAR, relief_depth, z0=H - relief_depth))
 
     # Pi 4 standoffs with M2.5 heat-set inserts.
     for x, y in pi4_hole_positions():
@@ -121,9 +124,9 @@ def ebox() -> cq.Workplane:
                 _block(wall_x, P.PI4_MOUNT_Y + s * y, vent_zc, 3 * P.EBOX_WALL, P.VENT_SLOT_W, P.VENT_SLOT_L)
             )
 
-    # -Y wall: USB-C power plug passes through.
+    # +Y wall: USB-C power plug passes through (Pi 4 rotated 180 deg around +Z puts USB-C on +Y, GPIO on -Y).
     body = body.cut(
-        _block(usbc_x(), -wall_y, PCB_TOP_Z + P.PI4_USBC_ABOVE_PCB,
+        _block(usbc_x(), wall_y, PCB_TOP_Z + P.PI4_USBC_ABOVE_PCB,
                P.PI4_USBC_CUTOUT_W, 3 * P.EBOX_WALL, P.PI4_USBC_CUTOUT_H)
     )
 
@@ -181,15 +184,19 @@ def design_checks() -> dict[str, bool]:
     usbc_hi = usbc_x() + P.PI4_USBC_CUTOUT_W / 2
     post_inner_y = INNER_Y - P.EBOX_CORNER_POST
     aft_vent_outer = P.PI4_PORT_CUTOUT_W / 2 + P.VENT_SLOT_W + (P.EBOX_AFT_VENTS_PER_SIDE - 1) * P.VENT_SLOT_PITCH + P.VENT_SLOT_W / 2
+    cradle_bolt_penetration = 25.0 - (P.CRADLE_RAIL_H + P.CRADLE_FLOOR / 2 + P.EBOX_LID_THICK)
+    post_hole_depth = P.M3_INSERT_DEPTH + P.EBOX_POST_SCREW_RELIEF
     return {
         "board inside cavity (x)": board_aft_x() >= -INNER_X and board_fore_x() <= INNER_X,
         "board inside cavity (y)": P.PI4_BOARD_W / 2 + abs(P.PI4_MOUNT_Y) <= post_inner_y,
         "heatsink to fan >= 5 mm": fan_bottom - heatsink_top >= 5.0,
         "components to lid >= 3 mm": H - tallest >= 3.0,
         "fan inside cavity": abs(soc_x) + P.FAN_SIZE / 2 <= INNER_X and abs(soc_y) + P.FAN_SIZE / 2 <= INNER_Y,
+        "Pi 4 SoC on +Y side (ports aft, GPIO on -Y)": soc_y > P.PI4_MOUNT_Y,
         "side vents clear USB-C cutout": vent_hi < usbc_lo or vent_lo > usbc_hi,
         "aft vents clear corner posts": aft_vent_outer < post_inner_y,
         "port cutout covers port stack": PCB_TOP_Z + P.PI4_PORT_CUTOUT_H >= tallest,
+        "corner posts clear M3x25 cradle screws by >= 2 mm": post_hole_depth - cradle_bolt_penetration >= 2.0,
     }
 
 

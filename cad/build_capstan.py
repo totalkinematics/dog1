@@ -402,14 +402,19 @@ def large_drum(centre_deg: float, sector_deg: float) -> cq.Workplane:
     drum = drum.cut(cq.Workplane("XY").circle(seat_d / 2).extrude(seat_h))
     drum = drum.cut(cq.Workplane("XY").workplane(offset=t_rim - seat_h).circle(seat_d / 2).extrude(seat_h))
 
-    # Crank bolt heat-set insert holes, from the +Z (crank) face.
+    # Crank bolt heat-set insert holes, from the +Z (crank) face, with a coaxial M3 clearance bore through the
+    # remaining hub so counterbored M3x10/M3x12 crank screws engage the full insert without bottoming out.
     r_bolt = P.CRANK_BOLT_CIRCLE_D / 2
     for ang in crank_bolt_angles_deg():
         a = math.radians(ang)
+        bx, by = r_bolt * math.cos(a), r_bolt * math.sin(a)
         drum = drum.cut(
             cq.Workplane("XY").workplane(offset=t_rim - P.M3_INSERT_DEPTH)
-            .center(r_bolt * math.cos(a), r_bolt * math.sin(a))
+            .center(bx, by)
             .circle(P.M3_INSERT_D / 2).extrude(P.M3_INSERT_DEPTH)
+        )
+        drum = drum.cut(
+            cq.Workplane("XY").center(bx, by).circle(P.M3_CLEAR / 2).extrude(t_rim)
         )
 
     # Rope terminations: a fixed end and a jackscrew end, built the same (D13, D1M-2).
