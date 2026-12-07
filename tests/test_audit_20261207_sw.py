@@ -2527,41 +2527,62 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             assert cdp.eval("document.getElementById('clear-fault').disabled") is True, (
                 "NEON-R6-2: Clear fault must be disabled when not faulted"
             )
-            cdp.eval("""(() => {
+            # NEON-5, NEON-R6-2 & OPUS-R6-1: run fault-mode injection and UI checks in one atomic CDP eval
+            # so 50 Hz live sim telemetry cannot overwrite the injected fault state mid-check.
+            fault_res = cdp.eval("""(() => {
               const t = {...(window.dog1.state.telemetry || {}), type: 'telemetry', mode: 'fault', fault: 'tilt'};
               window.dog1.state.link.dispatchEvent(new CustomEvent('telemetry', {detail: t}));
+              const armAfterFault = window.dog1.arm.state;
+              const readout = document.getElementById('drive-readout').textContent;
+              const clearDisabled = document.getElementById('clear-fault').disabled;
+              document.getElementById('clear-fault').click();
+              return {
+                armAfterFault,
+                readout,
+                clearDisabled,
+                clearFault: window.dog1.state.clearFault,
+                armAfterClear: window.dog1.arm.state,
+              };
             })()""")
-            assert cdp.eval("window.dog1.arm.state") == "off", "NEON-5: arm.state stayed armed after mode==='fault' telemetry"
-            readout = cdp.eval("document.getElementById('drive-readout').textContent")
-            assert readout.startswith("disarmed"), f"NEON-5: #drive-readout showed armed during fault: {readout}"
-            assert cdp.eval("document.getElementById('clear-fault').disabled") is False, (
+            assert fault_res["armAfterFault"] == "off", "NEON-5: arm.state stayed armed after mode==='fault' telemetry"
+            assert fault_res["readout"].startswith("disarmed"), f"NEON-5: #drive-readout showed armed during fault: {fault_res['readout']}"
+            assert fault_res["clearDisabled"] is False, (
                 "Clear fault should be enabled while fresh telemetry reports mode === 'fault'"
             )
-            cdp.eval("document.getElementById('clear-fault').click()")
-            assert cdp.eval("window.dog1.state.clearFault") > 0, "Clear fault should remain clickable when driver and faulted"
-            assert cdp.eval("window.dog1.arm.state") == "off", "Clear fault must keep arm disarmed"
+            assert fault_res["clearFault"] > 0, "Clear fault should remain clickable when driver and faulted"
+            assert fault_res["armAfterClear"] == "off", "Clear fault must keep arm disarmed"
 
             # NEON-4 (app UI): hello{driver: false, has_driver: false} notifies viewer clearly without auto-promoting.
-            cdp.eval("""(() => {
+            pill_text = cdp.eval("""(() => {
               const link = window.dog1.state.link;
               link.driver = false;
               link.dispatchEvent(new CustomEvent('hello', {detail: {type: 'hello', driver: false, has_driver: false}}));
               link.dispatchEvent(new CustomEvent('status', {detail: {control: true, video: false, driver: false}}));
+              return document.getElementById('link-status').textContent;
             })()""")
-            pill_text = cdp.eval("document.getElementById('link-status').textContent")
             assert "no driver" in pill_text.lower(), f"NEON-4: viewer status did not report driver disconnect: {pill_text}"
 
-            # DOG1-FIRMWARE-PI-SIM-APP-8: Arm must refuse while faulted; viewer Clear fault must not fire
-            # or piggyback onto Disarm; connect() must clear keys and clearFault.
-            cdp.eval("window.dog1.state.link.driver = true; window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'}")
-            cdp.eval("document.getElementById('arm').click()")
-            assert cdp.eval("window.dog1.arm.state") == "off", "armed while telemetry.mode === 'fault'"
+            # DOG1-FIRMWARE-PI-SIM-APP-8 & OPUS-R6-1: Arm must refuse while faulted (atomic eval so 50 Hz
+            # sim telemetry cannot overwrite mode==='fault' before the click); viewer Clear fault/Arm must not fire.
+            arm_fault_state = cdp.eval("""(() => {
+              window.dog1.state.link.driver = true;
+              window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'};
+              window.dog1.state.telemetryAt = performance.now();
+              document.getElementById('arm').click();
+              return window.dog1.arm.state;
+            })()""")
+            assert arm_fault_state == "off", "armed while telemetry.mode === 'fault'"
 
-            cdp.eval("window.dog1.state.link.driver = false; window.dog1.state.clearFault = 0;")
-            cdp.eval("document.getElementById('clear-fault').click()")
-            assert cdp.eval("window.dog1.state.clearFault") == 0, "viewer click set clearFault"
-            cdp.eval("document.getElementById('arm').click()")
-            assert cdp.eval("window.dog1.arm.state") == "off", "viewer armed robot"
+            viewer_res = cdp.eval("""(() => {
+              window.dog1.state.link.driver = false;
+              window.dog1.state.clearFault = 0;
+              document.getElementById('clear-fault').click();
+              const cf = window.dog1.state.clearFault;
+              document.getElementById('arm').click();
+              return {cf, arm: window.dog1.arm.state};
+            })()""")
+            assert viewer_res["cf"] == 0, "viewer click set clearFault"
+            assert viewer_res["arm"] == "off", "viewer armed robot"
 
             # Even if clearFault were somehow > 0, Disarm must clear it so stop never piggybacks clear_fault.
             cdp.eval("window.dog1.state.clearFault = 5; document.getElementById('disarm').click()")
