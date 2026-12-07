@@ -323,3 +323,45 @@ def test_cad_hygiene_and_coverage_invariants():
     checks = B.design_checks(cradle)
     assert "clear of the rear right ab/ad motor" in checks
     assert checks["clear of the rear right ab/ad motor"] is True
+
+
+def test_bom_covers_spacers_qwiic_imu_washers_screws_and_test_rod():
+    """DOG1-CAD-BOM-DOCS-1, -8, -12: BOM must buy pitch-shaft 22 mm inner-ring spacer tube, >= 300 mm Qwiic
+    cable for VL53L1X plus 8-wire jumpers for SPI BNO086, >= 128 DIN 125 M3 washers, dedicated M3x8/M3x10/M3x25-30
+    screw packs, 5 mm silver-steel drill rod for D56 testing, and contain no stray 'forearm' typo."""
+    import csv
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    with open(root / "bom" / "bom.csv", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+
+    parts_text = "\n".join(f"{r['part']} | {r['note']}" for r in rows)
+    assert "forearm" not in parts_text.lower(), "stray 'forearm' copy-paste typo still in bom.csv"
+
+    # Pitch-shaft 22 mm OD inner-ring spacer tube (DOG1-CAD-BOM-DOCS-1).
+    spacer_rows = [r for r in rows if "22 mm OD" in r["part"] and "spacer" in r["part"].lower()]
+    assert len(spacer_rows) == 1, "missing 22 mm OD pitch-shaft spacer tube in BOM"
+
+    # VL53L1X Qwiic cable >= 300 mm (not 150 mm) and separate 8-wire SPI jumper wiring for BNO086 IMU (DOG1-CAD-BOM-DOCS-8).
+    qwiic_rows = [r for r in rows if "qwiic cable" in r["part"].lower()]
+    assert len(qwiic_rows) == 1 and "300 mm" in qwiic_rows[0]["part"], qwiic_rows
+    assert "150 mm" not in qwiic_rows[0]["part"]
+    assert any("bno086" in r["note"].lower() and "spi" in r["note"].lower() for r in rows), (
+        "missing 8-wire SPI jumper/wire entry for BNO086 IMU"
+    )
+
+    # DIN 125 M3 flat washers: 72 jackscrews + 48 motors + 8 foot clamps = 128 needed -> qty >= 2 (200 pack).
+    washer_rows = [r for r in rows if "m3 flat washers din 125" in r["part"].lower()]
+    assert len(washer_rows) == 1 and int(washer_rows[0]["qty"]) * 100 >= 128, washer_rows
+
+    # Dedicated M3 screw packs covering 48x motor screws, 24x crank screws, and 12x M3x25/30 cradle+foot screws.
+    assert any("m3 x 8 socket head" in r["part"].lower() for r in rows), "missing dedicated M3x8 motor screw pack"
+    assert any("m3 x 10 socket head" in r["part"].lower() for r in rows), "missing dedicated M3x10 crank screw pack"
+    assert any("m3 x 25" in r["part"].lower() and "m3 x 30" in r["part"].lower() for r in rows), (
+        "missing dedicated M3x25/M3x30 cradle & foot screw pack"
+    )
+
+    # Mandatory 5 mm silver-steel drill rod for D56 pre-roping set-screw proof pull.
+    assert any("5 mm" in r["part"].lower() and ("silver steel" in r["part"].lower() or "drill rod" in r["part"].lower())
+               for r in rows), "missing 5 mm silver-steel / drill rod for D56 set-screw test"
