@@ -66,7 +66,12 @@ void (*gOnHardwareReset)() = nullptr;
 struct Packet {
   std::vector<uint8_t> bytes;
 };
+struct ScheduledPacket {
+  uint32_t deliver_us;
+  std::vector<uint8_t> bytes;
+};
 std::vector<Packet> gRxQueue;
+std::vector<ScheduledPacket> gScheduledRx;
 std::vector<std::vector<uint8_t>> gTxLog;
 
 size_t gCurPos = 0;
@@ -77,6 +82,27 @@ std::vector<uint8_t> gCurRx;
 void pushPacket(const std::vector<uint8_t>& pkt) {
   gRxQueue.push_back({pkt});
   gIntLevel = LOW;
+}
+
+void schedulePacket(uint32_t delay_us, const std::vector<uint8_t>& pkt) {
+  gScheduledRx.push_back({gMicros + delay_us, pkt});
+}
+
+void flushScheduled() {
+  for (size_t i = 0; i < gScheduledRx.size();) {
+    if (static_cast<int32_t>(gMicros - gScheduledRx[i].deliver_us) >= 0) {
+      pushPacket(gScheduledRx[i].bytes);
+      gScheduledRx.erase(gScheduledRx.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+}
+
+void advanceTick(uint32_t dt_us = 1000u) {
+  gMicros += dt_us;
+  gMillis = gMicros / 1000u;
+  flushScheduled();
 }
 
 std::vector<uint8_t> makeShtp(uint8_t chan, uint8_t seq, const std::vector<uint8_t>& payload) {
@@ -210,6 +236,7 @@ void digitalWrite(uint8_t pin, uint8_t val) {
     if (fake::gRstLevel == HIGH && val == LOW) {
       ++fake::gRstLowPulses;
       fake::gRxQueue.clear();
+      fake::gScheduledRx.clear();
       fake::gIntLevel = HIGH;
     } else if (fake::gRstLevel == LOW && val == HIGH) {
       if (fake::gOnHardwareReset) fake::gOnHardwareReset();
@@ -382,57 +409,148 @@ int main() {
   }
   CHECK(fake::gRstLowPulses == 0u, "confirmed re-enable must not spuriously pulse kImuRst");
 
-  // 6. NEON-2 & OPUS-1: Drained mid-run reset ([Advert, ResetComplete] only, INT goes HIGH immediately!).
-  // Non-blocking kImuRst state machine must asynchronously pulse RST (0 delay() calls) so BNO086 emits
-  // a fresh boot burst and SetFeature(0x08) succeeds!
+  // 6. NEON-2, OPUS-1 & NEON-R2-1: Drained mid-run reset ([Advert, ResetComplete] only, INT goes HIGH immediately!)
+  // followed by realistic staggered BNO086 post-RST boot timing: 90 ms boot -> Advert, then 10 ms idle gap ->
+  // [ResetComplete, UnsolicitedInit]. Must recover cleanly with EXACTLY 1 RST pulse (zero boot-looping!),
+  // 0 delay() calls, sawSetFeature(0x08), and valid post-recovery GRV decoding.
   fake::gTxLog.clear();
   fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
   fake::gOnHardwareReset = []() {
-    fake::pushPacket(fake::makeAdvert(3));
-    fake::pushPacket(fake::makeResetComplete(3));
-    fake::pushPacket(fake::makeUnsolicitedInit(3));
+    fake::schedulePacket(90000u, fake::makeAdvert(3));
+    fake::schedulePacket(100000u, fake::makeResetComplete(3));
+    fake::schedulePacket(100000u, fake::makeUnsolicitedInit(3));
   };
   fake::pushPacket(fake::makeAdvert(2));
   fake::pushPacket(fake::makeResetComplete(2));
   CHECK(!dog1::imuhw::poll(roll, pitch), "2-packet reset burst has no GRV sample");
   CHECK(fake::gIntLevel == HIGH, "2-packet burst leaves INT HIGH");
-  for (int t = 0; t < 60 && !fake::sawSetFeature(0x08); ++t) {
-    fake::gMicros += 1000;
+  for (int t = 0; t < 250 && !fake::sawSetFeature(0x08); ++t) {
+    fake::advanceTick(1000u);
     (void)dog1::imuhw::poll(roll, pitch);
   }
   CHECK(fake::gDelayCalls == 0, "async RST recovery must never call delay()");
-  CHECK(fake::gRstLowPulses >= 1u, "drained mid-run reset must pulse kImuRst asynchronously");
-  CHECK(fake::sawSetFeature(0x08), "async RST recovery must send SetFeature(0x08) on fresh boot burst");
+  CHECK(fake::gRstLowPulses == 1u, "NEON-R2-1: staggered Advert->ResetComplete must recover in 1 RST pulse (no boot-loop)");
+  CHECK(fake::sawSetFeature(0x08), "NEON-R2-1: async RST recovery must send SetFeature(0x08) after staggered boot");
   // Confirm GetFeatureResp(0x08) clears gNeedReenable even before the first GRV sample.
   fake::pushPacket(fake::makeGetFeatureResp(4, 0x08, 2000u));
   (void)dog1::imuhw::poll(roll, pitch);
-  const uint32_t rstAfterConfirm = fake::gRstLowPulses;
   for (int t = 0; t < 100; ++t) {
-    fake::gMicros += 1000;
+    fake::advanceTick(1000u);
     (void)dog1::imuhw::poll(roll, pitch);
   }
-  CHECK(fake::gRstLowPulses == rstAfterConfirm, "GetFeatureResp(0x08) must clear re-enable pending state");
+  CHECK(fake::gRstLowPulses == 1u, "GetFeatureResp(0x08) must clear re-enable pending state");
 
-  // 7. OPUS-1: Unconfirmed SetFeature(0x08) (bus glitch dropped write, no GetFeatureResp / GRV arrives)
-  // must re-trigger non-blocking RST recovery and re-send SetFeature(0x08).
+  // 6b. NEON-R2-1: 3-way staggered post-RST boot (Advert @ +90 ms, ResetComplete alone @ +92 ms (1 idle tick gap),
+  // UnsolicitedInit @ +97 ms) AND wide Advert->ResetComplete gap (150 ms, covering sh2.c ADVERT_TIMEOUT_US = 200 ms)
+  // must both recover with exactly 1 RST pulse and valid GRV decoding.
   fake::gTxLog.clear();
   fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = []() {
+    fake::schedulePacket(90000u, fake::makeAdvert(8));
+    fake::schedulePacket(92000u, fake::makeResetComplete(8));
+    fake::schedulePacket(97000u, fake::makeUnsolicitedInit(8));
+  };
+  fake::pushPacket(fake::makeAdvert(7));
+  fake::pushPacket(fake::makeResetComplete(7));
+  (void)dog1::imuhw::poll(roll, pitch);
+  for (int t = 0; t < 250 && !fake::sawSetFeature(0x08); ++t) {
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gDelayCalls == 0, "3-way staggered recovery must never call delay()");
+  CHECK(fake::gRstLowPulses == 1u, "NEON-R2-1: 1-idle-tick Advert->ResetComplete gap must not boot-loop");
+  CHECK(fake::sawSetFeature(0x08), "NEON-R2-1: 3-way staggered boot must send SetFeature(0x08)");
+  fake::pushPacket(fake::makeGameRv(9, std::sin(wantRoll / 2.0f), 0.0f, 0.0f, std::cos(wantRoll / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "GRV after staggered RST recovery must decode");
+  CHECK(std::fabs(roll - wantRoll) < 1e-3f && std::fabs(pitch) < 1e-3f, "staggered recovery roll/pitch mismatch");
+
+  // 6c. NEON-R2-1: Wide Advert->ResetComplete gap (150 ms > kReenableGraceUs = 25 ms, within ADVERT_TIMEOUT_US = 200 ms).
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = []() {
+    fake::schedulePacket(90000u, fake::makeAdvert(14));
+    fake::schedulePacket(240000u, fake::makeResetComplete(14));
+    fake::schedulePacket(240000u, fake::makeUnsolicitedInit(14));
+  };
+  fake::pushPacket(fake::makeAdvert(13));
+  fake::pushPacket(fake::makeResetComplete(13));
+  (void)dog1::imuhw::poll(roll, pitch);
+  for (int t = 0; t < 350 && !fake::sawSetFeature(0x08); ++t) {
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gDelayCalls == 0, "wide-gap staggered recovery must never call delay()");
+  CHECK(fake::gRstLowPulses == 1u, "NEON-R2-1: 150 ms Advert->ResetComplete gap must not spuriously re-pulse RST");
+  CHECK(fake::sawSetFeature(0x08), "NEON-R2-1: wide-gap staggered boot must send SetFeature(0x08)");
+  fake::pushPacket(fake::makeGetFeatureResp(15, 0x08, 2000u));
+  (void)dog1::imuhw::poll(roll, pitch);
+
+  // 7. OPUS-1: Unconfirmed SetFeature(0x08) (bus glitch dropped write, no GetFeatureResp / GRV arrives)
+  // must re-trigger non-blocking RST recovery (with staggered boot) and re-send SetFeature(0x08).
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = []() {
+    fake::schedulePacket(90000u, fake::makeAdvert(10));
+    fake::schedulePacket(100000u, fake::makeResetComplete(10));
+    fake::schedulePacket(100000u, fake::makeUnsolicitedInit(10));
+  };
   fake::pushPacket(fake::makeAdvert(5));
   fake::pushPacket(fake::makeResetComplete(5));
   fake::pushPacket(fake::makeUnsolicitedInit(5));
   (void)dog1::imuhw::poll(roll, pitch);
   CHECK(fake::countSetFeature(0x08) == 1u, "first SetFeature sent immediately");
-  for (int t = 0; t < 100 && fake::countSetFeature(0x08) < 2u; ++t) {
-    fake::gMicros += 1000;
+  for (int t = 0; t < 300 && fake::countSetFeature(0x08) < 2u; ++t) {
+    fake::advanceTick(1000u);
     (void)dog1::imuhw::poll(roll, pitch);
   }
   CHECK(fake::gDelayCalls == 0, "unconfirmed re-enable retry must never call delay()");
+  CHECK(fake::gRstLowPulses == 1u, "unconfirmed SetFeature must recover in 1 RST pulse");
   CHECK(fake::countSetFeature(0x08) >= 2u, "unconfirmed SetFeature must retry via async RST");
   fake::pushPacket(fake::makeGameRv(6, std::sin(wantRoll / 2.0f), 0.0f, 0.0f, std::cos(wantRoll / 2.0f)));
   CHECK(dog1::imuhw::poll(roll, pitch), "GRV after unconfirmed retry must decode");
+
+  // 7b. NEON-R2-1: Unconfirmed SetFeature(0x08) followed by wedged INT == LOW (SPI framing desync returning 0xFFFF)
+  // must STILL hit kConfirmTimeoutUs and pulse kImuRst to un-wedge and recover cleanly!
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = []() {
+    fake::gStuckLowJunk = false;
+    fake::schedulePacket(90000u, fake::makeAdvert(12));
+    fake::schedulePacket(100000u, fake::makeResetComplete(12));
+    fake::schedulePacket(100000u, fake::makeUnsolicitedInit(12));
+  };
+  fake::pushPacket(fake::makeAdvert(11));
+  fake::pushPacket(fake::makeResetComplete(11));
+  fake::pushPacket(fake::makeUnsolicitedInit(11));
+  (void)dog1::imuhw::poll(roll, pitch);
+  CHECK(fake::countSetFeature(0x08) == 1u, "first SetFeature sent before INT wedged LOW");
+  fake::gStuckLowJunk = true;
+  for (int t = 0; t < 300 && fake::countSetFeature(0x08) < 2u; ++t) {
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  fake::gStuckLowJunk = false;
+  CHECK(fake::gDelayCalls == 0, "wedged INT LOW recovery must never call delay()");
+  CHECK(fake::gRstLowPulses == 1u, "NEON-R2-1: wedged INT LOW after unconfirmed SetFeature must pulse kImuRst");
+  CHECK(fake::countSetFeature(0x08) >= 2u, "NEON-R2-1: wedged INT LOW must re-send SetFeature(0x08) after RST");
+  fake::pushPacket(fake::makeGameRv(13, 0.0f, std::sin(wantPitch / 2.0f), 0.0f, std::cos(wantPitch / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "GRV after wedged INT LOW recovery must decode");
+  CHECK(std::fabs(pitch - wantPitch) < 1e-3f && std::fabs(roll) < 1e-3f, "wedged recovery pitch/roll mismatch");
 
   // 8. Mid-run reset followed by permanent disconnect (INT stays HIGH, RST gets no response): 0 delays, no hang.
   fake::gOnHardwareReset = nullptr;

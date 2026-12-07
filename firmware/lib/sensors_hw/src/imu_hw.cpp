@@ -132,6 +132,7 @@ void onEvent(void*, sh2_AsyncEvent_t* pEvent) {
              pEvent->sh2SensorConfigResp.sensorConfig.reportInterval_us > 0u) {
     gNeedReenable = false;
     gReenableSent = false;
+    gWaitFreshReset = false;
     gResetState = ResetState::Idle;
   }
 }
@@ -144,6 +145,7 @@ void onSensor(void*, sh2_SensorEvent_t* pEvent) {
     gHaveSample = true;
     gNeedReenable = false;
     gReenableSent = false;
+    gWaitFreshReset = false;
     gResetState = ResetState::Idle;
   }
 }
@@ -159,6 +161,22 @@ void closeIfOpen() {
     sh2_close();
     gSh2Open = false;
   }
+}
+
+uint32_t reenableTimeoutUs() {
+  // After an async hardware RST pulse, allow up to kRstBootTimeoutUs (250 ms, covering
+  // CEVA sh2.c ADVERT_TIMEOUT_US = 200 ms) for Advert -> ResetComplete spacing (NEON-R2-1).
+  if (gWaitFreshReset) return kRstBootTimeoutUs;
+  return gReenableSent ? kConfirmTimeoutUs : kReenableGraceUs;
+}
+
+void startRstPulse(uint32_t now_us) {
+  digitalWrite(pins::kImuRst, LOW);
+  gResetState = ResetState::PulseLow;
+  gResetStateStartUs = now_us;
+  gReenableWaitStartUs = now_us;
+  gReenableSent = false;
+  gWaitFreshReset = true;
 }
 
 }  // namespace
@@ -243,6 +261,7 @@ bool poll(float& roll_rad, float& pitch_rad) {
   if (gResetState == ResetState::WaitBoot) {
     if (digitalRead(pins::kImuInt) == LOW) {
       gResetState = ResetState::Idle;
+      gReenableWaitStartUs = now_us;
     } else {
       if ((now_us - gResetStateStartUs) >= kRstBootTimeoutUs) {
         gResetState = ResetState::Idle;
@@ -253,15 +272,8 @@ bool poll(float& roll_rad, float& pitch_rad) {
   }
 
   if (digitalRead(pins::kImuInt) != LOW) {
-    if (gNeedReenable) {
-      const uint32_t wait_us = gReenableSent ? kConfirmTimeoutUs : kReenableGraceUs;
-      if ((now_us - gReenableWaitStartUs) >= wait_us) {
-        digitalWrite(pins::kImuRst, LOW);
-        gResetState = ResetState::PulseLow;
-        gResetStateStartUs = now_us;
-        gReenableSent = false;
-        gWaitFreshReset = true;
-      }
+    if (gNeedReenable && (now_us - gReenableWaitStartUs) >= reenableTimeoutUs()) {
+      startRstPulse(now_us);
     }
     return false;
   }
@@ -291,7 +303,17 @@ bool poll(float& roll_rad, float& pitch_rad) {
     }
     if (gReadCount == before) break;  // INT stuck low with invalid SPI frame: avoid spinning
   }
-  if (!gHaveSample) return false;
+  if (!gHaveSample) {
+    // Also enforce confirmation/boot timeout when INT stays wedged LOW (e.g. SPI framing desync
+    // returning 0xFFFF or non-GRV traffic after unconfirmed SetFeature; NEON-R2-1).
+    if (gNeedReenable) {
+      const uint32_t post_us = micros();
+      if ((post_us - gReenableWaitStartUs) >= reenableTimeoutUs()) {
+        startRstPulse(post_us);
+      }
+    }
+    return false;
+  }
 
   float dqw = gSample.un.gameRotationVector.real;
   float dqx = gSample.un.gameRotationVector.i;
