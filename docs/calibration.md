@@ -250,6 +250,22 @@ stands on the floor.
    and stay **yes** for as long as it is covered. A covered sensor reports
    invalid ranges, which the firmware does not count as data; if it clears
    after half a second while still covered, stop.
+4. **Bright-ambient / dark-floor margin check (unmeasured hardware range, D24).**
+   ST DS12385 Table 4's Short-mode 1.36 m dark / 1.35 m bright-ambient range
+   was measured at a 100 ms timing budget, full 16 x 16 ROI, and an 88% white
+   target; dog1's 33 ms budget and 8 x 8 ROI (1/4 SPAD area) aimed at a floor
+   0.73–0.97 m away is unmeasured on hardware. Before walking outdoors or on
+   low-reflectance surfaces, place the robot at nominal stance over each target
+   floor material (including dark carpet, matte tile, or asphalt) in direct
+   sunlight or under a bright IR/halogen source:
+   - Log VL53L1X range status, measured range (mm), and signal rate for at
+     least **10 s** (confirming stable ~733–965 mm ground slant return).
+   - Require **100% `RangeValid`** returns and **obstacle stop: no** (any
+     signal dropout > 200 ms fails closed and blocks forward walking).
+   - If returns fail or drop out, increase `TOF_TIMING_BUDGET_US` (and
+     `TOF_PERIOD_MS` by at least budget + 4 ms) or widen `TOF_ROI_SPADS`,
+     re-check D24's flat-ground geometry, and update `TOF_RANGE_MAX_MM` in
+     `cad/parameters.py` from the measured reliable range.
 
 ---
 

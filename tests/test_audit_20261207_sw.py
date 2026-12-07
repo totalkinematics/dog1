@@ -3168,6 +3168,7 @@ class VL53L1X {
 #include "Wire.h"
 #include "VL53L1X.h"
 #include "dog1_params.h"
+#include "sensing.h"
 #include "sensors_hw.h"
 
 IMXRT_LPI2C_t IMXRT_LPI2C1{};
@@ -3183,6 +3184,9 @@ uint32_t gIntClearWrites = 0;
 uint32_t gDssWrites = 0;
 uint16_t gLastReg = 0;
 uint8_t gNextTxStatus = 0;
+uint32_t gNextTxCostMs = 0;
+uint32_t gNextTxSetMsr = 0;
+uint32_t gStuckWirePenaltyMs = 0;
 bool gNextReqTruncated = false;
 bool gNextReqBuggyFour = false;
 bool gDataReady = true;
@@ -3195,6 +3199,18 @@ uint32_t millis() { return sim::gNowMs; }
 
 uint8_t TwoWire::endTransmission() {
   ++sim::gEndTxCalls;
+  if (sim::gStuckWirePenaltyMs > 0u && (IMXRT_LPI2C1.MSR & LPI2C_MSR_BBF) != 0u) {
+    sim::gNowMs += sim::gStuckWirePenaltyMs;  // mimics WireIMXRT::wait_idle()'s 16 ms spin if busIdleForPoll() ever slipped
+    return 4u;
+  }
+  if (sim::gNextTxCostMs > 0u) {
+    sim::gNowMs += sim::gNextTxCostMs;
+    sim::gNextTxCostMs = 0u;
+  }
+  if (sim::gNextTxSetMsr != 0u) {
+    IMXRT_LPI2C1.MSR = sim::gNextTxSetMsr;
+    sim::gNextTxSetMsr = 0u;
+  }
   if (tx_buf.size() >= 2u) {
     sim::gLastReg = static_cast<uint16_t>((static_cast<uint16_t>(tx_buf[0]) << 8) | tx_buf[1]);
     if (tx_buf.size() > 2u && sim::gNextTxStatus == 0u) {
@@ -3207,6 +3223,10 @@ uint8_t TwoWire::endTransmission() {
 
 uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
   ++sim::gReqFromCalls;
+  if (sim::gStuckWirePenaltyMs > 0u && (IMXRT_LPI2C1.MSR & LPI2C_MSR_BBF) != 0u) {
+    sim::gNowMs += sim::gStuckWirePenaltyMs;
+    return 4u;
+  }
   rx_buf.clear();
   rx_pos = 0;
   if (sim::gNextReqBuggyFour) {
@@ -3341,6 +3361,43 @@ int main() {
   CHECK(dog1::tofhw::poll(valid, range_mm), "recovery poll should succeed");
   CHECK(valid && range_mm > 595.0f && range_mm < 605.0f, "recovery range mismatch");
 
+  // (9) OPUS-R5-2 verification: on a mid-transfer short + persistently stuck I2C bus (BBF|PLTF),
+  // polling at main.cpp's 2 ms cadence for 250 ms must cost <= 1 ms on the initial PLTF abort
+  // and 0 ms (0 Wire calls, never hitting WireIMXRT::wait_idle()'s 16 ms spin or 33 ms stalls)
+  // on every subsequent pass, while ObstacleStop fails closed after TOF_STALE_MS (200 ms).
+  dog1::ObstacleStop obs{};
+  obs.onReading(sim::gNowMs, true, 800.0f, 0.0f);
+  CHECK(!obs.blocked(sim::gNowMs), "healthy 800 mm floor return must clear ObstacleStop");
+  const uint32_t lastGoodMs = sim::gNowMs;
+
+  // Next poll at t = 620 ms hits a mid-transfer short: LPI2C1 PINLOW (~501 us <= 1 ms) sets PLTF|BBF.
+  sim::gNowMs = 620u;
+  sim::gNextTxStatus = 4u;
+  sim::gNextTxCostMs = 1u;  // bounded <= 1 ms hardware PLTF abort
+  sim::gNextTxSetMsr = LPI2C_MSR_BBF | LPI2C_MSR_PLTF;
+  sim::gStuckWirePenaltyMs = 16u;
+  const uint32_t t0Fault = sim::gNowMs;
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "mid-transfer short must return false");
+  CHECK((sim::gNowMs - t0Fault) <= 1u, "OPUS-R5-2: mid-transfer short must abort within <= 1 ms (PINLOW)");
+  sim::gNextTxStatus = 0u;
+  // Bus remains physically held low (BBF|PLTF) across 125 loop() passes (250 ms at 2 ms cadence).
+  const uint32_t txAfterShort = sim::gEndTxCalls;
+  const uint32_t rxAfterShort = sim::gReqFromCalls;
+  for (uint32_t pass = 0u; pass < 125u; ++pass) {
+    sim::gNowMs += 2u;
+    IMXRT_LPI2C1.MSR = LPI2C_MSR_BBF | LPI2C_MSR_PLTF;  // held low by shorted wire
+    const uint32_t beforeMs = sim::gNowMs;
+    if (dog1::tofhw::poll(valid, range_mm)) {
+      obs.onReading(sim::gNowMs, valid, range_mm, 0.0f);
+    }
+    CHECK((sim::gNowMs - beforeMs) == 0u,
+          "OPUS-R5-2: stuck-bus poll pass added blocking Wire time (must be 0 ms, never 16-33 ms)");
+  }
+  CHECK(sim::gEndTxCalls == txAfterShort && sim::gReqFromCalls == rxAfterShort,
+        "OPUS-R5-2: stuck bus must issue 0 Wire calls across 250 ms of 2 ms loop() passes");
+  CHECK((sim::gNowMs - lastGoodMs) >= dog1::param::TOF_STALE_MS && obs.blocked(sim::gNowMs),
+        "OPUS-R5-2: ObstacleStop must fail closed after TOF_STALE_MS on a stuck I2C bus");
+
   std::printf("OK\n");
   return 0;
 }
@@ -3353,8 +3410,10 @@ int main() {
             cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
             "-DDOG1_TOF_HOST_LPI2C_MOCK",
             f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'include'}",
             f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
             str(ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"),
+            str(ROOT / "firmware" / "src" / "sensing.cpp"),
             str(harness),
             "-o", str(exe),
         ],
@@ -3463,6 +3522,66 @@ def test_docs_r5_sync_imu_rst_token_viewer_flexcan_and_usb_report():
     assert "resume" in d23.lower()
     assert "resume" in d32.lower() and "holding" in d32.lower()
     assert "resume" in safety.lower() and "must disarm and arm again" not in safety.lower()
+
+
+def test_docs_and_code_qualify_tof_short_mode_range_and_bench_check():
+    """OPUS-R5-3: Short-mode 1.35/1.36 m figures are ST DS12385 Table 4 datasheet numbers at
+    100 ms budget, full 16x16 ROI, and 88% white target — NOT guaranteed for dog1's 33 ms /
+    8x8 ROI aimed at a dark floor 0.73-0.97 m away. Pin honest qualification across code and
+    docs plus the bright-ambient / dark-floor bench check in docs/calibration.md section 6."""
+    import math
+
+    from cad import parameters as P
+
+    # Verify floor slant geometry matches the ~0.73-0.97 m range documented across docs/code.
+    h_mm = P.STANDING_HEIGHT_NOM + P.TOF_MOUNT_Z
+    pitch_down_deg = -P.TOF_PITCH_DEG
+    axis_slant_mm = h_mm / math.sin(math.radians(pitch_down_deg))
+    lower_slant_mm = h_mm / math.sin(math.radians(pitch_down_deg + P.TOF_ROI_HALF_FOV_DEG))
+    assert 720.0 < lower_slant_mm < 750.0, lower_slant_mm
+    assert 950.0 < axis_slant_mm < 980.0, axis_slant_mm
+
+    # 1. docs/perception.md Settings bullet & simulator table
+    perception = (ROOT / "docs" / "perception.md").read_text()
+    settings_block = re.search(r"- \*\*Settings\.\*\*(.*?)(?=\n- \*\*|\n---)", perception, re.S).group(1)
+    assert "(1.35 m max in bright ambient;" not in settings_block, "unqualified 1.35 m claim in perception.md"
+    for token in ("100 ms", "16 x 16", "88%", "unmeasured", "calibration.md"):
+        assert token in settings_block, f"perception.md Settings missing {token!r}:\n{settings_block}"
+
+    sim_row = next(line for line in perception.splitlines() if line.startswith("| VL53L1X |"))
+    for token in ("100 ms", "88%", "calibration.md"):
+        assert token in sim_row, f"perception.md sim row missing {token!r}:\n{sim_row}"
+
+    # 2. docs/decisions.md D24 Range bullet
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    d24 = decisions.split("## D24.", 1)[1].split("## D25.", 1)[0]
+    range_block = re.search(r"- \*\*Range\.\*\*(.*?)(?=\n\n|\n\*\*)", d24, re.S).group(1)
+    for token in ("100 ms", "16 x 16", "88%", "unmeasured", "calibration.md"):
+        assert token in range_block, f"D24 Range bullet missing {token!r}:\n{range_block}"
+
+    # 3. docs/calibration.md section 6 bright-ambient / dark-floor bench check
+    cal = (ROOT / "docs" / "calibration.md").read_text()
+    sec6 = cal.split("## 6. Range sensor", 1)[1].split("## 7.", 1)[0]
+    for token in ("100 ms", "88%", "dark", "sunlight", "10 s", "RangeValid", "obstacle stop: no", "TOF_RANGE_MAX_MM"):
+        assert token in sec6, f"calibration.md section 6 missing {token!r}:\n{sec6}"
+
+    # 4. Code comments in cad/parameters.py, tof_hw.cpp, and sim/dog1_sim.py
+    params_src = (ROOT / "cad" / "parameters.py").read_text()
+    tof_params_block = params_src.split("TOF_PERIOD_MS", 1)[1].split("TOF_STALE_MS", 1)[0]
+    for token in ("100 ms", "16x16", "88%", "unmeasured", "calibration.md"):
+        assert token in tof_params_block, f"cad/parameters.py ToF block missing {token!r}:\n{tof_params_block}"
+
+    tof_cpp = (ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp").read_text()
+    tof_hdr_comment = tof_cpp.split("constexpr VL53L1X::DistanceMode", 1)[0]
+    assert "covering OBSTACLE_RANGE_MAX = 1.0 m outdoors" not in tof_hdr_comment
+    for token in ("100 ms", "16x16", "88%", "unmeasured", "calibration.md"):
+        assert token in tof_hdr_comment, f"tof_hw.cpp header comment missing {token!r}:\n{tof_hdr_comment}"
+
+    sim_src = (ROOT / "sim" / "dog1_sim.py").read_text()
+    sense_block = sim_src.split("def sense(self)", 1)[1].split("def obstacle_blocked", 1)[0]
+    for token in ("100 ms", "16x16", "88%", "dark", "calibration.md"):
+        assert token in sense_block, f"sim/dog1_sim.py sense() missing {token!r}:\n{sense_block}"
+
 
 
 

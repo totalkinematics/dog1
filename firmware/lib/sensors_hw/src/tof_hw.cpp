@@ -11,10 +11,13 @@ namespace {
 
 VL53L1X tof;
 
-// ST UM2510 / Pololu VL53L1X hardware minimums: 20 ms in Short mode (1.36 m dark / 1.35 m bright
-// ambient, covering OBSTACLE_RANGE_MAX = 1.0 m outdoors where Long drops to 0.73 m), 33 ms in
-// Medium/Long mode, and inter-measurement period >= timing budget + 4 ms. Distance mode comes from
-// cad/parameters.py via dog1_params.h so firmware, generator, and parameters cannot drift (OPUS-2).
+// ST UM2510 / Pololu VL53L1X hardware minimums: 20 ms in Short mode, 33 ms in Medium/Long mode,
+// and inter-measurement period >= timing budget + 4 ms. Note: ST DS12385 Table 4's Short-mode
+// 1.36 m dark / 1.35 m bright-ambient figures (vs Long's 0.73 m bright) are measured at 100 ms
+// budget, full 16x16 ROI, and 88% white target; dog1's 33 ms / 8x8 ROI return on real or dark
+// floors at 0.73-0.97 m slant is unmeasured until the bright-ambient / dark-floor bench check
+// (docs/calibration.md section 6, OPUS-R5-3). Distance mode comes from cad/parameters.py via
+// dog1_params.h so firmware, generator, and parameters cannot drift (OPUS-2).
 constexpr VL53L1X::DistanceMode distanceModeFromParam(uint32_t mode) {
   return mode == param::TOF_DISTANCE_MODE_SHORT
              ? VL53L1X::Short

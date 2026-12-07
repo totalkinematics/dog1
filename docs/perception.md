@@ -37,10 +37,16 @@ body centre, +x forward, +y left, +z up, mm). Reasons are in
 
 - **Mount.** **(200, 0, 30)**, pitched **20 deg down**, on `tof_mount` on the
   front end wall (D4).
-- **Settings.** Short distance mode (1.35 m max in bright ambient; Long drops
-  to ~0.73 m outdoors, under the 965 mm ground slant), 33 ms timing budget,
-  **25 Hz** (40 ms period, clearing the 4 ms inter-measurement guard), sensing
-  area narrowed to 8 x 8 SPADs, about **+/-6.75 deg**.
+- **Settings.** Short distance mode, 33 ms timing budget, **25 Hz** (40 ms
+  period, clearing the 4 ms inter-measurement guard), sensing area narrowed
+  to 8 x 8 of 16 x 16 SPADs (1/4 of the collecting area, about **+/-6.75 deg**).
+  ST DS12385 Table 4 specifies Short mode up to 1.36 m dark / 1.35 m bright
+  ambient (vs Long dropping to ~0.73 m in strong ambient, under the 965 mm
+  beam-centre slant), **but those figures are measured at a 100 ms timing
+  budget, full 16 x 16 SPAD ROI, and an 88% white target**. Actual return
+  margin for dog1's 33 ms / 8 x 8 ROI on real or dark floors at 0.73–0.97 m
+  slant is **unmeasured on hardware** and must be verified in bright ambient
+  light (`docs/calibration.md` section 6) before walking outdoors.
 - **Where it looks** at the nominal 300 mm stance, on flat ground:
 
 | Ray | Ground distance ahead (horizontal) | Range along the ray (slant) |
@@ -88,7 +94,7 @@ gait does not use them for step timing yet (D24).
 | Robot | Simulator |
 |---|---|
 | Camera Module 3 Wide | MuJoCo `front` camera at the same pose and FOV, rendered offscreen to 1280 x 720 JPEG (`sim/virtual_camera.py`, D30); no lens distortion, exposure or noise |
-| VL53L1X | MuJoCo rangefinder along the sensor axis, capped at `TOF_RANGE_MAX_MM` (1350 mm in Short mode; returns beyond it are treated as invalid and go stale after 200 ms); a single ray, so the ROI is not modelled |
+| VL53L1X | MuJoCo rangefinder along the sensor axis, capped at `TOF_RANGE_MAX_MM` (1350 mm Short-mode datasheet nominal ceiling at 100 ms / 16 x 16 / 88% white; returns beyond it are treated as invalid and go stale after 200 ms); a single ray, so neither the 8 x 8 ROI nor 33 ms / dark-floor / bright-ambient signal loss is modelled (update the cap from the `docs/calibration.md` section 6 bench check) |
 | BNO086 | MuJoCo frame quaternion at the IMU site |
 | FSR402 and Iq | MuJoCo touch sensor around each foot |
 

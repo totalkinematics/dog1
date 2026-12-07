@@ -1134,11 +1134,19 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   than 200 ms, forward motion is blocked. The sensor looks down at the floor, so a
   healthy one always has a return; a reading it marks invalid (covered, blinded, no
   return) is not counted as data (Neon review 2026-12-02, C29).
-- **Range.** 25 Hz (40 ms period), 33 ms timing budget, Short distance mode (up
-  to 1.36 m dark / 1.35 m bright ambient; amended from the spec's 50 Hz / 15 ms
-  / Long because ST UM2510 requires at least 20 ms Short or 33 ms Long plus a
-  4 ms inter-measurement guard, and Long drops to ~0.73 m in bright ambient,
-  below the 0.965 m beam-centre slant range).
+- **Range.** 25 Hz (40 ms period), 33 ms timing budget, Short distance mode
+  (amended from the spec's 50 Hz / 15 ms / Long because ST UM2510 requires at
+  least 20 ms Short or 33 ms Long plus a 4 ms inter-measurement guard, and
+  Long drops to ~0.73 m in strong ambient, below the 0.965 m beam-centre
+  slant range). ST DS12385 Table 4's Short-mode figures (1.36 m dark /
+  1.35 m strong ambient) are measured at a **100 ms timing budget, full
+  16 x 16 SPAD ROI, and an 88% white target**, not dog1's 33 ms budget and
+  8 x 8 ROI (1/4 SPAD area) aimed at a floor 0.73–0.97 m away. Real floor
+  range margin in bright ambient light and on dark floors is **unmeasured**
+  until verified by the bench check in `docs/calibration.md` section 6
+  (if returns drop out, raise `TOF_TIMING_BUDGET_US` and `TOF_PERIOD_MS` or
+  widen `TOF_ROI_SPADS`, re-check the ground-clearance geometry above, and
+  set `TOF_RANGE_MAX_MM` from the measured reliable range).
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
