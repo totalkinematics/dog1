@@ -156,25 +156,38 @@ turn freely; tape the large drum in place so it stays there.
 4. **Fixed end.** Both ends of every large drum are the same: the rim stops
    in a grooved half-round cap, and just inside it an end block carries an
    M3 x 30 hex head jackscrew (in order: head, washer, washer, clamp nut, the
-   block, washer, nylon-insert nut); the washers are 7 mm DIN 125. On the ab/ad drums the fixed end is the
-   one next to the pitch motors; on the pitch drums, either. Run its
-   nylon-insert nut on until the clamp nut sits against the block: the fixed
-   end uses none of the travel. Lead the rope along the groove to the end of
-   the rim, round the cap in its groove, and back inside the rim to the screw.
-   Slacken the clamp nut, lay the rope two turns round the screw between the
-   two washers, clockwise seen from the block (the washers are too small for
-   both turns side by side, so the second may lie on the first; the screw is
-   long enough for that, D55), pull it snug and tighten the
-   clamp nut with a 5.5 mm spanner while a second one holds the head. Cut the
-   tail to 10 mm and heat-seal it.
+   block, washer, nylon-insert nut; screw axis at r = 52.46 mm, leaving full
+   5.5 mm spanner clearance to the rim over the whole stroke, D59); the
+   washers are 7 mm DIN 125. On the ab/ad drums the fixed end is the one next
+   to the pitch motors; on the pitch drums, either. At full slack (clamp nut
+   8 mm off the block), seat the hex head flat-down against the pocket's
+   inboard (`-n`) anti-rotation ledge so the head cannot turn while you
+   tighten the clamp nut — no spanner needs to cross the routed rope over the
+   hex head. Lead the rope along the groove to the end of the rim, round the
+   cap in its groove, and back inside the rim to the screw. Lay the rope two
+   turns round the screw between the two washers, clockwise seen from the
+   block (the washers are too small for both turns side by side, so the
+   second may lie on the first; the screw is long enough for that, D55), pull
+   it snug and tighten the clamp nut (2 mm clear of the routed rope) with a
+   5.5 mm spanner. Cut the tail to 10 mm and heat-seal it. Then draw the
+   fixed end fully in (holding the **clamp nut** with one 5.5 mm spanner
+   while turning the nylon-insert nut with the other) until the clamp nut
+   sits against the block. On the ab/ad carriers, clamp and draw the fixed
+   end in before bolting the pitch motors (on the right ab/ad fixed end the
+   pitch-motor web trim removes the full-slack ledge, so clamp before
+   installing the pitch motors with the slack loop held to one side of the
+   head).
 5. **Jackscrew end.** At the other end start at full slack: the nylon-insert
    nut on only until a thread or two of the screw shows past it, the clamp
-   nut 8 mm off the block. Lead the rope round that cap and back to the screw
-   as in step 4, pull the slack out by hand, and clamp it the same way.
-6. **Draw it up.** Hold the head or the clamp nut with one spanner and turn the
-   nylon-insert nut with the other, from either face of the drum through the
-   pocket. Each turn draws the screw and the rope 0.5 mm toward the block,
-   16 turns for the full 8 mm. Tension it as in section 5.
+   nut 8 mm off the block, and the hex head seated flat-down on the
+   anti-rotation ledge. Lead the rope round that cap and back to the screw as
+   in step 4, pull the slack out by hand, and tighten the clamp nut with one
+   5.5 mm spanner.
+6. **Draw it up.** Hold the **clamp nut** (clear of the routed rope) with one
+   5.5 mm spanner and turn the nylon-insert nut with the other, from either
+   face of the drum through the pocket. Each turn draws the screw and the
+   rope 0.5 mm toward the block, 16 turns for the full 8 mm. Tension it as in
+   section 5.
 
 The jackscrews go in at assembly, each sliding in along its own line from the
 rim-end side of its block. The ab/ad drum's screw next to the pitch motors

@@ -14,15 +14,22 @@ FL, FR, BL, BR (front/back, left/right).
   MKS XDrive Mini reads its motor's rotor magnet with its on-board AS5047P, so
   the board must sit on the back of its motor. Modelled there, 10 of the 12
   boards clash (D36). Settle a placement before the final build.
-- **Motor shaft.** The MAD 5008 EEE has no output shaft on the mount side.
-  Swap in a longer 5 mm shaft (D36, path (a)) after trying it on the 2 sample
-  motors, or bolt the small drum to the bell (path (b)). The small drum's
-  core is also too short for the rope's travel (D47). D47 lists the options
-  and costs; print nothing that depends on them yet (section 1).
+- **Motor shaft, rope travel, and motor/small-drum assembly Catch-22 (D36, D47, D59).**
+  The MAD 5008 EEE has no output shaft on the mount side (D36), the small
+  drum's core is too short for the rope's travel (D47), and the monolithic
+  693 outboard housings create an assembly deadlock on all 12 drives (D59):
+  bolting the motor first leaves only 11.0 / 29.0 mm past the 8.0 mm shaft
+  for 17.5 / 35.5 mm drums (6.5 mm short), while capturing the small drum
+  first puts its 20.5 mm flange 5.0 mm off the plate overlapping the M3 motor
+  washers and socket heads. Solve all three together in the D36/D47 drive
+  redraw (bolted 693 bearing caps or D36 path (b) bell-mounted drums with a
+  bolted outboard bridge); print nothing that depends on them yet (section 1).
 - **Small hardware that has no STL:** the knee spacer is a 9.4 mm length of
-  7 mm brass tube (D58), the collar outboard of crank B on each pitch shaft is a 20 mm
-  shaft collar, and the clip behind each ab/ad shaft is a 12 mm E-clip (groove
-  the shaft). All three are in the BOM (D46).
+  7 mm brass tube (D58), the pitch-shaft axial spacers are cut from 22 mm OD
+  x 0.9 mm wall (20.2 mm ID) aluminum tube (per leg: 3x 1.0 mm, 1x 9.0 mm,
+  1x 8.5 mm; D59), the collar outboard of crank B on each pitch shaft is a
+  20 mm shaft collar, and the clip behind each ab/ad shaft is a 12 mm E-clip
+  (groove the shaft). All four are in the BOM (D46, D58, D59).
 - **Not in the BOM; buy only if needed:** an ST-Link V2 to recover a driver
   whose firmware was overwritten (`docs/calibration.md` section 1), and a 3 A
   inline fuse for the Pi's header fallback (`docs/wiring.md` section 1).
@@ -51,15 +58,22 @@ is checked watertight and fits a 220 x 220 x 250 mm bed.
 | Legs | `leg_crank` (8), `leg_distal_front` (4), `leg_distal_rear_left` (2), `leg_distal_rear_right` (2) | PETG |
 | Feet | `leg_foot_cup` (4) | TPU 95A |
 
-**Safe to print now:** `chassis_core_front`, `chassis_core_rear`, `cam_mount`,
-`tof_mount`, `ebox`, `ebox_lid`, `leg_crank` and `leg_foot_cup`. **Hold** the
+**Safe to print now** (after regenerating `stl/` from this revision and
+measuring the section 7 parts for `cam_mount` and `ebox_lid`):
+`chassis_core_front`, `chassis_core_rear`, `cam_mount`, `tof_mount`, `ebox`,
+`ebox_lid`, `leg_crank` (with counterbored M3 bolt holes and 25.5 mm seal
+clearance bore, D59), and `leg_foot_cup`. **Hold** the
 distal links (`leg_distal_front`, `leg_distal_rear_left`, `leg_distal_rear_right`):
 the knee pin's edge pressure and the rear links' bending at the FSR groove are
 the owner's call (D58, decision 6), and either fix redraws them. **Hold**
-`battery_cradle` while where the fuse goes is open (D53). **Hold** the carriers (they carry the ab/ad drums), both hip
-blocks, both small drums and the eight pitch drums: the small drum's rope
-travel, its drive and where the drivers go are open (D36, D47), and each fix
-moves or redraws them. Buy two motors and two drivers first, not twelve.
+`battery_cradle` while where the fuse goes is open (D53). **Hold** the
+carriers (they carry the ab/ad drums), both hip blocks, both small drums and
+the eight pitch drums: even though the hip-block web overhang, carrier
+joint-B 693 strut stiffness, and large-drum jackscrew spanner/anti-rotation
+bugs are fixed in CAD (D59), the small drum's rope travel, its drive, where
+the XDrive boards go, and the 12-motor small-drum assembly Catch-22 remain
+blocked on the unified D36/D47/D54/D55/D56 drive redraw. Buy two motors and
+two drivers first, not twelve.
 
 Print rope-loaded PETG parts with at least 4 perimeters and 40% infill.
 `stl/manifest.csv` says how each loaded part goes on the bed
@@ -86,12 +100,19 @@ drums and four carriers are all different.
   each crank elbow and front distal knee, D46), 8x 6801 (two per hip boss), 12x 693 (small drum
   outboard supports). Press them square with a vice and a socket on the outer
   ring only.
-- **Shafts:** cut four 20 mm pitch shafts to **71.5 mm** and cross-drill each
-  **12.2 mm** through, centred **12 mm** from its inboard end. Cut the 12 mm
-  ab/ad shafts to **54 mm** (left legs) and **64 mm** (right legs). Deburr.
-  Bought bar is rarely within the bearings' fit: slide a 6704 and a 6801 on
-  before cutting, and turn or lap to fit if they bind or rock. Drill the cross
-  hole on a drill press with the shaft in a V-block.
+- **Shafts and pitch-shaft spacers:** cut four 20 mm pitch shafts to
+  **72.0 mm** (includes the 0.5 mm running gap between rotating Crank B and
+  the stationary shaft collar, D59) and cross-drill each **12.2 mm** through,
+  centred **12 mm** from its inboard end. Cut the 12 mm ab/ad shafts to
+  **54 mm** (left legs) and **64 mm** (right legs). From the 22 mm OD x
+  0.9 mm wall (20.2 mm ID) aluminum tube, cut five inner-ring spacers per leg
+  (square ends, deburred, sliding freely on the 20 mm shaft): **3x 1.0 mm**
+  (carrier boss to Drum A, and between the two 6704s inside Drum A and
+  Drum B), **1x 9.0 mm** (through Crank A's 25.5 mm bore), and **1x 8.5 mm**
+  (through Crank B's 25.5 mm bore so the stationary collar bears only on the
+  inner-ring stack). Bought bar is rarely within the bearings' fit: slide a
+  6704 and a 6801 on before cutting, and turn or lap to fit if they bind or
+  rock. Drill the cross hole on a drill press with the shaft in a V-block.
 - **Small drums:** press a 3 x 12 mm hardened dowel 6.5 mm into each boss,
   except where section 5 says to fit it later.
 
@@ -116,13 +137,16 @@ drums and four carriers are all different.
 2. Bolt `hip_block_front` to the front end wall and `hip_block_rear` to the
    rear one, **4x M4** each. The rear block is the front block mirrored
    fore-aft (D15); do not swap them.
-3. Ab/ad motors and their small drums, in the D16 order: press the 693 into
-   its housing, place the small drum without its dowel, shim the hub 1 mm off
-   the plate, press the dowel through the housing into the boss, then fit the
-   motor from the far side, bolt it and tighten the set screw. Motor screws: M3, the length that leaves no more thread in
-   the motor than its mount holes are deep (measure it on a sample, section
-   7 of `docs/calibration.md`): M3 x 8 with a washer on the 4 mm plate for 3.5
-   mm or more, M3 x 6 below that. A longer screw reaches the windings.
+3. **Ab/ad motors and small drums (BLOCKED on D36/D47/D59 — do not print hip
+   blocks yet):** the monolithic 693 housings create an assembly Catch-22
+   (section 0): capturing the drum first puts its 20.5 mm flange 5.0 mm off
+   the plate overlapping the M3 motor washers/heads, while bolting the motor
+   first leaves only 11.0 mm past the 8.0 mm shaft for the 17.5 mm drum.
+   Once the D36/D47 redraw adds removable 693 bearing caps or bell-mounted
+   drums, bolt each motor with M3 screws whose length leaves no more thread
+   in the motor than its mount holes are deep (measure on a sample, section 7
+   of `docs/calibration.md`: M3 x 8 with a DIN 125 washer on the 4 mm plate
+   for 3.5 mm or more, M3 x 6 below that; a longer screw reaches the windings).
 
 ---
 
@@ -130,15 +154,20 @@ drums and four carriers are all different.
 
 1. Press the pitch shaft into the carrier's pitch boss from the outboard side,
    cross hole lined up with the carrier's ab/ad bore.
-2. First fit the carrier ab/ad drum's fixed-end jackscrew, at the end next to
-   the pitch motors, and run its nylon-insert nut on until the clamp nut sits
-   against the block (`docs/rope_routing.md` section 4 step 4): it cannot go
-   in once the motors are on (D49). Then bolt both pitch motors to the
-   carrier's motor plate (4x M3 each, heads on the drum side; length as in
-   section 4 step 3).
-3. Fit the pitch small drums: `capstan_small_drum_a` on motor A,
-   `capstan_small_drum_b` (long hub) on motor B, each with its dowel in the
-   693 in its carrier housing. Fit the dowel last, as in section 4.
+2. First fit the carrier ab/ad drum's fixed-end jackscrew (at the end next to
+   the pitch motors) and clamp the fixed end of the 700 mm ab/ad rope at full
+   slack before drawing its clamp nut against the block (`docs/rope_routing.md`
+   section 4 step 4): the screw cannot go in once the pitch motors are on
+   (D49), and clamping before bolting the motors avoids working beside them
+   (D59).
+3. **Pitch motors and small drums (BLOCKED on D36/D47/D59 — do not print
+   carriers yet):** bolting the pitch motors first (4x M3 each, heads on the
+   drum side; length as in section 4 step 3) leaves only 11.0 mm (joint A)
+   and 29.0 mm (joint B) past the 8.0 mm shaft — 6.5 mm too short to fit
+   `capstan_small_drum_a` (17.5 mm) or `capstan_small_drum_b` (35.5 mm)
+   against the monolithic 693 housings, while drum-first assembly blocks the
+   M3 screws/washers behind the 20.5 mm flange (section 0). Settle with the
+   D36/D47 redraw (removable 693 caps or path (b) bell-mounted drums).
 4. Offer the carrier to its hip boss and slide the ab/ad shaft in from the
    aft side through both 6801s, the pitch shaft's cross hole and into the
    carrier hub (press fit). Fit the retaining clip behind the aft bearing. The
@@ -149,17 +178,36 @@ drums and four carriers are all different.
 
 ## 6. Pitch stack and links (D11)
 
-From inboard to outboard on each pitch shaft:
+From inboard to outboard on each 20 mm pitch shaft (using the 22 mm OD x
+0.9 mm wall inner-ring spacers from section 2 so the stationary shaft collar
+clamps only the stationary 6704 inner rings and never rubs the seals or
+rotating cranks, D59):
 
-1. Pitch drum A (`capstan_drum_<corner>_a`) with its two 6704s.
-2. `leg_crank` (A), bolted face to face onto drum A's hub with 3x M3.
-3. Pitch drum B (`capstan_drum_<corner>_b`) with its two 6704s.
-4. `leg_crank` (B), bolted onto drum B.
-5. The shaft collar, snug but not preloading the bearings.
+1. **1.0 mm** inner-ring spacer against the carrier pitch boss face.
+2. Pitch drum A (`capstan_drum_<corner>_a`) with its two 6704s and a
+   **1.0 mm** inner-ring spacer between the two 6704s inside the hub.
+3. `leg_crank` (A), bolted face to face onto drum A's hub with **3x M3 x 10**
+   socket head cap screws seated inside the 3.5 mm counterbores (0.5 mm below
+   the outboard face, clearing Drum B across the 1.0 mm gap; flip the same
+   `leg_crank` STL 180 deg around its arm on right legs so the counterbores
+   always face outboard), with the **9.0 mm** inner-ring spacer sleeve
+   sliding inside Crank A's 25.5 mm bore between Drum A and Drum B.
+4. Pitch drum B (`capstan_drum_<corner>_b`) with its two 6704s and a
+   **1.0 mm** inner-ring spacer between them.
+5. `leg_crank` (B), bolted onto drum B with **3x M3 x 10** in its
+   counterbores, with the **8.5 mm** inner-ring spacer sleeve inside Crank B's
+   25.5 mm bore (standing 0.5 mm proud of Crank B's outboard face).
+6. The 20 mm shaft collar, tightened firmly against the 8.5 mm spacer sleeve
+   (0.5 mm clear of rotating Crank B; spin both drums by hand to confirm zero
+   seal drag and zero axial play).
 
 Then the 5-bar: `leg_distal_front` on crank A's elbow, the rear distal link
-on crank B's elbow (6 x 20 mm pins pressed into the distal links run in the
-two MR106s in each crank elbow). Use `leg_distal_rear_left` on FL and BL and
+on crank B's elbow (**6 x 20 mm** pins pressed into the distal links run in
+the two MR106s in each crank elbow; press every 6 x 20 mm elbow pin **flush
+with the distal link's outboard face**, leaving the 2.5 mm overhang at
+elbow A and 3.0 mm at elbow B on the inboard side so elbow B's pin stays
+clear of the FSR tail and elbow A's stays out of crank B's plane). Use
+`leg_distal_rear_left` on FL and BL and
 `leg_distal_rear_right` on FR and BR; the foot spigot always points outboard.
 At the knee, the rear distal link's pressed pin runs in the front distal
 link's two MR106s, with a 9.4 mm spacer cut from the 7 mm brass tube (deburr both ends, and file a small chamfer on the outer rim if the cut flared it: the tube is as wide as the bearing's inner land and must not touch its shield) between
@@ -195,16 +243,20 @@ Rope all 12 drives and tension them as in `docs/rope_routing.md`.
 
 ## 9. E-box, electronics and battery
 
-1. Pi 4 on its M2.5 standoffs, ports through the aft wall; heatsink on the
-   SoC. Teensy 4.1, both bucks and the CAN board in the fore part. Nothing
-   holds them yet (D47): pad them so they cannot rattle. The fuse and the loop
-   key go outside, step 5.
+1. Pi 4 on its M2.5 standoffs, components up, USB/Ethernet ports through the
+   aft (`-X`) wall, USB-C power plug through the **`+Y` (left)** wall cutout,
+   and 40-pin GPIO header along the **`-Y` (right)** side (D59); heatsink on
+   the SoC. Teensy 4.1, both bucks and the CAN board in the fore part.
+   Nothing holds them yet (D47): pad them so they cannot rattle. The fuse and
+   the loop key go outside, step 5.
 2. Bolt `ebox` to the core lips with 4x M3 at x = +/-80, y = +/-38 mm.
 3. Wire everything as in `docs/wiring.md`; camera flex through the fore-wall
    slot.
 4. Fan in `ebox_lid`. Do not fit the lid screws yet.
 5. `battery_cradle` on the lid: **M3 x 25** screws through the rail ends and
-   the lid into the corner posts, in place of the lid screws (D29). Battery
+   the lid into the corner posts, in place of the lid screws (D29; each
+   corner post has a 4 mm clearance bore below the 5.7 mm insert so M3 x 25
+   never bottoms out, D59). Battery
    leads from the adapter down through the cradle floor hole; the positive
    out under the cradle's +X end, up through the 40 A fuse and the XT90-S
    loop key, both tied to the pads on the outside of the cradle's +X wall

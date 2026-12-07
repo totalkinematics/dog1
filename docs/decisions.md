@@ -799,7 +799,9 @@ in D54. The upgrade is a 6901 (12x24x6), which fits the same boss with a 3 mm
 wall.
 
 **Printing.** Print each carrier standing on its pitch motor plate, with
-supports under the ab/ad drum and the housings.
+supports under the ab/ad drum and the housings. *(Amended by D55: the solid
+cannot stand on its pitch motor plate; print orientation is held with the
+carrier redraw.)*
 
 ---
 
@@ -903,8 +905,9 @@ since D34 (the spec's $1,500 before):
 - **As bought:** the owned Pi 4 at 0.00.
 - **With replacements:** the Pi 4 at its $55.00 replacement price (D2).
 
-Run `uv run python bom/total.py` for the current figures. Neither this file
-nor the README types a total by hand.
+Run `uv run python bom/total.py` for the current figures. *(Amended by D35,
+D46, D58, D59: later entries and the README record snapshot totals, but
+`bom/total.py` remains the source of truth.)*
 
 **Changes from the spec's section 4.2 table:**
 
@@ -1218,7 +1221,7 @@ obstacle rule are the Teensy's code, line for line.
   flags, so a change to `cad/parameters.py` rebuilds it.
 - **What the simulator replaces.** CAN, the Teensy timers, the vendor sensor
   drivers and the XDrive position loops. MuJoCo position actuators with a
-  12 Nm limit stand in for the drivers; MuJoCo sensors stand in for the IMU,
+  12 Nm limit *(amended to 9.4 Nm by D39)* stand in for the drivers; MuJoCo sensors stand in for the IMU,
   the range sensor and the foot contacts.
 - **Needs a C++ compiler** on the host (Xcode command line tools on macOS).
 
@@ -1241,7 +1244,7 @@ spec's per-joint ranges; the coupled D12/D19 limits are applied by the
 firmware guard, as on the robot.
 
 **Actuators.** Position actuators at the joints: kp 80 Nm/rad, kv 1 Nm s/rad,
-force limited to the spec's 12 Nm peak, with 0.003 kg m^2 of armature for the
+force limited to the spec's 12 Nm peak *(amended to 9.4 Nm by D39)*, with 0.003 kg m^2 of armature for the
 rotor inertia through the 9.6:1 capstan. They stand in for the XDrive position
 loops. Timestep 1 ms, implicit-fast integration.
 
@@ -1527,7 +1530,9 @@ https://www.madcomponentsusa.com/mad-5008-eee-uav-drone-motor-170kv-240kv-300kv-
 The 12 Nm figure is an **unverified linear extrapolation**, 1.27-1.39x the vendor's tested current; iron
 saturation will make the real torque fall short of the line. It is under half the XDrive's 60 A firmware ceiling.
 Copper loss at 12 Nm is about 119 W per motor if the 195 mOhm is line-to-line, twice that if it is per phase. No
-driver current limit is set in the repo; `docs/calibration.md` gives the figures and says to start at half.
+driver current limit was set in the repo at D33 *(amended by D39 and D40:
+`DRIVER_CURRENT_LIM_A` = 20.6 A is now set in `cad/parameters.py` and
+`firmware/xdrive_config.py`; commissioning starts at half)*.
 
 **Parameters.** `MOTOR_DIA` 58 -> 56, `MOTOR_KV` 150 -> 170, `MASS_MOTOR` 0.20 -> 0.13. `MOTOR_HEIGHT` 30 -> 30.7:
 MAD's overall height, modelled as a full 56 mm cylinder from the mount face, with the 8 x 2.5 mm encoder magnet
@@ -2034,8 +2039,8 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
 
 ## D48. Small corrections from the review (review 2026-12-01, D1E-6, D1E-12, D1E-13, D1E-14, D1E-15, D1M-9, D1M-10, D1M-12)
 
-- **Joint readings in the app (D1E-6).** The telemetry panel shows the 12 joint values in radians, one row per
-  leg, so calibration section 3 can be done with the app alone.
+- **Joint readings in the app (D1E-6).** The telemetry panel shows the 12 joint values in degrees *(changed from radians in M25, D32)*, one row per
+  leg, so calibration section 3 converts degrees (`deg x 9.6 / 360`; raw JSON remains radians).
 - **Teensy VIN and USB (D1E-12).** VIN and VUSB are joined on the board; `docs/wiring.md` says to cut the pads
   (or the cable's 5 V wire) before USB meets the buck.
 - **Termination (D1E-13).** The SN65HVD230 board probably carries its own 120 ohm; measure it alone, count it as
@@ -2092,7 +2097,7 @@ centreline (3.8 mm); at the groove root (3.3 mm) it is 30 MPa at the preload, 51
 the 300 N proof pull and 105 MPa at a 345 N landing, so the proof pull itself dents the cap. The jackscrew is now
 M3 x 30: the stack counts both rope turns (D55). The rim end is a 15 mm cantilever at about 10 MPa, and the web between the ab/ad
 tensioner pocket and its lightening hole is 2.4 mm (`LARGE_DRUM_WEB_MIN`; the holes are sized to keep it, D55). Proof-pull one printed drum (`docs/rope_routing.md`
-section 5) before printing all twelve; if the cap groove dents, sleeve it or deepen the rim. Spanner reach past
+section 3) before printing all twelve; if the cap groove dents, sleeve it or deepen the rim. Spanner reach past
 the cranks and plates on an assembled leg is not checked.
 
 ## D50. Rope strength is tested, not quoted (review 2026-12-01, D1M-7)
@@ -2467,3 +2472,73 @@ under the motor's torque).
   about 460 g more across the four pitch shafts than 6061.
 - **Motor price.** MAD's own store lists the 5008 EEE V2.0 at 76 dollars; resellers ask up to 107. D35's two
   samples first stands; the 2 spares are outside the totals.
+
+## D59. 2026-12-07 full-audit CAD, BOM, timing and documentation fixes
+
+**Fixed in CAD (`cad/`):**
+- **Crank A bolt clash & pitch-shaft axial stack (`DOG1-CAD-BOM-DOCS-1`).**
+  `leg_crank` had plain 3.4 mm through-holes, so ISO 4762 M3 socket heads (3.0 mm tall)
+  collided 2.0 mm into Drum B's 56 mm hub across `LINK_PLANE_GAP` (1.0 mm); `CRANK_BORE_D`
+  (22.0 mm) rubbed the stationary 6704-2RS inner rings and seals; and the stationary 20 mm
+  shaft collar bore directly on rotating Crank B with no inner-ring spacers. Now:
+  `leg_crank` cuts 6.0 x 3.5 mm counterbores on `+Z` (0.5 mm below outboard face; 4.5 mm
+  flange; symmetric 180 deg flip around `+X` serves both left and right legs), `CRANK_BORE_D`
+  is 25.5 mm, `large_drum` adds a coaxial 3.4 mm clearance bore behind its 5.7 mm inserts
+  so M3 x 10 (or M3 x 12) screws never bottom out, `PITCH_SHAFT_L` grows 0.5 mm to 72.0 mm
+  (`PITCH_COLLAR_CLEAR = 0.5`), and five 22 mm OD x 0.9 mm wall (20.2 mm ID) inner-ring
+  spacers per leg clamp only the stationary 6704 inner rings.
+- **E-box Pi 4 chirality & M3 x 25 corner-post relief (`DOG1-CAD-BOM-DOCS-2`, `-12`).**
+  Mounting a Pi 4 components-up (`+Z`) with USB/Ethernet aft (`-X`) is a 180 deg rotation
+  about `+Z`, putting the 40-pin GPIO header on `-Y`, the USB-C power port on `+Y`, and the
+  SoC at `y = +4.0 mm` (not `-4.0 mm`). `cad/build_ebox.py` moves the USB-C cutout to `+Y`,
+  flips `soc_position()` Y to `+4.0 mm`, and adds a 4.0 mm coaxial M3 clearance relief below
+  each 5.7 mm corner-post insert so the battery cradle's M3 x 25 screws have 4.2 mm bottoming
+  margin instead of 0.20 mm.
+- **Hip block ab/ad web overhang & neck stress (`DOG1-CAD-BOM-DOCS-3`).** Each 20 x 4 mm
+  ab/ad motor-plate web overhung the 28 mm spine by 8.8 mm into air, leaving an 11.2 x 4.0 mm
+  neck at 73 MPa von Mises under 100 N preload (94-103 MPa working). Each web now seats 100%
+  inside the spine (`17 x 9 mm` with a 5 mm drum-side gusset above the motor washers), cutting
+  neck stress roughly 6.5x to ~11 MPa preload / ~16 MPa working with zero overhang.
+- **Carrier joint-B 693 strut stiffness (`DOG1-CAD-BOM-DOCS-6`).** Joint B's 39 mm cantilevered
+  6 x 8 mm PETG strut carried only ~5.6% of radial rope load against the 5 mm motor shaft.
+  `cad/build_carrier.py` deepens strut B to 12 x 12 mm and adds a 6 mm A-to-B triangulation
+  bridge across the link-free window (`y = 102.75..127.75 mm`), cutting the unbraced length
+  to 14 mm (>30x stiffer, <15 MPa preload bending, clearing links by >= 24 mm and ropes by >= 5.7 mm).
+- **Large-drum jackscrew spanner room & anti-rotation stop (`DOG1-CAD-BOM-DOCS-7`).**
+  `tensioner_layout()` now reserves full `below = 5.75 mm` rim-side spanner clearance at the
+  hex head and clamp nut (`axis_r` lowered from 54.32 to 52.46 mm, which also reduces D55's
+  rope-corner overlap from 0.505 to 0.195 mm), and `_terminate()` adds a `-n` anti-rotation
+  shelf under the full-slack hex head so tightening the clamp nut never needs a spanner over
+  the routed rope.
+- **Chassis core cable pass-throughs (`DOG1-CAD-BOM-DOCS-8`).** `cad/build_chassis.py` cuts
+  an aligned 12 x 8 mm ToF cable slot through the front core end wall and `tof_mount` flange
+  (inside the hip block's ToF notch) and self-supporting 45 deg-roofed leg harness cutouts in
+  all four core side walls.
+
+**Fixed in parameters, BOM and docs:**
+- **VL53L1X timing (`DOG1-FIRMWARE-PI-SIM-APP-3`).** `TOF_TIMING_BUDGET_US` raised from
+  15000 to **33000 us** and `TOF_PERIOD_MS` from 20 to **40 ms** (25 Hz), satisfying the
+  VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard (and also valid in Short mode;
+  `docs/perception.md` updated).
+- **BOM shortfalls (`DOG1-CAD-BOM-DOCS-1`, `-8`, `-12`).** Added the 22 mm OD x 0.9 mm wall
+  pitch-shaft spacer tube, upgraded the VL53L1X Qwiic cable from 150 to 300 mm (`PRT-17259`),
+  added 200 mm female-to-female Dupont jumpers for the 8-wire SPI0 BNO086 IMU, bumped DIN 125
+  M3 washers to qty 2 (200 >= 128 needed), added dedicated M3 x 8, M3 x 10 and M3 x 25/30
+  socket-head screw packs, added the mandatory 5 mm silver-steel drill rod (D56), and fixed a
+  stray "forearm" typo. Totals (`bom/total.py`): **$2,356.54** as bought and **$2,411.54**
+  with Pi 4 replacement (over the $2,200 D34 ceiling, D46 owner's call).
+- **Calibration, wiring, safety and assembly docs (`DOG1-CAD-BOM-DOCS-4`, `-9`, `-10`, `-11`,
+  `-13`).** Fixed `docs/calibration.md` section 3 from radians to degrees (`value_deg x 9.6 /
+  360`) matching `app/src/main.js` M25; removed `docs/wiring.md` section 8's live-stall
+  contradiction with section 7; documented the raw FSR ADC readout gap honestly in
+  `docs/calibration.md` section 5; removed `docs/safety.md:85`'s stale "slipping joint" claim;
+  and updated stale cross-references and elbow pin press directions.
+
+**New owner-decision hold folded into D36/D47 (`DOG1-CAD-BOM-DOCS-5`, `-15`):**
+- **12-motor small-drum assembly Catch-22.** Monolithic 693 housings leave 11.0 / 29.0 mm past
+  the 8.0 mm shaft (6.5 mm short of the 17.5 / 35.5 mm drums), while drum-first assembly places
+  the 20.5 mm flange 5.0 mm off the plate overlapping the M3 motor washers/heads. Enforced as a
+  strict xfail in `tests/test_audit_20261207_cad.py`. Hip blocks, carriers, small drums and pitch
+  drums remain **HELD** until resolved together with D36/D47/D54/D55/D56 (strongly favouring
+  D36 path (b) bell-mounted drums + bolted outboard bearing bridges + 7-wrap turned 6061 drums +
+  6901/third ab/ad bearing + steel-pin cap ends in one cohesive redraw).

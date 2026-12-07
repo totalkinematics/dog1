@@ -188,9 +188,11 @@ ends; check the camera connector's latch before pulling on the cable.
 | 3V3, GND | 3.3 V, GND |
 
 Set the board's PS0 and PS1 jumpers for SPI as SparkFun's hookup guide
-describes; the board ships set for I2C. Mount it flat, x forward, on the
-standoffs in the front core half (D8). `docs/calibration.md` checks the axis
-signs.
+describes; the board ships set for I2C. Wire all 8 SPI0 signals using the
+BOM's 200 mm female-to-female Dupont jumpers onto soldered 2.54 mm pin
+headers on the BNO086 and Teensy (or solder 24 AWG silicone leads directly;
+do not use a 4-pin Qwiic cable). Mount it flat, x forward, on the standoffs
+in the front core half (D8). `docs/calibration.md` checks the axis signs.
 
 **VL53L1X range sensor (SparkFun Qwiic, I2C0 at 400 kHz):**
 
@@ -200,8 +202,14 @@ signs.
 | SCL | pin 19 (SCL0) |
 | 3V3, GND | 3.3 V, GND |
 
-It sits on the ToF bracket on the front end wall. Use a Qwiic-to-pin cable
-and route it inside the core.
+It sits on the ToF bracket on the front end wall. Use the BOM's **300 mm**
+Qwiic-to-pin cable (`PRT-17259`; a 150 mm cable is too short) and route it
+straight through the aligned ToF cable slot in the `tof_mount` flange and
+front core end wall (inside the hip block's ToF notch), back through the
+core cavity, and up through the e-box floor harness slot to the Teensy.
+Route each leg's 24 V drops, CAN twisted pair, and sleeved FSR tail out of
+the core through its corner's side-wall leg harness pass-through cutout
+(`x = +/-130 mm, z = 31 mm`).
 
 **FSR402 foot sensors (one per foot):**
 
@@ -293,10 +301,16 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
 
 ## 8. First powered session on the stand
 
-1. **Ground offset (D57).** With one joint held at its current limit,
-   read the d.c. voltage between the Teensy's GND and the negative of the
-   driver farthest along the CAN chain: under 1 V. Then check that
-   `CAN frames dropped` still reads 0 and no `driver_silent` fault came.
+1. **Ground offset (D57).** Keep hands clear of the legs and never physically
+   stall a live joint (the firmware's 0.1 s following-error fault stops a held
+   joint anyway, section 7 step 5, and `docs/safety.md` section 1 forbids
+   hands near powered legs). Connect a DMM in DC MAX/MIN (peak) mode between
+   the Teensy's GND and the negative of the driver farthest along the CAN
+   chain and record the peak offset during either (a) unrestrained rapid
+   joint-mode sweeps on the stand and a loaded stand on the floor, or (b) one
+   unroped driver loaded in `odrivetool` current/torque mode while the Teensy
+   polls CAN: peak under 1 V. Then check that `CAN frames dropped` still reads
+   0 and no `driver_silent` fault came.
 2. **Logic supplies.** Read the LM2596 output again (5.0 V; the trimmer is
    locked, section 1) and run `vcgencmd get_throttled` on the Pi after 10
    minutes of camera streaming and joint moves on the stand: `0x0`

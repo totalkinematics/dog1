@@ -3,6 +3,7 @@
 import math
 
 import cadquery as cq
+import pytest
 
 from cad import parameters as P
 
@@ -365,3 +366,74 @@ def test_bom_covers_spacers_qwiic_imu_washers_screws_and_test_rod():
     # Mandatory 5 mm silver-steel drill rod for D56 pre-roping set-screw proof pull.
     assert any("5 mm" in r["part"].lower() and ("silver steel" in r["part"].lower() or "drill rod" in r["part"].lower())
                for r in rows), "missing 5 mm silver-steel / drill rod for D56 set-screw test"
+
+
+def test_docs_parity_calibration_wiring_safety_perception_readme_decisions():
+    """DOG1-CAD-BOM-DOCS-4, -9, -10, -11, -13, -15 & DOG1-FIRMWARE-PI-SIM-APP-3, -4:
+    Verify documentation matches app UI units, firmware telemetry, safety rules, VL53L1X timing, and BOM totals."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    app_js = (root / "app" / "src" / "main.js").read_text()
+    cal_md = " ".join((root / "docs" / "calibration.md").read_text().split())
+    wir_md = " ".join((root / "docs" / "wiring.md").read_text().split())
+    saf_md = " ".join((root / "docs" / "safety.md").read_text().split())
+    per_md = " ".join((root / "docs" / "perception.md").read_text().split())
+    asm_md = " ".join((root / "docs" / "assembly.md").read_text().split())
+    dec_md = " ".join((root / "docs" / "decisions.md").read_text().split())
+    readme = " ".join((root / "README.md").read_text().split())
+
+    # DOG1-CAD-BOM-DOCS-4 / DOG1-FIRMWARE-PI-SIM-APP-4: calibration.md section 3 must match app/src/main.js degrees!
+    assert "Joints (deg: ab/ad, A, B)" in app_js
+    assert "Joints (deg: ab/ad, A, B)" in cal_md
+    assert "9.6 / 360" in cal_md
+    assert "A, B in radians" not in cal_md
+    assert "12 joint values in radians" not in dec_md
+
+    # DOG1-CAD-BOM-DOCS-9: wiring.md section 8 step 1 must not contradict section 7 step 5 by holding a live joint.
+    assert "With one joint held at its current limit" not in wir_md
+
+    # DOG1-CAD-BOM-DOCS-10: calibration.md section 5 must honestly note firmware does not yet expose raw FSR ADC counts.
+    assert "does not yet print the raw 12-bit counts" in cal_md
+
+    # DOG1-CAD-BOM-DOCS-11: safety.md must not claim following-error catches a "slipping joint".
+    assert "slipping joint" not in saf_md
+
+    # DOG1-CAD-BOM-DOCS-13: stale refs fixed across README, calibration.md, assembly.md, decisions.md.
+    assert "(D1-D36)" not in readme and "(D1-D59)" in readme
+    assert "app's `rejected targets`" not in cal_md
+    assert "Proof-pull one printed drum (`docs/rope_routing.md` section 5)" not in dec_md
+    assert "Proof-pull one printed drum (`docs/rope_routing.md` section 3)" in dec_md
+    assert "6 x 20 mm" in asm_md and "outboard face" in asm_md
+
+    # DOG1-FIRMWARE-PI-SIM-APP-3: perception.md reflects 33 ms timing budget / 25 Hz (40 ms period).
+    assert "15 ms timing budget" not in per_md
+    assert "33 ms timing budget" in per_md and "25 Hz" in per_md
+
+    # DOG1-CAD-BOM-DOCS-5 & -15: assembly.md documents the 12-motor Catch-22 and keeps held drives honestly held.
+    assert "Catch-22" in asm_md or "deadlock" in asm_md.lower()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="owner's decision (Audit 2026-12-07, DOG1-CAD-BOM-DOCS-5; held with D36/D47 drive redraw): "
+           "monolithic 693 housings leave 6.5 mm too little axial room past the 8 mm shaft for motor-first assembly, "
+           "and the 20.5 mm drum flange overlaps the M3 motor washers/heads at 5 mm clearance for drum-first assembly; "
+           "requires bolted 693 caps or D36 path (b) bell-mounted drums.",
+)
+def test_motor_and_small_drum_assembly_clearance_no_deadlock():
+    """DOG1-CAD-BOM-DOCS-5: Verify either motor-first axial insertion or drum-first fastener access clears cleanly."""
+    from cad import build_carrier as K
+
+    st_a = K.pitch_stations("A")
+    avail_past_shaft = (st_a["brg0"] - P.PITCH_MOTOR_PLATE_Y1) - (P.MOTOR_SHAFT_LEN - P.PITCH_MOTOR_PLATE_T)
+    motor_first_ok = avail_past_shaft >= P.small_drum_length(0.0) + 0.5
+
+    flange_r = P.SMALL_DRUM_FLANGE_D / 2
+    washer_inner_r = P.MOTOR_BOLT_CIRCLE / 2 - P.TENSIONER_WASHER_D / 2
+    axial_to_flange = P.ABAD_DRUM_GAP + P.SMALL_DRUM_HUB_LEN
+    drum_first_ok = flange_r + 0.5 <= washer_inner_r and axial_to_flange >= 8.0 + P.M3_HEAD_H
+    assert motor_first_ok or drum_first_ok, (
+        f"assembly deadlock: motor-first room {avail_past_shaft:.1f} < {P.small_drum_length():.1f} mm; "
+        f"drum-first flange R={flange_r:.2f} overlaps washer R_in={washer_inner_r:.2f} at {axial_to_flange:.1f} mm gap"
+    )

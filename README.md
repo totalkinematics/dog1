@@ -9,7 +9,7 @@ work; no files from the reference designs were used.
 
 The design brief is `docs/spec.md`. Every choice the spec left open, every
 place it contradicted itself and every owner change is recorded in
-`docs/decisions.md` (D1-D36). Read that file before changing anything
+`docs/decisions.md` (D1-D59). Read that file before changing anything
 structural.
 
 ---
@@ -24,8 +24,8 @@ structural.
 | Standing height | 300 mm (torso reference plane) |
 | Joint torque | 9.4 Nm peak at the motor's tested 20.6 A (8.7 Nm by its torque constant; the spec said 12, D39), 9.6:1 capstan, 1 mm Dyneema |
 | Trot (simulated) | 2 Hz, 0.43 m/s at a 500 mm/s command |
-| BOM, as bought (owned Pi 4 at 0.00) | $2,304.16 (excludes spare motors and shipping, D35) |
-| BOM, with the Pi 4 at replacement price | $2,359.16 |
+| BOM, as bought (owned Pi 4 at 0.00) | $2,356.54 (excludes spare motors and shipping, D35, D59) |
+| BOM, with the Pi 4 at replacement price | $2,411.54 |
 | Budget | $2,200.00 (D34; the spec said $1,500). **Over** once the parts the design needs are listed: the owner's call (D46) |
 
 Recompute the BOM with `uv run python bom/total.py`; do not trust a typed
@@ -164,8 +164,9 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
 - **XDrive placement.** Each board straight behind its motor clashes for 10
   of the 12 (every pitch board, both left ab/ad boards; D36). No mount is
   designed.
-- The knee spacer, pitch shaft collar and ab/ad shaft clips have no STL; the
-  BOM buys them (`docs/assembly.md` section 0, D46, D58).
+- The knee spacer, pitch-shaft inner-ring spacers, pitch shaft collar and
+  ab/ad shaft clips have no STL; the BOM buys them (`docs/assembly.md`
+  section 0, D46, D58, D59).
 - **Estimates to measure:** camera lens, battery envelope, motor, Pi 4 SoC
   position (`docs/calibration.md` section 7).
 - **Foot contacts** are reported but not used for gait timing.

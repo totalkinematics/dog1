@@ -57,7 +57,9 @@ the board, and recovering it needs an ST-Link.
    axis1 only where it exists). The script also sets position control, passthrough input, CANSimple, 11-bit ids
    and the high-current motor type: all 0.5.1 defaults, set so a board changed by earlier bench work cannot pass
    the check. The line before the encoder CS pin prints the board's own value: if it is not 7, set that value
-   back after this stage and save. The watchdog is not in this stage: it would stop the calibration in step 3,
+   back after this stage and save (note: `--stage check` below still compares `abs_spi_cs_gpio_pin == 7`, so on a
+   board whose factory CS pin is not 7, that single check line will read `False` — verify that it matches the
+   restored factory pin while every other line prints `True`). The watchdog is not in this stage: it would stop the calibration in step 3,
    which nothing feeds (D38). In the watchdog stage the timeout is set before the watchdog is enabled; 0.5.1's
    default timeout is 0 s, so the other order trips the axis at once.
 3. Reboot. Run the motor and encoder calibration with the motor unloaded (before the rope goes on):
@@ -170,9 +172,11 @@ With the drivers **idle** (limp), for each leg:
    check the knee pin height against the 245 mm. Ab/ad: level across the two
    hip axes, leg plane square to it.
 2. Read the leg's three joint values in the app's telemetry panel (the
-   **Joints** table: one row per leg, ab/ad, A, B in radians; `joints` in the
-   raw telemetry, CAN node order). With the default calibration, motor turns = value x 9.6 /
-   (2 pi). Record that as the joint's **zero_turns**.
+   **Joints (deg: ab/ad, A, B)** table: one row per leg, ab/ad, A, B in
+   **degrees**). With the default calibration, **motor turns = value_deg x
+   9.6 / 360** (if reading the raw JSON telemetry field `joints`, which is
+   in radians in CAN node order, use **motor turns = value_rad x 9.6 /
+   (2 pi)**). Record that as the joint's **zero_turns**.
 3. Move each joint by hand in its positive direction: ab/ad swinging the foot
    **outward**, joints A and B turning their crank **forward** (D21). If the
    reading falls, the joint's **direction** is -1.
@@ -204,8 +208,15 @@ the IMU unplugged: stop (D45).
 
 ## 5. Foot contact sensors
 
-1. Feet off the ground: read each foot's ADC value (12 bit); that is its
-   zero. Record it (section 0: not yet loaded by the firmware).
+1. **Open gap (raw FSR ADC readout):** the current firmware
+   (`firmware/src/main.cpp`) reads `analogRead(kFsr[l])` internally but does
+   not yet print the raw 12-bit counts on USB serial or in binary telemetry
+   (only the 4 boolean contact flags are sent). Until a raw `fsr` print is
+   added to the 1 Hz USB serial line, check with feet off the ground that
+   all four contact lights stay **off** (under 400 counts) — or measure the
+   divider voltage on Teensy pins A0-A3 with a DMM (`counts = V / 3.3 *
+   4095`) to read each foot's unloaded zero. Record each zero once measured
+   (section 0: not yet loaded by the firmware).
 2. Press each foot with your hand: the app's contact light comes on above
    **400** counts over the zero and goes off below **200** (D24).
 3. If a foot reads high with no load, the bolt clamp is preloading the pad
@@ -260,9 +271,10 @@ figure says nothing about rope slip: after each run, check each drive's tension
 and the rope marks at its clamps (`docs/rope_routing.md`).
 
 Follow the test order in `docs/safety.md` section 6: stand, then trot at 20%
-speed with someone ready on the main switch. Watch the app's `rejected
-targets` (USB serial) and the joint readings; a leg that keeps rejecting
-targets has a zero or direction wrong. `CAN frames dropped` must still read 0
+speed with someone ready on the main switch. Watch `rejected targets` on the
+Teensy's USB serial line (not shown in the app) and the joint readings; a leg
+that keeps rejecting targets has a zero or direction wrong. `CAN frames
+dropped` must still read 0
 after each trot and after a disarm mid-trot: every command frame waits in the
 Teensy's outbox and goes out only as its model of the transmit queue has room
 (`firmware/src/tx_pace.cpp`, `flushOutbox` in `main.cpp`), so a count above 0
