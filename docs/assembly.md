@@ -28,7 +28,7 @@ FL, FR, BL, BR (front/back, left/right).
   7 mm brass tube (D58), the pitch-shaft axial spacers are cut from 22 mm OD
   x 0.9 mm wall (20.2 mm ID) aluminum tube (per leg: 3x 1.0 mm, 1x 9.0 mm,
   1x 8.5 mm; D59), the collar outboard of crank B on each pitch shaft is a
-  20 mm shaft collar, and the clip behind each ab/ad shaft is a 12 mm E-clip
+  20 mm DIN 705 shaft collar (32 mm OD x 14 mm wide, M6 set screw), and the clip behind each ab/ad shaft is a 12 mm E-clip
   (groove the shaft). All four are in the BOM (D46, D58, D59).
 - **Not in the BOM; buy only if needed:** an ST-Link V2 to recover a driver
   whose firmware was overwritten (`docs/calibration.md` section 1), and a 3 A
@@ -101,8 +101,8 @@ drums and four carriers are all different.
   outboard supports). Press them square with a vice and a socket on the outer
   ring only.
 - **Shafts and pitch-shaft spacers:** cut four 20 mm pitch shafts to
-  **72.0 mm** (includes the 0.5 mm running gap between rotating Crank B and
-  the stationary shaft collar, D59) and cross-drill each **12.2 mm** through,
+  **80.0 mm** (includes the 0.5 mm running gap between rotating Crank B and
+  the 14 mm wide DIN 705 shaft collar, D59) and cross-drill each **12.2 mm** through,
   centred **12 mm** from its inboard end. Cut the 12 mm ab/ad shafts to
   **54 mm** (left legs) and **64 mm** (right legs). From the 22 mm OD x
   0.9 mm wall (20.2 mm ID) aluminum tube, cut five inner-ring spacers per leg
@@ -197,8 +197,8 @@ rotating cranks, D59):
 5. `leg_crank` (B), bolted onto drum B with **3x M3 x 10** in its
    counterbores, with the **8.5 mm** inner-ring spacer sleeve inside Crank B's
    25.5 mm bore (standing 0.5 mm proud of Crank B's outboard face).
-6. The 20 mm shaft collar, tightened firmly against the 8.5 mm spacer sleeve
-   (0.5 mm clear of rotating Crank B; spin both drums by hand to confirm zero
+6. The 20 mm DIN 705 shaft collar (32 mm OD x 14 mm wide), tightened firmly against the 8.5 mm spacer sleeve
+   (0.5 mm clear of rotating Crank B, with its M6 set screw 7 mm from the face seated squarely on the 80.0 mm shaft; spin both drums by hand to confirm zero
    seal drag and zero axial play).
 
 Then the 5-bar: `leg_distal_front` on crank A's elbow, the rear distal link

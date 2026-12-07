@@ -61,10 +61,11 @@
 | **Stability** | Direct counter-tilt | CoM shift (Z_nom*tan theta) | **v2**: Prevents IMU feedback oscillation loops on slopes. |
 | **Polymer** | PC + PET-CF | 100% PLA | **v1**: PET-CF/PETG prevents viscoelastic creep under tension. |
 
-**Review change, 2026-12-01:** with the motor the owner chose (MAD 5008 EEE 170 KV, decisions D33), dog1's
+**Review change, 2026-12-01 / 2026-12-07:** with the motor the owner chose (MAD 5008 EEE 170 KV, decisions D33), dog1's
 joints are limited to **9.4 Nm**, the motor's tested 20.6 A through the 9.6:1 capstan, not the 12 Nm above
 (decisions D39). Section 4.5's budget (a 3 Ah pack, a Pi Zero 2 W) is also superseded: D2, D35 and
-`bom/bom.csv`.
+`bom/bom.csv`. The VL53L1X range rate and latency below (50 Hz / <30 ms) are superseded by D59:
+**25 Hz (40 ms period) with a 33 ms Long-mode timing budget** (~73 ms worst-case latency; +23 mm at 0.6 m/s).
 
 ---
 
@@ -76,7 +77,7 @@ dog1 uses CARA 2.0 kinematics/dimensions as baseline, restores v1 creep-resistan
 1. **Perception & Compute Subsystem (New Requirement):**
    - **Companion SBC ($15.00):** Raspberry Pi Zero 2 W (quad-core ARM, 16g). Teensy 4.1 executes 1kHz motor CAN loops and IK, but lacks video encoders, CSI, and streaming bandwidth. Pi Zero 2 W streams video and handles vision, linking to Teensy via 460.8k baud UART/USB.
    - **Forward Camera ($35.00):** Raspberry Pi Camera Module 3 Wide (12MP Sony IMX708, 120° diagonal FOV, autofocus, HDR). Connects via 15-pin CSI to Pi Zero 2 W. Streams 720p30 H.264/WebRTC to control app.
-   - **Forward Range Sensor ($8.95):** VL53L1X ToF distance sensor (4.0m range, 50Hz, 27° FOV). Connects via I2C to Teensy 4.1 for reactive emergency obstacle stops (<30ms latency) independent of video frame rate.
+   - **Forward Range Sensor ($8.95):** VL53L1X ToF distance sensor (4.0m range, 25Hz / 40ms period, 33ms Long-mode timing budget, 27° FOV; originally 50Hz / <30ms latency, superseded by D59). Connects via I2C to Teensy 4.1 for reactive emergency obstacle stops (~73ms worst-case latency) independent of video frame rate.
    - **Foot Contact Sensing ($15.80):** Hybrid strategy: (a) Teensy CAN current monitoring (I_q torque spike); (b) Interlink FSR402 resistors in squash ball mounts for ground pressure, preventing swing-phase stumbling.
    - **IMU ($34.95):** SparkFun BNO086 9-axis sensor over SPI at 400Hz to Teensy 4.1 for drift-free quaternion orientation and CoM shift dynamic balance.
    - **Joint Position:** 12x AS5047P 14-bit magnetic absolute encoders on XDrive boards reading 8mm diametric neodymium magnets.
@@ -120,7 +121,7 @@ dog1 uses CARA 2.0 kinematics/dimensions as baseline, restores v1 creep-resistan
 | `FL/FR/BL/BR_JOINT_B`| CAN (IDs 3,6,9,12) | ODrive CAN | Lower Link Drive (4 legs) | -60° to +60° |
 | `CAM_FRONT` | MIPI CSI-2 | V4L2 | RPi Cam 3 Wide forward video | 120° FOV, 720p30 |
 | `SBC_PI_ZERO` | UART / USB | SLIP | Teensy telemetry & app bridge| 460.8k baud |
-| `TOF_RANGE` | Teensy I2C0 | I2C (400k) | VL53L1X obstacle distance | 0.04m-4.0m, 50Hz |
+| `TOF_RANGE` | Teensy I2C0 | I2C (400k) | VL53L1X obstacle distance | 0.04m-4.0m, 25Hz / 33ms budget (50Hz superseded by D59) |
 | `IMU_BNO086` | Teensy SPI0 | SPI (3M) | 9-axis posture quaternion | R/P/Y @ 400Hz |
 | `FOOT_FSR_FL..BR`| Teensy ADC0-3 | Analog | Foot ground reaction force | 0.1N-20N contact |
 | `ENCODER_1-12` | XDrive Onboard| SPI (AS5047P)| 14-bit motor angle feedback | 360° absolute |

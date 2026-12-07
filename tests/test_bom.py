@@ -102,3 +102,37 @@ def test_knee_spacer_bears_only_on_the_inner_ring_and_set_screws_are_bought():
     assert cut <= P.KNEE_SPACER_L and 4 * (cut + 1.0) <= total * int(tube[0]["qty"])
     screws = [r for r in ROWS if "set screws" in r["part"] and r["part"].startswith("M3")]
     assert len(screws) == 1 and int(re.search(r"(\d+) needed", screws[0]["note"]).group(1)) == 12
+
+
+def test_pitch_shaft_collar_width_and_bar_stock_match_cad():
+    """Council R1 OPUS-R1-1: BOM shaft collar width must equal cad/parameters.py PITCH_COLLAR_L
+    (DIN 705 20 x 32 x 14 mm, M6 set screw at mid-width), and the 20 mm bar stock must yield 4x PITCH_SHAFT_L
+    counting saw kerfs per discrete bar."""
+    import re
+
+    from cad import parameters as P
+
+    collars = [r for r in ROWS if "shaft collar" in r["part"].lower() and "20 mm" in r["part"].lower()]
+    assert len(collars) == 1, collars
+    m_w = re.search(r"(\d+(?:\.\d+)?)\s*mm\s*wide", collars[0]["part"] + " " + collars[0]["note"])
+    m_od = re.search(r"(\d+(?:\.\d+)?)\s*mm\s*OD", collars[0]["part"] + " " + collars[0]["note"])
+    assert m_w and m_od, f"collar BOM line must state exact OD and width: {collars[0]}"
+    bom_w, bom_od = float(m_w.group(1)), float(m_od.group(1))
+    assert bom_w >= 12.0, f"unrealistic 20 mm shaft collar width {bom_w} mm"
+    assert P.PITCH_COLLAR_L == pytest.approx(bom_w), (P.PITCH_COLLAR_L, bom_w)
+    assert P.PITCH_COLLAR_OD == pytest.approx(bom_od), (P.PITCH_COLLAR_OD, bom_od)
+    assert P.PITCH_SHAFT_Y1 >= P.CRANK_B_Y0 + P.LINK_THICK + P.PITCH_COLLAR_CLEAR + P.PITCH_COLLAR_L - 1e-9
+
+    bars = [r for r in ROWS if "pitch shafts" in r["part"].lower()]
+    assert len(bars) == 1, bars
+    bar_len = float(re.search(r"x\s*(\d+(?:\.\d+)?)\s*mm", bars[0]["part"]).group(1))
+    bar_qty = int(bars[0]["qty"])
+    cut_m = re.search(r"cut\s+4x\s+([\d.]+)\s*mm", bars[0]["note"])
+    assert cut_m, bars[0]["note"]
+    cut_l = float(cut_m.group(1))
+    assert cut_l == pytest.approx(P.PITCH_SHAFT_L), (cut_l, P.PITCH_SHAFT_L)
+    kerf = 2.0
+    pieces_per_bar = int((bar_len + kerf) // (cut_l + kerf))
+    assert pieces_per_bar * bar_qty >= 4, f"{bar_qty}x {bar_len} mm bars yield only {pieces_per_bar * bar_qty}x {cut_l} mm"
+    assert 4 * P.PITCH_SHAFT_L + 3 * kerf <= bar_qty * bar_len
+

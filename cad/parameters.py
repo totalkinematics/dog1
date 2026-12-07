@@ -717,9 +717,19 @@ OUTBOARD_STRUT_CLOCK_DEG = 260.0
 OUTBOARD_STRUT_R0 = SMALL_DRUM_FLANGE_D / 2 + 4.25   # 4.25 mm past the flanges
 OUTBOARD_STRUT_R1 = OUTBOARD_STRUT_R0 + 6.0
 OUTBOARD_STRUT_W = 8.0
-PITCH_B_STRUT_DEPTH = 12.0        # radial depth of joint B's 693 strut (replaces 6 mm)
-PITCH_B_STRUT_W = 12.0            # tangential width of joint B's 693 strut (replaces 8 mm)
-PITCH_STRUT_BRIDGE_T = 6.0        # triangulation bridge wall connecting joint A and joint B 693 struts
+PITCH_A_STRUT_DEPTH = 13.0        # radial depth of joint A's 693 strut (catches A-B bridge clear of M3 washers)
+PITCH_B_STRUT_DEPTH = 26.0        # radial depth of joint B's in-plane 693 spine along +u_b (|u_b . n| = 0)
+PITCH_B_STRUT_W = 12.0            # tangential width of joint B's 693 spine
+PITCH_STRUT_BRIDGE_R = 23.5       # radial station of A-to-B bridge chord (clears M3 motor washers by >= 2.6 mm)
+PITCH_STRUT_BRIDGE_T = 8.0        # thickness of A-to-B triangulation bridge wall (100% base-supported)
+PITCH_B_CHEEK_OFFSET = 17.5       # +/-v_b offset of twin in-plane radial cheek gussets flanking Motor B
+PITCH_B_CHEEK_T = 6.0             # thickness of each cheek gusset (inner face 14.5 > 12.34 mm M3 washer)
+PITCH_B_CHEEK_U0_LOW = -16.0      # low cheek shoulder (y<=CARRIER_PITCH_BOSS_Y1) bridges boss web to radial spine
+PITCH_B_CHEEK_U0_HI = 4.0         # tall cheek gusset (y<=stA.back) straddles Motor B bolt circle in-plane
+PITCH_B_REAR_TIE_DEPTH = 12.0     # outer flange tying both cheeks solidly into Joint B's radial spine
+PITCH_WEB_INBOARD_R1 = 50.0       # inboard boss-to-motor stiffening rib (clears 56 mm OD motor by >= 2.9 mm)
+PITCH_WEB_INBOARD_W = 12.0
+PITCH_WEB_OUTBOARD_R1 = 66.0      # outboard boss-to-motor web thickening (clears M3 washers by >= 2.6 mm)
 OUTBOARD_HOUSING_R = BEARING_693[1] / 2 + 3.0
 OUTBOARD_HOUSING_WALL = 2.0       # shoulder wall behind the 693
 OUTBOARD_SHOULDER_D = 5.5         # passes the dowel and inner ring, holds the outer ring
@@ -739,7 +749,8 @@ CARRIER_WEB_W = 20.0                              # webs in the pitch motor plat
 PITCH_MOTOR_PLATE_DISC_D = ABAD_MOTOR_PLATE_D
 PITCH_SHAFT_Y0 = CARRIER_PITCH_BOSS_Y0 + 2.0      # 20 mm pitch shaft, inboard end
 PITCH_COLLAR_CLEAR = 0.5                          # axial gap between rotating Crank B and stationary shaft collar
-PITCH_COLLAR_L = 6.0                              # shaft collar outboard of crank B
+PITCH_COLLAR_OD = 32.0                            # DIN 705 Form A 20 mm bore collar OD (M6 set screw at mid-width)
+PITCH_COLLAR_L = 14.0                             # DIN 705 Form A 20 mm bore collar width outboard of crank B
 PITCH_SHAFT_Y1 = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_CLEAR + PITCH_COLLAR_L
 PITCH_SHAFT_L = PITCH_SHAFT_Y1 - PITCH_SHAFT_Y0
 # Inner-ring axial spacers on the 20 mm pitch shaft: 22 mm OD x 0.9 mm wall tube (20.2 mm ID, slides on the shaft and

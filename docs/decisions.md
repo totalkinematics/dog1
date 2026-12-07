@@ -723,7 +723,9 @@ shaft, which occupies x = 180-200.
 **Choice: cross-drilled pitch shaft.**
 
 - **Pitch shaft.** A 20 mm rod from y = 78 to 149.5 (71.5 mm,
-  `PITCH_SHAFT_L`). It is pressed into the carrier from y = 78 to 107.5 and
+  `PITCH_SHAFT_L`; replaced by D59: y = 78.0 to 158.0, **80.0 mm**, with
+  `PITCH_COLLAR_CLEAR = 0.5 mm`, inner-ring axial spacers, and a DIN 705
+  20 x 32 x 14 mm shaft collar). It is pressed into the carrier from y = 78 to 107.5 and
   has a 12.2 mm cross hole at y = 90. Steel or 6061 rod; the hole is a
   drill-press job. Outboard it carries both pitch drums' 6704s, and a collar
   past crank B holds the stack.
@@ -1131,7 +1133,9 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   than 200 ms, forward motion is blocked. The sensor looks down at the floor, so a
   healthy one always has a return; a reading it marks invalid (covered, blinded, no
   return) is not counted as data (Neon review 2026-12-02, C29).
-- **Range.** 50 Hz, 15 ms timing budget, long distance mode.
+- **Range.** 50 Hz, 15 ms timing budget, long distance mode. (Replaced by D59:
+  **25 Hz / 40 ms period**, **33 ms timing budget**, Long distance mode — 15 ms
+  violates the VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard.)
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
@@ -2484,8 +2488,11 @@ under the motor's torque).
   `leg_crank` cuts 6.0 x 3.5 mm counterbores on `+Z` (0.5 mm below outboard face; 4.5 mm
   flange; symmetric 180 deg flip around `+X` serves both left and right legs), `CRANK_BORE_D`
   is 25.5 mm, `large_drum` adds a coaxial 3.4 mm clearance bore behind its 5.7 mm inserts
-  so M3 x 10 (or M3 x 12) screws never bottom out, `PITCH_SHAFT_L` grows 0.5 mm to 72.0 mm
-  (`PITCH_COLLAR_CLEAR = 0.5`), and five 22 mm OD x 0.9 mm wall (20.2 mm ID) inner-ring
+  so M3 x 10 (or M3 x 12) screws never bottom out, `PITCH_COLLAR_L` is set to the real
+  DIN 705 Form A 20 mm bore collar width (**14.0 mm**, 32 mm OD, M6 set screw at mid-width;
+  `PITCH_COLLAR_OD = 32.0`, `PITCH_COLLAR_CLEAR = 0.5`), lengthening `PITCH_SHAFT_L` from
+  71.5 to **80.0 mm** (`y = 78.0..158.0`, clearing the rear distal link by 90.1 mm and bought
+  as qty 2 of 20 mm x 300 mm bar stock), and five 22 mm OD x 0.9 mm wall (20.2 mm ID) inner-ring
   spacers per leg clamp only the stationary 6704 inner rings.
 - **E-box Pi 4 chirality & M3 x 25 corner-post relief (`DOG1-CAD-BOM-DOCS-2`, `-12`).**
   Mounting a Pi 4 components-up (`+Z`) with USB/Ethernet aft (`-X`) is a 180 deg rotation
@@ -2499,11 +2506,22 @@ under the motor's torque).
   neck at 73 MPa von Mises under 100 N preload (94-103 MPa working). Each web now seats 100%
   inside the spine (`17 x 9 mm` with a 5 mm drum-side gusset above the motor washers), cutting
   neck stress roughly 6.5x to ~11 MPa preload / ~16 MPa working with zero overhang.
-- **Carrier joint-B 693 strut stiffness (`DOG1-CAD-BOM-DOCS-6`).** Joint B's 39 mm cantilevered
-  6 x 8 mm PETG strut carried only ~5.6% of radial rope load against the 5 mm motor shaft.
-  `cad/build_carrier.py` deepens strut B to 12 x 12 mm and adds a 6 mm A-to-B triangulation
-  bridge across the link-free window (`y = 102.75..127.75 mm`), cutting the unbraced length
-  to 14 mm (>30x stiffer, <15 MPa preload bending, clearing links by >= 24 mm and ropes by >= 5.7 mm).
+- **Carrier joint-B 693 strut stiffness (`DOG1-CAD-BOM-DOCS-6`, Council R1 `OPUS-R1-3`).**
+  Joint B's original 39 mm cantilevered 6 x 8 mm PETG strut (`15.3 N/mm`) carried only ~5.6%
+  of radial rope load against the 5 mm motor shaft, and Round 1's 12 x 12 mm strut + unsupported
+  6 mm A-to-B bridge took 92.4% of B's radial load out-of-plane (`|u_b . n| = 0.924`, real
+  stiffness `~184 N/mm` and `18.2 / 26.5 MPa` working/landing von Mises stress, not the
+  rigid-clamp `3,967 N/mm`). `cad/build_carrier.py` now braces Joint B directly in-plane along
+  `u_b` (`|u_b . n| = 0.0`) with a 26 x 12 mm radial spine, twin 6 mm cheek gussets flanking
+  Motor B and its small drum (`v_b = +/-17.5 mm`, >= 2.16 mm clear of all M3 washers), a rear
+  flange tying both cheeks into the spine, inboard/outboard boss-to-motor web ribs, and an 8 mm
+  A-to-B bridge shifted to `r = 23.5 mm` (>= 2.6 mm clear of M3 washers) seated on a 100%
+  supported base plate. Verified by 3D Wilson Q6 incompatible-modes solid FEA directly on the
+  built carrier anchored at Motor B's mount pad (capturing full 4 mm motor-plate compliance):
+  **`k = 535 N/mm`** at `h = 2.5 mm` (`610 N/mm` converged at `h = 2.0 mm`, ~35-40x stiffer
+  than the original 15.3 N/mm strut), with peak von Mises stress **`6.1 MPa` preload (127.6 N) /
+  `7.8 MPa` working (164.6 N) / `11.4 MPa` landing (240.0 N)** (all <= 15 MPa; carriers remain
+  held with D36/D47/D54/D55/D56/D59).
 - **Large-drum jackscrew spanner room & anti-rotation stop (`DOG1-CAD-BOM-DOCS-7`).**
   `tensioner_layout()` now reserves full `below = 5.75 mm` rim-side spanner clearance at the
   hex head and clamp nut (`axis_r` lowered from 54.32 to 52.46 mm, which also reduces D55's
@@ -2519,13 +2537,22 @@ under the motor's torque).
 - **VL53L1X timing (`DOG1-FIRMWARE-PI-SIM-APP-3`).** `TOF_TIMING_BUDGET_US` raised from
   15000 to **33000 us** and `TOF_PERIOD_MS` from 20 to **40 ms** (25 Hz), satisfying the
   VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard (and also valid in Short mode;
-  `docs/perception.md` updated).
+  supersedes D24's 50 Hz / 15 ms and spec 4.1/4.3's 50 Hz / <30 ms latency; `docs/perception.md`,
+  `docs/spec.md` and D24 updated). Worst-case obstacle-to-data latency rises from ~35 ms to
+  **~73 ms** (40 ms period + 33 ms integration); at `GAIT_SPEED_MAX_MM_S = 600 mm/s` the extra
+  ~38 ms adds only **~23 mm** of travel out of the ~633 mm flat-ground trigger range (D24).
 - **BOM shortfalls (`DOG1-CAD-BOM-DOCS-1`, `-8`, `-12`).** Added the 22 mm OD x 0.9 mm wall
-  pitch-shaft spacer tube, upgraded the VL53L1X Qwiic cable from 150 to 300 mm (`PRT-17259`),
-  added 200 mm female-to-female Dupont jumpers for the 8-wire SPI0 BNO086 IMU, bumped DIN 125
+  pitch-shaft spacer tube, replaced retired `PRT-14425` with active `SparkFun PRT-17912`
+  (150 mm flexible Qwiic-to-male-pin jumper) extended with 4 of the BOM's 200 mm
+  female-to-female Dupont jumpers (heat-shrunk inline) for a 350 mm Qwiic-to-female-socket
+  VL53L1X lead mating with Teensy 4.1 male headers, added the 40-pack of 200 mm
+  female-to-female Dupont jumpers covering the 8-wire SPI0 BNO086 IMU, VL53L1X extension,
+  UART3 and fan leads, bumped DIN 125
   M3 washers to qty 2 (200 >= 128 needed), added dedicated M3 x 8, M3 x 10 and M3 x 25/30
-  socket-head screw packs, added the mandatory 5 mm silver-steel drill rod (D56), and fixed a
-  stray "forearm" typo. Totals (`bom/total.py`): **$2,356.54** as bought and **$2,411.54**
+  socket-head screw packs, added the mandatory 5 mm silver-steel drill rod (D56), specified the
+  DIN 705 20 x 32 x 14 mm shaft collar and bumped the 20 mm x 300 mm pitch-shaft bar to qty 2
+  (for 4x 80.0 mm + kerfs), and fixed a
+  stray "forearm" typo. Totals (`bom/total.py`): **$2,370.53** as bought and **$2,425.53**
   with Pi 4 replacement (over the $2,200 D34 ceiling, D46 owner's call).
 - **Calibration, wiring, safety and assembly docs (`DOG1-CAD-BOM-DOCS-4`, `-9`, `-10`, `-11`,
   `-13`).** Fixed `docs/calibration.md` section 3 from radians to degrees (`value_deg x 9.6 /
