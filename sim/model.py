@@ -186,13 +186,27 @@ def mjcf() -> str:
     # core box) rises higher, and a taller box would block the camera view (D30).
     hip_z0, hip_z1 = left["motor_z"] - P.MOTOR_DIA / 2, P.HIP_SPINE_Z1
     hip_hy = P.ABAD_AXIS_Y + P.ABAD_BOSS_R
-    hips = "\n".join(
+    hips_list = [
         f'    <geom name="hip_{tag}" class="hull" type="box" '
         f'pos="{_v(s * (hip_x0 + hip_x1) / 2 * MM, 0, (hip_z0 + hip_z1) / 2 * MM)}" '
         f'size="{_v((hip_x1 - hip_x0) / 2 * MM, hip_hy * MM, (hip_z1 - hip_z0) / 2 * MM)}" '
         f'mass="{ms["hip"]:.6g}" material="printed"/>'
         for tag, s in (("front", 1.0), ("rear", -1.0))
-    )
+    ]
+    # Include the protruding ab/ad motor body beyond motor_face_x (right motor extends 30.7 mm outward at
+    # z = motor_z +/- MOTOR_DIA/2, well below the ToF lower ROI ray; Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-11).
+    for d in (left, right):
+        end_x = d["motor_face_x"] + d["facing"] * P.MOTOR_HEIGHT
+        if end_x > hip_x1:
+            mx0, mx1 = hip_x1, end_x
+            mr = P.MOTOR_DIA / 2
+            for tag, s in (("front", 1.0), ("rear", -1.0)):
+                hips_list.append(
+                    f'    <geom name="hip_motor_{tag}" class="hull" type="box" '
+                    f'pos="{_v(s * (mx0 + mx1) / 2 * MM, d["motor_y"] * MM, d["motor_z"] * MM)}" '
+                    f'size="{_v((mx1 - mx0) / 2 * MM, mr * MM, mr * MM)}" mass="0" material="motor"/>'
+                )
+    hips = "\n".join(hips_list)
     legs = "".join(_leg_xml(leg, ea0, eb0, k0, f0) for leg in LEGS)
     connects = "\n".join(
         f'    <connect name="{leg}_knee" body1="{leg}_distal_front" body2="{leg}_distal_rear" '

@@ -1,0 +1,1278 @@
+"""Regression tests for the 2026-12-07 full audit (slice: dog1-firmware-pi-sim-app)."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from conftest import ROOT
+
+SH2_SRC_DIR = ROOT / "firmware" / ".pio" / "libdeps" / "teensy41" / "SparkFun BNO08x Cortex Based IMU" / "src"
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-1: Non-blocking BNO086 SPI HAL at 3 MHz
+# ---------------------------------------------------------------------------
+
+def test_imu_hw_is_non_blocking_at_3mhz_contract():
+    """DOG1-FIRMWARE-PI-SIM-APP-1: imu_hw.cpp must gate on kImuInt, run SPI at 3 MHz,
+    bound poll work per tick, and avoid SparkFun's blocking hal_wait_for_int/getSensorEvent."""
+    src = (ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "imu_hw.cpp").read_text()
+    assert "3000000" in src, "SPI clock must be explicitly set to 3 MHz (board_pins.h, D24)"
+    assert "kImuInt" in src and "digitalRead(" in src, "poll must check hardware INT pin"
+    assert "getSensorEvent(" not in src, "SparkFun getSensorEvent() blocks up to 530 ms in hal_wait_for_int()"
+    assert "enableGameRotationVector(" not in src, "SparkFun enableGameRotationVector() deadlocks in shtp.c on timeout"
+
+
+IMU_HOST_HARNESS = r"""
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "Arduino.h"
+#include "SPI.h"
+#include "board_pins.h"
+#include "sensors_hw.h"
+
+namespace fake {
+uint32_t gMillis = 0;
+uint32_t gMicros = 0;
+uint32_t gDelayCalls = 0;
+uint32_t gSpiTxCount = 0;
+uint32_t gLastSpiHz = 0;
+uint8_t gLastSpiMode = 0;
+int gIntLevel = HIGH;
+bool gStuckLowJunk = false;
+uint8_t gJunkByte = 0xFF;
+
+struct Packet {
+  std::vector<uint8_t> bytes;
+};
+std::vector<Packet> gRxQueue;
+std::vector<std::vector<uint8_t>> gTxLog;
+
+size_t gCurPos = 0;
+bool gInTransfer = false;
+std::vector<uint8_t> gCurTx;
+std::vector<uint8_t> gCurRx;
+
+void pushPacket(const std::vector<uint8_t>& pkt) {
+  gRxQueue.push_back({pkt});
+  gIntLevel = LOW;
+}
+
+std::vector<uint8_t> makeShtp(uint8_t chan, uint8_t seq, const std::vector<uint8_t>& payload) {
+  uint16_t len = static_cast<uint16_t>(payload.size() + 4);
+  std::vector<uint8_t> out(len, 0);
+  out[0] = static_cast<uint8_t>(len & 0xFF);
+  out[1] = static_cast<uint8_t>((len >> 8) & 0x7F);
+  out[2] = chan;
+  out[3] = seq;
+  for (size_t i = 0; i < payload.size(); ++i) out[4 + i] = payload[i];
+  return out;
+}
+
+// Minimal SHTP advertisement exposing executable/device (ch 1), sensorhub/control (ch 2),
+// sensorhub/inputNormal (ch 3) with Game Rotation Vector report 0x08 length 16.
+std::vector<uint8_t> makeAdvert(uint8_t seq) {
+  std::vector<uint8_t> p;
+  p.push_back(0x00); // RESP_ADVERTISE
+  auto tlv = [&](uint8_t tag, const std::vector<uint8_t>& v) {
+    p.push_back(tag);
+    p.push_back(static_cast<uint8_t>(v.size()));
+    p.insert(p.end(), v.begin(), v.end());
+  };
+  auto str = [](const char* s) { return std::vector<uint8_t>(s, s + std::strlen(s) + 1); };
+  // App 1: executable (GUID 1) -> chan 1 "device"
+  tlv(0x01, {0x01, 0x00, 0x00, 0x00}); // TAG_GUID
+  tlv(0x08, str("executable"));        // TAG_APP_NAME
+  tlv(0x06, {0x01});                   // TAG_NORMAL_CHANNEL
+  tlv(0x09, str("device"));            // TAG_CHANNEL_NAME
+  // App 2: sensorhub (GUID 2) -> chan 2 "control", chan 3 "inputNormal"
+  tlv(0x01, {0x02, 0x00, 0x00, 0x00}); // TAG_GUID
+  tlv(0x08, str("sensorhub"));         // TAG_APP_NAME
+  tlv(0x06, {0x02});                   // TAG_NORMAL_CHANNEL
+  tlv(0x09, str("control"));           // TAG_CHANNEL_NAME
+  tlv(0x06, {0x03});                   // TAG_NORMAL_CHANNEL
+  tlv(0x09, str("inputNormal"));       // TAG_CHANNEL_NAME
+  // Sensorhub report lengths (TAG_SH2_REPORT_LENGTHS = 0x81): (reportId, len) pairs
+  tlv(0x81, {0x08, 16, 0xFB, 5});
+  return makeShtp(0, seq, p);
+}
+
+std::vector<uint8_t> makeResetComplete(uint8_t seq) {
+  return makeShtp(1, seq, {0x01}); // EXECUTABLE_DEVICE_RESP_RESET_COMPLETE
+}
+
+std::vector<uint8_t> makeUnsolicitedInit(uint8_t seq) {
+  return makeShtp(2, seq, {0xF1, 0x84, 0x00, 0x01});
+}
+
+// Encode a Game Rotation Vector report (0x08, 16 bytes) for quaternion (i, j, k, real) in Q14.
+std::vector<uint8_t> makeGameRv(uint8_t seq, float qi, float qj, float qk, float qr) {
+  auto q14 = [](float v) -> int16_t { return static_cast<int16_t>(std::lround(v * 16384.0f)); };
+  int16_t vals[4] = {q14(qi), q14(qj), q14(qk), q14(qr)};
+  std::vector<uint8_t> payload(16, 0);
+  payload[0] = 0x08; // SH2_GAME_ROTATION_VECTOR
+  payload[1] = seq;
+  payload[2] = 0x03; // status
+  payload[3] = 0x00;
+  for (int n = 0; n < 4; ++n) {
+    payload[4 + 2 * n] = static_cast<uint8_t>(vals[n] & 0xFF);
+    payload[5 + 2 * n] = static_cast<uint8_t>((vals[n] >> 8) & 0xFF);
+  }
+  return makeShtp(3, seq, payload);
+}
+
+bool sawSetFeature(uint8_t reportId) {
+  for (const auto& tx : gTxLog) {
+    if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == reportId) return true;
+  }
+  return false;
+}
+} // namespace fake
+
+void pinMode(uint8_t, uint8_t) {}
+void digitalWrite(uint8_t pin, uint8_t val) {
+  if (pin == dog1::pins::kImuCs) {
+    if (val == LOW) {
+      fake::gInTransfer = true;
+      fake::gCurPos = 0;
+      fake::gCurTx.clear();
+      if (!fake::gRxQueue.empty()) {
+        fake::gCurRx = fake::gRxQueue.front().bytes;
+        fake::gRxQueue.erase(fake::gRxQueue.begin());
+        fake::gIntLevel = fake::gRxQueue.empty() ? HIGH : LOW;
+      } else {
+        fake::gCurRx.clear();
+      }
+      ++fake::gSpiTxCount;
+    } else if (fake::gInTransfer) {
+      fake::gInTransfer = false;
+      bool nonzero = false;
+      for (uint8_t b : fake::gCurTx) if (b != 0) nonzero = true;
+      if (nonzero) {
+        fake::gTxLog.push_back(fake::gCurTx);
+        // Real BNO086 responds to CMD_ADVERTISE (ch 0, 0x00, 0x01) with its SHTP advertisement.
+        if (fake::gCurTx.size() >= 6 && fake::gCurTx[2] == 0 && fake::gCurTx[4] == 0x00 && fake::gCurTx[5] == 0x01) {
+          fake::pushPacket(fake::makeAdvert(1));
+        }
+      }
+    }
+  }
+}
+int digitalRead(uint8_t pin) {
+  if (pin == dog1::pins::kImuInt) {
+    if (fake::gStuckLowJunk) return LOW;
+    return fake::gIntLevel;
+  }
+  return HIGH;
+}
+uint32_t millis() { return fake::gMillis; }
+uint32_t micros() {
+  fake::gMicros += 100;
+  fake::gMillis = fake::gMicros / 1000;
+  return fake::gMicros;
+}
+void delay(uint32_t ms) {
+  ++fake::gDelayCalls;
+  fake::gMillis += ms;
+  fake::gMicros += ms * 1000u;
+}
+void delayMicroseconds(uint32_t us) {
+  fake::gMicros += us;
+  fake::gMillis = fake::gMicros / 1000;
+}
+
+SPIClass SPI;
+void SPIClass::begin() {}
+void SPIClass::beginTransaction(const SPISettings& s) {
+  fake::gLastSpiHz = s.hz;
+  fake::gLastSpiMode = s.mode;
+}
+void SPIClass::endTransaction() {}
+uint8_t SPIClass::transfer(uint8_t b) {
+  fake::gCurTx.push_back(b);
+  uint8_t out = fake::gStuckLowJunk ? fake::gJunkByte : 0x00;
+  if (!fake::gStuckLowJunk && fake::gCurPos < fake::gCurRx.size()) out = fake::gCurRx[fake::gCurPos];
+  ++fake::gCurPos;
+  return out;
+}
+void SPIClass::transfer(void* buf, size_t len) {
+  uint8_t* p = static_cast<uint8_t*>(buf);
+  for (size_t i = 0; i < len; ++i) p[i] = transfer(p[i]);
+}
+
+#define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); return 1; } } while (0)
+
+int main() {
+  float roll = 0.0f, pitch = 0.0f;
+
+  // 1. Unplugged IMU: begin() returns false without hanging.
+  fake::gRxQueue.clear();
+  fake::gIntLevel = HIGH;
+  CHECK(!dog1::imuhw::begin(2), "unplugged IMU must fail begin()");
+
+  // 2. Connected IMU: begin() succeeds at 3 MHz SPI_MODE3 and enables Game Rotation Vector (0x08).
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::pushPacket(fake::makeAdvert(0));
+  fake::pushPacket(fake::makeResetComplete(0));
+  fake::pushPacket(fake::makeUnsolicitedInit(0));
+  CHECK(dog1::imuhw::begin(2), "connected IMU must pass begin()");
+  CHECK(fake::gLastSpiHz == 3000000u, "SPI must run at 3 MHz");
+  CHECK(fake::gLastSpiMode == SPI_MODE3, "SPI must use MODE3");
+  CHECK(fake::sawSetFeature(0x08), "must enable SH2_GAME_ROTATION_VECTOR (0x08)");
+
+  // 3. Idle INT == HIGH: poll() must do 0 SPI transfers and 0 delay() calls.
+  fake::gRxQueue.clear();
+  fake::gIntLevel = HIGH;
+  fake::gDelayCalls = 0;
+  fake::gSpiTxCount = 0;
+  CHECK(!dog1::imuhw::poll(roll, pitch), "poll with INT HIGH must return false");
+  CHECK(fake::gDelayCalls == 0, "poll must never call delay()");
+  CHECK(fake::gSpiTxCount == 0, "poll with INT HIGH must not touch SPI");
+
+  // 4. Valid Game Rotation Vector packet: roll = +0.2 rad, pitch = 0.0 -> decoded accurately, 0 delays.
+  const float wantRoll = 0.2f;
+  fake::pushPacket(fake::makeGameRv(1, std::sin(wantRoll / 2.0f), 0.0f, 0.0f, std::cos(wantRoll / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "poll must return true on Game RV packet");
+  CHECK(fake::gDelayCalls == 0, "poll read must never call delay()");
+  CHECK(std::fabs(roll - wantRoll) < 1e-3f && std::fabs(pitch) < 1e-3f, "roll/pitch mismatch");
+
+  // 5. Mid-run reset followed by disconnect (INT HIGH): must NOT hang or delay().
+  fake::gTxLog.clear();
+  fake::pushPacket(fake::makeResetComplete(1)); // after this packet is read, INT goes HIGH (disconnected!)
+  CHECK(!dog1::imuhw::poll(roll, pitch), "reset packet itself is not a sensor sample");
+  CHECK(!dog1::imuhw::poll(roll, pitch), "disconnected after reset must return false immediately");
+  CHECK(fake::gDelayCalls == 0, "reset+disconnect must never block or call delay()");
+
+  // 6. Mid-run reset while connected: next INT LOW re-enables 0x08 asynchronously with 0 delays!
+  fake::gTxLog.clear();
+  fake::pushPacket(fake::makeUnsolicitedInit(2));
+  (void)dog1::imuhw::poll(roll, pitch);
+  CHECK(fake::gDelayCalls == 0, "async re-enable must never call delay()");
+  CHECK(fake::sawSetFeature(0x08), "async re-enable must send SetFeature(0x08) on next INT LOW");
+
+  // 7. INT stuck LOW with garbage 0xFF on MISO: bounded work, 0 delays.
+  fake::gStuckLowJunk = true;
+  fake::gSpiTxCount = 0;
+  CHECK(!dog1::imuhw::poll(roll, pitch), "junk 0xFFFF must not report valid sample");
+  CHECK(fake::gDelayCalls == 0, "junk INT LOW must never call delay()");
+  CHECK(fake::gSpiTxCount <= 4u, "poll work must be strictly bounded per tick");
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+
+FAKE_ARDUINO_H = r"""#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#define HIGH 1
+#define LOW 0
+#define INPUT_PULLUP 2
+#define OUTPUT 1
+void pinMode(uint8_t pin, uint8_t mode);
+void digitalWrite(uint8_t pin, uint8_t val);
+int digitalRead(uint8_t pin);
+uint32_t millis();
+uint32_t micros();
+void delay(uint32_t ms);
+void delayMicroseconds(uint32_t us);
+"""
+
+FAKE_SPI_H = r"""#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#define MSBFIRST 1
+#define SPI_MODE3 3
+struct SPISettings {
+  uint32_t hz;
+  uint8_t bitOrder;
+  uint8_t mode;
+  SPISettings(uint32_t h, uint8_t b, uint8_t m) : hz(h), bitOrder(b), mode(m) {}
+};
+class SPIClass {
+ public:
+  void begin();
+  void beginTransaction(const SPISettings& s);
+  void endTransaction();
+  uint8_t transfer(uint8_t b);
+  void transfer(void* buf, size_t len);
+};
+extern SPIClass SPI;
+"""
+
+
+@pytest.mark.skipif(not SH2_SRC_DIR.exists(), reason="PlatformIO SH-2 library sources not downloaded")
+def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path):
+    """Compile the actual firmware/lib/sensors_hw/src/imu_hw.cpp against the real CEVA SH-2 C driver
+    and a fake SPI/Arduino harness; verify 3 MHz SPI, 0 blocking delays in poll(), safe unplug,
+    safe mid-run reset + disconnect (no shtp.c infinite loop), and bounded junk-INT handling."""
+    inc = tmp_path / "fake_inc"
+    inc.mkdir()
+    (inc / "Arduino.h").write_text(FAKE_ARDUINO_H)
+    (inc / "SPI.h").write_text(FAKE_SPI_H)
+    harness = tmp_path / "harness.cpp"
+    harness.write_text(IMU_HOST_HARNESS)
+    exe = tmp_path / "imu_test"
+
+    c_files = [SH2_SRC_DIR / n for n in ("sh2.c", "shtp.c", "sh2_SensorValue.c", "sh2_util.c")]
+    objs = []
+    cc = os.environ.get("CC", "cc")
+    cxx = os.environ.get("CXX", "c++")
+    for cf in c_files:
+        obj = tmp_path / f"{cf.stem}.o"
+        subprocess.run([cc, "-O2", "-c", f"-I{SH2_SRC_DIR}", str(cf), "-o", str(obj)], check=True)
+        objs.append(obj)
+
+    imu_cpp = ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "imu_hw.cpp"
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc}",
+            f"-I{SH2_SRC_DIR}",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+            str(imu_cpp), str(harness), *map(str, objs), "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-2: xdrive_config.py --stage check IPython parity
+# ---------------------------------------------------------------------------
+
+def _load_module(name: str, path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, with_axis1: bool = True):
+    import struct
+    import types
+
+    from cad import parameters as P
+
+    def f32(v: float) -> float:
+        return struct.unpack("<f", struct.pack("<f", v))[0]
+
+    enums = {
+        "PROTOCOL_SIMPLE": 1,
+        "MOTOR_TYPE_HIGH_CURRENT": 0,
+        "ENCODER_MODE_SPI_ABS_AMS": 257,
+        "CONTROL_MODE_POSITION_CONTROL": 3,
+        "INPUT_MODE_PASSTHROUGH": 1,
+    }
+    values = [
+        ("odrv0.can.config.baud_rate", P.CAN_BAUD),
+        *((n, v) for n, v, _ in xc.settings(node, commissioning) + xc.watchdog()),
+        ("odrv0.axis0.motor.config.pre_calibrated", True),
+        ("odrv0.axis0.encoder.config.pre_calibrated", True),
+    ]
+    root = types.SimpleNamespace()
+    for name, value in values:
+        if not with_axis1 and name.startswith("odrv0.axis1."):
+            continue
+        value = (overrides or {}).get(name, value)
+        if isinstance(value, str) and value in enums:
+            value = enums[value]
+        elif isinstance(value, float):
+            value = f32(value)
+        obj = root
+        parts = name.split(".")[1:]
+        for p in parts[:-1]:
+            if not hasattr(obj, p):
+                setattr(obj, p, types.SimpleNamespace())
+            obj = getattr(obj, p)
+        setattr(obj, parts[-1], value)
+    return root, enums
+
+
+def test_xdrive_check_stage_executes_and_reports_all_32_checks():
+    """DOG1-FIRMWARE-PI-SIM-APP-2: pasting --stage check into odrivetool's IPython must execute,
+    print, and assert ALL 32 checks rather than dropping the first 31 bare expressions."""
+    import ast
+    import contextlib
+    import io
+
+    xc = _load_module("xdrive_config", ROOT / "firmware" / "xdrive_config.py")
+    script = xc.render(5, stage="check")
+    tree = ast.parse(script)
+
+    # No bare comparison/bool expressions that IPython silently discards.
+    bare_exprs = [n for n in tree.body if isinstance(n, ast.Expr) and not isinstance(n.value, ast.Call)]
+    assert not bare_exprs, f"found {len(bare_exprs)} bare expressions IPython would drop"
+
+    # Never mutates odrv0 attributes.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                assert not isinstance(tgt, ast.Attribute), "stage check must not mutate odrv0"
+
+    def run_block(odrv0, enums):
+        ns = {"odrv0": odrv0, **enums}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            exec(compile(script, "<odrivetool>", "exec"), ns)
+        return buf.getvalue()
+
+    # Valid 2-axis and 1-axis boards both pass and print all 32 checks.
+    for with_axis1 in (True, False):
+        odrv0, enums = _fake_odrv0(xc, with_axis1=with_axis1)
+        out = run_block(odrv0, enums)
+        assert out.count("True ") >= 32, out
+        assert "ALL 32 CHECKS PASSED" in out, out
+
+    # Failing ANY single check (including check #1, #2, middle safety settings, or #32) raises AssertionError.
+    vg = "odrv0.axis0.controller.config.vel_gain"
+    vg_val = {n: val for n, val, _ in xc.settings(5)}[vg]
+    bad_cases = [
+        ("odrv0.can.config.baud_rate", 500000),
+        ("odrv0.axis0.config.can_node_id", 6),
+        ("odrv0.axis0.motor.config.current_lim", 50.0),
+        ("odrv0.axis0.config.enable_watchdog", False),
+        ("odrv0.axis0.config.watchdog_timeout", 0.5),
+        (vg, vg_val * 1.01),
+        ("odrv0.axis0.motor.config.torque_constant", 0.04),
+        ("odrv0.axis0.encoder.config.pre_calibrated", False),
+    ]
+    for key, bad_val in bad_cases:
+        odrv0, enums = _fake_odrv0(xc, overrides={key: bad_val})
+        with pytest.raises(AssertionError, match=re.escape(key)):
+            run_block(odrv0, enums)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-3: VL53L1X timing budget & period hardware minimums
+# ---------------------------------------------------------------------------
+
+FAKE_WIRE_H = r"""#pragma once
+#include <stdint.h>
+class TwoWire {
+ public:
+  void begin() {}
+  void setClock(uint32_t) {}
+};
+extern TwoWire Wire;
+"""
+
+
+def test_tof_gen_params_and_hw_enforce_vl53l1x_minimums(tmp_path):
+    """DOG1-FIRMWARE-PI-SIM-APP-3: gen_params.py and tof_hw.cpp must enforce ST UM2510
+    hardware minimums (>= 20 ms Short, >= 33 ms Long, period >= budget + 4 ms)."""
+    from cad import parameters as P
+
+    gp = _load_module("dog1_gen_params_test", ROOT / "firmware" / "gen_params.py")
+    assert hasattr(gp, "tof_timing"), "gen_params.py must expose tof_timing() validator/clamp"
+    assert gp.tof_timing(15000, 20, mode="short") == (20000, 24)
+    assert gp.tof_timing(15000, 20, mode="long") == (33000, 37)
+    assert gp.tof_timing(25000, 25, mode="short") == (25000, 29)
+    assert gp.tof_timing(40000, 50, mode="long") == (40000, 50)
+
+    rendered = gp.render(P)
+    budget = int(re.search(r"TOF_TIMING_BUDGET_US = (\d+)u;", rendered).group(1))
+    period = int(re.search(r"TOF_PERIOD_MS = (\d+)u;", rendered).group(1))
+    assert budget >= 20000, f"budget {budget} us violates VL53L1X Short minimum 20000 us"
+    assert period * 1000 >= budget + 4000, f"period {period} ms violates ST UM2510 budget + 4 ms guard"
+
+    # Compile the real firmware/lib/sensors_hw/src/tof_hw.cpp against a recording fake VL53L1X.
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "Wire.h").write_text(FAKE_WIRE_H)
+    (inc / "VL53L1X.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+class TwoWire;
+namespace tof_spy {
+extern int mode;
+extern uint32_t budget_us;
+extern uint32_t period_ms;
+extern uint8_t roi_w, roi_h;
+}
+class VL53L1X {
+ public:
+  enum DistanceMode { Short = 1, Medium = 2, Long = 3, Unknown = 0 };
+  enum RangeStatus { RangeValid = 0, SigmaFail = 1, SignalFail = 2 };
+  struct RangingData { uint16_t range_mm = 0; RangeStatus range_status = RangeValid; } ranging_data;
+  void setBus(TwoWire*) {}
+  void setTimeout(uint16_t) {}
+  bool init() { return true; }
+  bool setDistanceMode(DistanceMode m) { tof_spy::mode = static_cast<int>(m); return true; }
+  bool setMeasurementTimingBudget(uint32_t us) { tof_spy::budget_us = us; return true; }
+  void setROISize(uint8_t w, uint8_t h) { tof_spy::roi_w = w; tof_spy::roi_h = h; }
+  void startContinuous(uint32_t ms) { tof_spy::period_ms = ms; }
+  bool dataReady() { return false; }
+  uint16_t read(bool = true) { return 0; }
+};
+"""
+    )
+    harness = tmp_path / "tof_harness.cpp"
+    harness.write_text(
+        r"""#include <cstdio>
+#include "Wire.h"
+#include "VL53L1X.h"
+#include "sensors_hw.h"
+
+TwoWire Wire;
+namespace tof_spy { int mode = 0; uint32_t budget_us = 0; uint32_t period_ms = 0; uint8_t roi_w = 0, roi_h = 0; }
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s (mode=%d budget=%u period=%u)\n", m, tof_spy::mode, tof_spy::budget_us, tof_spy::period_ms); return 1; } } while (0)
+
+int main() {
+  CHECK(dog1::tofhw::begin(15000, 20, 8), "begin(15000, 20, 8) failed");
+  const uint32_t min_budget = (tof_spy::mode == VL53L1X::Short) ? 20000u : 33000u;
+  CHECK(tof_spy::mode == VL53L1X::Short || tof_spy::mode == VL53L1X::Long, "mode must be Short or Long");
+  CHECK(tof_spy::budget_us >= min_budget, "timing budget below hardware minimum");
+  CHECK(tof_spy::period_ms * 1000u >= tof_spy::budget_us + 4000u, "period below budget + 4 ms guard");
+
+  CHECK(dog1::tofhw::begin(30000, 30, 8), "begin(30000, 30, 8) failed");
+  CHECK(tof_spy::budget_us >= 30000u, "valid budget must not be shrunk");
+  CHECK(tof_spy::period_ms >= 34u, "period must be clamped to budget_ms + 4 ms");
+
+  CHECK(dog1::tofhw::begin(40000, 50, 8), "begin(40000, 50, 8) failed");
+  CHECK(tof_spy::budget_us == 40000u && tof_spy::period_ms == 50u, "valid larger values must pass through");
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "tof_test"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+            str(ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-6: Stand/Trot -> Joint settles at 1 rad/s
+# ---------------------------------------------------------------------------
+
+def test_entering_joint_mode_from_trot_settles_at_arming_rate():
+    """DOG1-FIRMWARE-PI-SIM-APP-6: both entering AND leaving Joint mode while armed must
+    trigger the 1 rad/s settling ramp so stale telemetry never snaps legs at 15 rad/s."""
+    import numpy as np
+
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    tick = main.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
+    assert "(gLastGait == lk::GaitMode::Joint) != joint_mode" in tick, (
+        "controlTick must settle on both Joint->Stand/Trot and Stand/Trot->Joint transitions"
+    )
+    assert "gSettling = true;" in tick and "gGait.reset();" in tick
+
+    # Verify settling step size from a real mid-trot pose to a stale snapshot stays <= ARM_SPEED_MAX_RAD_S * dt.
+    stance = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)])
+    g = fw.Gait()
+    for _ in range(150):
+        feet = g.step(0.001, 400.0, 0.0, 0.0, True)
+    mid_stride = np.array([fw.ik(leg, feet[leg]) for leg in range(4)])
+    assert all(fw.allowed(leg, mid_stride[leg]) for leg in range(4))
+    arm_step = P.ARM_SPEED_MAX_RAD_S * 0.001
+    nxt, reached, rejected = fw.step_targets(mid_stride, stance, [True] * 4, arm_step)
+    assert not reached and rejected == 0
+    assert np.abs(nxt - mid_stride).max() <= arm_step + 1e-6
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-12: pollTof passes NAN pitch when IMU is stale
+# ---------------------------------------------------------------------------
+
+def test_poll_tof_passes_nan_pitch_when_imu_stale():
+    """DOG1-FIRMWARE-PI-SIM-APP-12: pollTof() must pass NAN (fail-cautious range cap) instead of
+    stale nose-down gPitchUp when IMU data is stale."""
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    poll_tof = main.split("void pollTof", 1)[1].split("\n}\n", 1)[0]
+    assert "imuFresh(now_ms) ? gPitchUp : NAN" in poll_tof
+
+    # Behavioral check: a 700 mm obstacle is missed under a stale -0.35 rad nose-down pitch,
+    # whereas passing NAN uses the cautious OBSTACLE_RANGE_MAX (1000 mm) and blocks!
+    stale_thresh = fw.obstacle_threshold(-0.35)
+    nan_thresh = fw.obstacle_threshold(float("nan"))
+    assert stale_thresh < 700.0 < nan_thresh == P.OBSTACLE_RANGE_MAX
+    obs = fw.ObstacleStop()
+    obs.on_reading(0, True, 700.0, float("nan"))
+    assert obs.blocked(1)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-13: Clear grace window & pre-reading DriverJoint::joint()
+# ---------------------------------------------------------------------------
+
+def test_fault_clear_ignores_in_flight_pre_clear_heartbeats():
+    """DOG1-FIRMWARE-PI-SIM-APP-13 (1): heartbeats arriving within the CAN Clear_Errors drain
+    window after Fault -> Idle must not latch pre-clear ESTOP_REQUESTED or satisfy beat_after_clear_."""
+    from cad import parameters as P
+    from sim import firmware_lib as fw
+
+    estop = 0x4000
+    s = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+
+    def drivers(t, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err)
+            s.encoder(n, t)
+
+    drivers(0)
+    s.command(0, False)
+    s.command(10, True)
+    assert s.update(10) == 1
+    drivers(20, err=1)
+    assert s.update(20) == 3  # Fault
+    drivers(90, err=estop)
+    s.command(100, False)
+    s.clear_fault(100)
+    assert s.update(100) == 0  # Fault -> Idle at t = 100
+
+    # Pre-clear in-flight heartbeat arrives 2 ms later (while Clear_Errors is still draining on CAN).
+    drivers(102, err=estop)
+    s.command(105, True)
+    assert s.update(105) == 0, "pre-clear in-flight heartbeat must not cause spurious DriverError or premature arm"
+
+    # Once genuine post-clear error-free heartbeats arrive (>= 15 ms after clear), arm succeeds.
+    drivers(120, err=0)
+    assert s.update(120) == 1
+
+    # Conversely, a persistent error reported AFTER the clear drain window MUST still refuse arming.
+    drivers(130, err=1)
+    assert s.update(130) == 3
+    drivers(140, err=estop)
+    s.command(150, False)
+    s.clear_fault(150)
+    assert s.update(150) == 0
+    s.command(155, True)
+    drivers(170, err=estop)  # 20 ms after clear: genuine un-cleared error
+    assert s.update(170) == 3 and (s.fault(), s.fault_node()) == (2, 1)
+
+
+def test_driver_joint_reports_zero_before_first_reading_with_nonzero_zero_turns():
+    """DOG1-FIRMWARE-PI-SIM-APP-13 (2): DriverJoint::joint() must return 0.0 before the first
+    encoder frame arrives, even when bench calibration sets zero_turns != 0."""
+    from sim import firmware_lib as fw
+
+    for zero in (0.4, -0.45, 3.3, -1.9):
+        for direction in (1.0, -1.0):
+            dj = fw.DriverJoint(zero, direction)
+            assert dj.joint() == 0.0, (zero, direction, dj.joint())
+            # After first reading at calibrated zero, joint() still returns ~0.0.
+            assert dj.reading(zero % 1.0, 0)
+            assert dj.joint() == pytest.approx(0.0, abs=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-15: FlexCAN_T4 RX FIFO + ISR ring + Bus-Off check
+# ---------------------------------------------------------------------------
+
+def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
+    """DOG1-FIRMWARE-PI-SIM-APP-15: can_hw.cpp must enable FlexCAN RX FIFO + FIFO interrupt
+    (absorbing >4-frame bursts) and check CAN3 ESR1 Bus-Off before reporting write() success."""
+    src = (ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp").read_text()
+    assert "TX_SIZE_32" in src
+    assert "enableFIFO()" in src
+    assert "enableFIFOInterrupt()" in src
+    assert "onReceive(" in src
+    assert "ESR1" in src
+    assert ".events()" not in src, "FlexCAN_T4::events() has a TX duplicate/underflow bug"
+
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "imxrt_flexcan.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+namespace can_spy { extern volatile uint32_t gEsr1; }
+#define CAN3 0x401D8000u
+#define FLEXCANb_ESR1(b) (can_spy::gEsr1)
+"""
+    )
+    (inc / "FlexCAN_T4.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+#include "imxrt_flexcan.h"
+
+enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_256 = 256 };
+enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_32 = 32 };
+enum FLEXCAN_MAILBOX { FIFO = 99 };
+
+struct CAN_message_t {
+  uint32_t id = 0;
+  struct { bool extended = false; bool remote = false; } flags;
+  uint8_t len = 8;
+  uint8_t buf[8] = {0};
+};
+typedef void (*_MB_ptr)(const CAN_message_t&);
+
+namespace can_spy {
+extern bool gFifoEnabled;
+extern bool gFifoIntEnabled;
+extern uint32_t gBaud;
+extern _MB_ptr gRxHandler;
+extern int gWriteCalls;
+}
+
+template<uint32_t _bus, FLEXCAN_RXQUEUE_TABLE _rx, FLEXCAN_TXQUEUE_TABLE _tx>
+class FlexCAN_T4 {
+ public:
+  void begin() {}
+  void setBaudRate(uint32_t b) { can_spy::gBaud = b; }
+  void enableFIFO(bool s = true) { can_spy::gFifoEnabled = s; }
+  void enableFIFOInterrupt(bool s = true) { can_spy::gFifoIntEnabled = s; }
+  void onReceive(FLEXCAN_MAILBOX mb, _MB_ptr h) { if (mb == FIFO) can_spy::gRxHandler = h; }
+  // Mimic FlexCAN_T4 bug: returns 1 even on Bus-Off (bool(-2) == true -> 1).
+  int write(const CAN_message_t&) { ++can_spy::gWriteCalls; return 1; }
+  int read(CAN_message_t&) { return 0; }
+};
+"""
+    )
+    harness = tmp_path / "can_harness.cpp"
+    harness.write_text(
+        r"""#include <cstdio>
+#include <cstring>
+#include "FlexCAN_T4.h"
+#include "can_hw.h"
+
+namespace can_spy {
+volatile uint32_t gEsr1 = 0;
+bool gFifoEnabled = false;
+bool gFifoIntEnabled = false;
+uint32_t gBaud = 0;
+_MB_ptr gRxHandler = nullptr;
+int gWriteCalls = 0;
+}
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
+
+int main() {
+  dog1::canhw::begin(1000000u);
+  CHECK(can_spy::gBaud == 1000000u, "baud not set");
+  CHECK(can_spy::gFifoEnabled && can_spy::gFifoIntEnabled, "RX FIFO + interrupt not enabled");
+  CHECK(can_spy::gRxHandler != nullptr, "FIFO onReceive handler not registered");
+
+  // Inject a 64-frame standard burst + 4 extended frames (far exceeding the old 4-mailbox limit).
+  for (uint32_t i = 0; i < 64u; ++i) {
+    CAN_message_t m{};
+    m.id = 0x100u + i;
+    m.len = 8;
+    m.buf[0] = static_cast<uint8_t>(i);
+    can_spy::gRxHandler(m);
+  }
+  for (uint32_t i = 0; i < 4u; ++i) {
+    CAN_message_t ext{};
+    ext.id = 0x123456u + i;
+    ext.flags.extended = true;
+    ext.len = 8;
+    can_spy::gRxHandler(ext);
+  }
+  dog1::odrive::Frame out{};
+  for (uint32_t i = 0; i < 64u; ++i) {
+    CHECK(dog1::canhw::read(out), "dropped frame in 64-frame burst");
+    CHECK(out.id == 0x100u + i && out.data[0] == static_cast<uint8_t>(i), "frame order/payload mismatch");
+  }
+  CHECK(!dog1::canhw::read(out), "extended frames must be filtered out");
+
+  // Bus-Off check: ESR1 bit 5 (0x20) set -> write() must return false without reporting false success.
+  dog1::odrive::Frame tx{};
+  tx.id = 0x02C;
+  tx.len = 8;
+  can_spy::gEsr1 = 0x20u;
+  CHECK(!dog1::canhw::write(tx), "write() must return false during CAN Bus-Off");
+  can_spy::gEsr1 = 0x00u;
+  CHECK(dog1::canhw::write(tx), "write() must return true when bus is healthy");
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "can_test"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'can_hw' / 'src'}",
+            str(ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-16: forwardKinematics rejects non-finite q.abad
+# ---------------------------------------------------------------------------
+
+def test_forward_kinematics_rejects_nonfinite_abad():
+    """DOG1-FIRMWARE-PI-SIM-APP-16: forwardKinematics() must return false for NaN or +/-inf q.abad."""
+    from sim import firmware_lib as fw
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert fw.fk(0, [bad, 0.0, 0.0]) is None, bad
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-7: sim_server D44 arm-pose & 1 rad/s settling parity
+# ---------------------------------------------------------------------------
+
+def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
+    """DOG1-FIRMWARE-PI-SIM-APP-7: SimRobot must mirror firmware D44 arm_pose_allowed rejection,
+    1 rad/s arming settling, and 1 rad/s Joint <-> Stand/Trot settling."""
+    import math
+    import socket
+
+    import mujoco
+    import numpy as np
+
+    from cad import parameters as P
+    from dog1_pi.link import FLAG_ENABLE, Command, GaitMode, i16
+    from sim import firmware_lib as fw
+    from sim import model as M
+    from sim.sim_server import MODE_ACTIVE, MODE_FAULT, SimRobot
+
+    a, b = socket.socketpair()
+    for s in (a, b):
+        s.setblocking(False)
+    try:
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+
+        # (A) Fold FR leg outside arm_pose_allowed -> arming must fault Pose (3) on node 4 (FR ab/ad).
+        folded = np.radians([0.0, 80.0, -70.0])
+        assert not fw.arm_pose_allowed(1, folded)
+        for j, val in zip(("abad", "a", "b"), folded):
+            robot.data.qpos[robot.model.joint(f"FR_{j}").qposadr[0]] = float(val)
+        robot.ctl.targets["FR"] = folded.copy()
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=1, flags=0, gait=GaitMode.STAND).encode())
+        for _ in range(12):
+            robot._tick()
+        a.send(Command(seq=2, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        for _ in range(5):
+            robot._tick()
+        assert robot.mode == MODE_FAULT, f"expected Pose fault on folded FR leg, got mode {robot.mode}"
+        assert (robot.sup.fault(), robot.sup.fault_node()) == (3, 4), (robot.sup.fault(), robot.sup.fault_node())
+
+        # (B) Fresh robot in an allowed pose offset from neutral -> arming must settle at <= 1 rad/s.
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+        stance = M.stand_joints()
+        offset_q = {leg: stance[leg] + np.radians([0.0, -15.0, 15.0]) for leg in M.LEGS}
+        assert all(fw.allowed(i, offset_q[leg]) for i, leg in enumerate(M.LEGS))
+        for leg, q in offset_q.items():
+            M.set_leg(robot.model, robot.data, leg, q)
+            robot.ctl.targets[leg] = q.copy()
+            for j, val in zip(M.JOINTS, q):
+                robot.data.ctrl[M.ctrl_index(robot.model, leg, j)] = float(val)
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=3, flags=0, gait=GaitMode.STAND).encode())
+        for _ in range(12):
+            robot._tick()
+        a.send(Command(seq=4, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        # Wait for Idle -> Active (which captures measured qpos into targets) and closed_loop_confirmed().
+        for _ in range(15):
+            robot._tick()
+            if robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed():
+                break
+        assert robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed()
+        arm_step = P.ARM_SPEED_MAX_RAD_S * robot.ctl.dt
+        moved = False
+        for k in range(30):
+            prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            robot._tick()
+            cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            step = float(np.abs(cur - prev).max())
+            if step > 1e-6:
+                moved = True
+                assert step <= arm_step + 1e-5, f"arming slewed at {step / robot.ctl.dt:.2f} rad/s (expected <= 1.0)"
+        assert robot.mode == MODE_ACTIVE and moved and getattr(robot, "settling", False) is True
+
+        # Finish settling into Stand.
+        seq = 5
+        for k in range(600):
+            if k % 50 == 0:
+                a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+                seq += 1
+            robot._tick()
+            if not robot.settling:
+                break
+        assert robot.settling is False
+
+        # (C) Stand -> Joint with a +0.3 rad step must settle at 1 rad/s (not snap at 15 rad/s).
+        req = {leg: stance[leg].copy() for leg in M.LEGS}
+        req["FL"][1] += 0.3
+        assert fw.allowed(0, req["FL"])
+        jmrad = tuple(i16(1000.0 * float(v)) for leg in M.LEGS for v in req[leg])
+        a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.JOINT, joint_mrad=jmrad).encode())
+        seq += 1
+        moved_joint = False
+        for _ in range(20):
+            prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            robot._tick()
+            cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            step = float(np.abs(cur - prev).max())
+            if step > 1e-6:
+                moved_joint = True
+                assert step <= arm_step + 1e-5, f"Stand->Joint snapped at {step / robot.ctl.dt:.2f} rad/s"
+        assert moved_joint and robot.settling is True
+
+        # Finish Joint settling, then switch Joint -> Stand: must also settle at <= 1 rad/s.
+        for k in range(600):
+            if k % 50 == 0:
+                a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.JOINT, joint_mrad=jmrad).encode())
+                seq += 1
+            robot._tick()
+            if not robot.settling:
+                break
+        assert robot.settling is False
+
+        a.send(Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        moved_back = False
+        for _ in range(20):
+            prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            robot._tick()
+            cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+            step = float(np.abs(cur - prev).max())
+            if step > 1e-6:
+                moved_back = True
+                assert step <= arm_step + 1e-5, f"Joint->Stand snapped at {step / robot.ctl.dt:.2f} rad/s"
+        assert moved_back and robot.settling is True
+    finally:
+        a.close()
+        b.close()
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-11: sim/model.py includes protruding right ab/ad motor
+# ---------------------------------------------------------------------------
+
+def test_sim_model_hull_includes_protruding_right_abad_motor():
+    """DOG1-FIRMWARE-PI-SIM-APP-11: torso hull boxes must include the 30.7 mm protruding
+    right ab/ad motor body so collision geoms and hull_clearance_mm() reflect true length."""
+    import math
+
+    import mujoco
+
+    from cad import parameters as P
+    from sim import dog1_sim as S
+    from sim import model as M
+
+    model = M.load()
+    data = mujoco.MjData(model)
+    M.reset_stand(model, data)
+    right = P.abad_drive(-1)
+    want_x1 = (right["motor_face_x"] + P.MOTOR_HEIGHT) / 1000.0
+
+    hull_ids = [model.geom(n).id for n in S.HULL]
+    max_x = max(float(data.geom_xpos[g][0] + model.geom_size[g][0]) for g in hull_ids)
+    min_x = min(float(data.geom_xpos[g][0] - model.geom_size[g][0]) for g in hull_ids)
+    assert max_x >= want_x1 - 1e-5, f"front hull stops at {max_x * 1000:.2f} mm, motor reaches {want_x1 * 1000:.2f} mm"
+    assert min_x <= -want_x1 + 1e-5, f"rear hull stops at {min_x * 1000:.2f} mm, motor reaches {-want_x1 * 1000:.2f} mm"
+
+    # Pitch 10 deg nose-down (+Y rotation lowers nose): protruding motor lowers front clearance by ~5.3 mm.
+    pitch = math.radians(10.0)
+    data.qpos[3:7] = (math.cos(pitch / 2), 0.0, math.sin(pitch / 2), 0.0)
+    mujoco.mj_forward(model, data)
+    all_clear = S.hull_clearance_mm(model, data, hull_ids)
+    no_motor_clear = S.hull_clearance_mm(model, data, [model.geom(n).id for n in ("core", "ebox", "battery", "hip_front", "hip_rear")])
+    assert no_motor_clear - all_clear >= 4.5, (all_clear, no_motor_clear)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-9: Malformed Origin header returns 403 (not 500)
+# ---------------------------------------------------------------------------
+
+def test_bridge_rejects_malformed_origin_with_403_not_500():
+    """DOG1-FIRMWARE-PI-SIM-APP-9: Bridge.check_token() must catch ValueError from malformed
+    Origin headers and return HTTP 403 Forbidden rather than raising HTTP 500."""
+    import asyncio
+    import types
+    from http import HTTPStatus
+
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+
+    from dog1_pi.camera import LatestFrame
+    from dog1_pi.server import Bridge, start_server
+
+    b = Bridge(None, None, {})
+    conn = types.SimpleNamespace(respond=lambda status, body: (status, body))
+    for bad_origin in ("http://[::1", "http://[::1]:badport", "http://[invalid"):
+        req = types.SimpleNamespace(headers={"Origin": bad_origin}, path="/control")
+        resp = b.check_token(conn, req)
+        assert resp is not None and resp[0] == HTTPStatus.FORBIDDEN, (bad_origin, resp)
+
+    # Also verify over a live WebSocket server handshake: status code must be 403, not 500.
+    async def body():
+        loop = asyncio.get_running_loop()
+        bridge = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            with pytest.raises(InvalidStatus) as exc:
+                async with connect(f"ws://127.0.0.1:{port}/control", origin="http://[::1"):
+                    pass
+            assert exc.value.response.status_code == 403
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+
+    asyncio.run(body())
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-14: Promote viewer on driver disconnect & close cam on init failure
+# ---------------------------------------------------------------------------
+
+def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failure(monkeypatch):
+    """DOG1-FIRMWARE-PI-SIM-APP-14: (1) when active driver disconnects, a waiting viewer is
+    promoted and sent hello with driver=True; (2) PiCameraSource.start() closes Picamera2 on
+    configure() or start_recording() failure."""
+    import asyncio
+    import json
+    import sys
+    import types
+
+    from websockets.asyncio.client import connect
+
+    from dog1_pi.camera import LatestFrame, PiCameraSource
+    from dog1_pi.server import Bridge, start_server
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        bridge = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        url = f"ws://127.0.0.1:{port}/control"
+        try:
+            c1 = await connect(url)
+            c2 = await connect(url)
+            try:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                await c1.close()
+                promoted = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert promoted["type"] == "hello" and promoted["driver"] is True, promoted
+                assert bridge.driver is not None
+            finally:
+                await c1.close()
+                await c2.close()
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+
+    asyncio.run(body())
+
+    # Part 2: PiCameraSource.start() must close cam if configure() or start_recording() fails.
+    for fail_step in ("configure", "start_recording"):
+        closed = []
+
+        class FakeCam:
+            def create_video_configuration(self, **kwargs):
+                return kwargs
+
+            def configure(self, cfg):
+                if fail_step == "configure":
+                    raise RuntimeError("configure failed")
+
+            def set_controls(self, ctrl):
+                pass
+
+            def start_recording(self, enc, out, quality=None):
+                if fail_step == "start_recording":
+                    raise RuntimeError("start_recording failed")
+
+            def close(self):
+                closed.append(True)
+
+        fake_picam = types.ModuleType("picamera2")
+        fake_picam.Picamera2 = FakeCam
+        fake_enc = types.ModuleType("picamera2.encoders")
+        fake_enc.MJPEGEncoder = lambda: object()
+        fake_enc.Quality = types.SimpleNamespace(MEDIUM="medium")
+        fake_out = types.ModuleType("picamera2.outputs")
+        fake_out.Output = object
+
+        monkeypatch.setitem(sys.modules, "picamera2", fake_picam)
+        monkeypatch.setitem(sys.modules, "picamera2.encoders", fake_enc)
+        monkeypatch.setitem(sys.modules, "picamera2.outputs", fake_out)
+
+        src = PiCameraSource(lambda _: None)
+        with pytest.raises(RuntimeError, match=fail_step):
+            src.start()
+        assert closed == [True], f"camera handle leaked when {fail_step}() raised"
+        assert src._cam is None
+
+
+# ---------------------------------------------------------------------------
+# CROSS-13 (Pi side): setup_pi.sh umask/no-raw-token + dog1-pi.service sandboxing
+# ---------------------------------------------------------------------------
+
+def test_pi_setup_script_and_systemd_unit_hardening():
+    """CROSS-13: setup_pi.sh must create /opt/dog1/token with umask 077 / 0600 (no TOCTOU race)
+    and never print the raw token to stdout; dog1-pi.service must include zero-cost systemd sandboxing."""
+    setup_sh = ROOT / "firmware" / "pi" / "setup_pi.sh"
+    service = ROOT / "firmware" / "pi" / "dog1-pi.service"
+
+    sh_text = setup_sh.read_text()
+    assert "umask 077" in sh_text, "setup_pi.sh must set umask 077 when creating the token"
+    assert "$(cat /opt/dog1/token)" not in sh_text, "setup_pi.sh must not print the raw token to stdout/logs"
+    res = subprocess.run(["bash", "-n", str(setup_sh)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+    svc_text = service.read_text()
+    for directive in (
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "ReadOnlyPaths=/opt/dog1",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectControlGroups=yes",
+        "RestrictSUIDSGID=yes",
+        "LockPersonality=yes",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
+    ):
+        assert directive in svc_text, f"missing systemd hardening directive: {directive}"
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-5, -8, -10 & CROSS-13 (App side): Browser E2E tests
+# ---------------------------------------------------------------------------
+
+def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
+    """Verify DOG1-FIRMWARE-PI-SIM-APP-5 (modified shortcuts ignored, Meta+Esc still stops),
+    -8 (connect/disarm cleanup, viewer Clear fault blocked, Arm preconditions),
+    -10 (malformed #robot-url handled cleanly without stale status), and
+    CROSS-13 (?token= scrubbed via history.replaceState)."""
+    import shutil
+    import time
+
+    from conftest import PY, free_port, stop, wait_port
+    from tests.test_app import CHROME, NODE, _chrome_page
+
+    if NODE is None or CHROME is None:
+        pytest.skip("Node 22+ and Chrome required")
+
+    sim_port = free_port()
+    app_port = free_port()
+    sim_proc = subprocess.Popen(
+        [PY, "sim/sim_server.py", "--port", str(sim_port), "--fps", "0"],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    app_proc = subprocess.Popen(
+        [NODE, "app/serve.mjs", "--port", str(app_port)],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_port(sim_port, sim_proc, 120)
+        wait_port(app_port, app_proc, 20)
+        sim_url = f"ws://127.0.0.1:{sim_port}"
+        app_url = f"http://127.0.0.1:{app_port}"
+
+        with _chrome_page(tmp_path) as cdp:
+            # CROSS-13: ?token= must be stored in state.token and immediately stripped from location.href.
+            cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}&token=s3cret_tok")
+            cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                      15, "connected as driver")
+            assert cdp.eval("window.dog1.state.token") == "s3cret_tok"
+            href = cdp.eval("location.href")
+            assert "token" not in cdp.eval("location.search") and "s3cret_tok" not in href, href
+
+            # DOG1-FIRMWARE-PI-SIM-APP-5: Cmd/Ctrl/Alt modified shortcuts must never stick drive keys,
+            # switch gait, or arm; Meta+Escape must still disarm!
+            cdp.eval("document.activeElement && document.activeElement.blur()")
+            cdp.eval("""(() => {
+              for (const mod of ['metaKey', 'ctrlKey', 'altKey']) {
+                for (const key of ['w', 'a', 's', 'd', 'q', 'e', 't', ' ', 'Enter']) {
+                  window.dispatchEvent(new KeyboardEvent('keydown', {key, [mod]: true, bubbles: true, cancelable: true}));
+                }
+              }
+            })()""")
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "modified key stuck in state.keys"
+            assert cdp.eval("window.dog1.state.gait") == "stand", "modified shortcut changed gait"
+            assert cdp.eval("window.dog1.arm.state") == "off", "modified Enter armed robot"
+
+            # Arm normally, then verify Meta+Escape still disarms immediately.
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") != "off"
+            cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true, bubbles: true, cancelable: true}))")
+            assert cdp.eval("window.dog1.arm.state") == "off", "Meta+Escape failed to disarm"
+
+            # DOG1-FIRMWARE-PI-SIM-APP-8: Arm must refuse while faulted; viewer Clear fault must not fire
+            # or piggyback onto Disarm; connect() must clear keys and clearFault.
+            cdp.eval("window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'fault'}")
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") == "off", "armed while telemetry.mode === 'fault'"
+
+            cdp.eval("window.dog1.state.link.driver = false; window.dog1.state.clearFault = 0;")
+            cdp.eval("document.getElementById('clear-fault').click()")
+            assert cdp.eval("window.dog1.state.clearFault") == 0, "viewer click set clearFault"
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") == "off", "viewer armed robot"
+
+            # Even if clearFault were somehow > 0, Disarm must clear it so stop never piggybacks clear_fault.
+            cdp.eval("window.dog1.state.clearFault = 5; document.getElementById('disarm').click()")
+            assert cdp.eval("window.dog1.state.clearFault") == 0
+            assert cdp.eval("window.dog1.state.lastCommand && window.dog1.state.lastCommand.clear_fault") is False
+
+            # connect() must clear stale keys and clearFault.
+            cdp.eval("window.dog1.state.keys.add('w'); window.dog1.state.clearFault = 4; document.getElementById('connect').click()")
+            assert cdp.eval("window.dog1.state.keys.size") == 0, "connect() leaked keys"
+            assert cdp.eval("window.dog1.state.clearFault") == 0, "connect() leaked clearFault"
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                      15, "reconnected as driver")
+
+            # DOG1-FIRMWARE-PI-SIM-APP-10: invalid #robot-url must not throw uncaught or leave old status.
+            cdp.eval("document.getElementById('robot-url').value = 'dog1.local:8765'; document.getElementById('connect').click()")
+            status_text = cdp.eval("document.getElementById('link-status').textContent")
+            assert "driving" not in status_text and ("invalid" in status_text.lower() or "disconnected" in status_text.lower()), status_text
+            # Arming while disconnected must be ignored.
+            cdp.eval("document.getElementById('arm').click()")
+            assert cdp.eval("window.dog1.arm.state") == "off", "armed while disconnected"
+    finally:
+        stop(app_proc)
+        stop(sim_proc)
+
+
+
+
+

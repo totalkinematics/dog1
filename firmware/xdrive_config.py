@@ -120,11 +120,23 @@ def render(node: int, commissioning: bool = False, stage: str = "settings") -> s
         lines += [_line(*s) for s in watchdog()]
         lines += ["odrv0.save_configuration()", "odrv0.reboot()"]
     elif stage == "check":
-        lines = [f"{head}; stage 3 of 3, after the reboot: every line must print True"]
-        lines.append(_check("odrv0.can.config.baud_rate", P.CAN_BAUD))
-        lines += [_check(n, v) for n, v, _ in settings(node, commissioning) + watchdog()]
-        lines += [_check("odrv0.axis0.motor.config.pre_calibrated", True),
-                  _check("odrv0.axis0.encoder.config.pre_calibrated", True)]
+        checks = [
+            ("odrv0.can.config.baud_rate", P.CAN_BAUD),
+            *((n, v) for n, v, _ in settings(node, commissioning) + watchdog()),
+            ("odrv0.axis0.motor.config.pre_calibrated", True),
+            ("odrv0.axis0.encoder.config.pre_calibrated", True),
+        ]
+        # odrivetool's IPython shows only the last bare expression of a pasted block, silently discarding the
+        # first 31 checks: print every check explicitly and assert none failed (Audit 2026-12-07).
+        lines = [f"{head}; stage 3 of 3, after the reboot: every check must print True and finish with ALL PASSED"]
+        lines.append("_checks = [")
+        for name, value in checks:
+            lines.append(f"    ({name!r}, {_check(name, value)}),")
+        lines.append("]")
+        lines.append("_failed = [name for name, ok in _checks if not ok]")
+        lines.append("for name, ok in _checks: print(ok, name)")
+        lines.append('assert not _failed, f"FAILED ({len(_failed)}/{len(_checks)}): {_failed}"')
+        lines.append('print(f"ALL {len(_checks)} CHECKS PASSED")')
     else:
         raise ValueError(f"stage is one of {STAGES}")
     return "\n".join(lines)

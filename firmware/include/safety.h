@@ -124,6 +124,11 @@ class Supervisor {
   uint8_t axis_state_[kNodeCount] = {};
   bool closed_loop_seen_[kNodeCount] = {};  // a closed-loop heartbeat since the last arming
   uint32_t armed_ms_ = 0;  // the last Idle -> Active
+  // Grace window after Fault -> Idle so Clear_Errors drains from the CAN outbox before heartbeats count as post-clear
+  // (Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-13).
+  static constexpr uint32_t kClearDrainMs = 15u;
+  uint32_t clear_ms_ = 0;
+  bool awaiting_clear_ = false;
   bool heartbeat_seen_[kNodeCount] = {};
   bool beat_after_clear_[kNodeCount] = {};  // a heartbeat since the last clear
   bool encoder_seen_[kNodeCount] = {};

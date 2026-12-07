@@ -117,3 +117,45 @@ test("messages", () => {
   assert.equal(parseMessage("[1, 2]"), null);
   assert.equal(parseMessage('{"type": "hello"}').type, "hello");
 });
+
+test("RobotLink preserves query strings, strips /control or /video suffix, and rejects malformed URLs", () => {
+  // Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-10: string concatenation turned ws://host:8765?token=abc
+  // into ws://host:8765?token=abc/control, corrupting both path and token.
+  class FakeWS extends EventTarget {
+    static OPEN = 1;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 0;
+      FakeWS.all.push(this);
+    }
+    close() { this.readyState = 3; }
+    send() {}
+  }
+  FakeWS.all = [];
+  const saved = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWS;
+  try {
+    const l1 = new RobotLink("ws://dog1.local:8765?token=abc", () => null, 50, "");
+    l1.connect();
+    assert.equal(FakeWS.all[0].url, "ws://dog1.local:8765/control?token=abc");
+    assert.equal(FakeWS.all[1].url, "ws://dog1.local:8765/video?token=abc");
+    l1.close();
+
+    FakeWS.all.length = 0;
+    const l2 = new RobotLink("ws://dog1.local:8765/control?token=old", () => null, 50, "new tok");
+    l2.connect();
+    assert.equal(FakeWS.all[0].url, "ws://dog1.local:8765/control?token=new+tok");
+    assert.equal(FakeWS.all[1].url, "ws://dog1.local:8765/video?token=new+tok");
+    l2.close();
+
+    for (const bad of ["", "dog1.local:8765", "http://dog1.local:8765"]) {
+      FakeWS.all.length = 0;
+      const lb = new RobotLink(bad, () => null, 50, "");
+      assert.throws(() => lb.connect());
+      assert.equal(FakeWS.all.length, 0);
+    }
+  } finally {
+    globalThis.WebSocket = saved;
+  }
+});

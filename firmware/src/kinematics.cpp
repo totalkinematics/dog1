@@ -126,6 +126,7 @@ bool jointPoseAllowed(Leg leg, const LegJoints& q) {
 }
 
 bool forwardKinematics(Leg leg, const LegJoints& q, Vec3& foot) {
+  if (!(q.abad - q.abad == 0.0f)) return false;
   V2 pf;
   if (!planarForward(q.a, q.b, pf)) return false;
   const float side = static_cast<float>(legSide(leg));

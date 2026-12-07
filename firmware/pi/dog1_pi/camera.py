@@ -131,20 +131,24 @@ class PiCameraSource:
                 publish(bytes(frame))
 
         cam = Picamera2()
-        cfg = cam.create_video_configuration(
-            main={"size": self._size, "format": "YUV420"},
-            sensor={"output_size": config.SENSOR_OUTPUT_SIZE},
-            buffer_count=config.CAMERA_BUFFERS,
-            controls={"FrameRate": self._fps},
-        )
-        cam.configure(cfg)
         try:
-            from libcamera import controls
+            cfg = cam.create_video_configuration(
+                main={"size": self._size, "format": "YUV420"},
+                sensor={"output_size": config.SENSOR_OUTPUT_SIZE},
+                buffer_count=config.CAMERA_BUFFERS,
+                controls={"FrameRate": self._fps},
+            )
+            cam.configure(cfg)
+            try:
+                from libcamera import controls
 
-            cam.set_controls({"AfMode": controls.AfModeEnum.Continuous})
-        except Exception:  # fixed-focus module or older libcamera: run without autofocus
-            pass
-        cam.start_recording(MJPEGEncoder(), _Out(), quality=Quality.MEDIUM)
+                cam.set_controls({"AfMode": controls.AfModeEnum.Continuous})
+            except Exception:  # fixed-focus module or older libcamera: run without autofocus
+                pass
+            cam.start_recording(MJPEGEncoder(), _Out(), quality=Quality.MEDIUM)
+        except Exception:
+            cam.close()
+            raise
         self._cam = cam
 
     def stop(self) -> None:

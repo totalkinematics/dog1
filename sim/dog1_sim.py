@@ -33,7 +33,7 @@ from sim import firmware_lib as fw  # noqa: E402
 from sim import model as M  # noqa: E402
 
 MM = 0.001
-HULL = ("core", "ebox", "battery", "hip_front", "hip_rear")
+HULL = ("core", "ebox", "battery", "hip_front", "hip_rear", "hip_motor_front", "hip_motor_rear")
 DEFAULT_STEPS = 15000
 DEFAULT_VX = 500.0
 HEADING_GAIN = 1.0
@@ -82,25 +82,41 @@ class Controller:
     def obstacle_blocked(self) -> bool:
         return self.obstacle.blocked(self.t_ms)
 
-    def step(self, vx: float = 0.0, vy: float = 0.0, wz: float = 0.0, trot: bool = False, joints=None) -> None:
-        """One control tick and physics step. joints: optional {leg: 3 targets} (joint mode)."""
+    def step(self, vx: float = 0.0, vy: float = 0.0, wz: float = 0.0, trot: bool = False, joints=None,
+             settling: bool = False) -> bool:
+        """One control tick and physics step. joints: optional {leg: 3 targets} (joint mode).
+        settling: slew at ARM_SPEED_MAX_RAD_S toward neutral/joints (D44). Returns True when all targets reached."""
         self.sense()
         shift = self.balance.update(self.dt, True, self.roll, self.pitch_up)
-        if vx > 0.0 and self.obstacle_blocked():
-            vx = 0.0  # forward only; backing and turning stay free (D24)
-        feet = self.gait.step(self.dt, vx, vy, wz, trot, shift) if joints is None else None
-        max_step = P.JOINT_SPEED_MAX_RAD_S * self.dt
+        if joints is None and settling:
+            feet = np.array([fw.neutral(i) for i in range(len(M.LEGS))])
+        elif joints is None:
+            if vx > 0.0 and self.obstacle_blocked():
+                vx = 0.0  # forward only; backing and turning stay free (D24)
+            feet = self.gait.step(self.dt, vx, vy, wz, trot, shift)
+        else:
+            feet = None
+        speed = P.ARM_SPEED_MAX_RAD_S if settling else P.JOINT_SPEED_MAX_RAD_S
+        max_step = speed * self.dt
+        cur = np.array([self.targets[leg] for leg in M.LEGS], dtype=float)
+        req = np.zeros((len(M.LEGS), 3), dtype=float)
+        have = []
         for i, leg in enumerate(M.LEGS):
-            req = fw.ik(i, feet[i]) if joints is None else np.asarray(joints[leg], dtype=float)
-            nxt = None if req is None else fw.guard(i, self.targets[leg], req, max_step)
-            if nxt is None:
-                self.rejected += 1
+            r = fw.ik(i, feet[i]) if joints is None else np.asarray(joints[leg], dtype=float)
+            if r is None:
+                have.append(False)
             else:
-                self.targets[leg] = nxt
+                req[i] = r
+                have.append(True)
+        nxt, reached, rej = fw.step_targets(cur, req, have, max_step)
+        self.rejected += rej
+        for i, leg in enumerate(M.LEGS):
+            self.targets[leg] = nxt[i]
             for idx, v in zip(self.ctrl[leg], self.targets[leg]):
                 self.data.ctrl[idx] = v
         mujoco.mj_step(self.model, self.data)
         self.t_ms += self.dt_ms
+        return reached
 
     def hold(self) -> None:
         """One tick holding the current targets (Idle, Holding and Fault in the simulator, D31)."""

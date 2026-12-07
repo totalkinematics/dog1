@@ -310,7 +310,7 @@ void pollTof(uint32_t now_ms) {
   float range = 0.0f;
   if (gTofReady && dog1::tofhw::poll(valid, range)) {
     gRangeMm = valid ? range : 0.0f;
-    gObstacle.onReading(now_ms, valid, range, gPitchUp);
+    gObstacle.onReading(now_ms, valid, range, imuFresh(now_ms) ? gPitchUp : NAN);
   }
 }
 
@@ -333,8 +333,9 @@ void controlTick(uint32_t now_ms) {
   // re-check 2026-12-02, dog1-code-1 F2). One that never says so faults DriverIdle.
   if (!gSupervisor.closedLoopConfirmed()) return;
   const bool joint_mode = gCmd.gait == lk::GaitMode::Joint;
-  // Out of joint mode the gait restarts from wherever the sliders left the legs: settle as on arming (minor).
-  if (gLastGait == lk::GaitMode::Joint && !joint_mode) {
+  // Entering or leaving joint mode jumps between the gait and the sliders (which start from telemetry): settle as
+  // on arming so neither direction snaps at 15 rad/s (Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-6).
+  if ((gLastGait == lk::GaitMode::Joint) != joint_mode) {
     gSettling = true;
     gGait.reset();
   }

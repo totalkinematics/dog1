@@ -1,5 +1,10 @@
+#include <Arduino.h>
 #include <SPI.h>
-#include <SparkFun_BNO08x_Arduino_Library.h>
+#include <math.h>
+#include <sh2.h>
+#include <sh2_SensorValue.h>
+#include <sh2_err.h>
+#include <string.h>
 
 #include "board_pins.h"
 #include "sensors_hw.h"
@@ -8,23 +13,187 @@ namespace dog1 {
 namespace imuhw {
 namespace {
 
-BNO08x imu;
-uint16_t gInterval = 10;
+// Direct CEVA SH-2 SPI HAL over SPI0 at 3 MHz (board_pins.h, D24).
+// Avoids SparkFun_BNO08x's hal_wait_for_int() (which blocks 500 ms + 30 ms hardware reset
+// inside poll()) and its spihal_write() returning 0 on timeout (which deadlocks shtp.c:310-314).
+constexpr uint32_t kImuSpiHz = 3000000u;
+constexpr uint32_t kBeginOpenTimeoutUs = 200000u;
+constexpr uint32_t kBeginWriteTimeoutUs = 50000u;
+constexpr uint32_t kBeginConfigTimeoutUs = 100000u;
+constexpr uint8_t kMaxPacketsPerPoll = 4u;
+
+sh2_Hal_t gHal = {};
+uint32_t gIntervalUs = 10000u;
+bool gInBegin = false;
+bool gResetSeen = false;
+bool gNeedReenable = false;
+bool gHaveSample = false;
+uint32_t gReadCount = 0;
+sh2_SensorValue_t gSample = {};
+
+bool waitForIntUs(uint32_t timeout_us) {
+  const uint32_t t0 = micros();
+  while (digitalRead(pins::kImuInt) != LOW) {
+    if ((micros() - t0) >= timeout_us) return false;
+  }
+  return true;
+}
+
+int spihalOpen(sh2_Hal_t*) {
+  digitalWrite(pins::kImuRst, HIGH);
+  delay(10);
+  digitalWrite(pins::kImuRst, LOW);
+  delay(10);
+  digitalWrite(pins::kImuRst, HIGH);
+  delay(10);
+  (void)waitForIntUs(kBeginOpenTimeoutUs);
+  return 0;
+}
+
+void spihalClose(sh2_Hal_t*) { digitalWrite(pins::kImuCs, HIGH); }
+
+uint32_t spihalGetTimeUs(sh2_Hal_t*) { return micros(); }
+
+// Strictly non-blocking single-transaction SHTP SPI read (BNO086 datasheet §6.5.2.2).
+int spihalRead(sh2_Hal_t*, uint8_t* pBuffer, unsigned len, uint32_t* t_us) {
+  if (digitalRead(pins::kImuInt) != LOW || len < 4u) return 0;
+  if (t_us) *t_us = micros();
+
+  SPI.beginTransaction(SPISettings(kImuSpiHz, MSBFIRST, SPI_MODE3));
+  digitalWrite(pins::kImuCs, LOW);
+
+  for (uint8_t i = 0; i < 4u; ++i) pBuffer[i] = SPI.transfer(0x00u);
+  const uint16_t pkt =
+      static_cast<uint16_t>(pBuffer[0] | (static_cast<uint16_t>(pBuffer[1]) << 8)) & 0x7FFFu;
+  if (pkt < 4u || pkt == 0x7FFFu || pkt > len) {
+    digitalWrite(pins::kImuCs, HIGH);
+    SPI.endTransaction();
+    return 0;
+  }
+  for (uint16_t i = 4u; i < pkt; ++i) pBuffer[i] = SPI.transfer(0x00u);
+
+  digitalWrite(pins::kImuCs, HIGH);
+  SPI.endTransaction();
+  ++gReadCount;
+  return static_cast<int>(pkt);
+}
+
+// Never returns 0: shtp.c:310-314 spins forever while write() returns 0, whereas any negative
+// SH2_ERR_* aborts the transfer cleanly so poll() never deadlocks on a disconnected IMU.
+int spihalWrite(sh2_Hal_t*, uint8_t* pBuffer, unsigned len) {
+  if (digitalRead(pins::kImuInt) != LOW) {
+    if (!gInBegin) return SH2_ERR_IO;
+    if (!waitForIntUs(kBeginWriteTimeoutUs)) return SH2_ERR_TIMEOUT;
+  }
+
+  SPI.beginTransaction(SPISettings(kImuSpiHz, MSBFIRST, SPI_MODE3));
+  digitalWrite(pins::kImuCs, LOW);
+  for (unsigned i = 0; i < len; ++i) SPI.transfer(pBuffer[i]);
+  digitalWrite(pins::kImuCs, HIGH);
+  SPI.endTransaction();
+  return static_cast<int>(len);
+}
+
+void onEvent(void*, sh2_AsyncEvent_t* pEvent) {
+  if (pEvent && pEvent->eventId == SH2_RESET) {
+    gResetSeen = true;
+    gNeedReenable = true;
+  }
+}
+
+void onSensor(void*, sh2_SensorEvent_t* pEvent) {
+  if (!pEvent) return;
+  sh2_SensorValue_t val{};
+  if (sh2_decodeSensorEvent(&val, pEvent) == SH2_OK && val.sensorId == SH2_GAME_ROTATION_VECTOR) {
+    gSample = val;
+    gHaveSample = true;
+  }
+}
+
+int enableGameRotation() {
+  sh2_SensorConfig_t cfg{};
+  cfg.reportInterval_us = gIntervalUs;
+  return sh2_setSensorConfig(SH2_GAME_ROTATION_VECTOR, &cfg);
+}
 
 }  // namespace
 
 bool begin(uint16_t interval_ms) {
-  gInterval = interval_ms;
-  if (!imu.beginSPI(pins::kImuCs, pins::kImuInt, pins::kImuRst)) return false;
-  return imu.enableGameRotationVector(gInterval);
+  gIntervalUs = interval_ms > 0u ? static_cast<uint32_t>(interval_ms) * 1000u : 1000u;
+
+  pinMode(pins::kImuCs, OUTPUT);
+  digitalWrite(pins::kImuCs, HIGH);
+  pinMode(pins::kImuInt, INPUT_PULLUP);
+  pinMode(pins::kImuRst, OUTPUT);
+  digitalWrite(pins::kImuRst, HIGH);
+  SPI.begin();
+
+  gHal.open = spihalOpen;
+  gHal.close = spihalClose;
+  gHal.read = spihalRead;
+  gHal.write = spihalWrite;
+  gHal.getTimeUs = spihalGetTimeUs;
+
+  gInBegin = true;
+  gResetSeen = false;
+  gNeedReenable = false;
+  gHaveSample = false;
+  gReadCount = 0;
+
+  if (sh2_open(&gHal, onEvent, nullptr) != SH2_OK || !gResetSeen) {
+    sh2_close();
+    gInBegin = false;
+    return false;
+  }
+
+  sh2_setSensorCallback(onSensor, nullptr);
+  const uint32_t t0 = micros();
+  int rc = enableGameRotation();
+  while (rc != SH2_OK && (micros() - t0) < kBeginConfigTimeoutUs) {
+    sh2_service();
+    rc = enableGameRotation();
+  }
+  gInBegin = false;
+  if (rc != SH2_OK) {
+    sh2_close();
+    return false;
+  }
+  gNeedReenable = false;
+  return true;
 }
 
 bool poll(float& roll_rad, float& pitch_rad) {
-  if (imu.wasReset()) imu.enableGameRotationVector(gInterval);
-  if (!imu.getSensorEvent()) return false;
-  if (imu.getSensorEventID() != SENSOR_REPORTID_GAME_ROTATION_VECTOR) return false;
-  roll_rad = imu.getRoll();
-  pitch_rad = imu.getPitch();
+  if (digitalRead(pins::kImuInt) != LOW) return false;
+
+  if (gNeedReenable) {
+    if (enableGameRotation() == SH2_OK) gNeedReenable = false;
+  }
+
+  gHaveSample = false;
+  for (uint8_t n = 0; n < kMaxPacketsPerPoll && digitalRead(pins::kImuInt) == LOW; ++n) {
+    const uint32_t before = gReadCount;
+    sh2_service();
+    if (gHaveSample) break;
+    if (gReadCount == before) break;  // INT stuck low with invalid SPI frame: avoid spinning
+  }
+  if (!gHaveSample) return false;
+
+  float dqw = gSample.un.gameRotationVector.real;
+  float dqx = gSample.un.gameRotationVector.i;
+  float dqy = gSample.un.gameRotationVector.j;
+  float dqz = gSample.un.gameRotationVector.k;
+  const float norm = sqrtf(dqw * dqw + dqx * dqx + dqy * dqy + dqz * dqz);
+  if (!(norm > 1e-6f)) return false;
+  dqw /= norm;
+  dqx /= norm;
+  dqy /= norm;
+  dqz /= norm;
+
+  roll_rad = atan2f(2.0f * (dqw * dqx + dqy * dqz), 1.0f - 2.0f * (dqx * dqx + dqy * dqy));
+  float s = 2.0f * (dqw * dqy - dqz * dqx);
+  if (s > 1.0f) s = 1.0f;
+  if (s < -1.0f) s = -1.0f;
+  pitch_rad = asinf(s);
   return true;
 }
 
