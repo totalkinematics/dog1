@@ -551,7 +551,7 @@ def _load_module(name: str, path: Path):
     return mod
 
 
-def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, with_axis1: bool = True):
+def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, with_axis1: bool = True, cs_pin: int = 7):
     import struct
     import types
 
@@ -567,9 +567,11 @@ def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, 
         "CONTROL_MODE_POSITION_CONTROL": 3,
         "INPUT_MODE_PASSTHROUGH": 1,
     }
+    base_settings = xc.settings(node, commissioning)
     values = [
         ("odrv0.can.config.baud_rate", P.CAN_BAUD),
-        *((n, v) for n, v, _ in xc.settings(node, commissioning) + xc.watchdog()),
+        *((n, cs_pin if n.endswith("abs_spi_cs_gpio_pin") else v) for n, v, _ in base_settings),
+        *((n, v) for n, v, _ in xc.watchdog()),
         ("odrv0.axis0.motor.config.pre_calibrated", True),
         ("odrv0.axis0.encoder.config.pre_calibrated", True),
     ]
@@ -592,9 +594,29 @@ def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, 
     return root, enums
 
 
+def _run_interactive_paste(script: str, ns: dict) -> tuple[str, str]:
+    """Feed script line-by-line into code.InteractiveConsole, modeling raw terminal paste into odrivetool."""
+    import code
+    import contextlib
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    console = code.InteractiveConsole(locals=ns)
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        more = False
+        for line in script.splitlines():
+            more = console.push(line)
+        if more:
+            console.push("")
+    return out.getvalue(), err.getvalue()
+
+
 def test_xdrive_check_stage_executes_and_reports_all_32_checks():
-    """DOG1-FIRMWARE-PI-SIM-APP-2: pasting --stage check into odrivetool's IPython must execute,
-    print, and assert ALL 32 checks rather than dropping the first 31 bare expressions."""
+    """DOG1-FIRMWARE-PI-SIM-APP-2 / NEON-3 / DOG1-CAD-BOM-DOCS-13:
+    (1) pasting --stage check into odrivetool (both whole-block exec() AND line-by-line interactive
+    REPL paste) must have zero SyntaxErrors, print all 32 checks, assert failures, and NEVER print
+    ALL 32 CHECKS PASSED when any check fails;
+    (2) optional --cs-pin customizes abs_spi_cs_gpio_pin cleanly across settings & check stages."""
     import ast
     import contextlib
     import io
@@ -603,9 +625,12 @@ def test_xdrive_check_stage_executes_and_reports_all_32_checks():
     script = xc.render(5, stage="check")
     tree = ast.parse(script)
 
-    # No bare comparison/bool expressions that IPython silently discards.
+    # No bare comparison/bool expressions that IPython silently discards, and no compound statements
+    # (for/if/while) that trigger SyntaxError on line-by-line interactive paste without blank lines.
     bare_exprs = [n for n in tree.body if isinstance(n, ast.Expr) and not isinstance(n.value, ast.Call)]
     assert not bare_exprs, f"found {len(bare_exprs)} bare expressions IPython would drop"
+    compound = [n for n in tree.body if isinstance(n, (ast.For, ast.If, ast.While, ast.With, ast.Try))]
+    assert not compound, f"found compound statements that break line-by-line REPL paste: {compound}"
 
     # Never mutates odrv0 attributes.
     for node in ast.walk(tree):
@@ -613,37 +638,66 @@ def test_xdrive_check_stage_executes_and_reports_all_32_checks():
             for tgt in node.targets:
                 assert not isinstance(tgt, ast.Attribute), "stage check must not mutate odrv0"
 
-    def run_block(odrv0, enums):
+    def run_block(src_script, odrv0, enums):
         ns = {"odrv0": odrv0, **enums}
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            exec(compile(script, "<odrivetool>", "exec"), ns)
+            exec(compile(src_script, "<odrivetool>", "exec"), ns)
         return buf.getvalue()
 
-    # Valid 2-axis and 1-axis boards both pass and print all 32 checks.
+    # Valid 2-axis and 1-axis boards both pass and print all 32 checks under exec() AND line-by-line paste.
     for with_axis1 in (True, False):
         odrv0, enums = _fake_odrv0(xc, with_axis1=with_axis1)
-        out = run_block(odrv0, enums)
+        out = run_block(script, odrv0, enums)
         assert out.count("True ") >= 32, out
         assert "ALL 32 CHECKS PASSED" in out, out
+        p_out, p_err = _run_interactive_paste(script, {"odrv0": odrv0, **enums})
+        assert p_err == "", f"unexpected interactive stderr: {p_err}"
+        assert p_out.count("True ") >= 32 and "ALL 32 CHECKS PASSED" in p_out, p_out
 
-    # Failing ANY single check (including check #1, #2, middle safety settings, or #32) raises AssertionError.
+    # Failing ANY check (single or multi) raises AssertionError under exec() AND under line-by-line paste
+    # with ZERO SyntaxErrors and NEVER printing ALL 32 CHECKS PASSED!
     vg = "odrv0.axis0.controller.config.vel_gain"
     vg_val = {n: val for n, val, _ in xc.settings(5)}[vg]
     bad_cases = [
-        ("odrv0.can.config.baud_rate", 500000),
-        ("odrv0.axis0.config.can_node_id", 6),
-        ("odrv0.axis0.motor.config.current_lim", 50.0),
-        ("odrv0.axis0.config.enable_watchdog", False),
-        ("odrv0.axis0.config.watchdog_timeout", 0.5),
-        (vg, vg_val * 1.01),
-        ("odrv0.axis0.motor.config.torque_constant", 0.04),
-        ("odrv0.axis0.encoder.config.pre_calibrated", False),
+        {"odrv0.can.config.baud_rate": 500000},
+        {"odrv0.axis0.config.can_node_id": 6},
+        {"odrv0.axis0.motor.config.current_lim": 50.0},
+        {"odrv0.axis0.config.enable_watchdog": False},
+        {"odrv0.axis0.config.watchdog_timeout": 0.5},
+        {vg: vg_val * 1.01},
+        {"odrv0.axis0.motor.config.torque_constant": 0.04},
+        {"odrv0.axis0.encoder.config.pre_calibrated": False},
+        {"odrv0.axis0.motor.config.current_lim": 99.0, "odrv0.axis0.config.enable_watchdog": False},
     ]
-    for key, bad_val in bad_cases:
-        odrv0, enums = _fake_odrv0(xc, overrides={key: bad_val})
-        with pytest.raises(AssertionError, match=re.escape(key)):
-            run_block(odrv0, enums)
+    for overrides in bad_cases:
+        odrv0, enums = _fake_odrv0(xc, overrides=overrides)
+        first_key = next(iter(overrides))
+        with pytest.raises(AssertionError, match=re.escape(first_key)):
+            run_block(script, odrv0, enums)
+        p_out, p_err = _run_interactive_paste(script, {"odrv0": odrv0, **enums})
+        assert "SyntaxError" not in p_err, f"line-by-line paste hit SyntaxError: {p_err}"
+        assert "AssertionError" in p_err, f"line-by-line paste missed AssertionError: {p_err}"
+        assert "ALL 32 CHECKS PASSED" not in p_out, f"printed ALL PASSED despite failure: {p_out}"
+        assert "FAILED (" in p_out, f"missing FAILED summary: {p_out}"
+        for key in overrides:
+            assert key in p_out and key in p_err
+
+    # DOG1-CAD-BOM-DOCS-13 handoff: optional --cs-pin for boards whose factory CS pin != 7.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert xc.main(["5", "--stage", "check", "--cs-pin", "4"]) == 0
+    cs4_check = buf.getvalue()
+    assert "abs_spi_cs_gpio_pin == 4" in cs4_check
+    odrv_cs4, enums = _fake_odrv0(xc, cs_pin=4)
+    p_out, p_err = _run_interactive_paste(cs4_check, {"odrv0": odrv_cs4, **enums})
+    assert p_err == "" and "ALL 32 CHECKS PASSED" in p_out, (p_out, p_err)
+    odrv_cs7, enums = _fake_odrv0(xc, cs_pin=7)
+    with pytest.raises(AssertionError, match="abs_spi_cs_gpio_pin"):
+        run_block(cs4_check, odrv_cs7, enums)
+    assert "abs_spi_cs_gpio_pin = 4" in xc.render(5, stage="settings", cs_pin=4)
+    with pytest.raises(ValueError):
+        xc.settings(5, cs_pin=-1)
 
 
 # ---------------------------------------------------------------------------
