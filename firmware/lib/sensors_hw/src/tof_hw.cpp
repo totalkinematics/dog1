@@ -78,23 +78,39 @@ void configureLpi2cTimeout() {
   IMXRT_LPI2C1.MSR = 0x00007F00u;
 }
 
+// Poll-entry gate (called >= 4 ms after the previous poll or >= 50 ms after recovery):
+// Any busy or pin-low timeout flag (BBF, MBF, or PLTF -- including a static idle-bus SCL/SDA short
+// where PLTF=1 with BBF=0) rejects before touching Wire so a shorted bus makes 0 Wire calls
+// (NEON-R6-1, CARBON-R6-1, OPUS-R5-2).
 bool busIdleForPoll() {
   const uint32_t msr = IMXRT_LPI2C1.MSR;
-  if ((msr & LPI2C_MSR_BBF) != 0u && (msr & LPI2C_MSR_MBF) == 0u) return false;
-  if ((msr & LPI2C_MSR_PLTF) != 0u) {
-    if ((msr & LPI2C_MSR_BBF) != 0u) return false;
-    IMXRT_LPI2C1.MSR = 0x00007F00u;  // bus has been idle >= BUSIDLE (150 us); clear stale sticky flag
-  }
-  return true;
+  return (msr & (LPI2C_MSR_BBF | LPI2C_MSR_MBF | LPI2C_MSR_PLTF)) == 0u;
 }
 
+// Intra-poll transfer gate: back-to-back transactions inside the same poll() run ~30 ns after a
+// completed STOP (SDF=1, BBF=0), while MBF can stay 1 for ~0.75 us during t_BUF. Reject only
+// bus-busy or pin-low timeout here so healthy multi-register reads never spuriously abort.
+bool busReadyForTransfer() {
+  const uint32_t msr = IMXRT_LPI2C1.MSR;
+  return (msr & (LPI2C_MSR_BBF | LPI2C_MSR_PLTF)) == 0u;
+}
+
+// Full non-blocking LPI2C1 master software reset (i.MX RT1060 RM section 47.4.1 / WireIMXRT.cpp:23-24).
+// Pulsing RTF|RRF alone while AUTOSTOP=0 wipes WireIMXRT's queued CMD_STOP and leaves MBF=1, BBF=1
+// holding SCL low until LPI2C1 self-deadlocks on PLTF (NEON-R6-1, CARBON-R6-1). MCR_RST resets the
+// master FSM and releases SCL/SDA in < 1 us with zero blocking loops; setClock(400000) +
+// configureLpi2cTimeout() then restore 400 kHz timings, BUSIDLE, and the 501 us SCL+SDA PINLOW monitor.
 void recoverLpi2cNonBlocking() {
-  IMXRT_LPI2C1.MCR |= LPI2C_MCR_RTF | LPI2C_MCR_RRF;
-  IMXRT_LPI2C1.MSR = 0x00007F00u;
+  IMXRT_LPI2C1.MCR = LPI2C_MCR_RST;
+  (void)IMXRT_LPI2C1.MCR;
+  IMXRT_LPI2C1.MCR = 0u;
+  Wire.setClock(400000);
+  configureLpi2cTimeout();
 }
 #else
 void configureLpi2cTimeout() {}
 bool busIdleForPoll() { return true; }
+bool busReadyForTransfer() { return true; }
 void recoverLpi2cNonBlocking() {}
 #endif
 
@@ -103,7 +119,7 @@ void drainWireRx() {
 }
 
 bool i2cWriteBytes(uint16_t reg, const uint8_t* data, uint8_t len) {
-  if (!busIdleForPoll()) {
+  if (!busReadyForTransfer()) {
     tof.last_status = 4u;
     return false;
   }
@@ -123,7 +139,7 @@ bool i2cWriteReg16(uint16_t reg, uint16_t val) {
 }
 
 bool i2cReadBytes(uint16_t reg, uint8_t* out, uint8_t len) {
-  if (!busIdleForPoll()) {
+  if (!busReadyForTransfer()) {
     tof.last_status = 4u;
     return false;
   }
@@ -132,6 +148,10 @@ bool i2cReadBytes(uint16_t reg, uint8_t* out, uint8_t len) {
   Wire.write(static_cast<uint8_t>(reg & 0xFFu));
   tof.last_status = Wire.endTransmission();
   if (tof.last_status != 0u) return false;
+  if (!busReadyForTransfer()) {
+    tof.last_status = 4u;
+    return false;
+  }
 
   drainWireRx();
   const uint8_t got = Wire.requestFrom(gAddr, len);
@@ -238,6 +258,12 @@ bool poll(bool& valid, float& range_mm) {
 
   const uint32_t now_ms = millis();
   if (static_cast<int32_t>(now_ms - gNextPollMs) < 0) return false;
+
+  if (!busIdleForPoll()) {
+    tof.last_status = 4u;
+    onI2cError(now_ms);
+    return false;
+  }
 
   uint8_t hv_status = 0xFFu;
   if (!i2cReadReg8(VL53L1X::GPIO__TIO_HV_STATUS, hv_status)) {
