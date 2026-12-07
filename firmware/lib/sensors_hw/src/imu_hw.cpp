@@ -23,7 +23,10 @@ constexpr uint32_t kBeginConfigTimeoutUs = 100000u;
 constexpr uint8_t kBeginMaxAttempts = 2u;
 constexpr uint8_t kMaxPacketsPerPoll = 4u;
 // Non-blocking mid-run reset recovery timings (zero delay() calls inside poll()).
-constexpr uint32_t kReenableGraceUs = 25000u;    // wait for trailing boot packet before pulsing RST
+// Inter-packet boot spacing is not specified in the BNO086 datasheet and has not been
+// measured on physical hardware yet (validated by the mid-run RST bench check in docs/calibration.md);
+// match kBeginConfigTimeoutUs (100 ms) so slow ResetComplete -> UnsolicitedInit gaps recover in 1 pulse.
+constexpr uint32_t kReenableGraceUs = 100000u;   // wait for trailing boot packet before pulsing RST
 constexpr uint32_t kConfirmTimeoutUs = 50000u;   // wait for GetFeatureResp / GRV after SetFeature
 constexpr uint32_t kRstPulseUs = 10000u;         // BNO086 hardware RST low hold time
 constexpr uint32_t kRstBootTimeoutUs = 250000u;  // max wait for BNO086 INT LOW after RST release

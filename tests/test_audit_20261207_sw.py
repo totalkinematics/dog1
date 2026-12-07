@@ -484,7 +484,7 @@ int main() {
   fake::pushPacket(fake::makeAdvert(13));
   fake::pushPacket(fake::makeResetComplete(13));
   (void)dog1::imuhw::poll(roll, pitch);
-  for (int t = 0; t < 350 && !fake::sawSetFeature(0x08); ++t) {
+  for (int t = 0; t < 450 && !fake::sawSetFeature(0x08); ++t) {
     fake::advanceTick(1000u);
     (void)dog1::imuhw::poll(roll, pitch);
   }
@@ -492,6 +492,56 @@ int main() {
   CHECK(fake::gRstLowPulses == 1u, "NEON-R2-1: 150 ms Advert->ResetComplete gap must not spuriously re-pulse RST");
   CHECK(fake::sawSetFeature(0x08), "NEON-R2-1: wide-gap staggered boot must send SetFeature(0x08)");
   fake::pushPacket(fake::makeGetFeatureResp(15, 0x08, 2000u));
+  (void)dog1::imuhw::poll(roll, pitch);
+
+  // 6d. OPUS-R3-1: Slow ResetComplete -> UnsolicitedInit gap (80 ms, matching begin() window)
+  // must recover cleanly in 1 RST pulse without entering an 8 Hz reset loop.
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = []() {
+    fake::schedulePacket(90000u, fake::makeAdvert(16));
+    fake::schedulePacket(92000u, fake::makeResetComplete(16));
+    fake::schedulePacket(172000u, fake::makeUnsolicitedInit(16));
+  };
+  fake::pushPacket(fake::makeAdvert(15));
+  fake::pushPacket(fake::makeResetComplete(15));
+  (void)dog1::imuhw::poll(roll, pitch);
+  for (int t = 0; t < 450 && !fake::sawSetFeature(0x08); ++t) {
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gDelayCalls == 0, "OPUS-R3-1 80 ms gap must never call delay()");
+  CHECK(fake::gRstLowPulses == 1u, "OPUS-R3-1: 80 ms ResetComplete->UnsolicitedInit gap must recover in 1 RST pulse");
+  CHECK(fake::sawSetFeature(0x08), "OPUS-R3-1: 80 ms ResetComplete->UnsolicitedInit gap must send SetFeature(0x08)");
+  fake::pushPacket(fake::makeGetFeatureResp(17, 0x08, 2000u));
+  (void)dog1::imuhw::poll(roll, pitch);
+
+  // 6e. OPUS-R3-1: WaitBoot timeout (dead IMU for >250 ms) must re-arm gReenableWaitStartUs on Idle
+  // entry rather than immediately pulsing RST a second time on the very next tick (imu_hw.cpp:271).
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gOnHardwareReset = nullptr;
+  fake::pushPacket(fake::makeAdvert(18));
+  fake::pushPacket(fake::makeResetComplete(18));
+  (void)dog1::imuhw::poll(roll, pitch);
+  for (int t = 0; t < 420; ++t) {
+    // 100 ms grace + 10 ms pulse + 250 ms WaitBoot = 360 ms -> Idle re-armed; +60 ms must still be 1 pulse!
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gRstLowPulses == 1u, "OPUS-R3-1: WaitBoot->Idle timeout must re-arm wait timer before re-pulsing RST");
+  // Let recovery complete cleanly so subsequent tests start with a healthy IMU.
+  fake::pushPacket(fake::makeAdvert(19));
+  fake::pushPacket(fake::makeResetComplete(19));
+  fake::pushPacket(fake::makeUnsolicitedInit(19));
+  (void)dog1::imuhw::poll(roll, pitch);
+  fake::pushPacket(fake::makeGetFeatureResp(20, 0x08, 2000u));
   (void)dog1::imuhw::poll(roll, pitch);
 
   // 7. OPUS-1: Unconfirmed SetFeature(0x08) (bus glitch dropped write, no GetFeatureResp / GRV arrives)
@@ -862,7 +912,10 @@ def test_xdrive_check_stage_executes_and_reports_all_32_checks():
     out2, err2 = feed_console(xc.render(6, stage="check"))
     assert "ALL 32 CHECKS PASSED" not in out2, f"OPUS-1: reused stale _checks from earlier paste!\n{out2}"
     assert "True odrv0." not in out2, f"OPUS-1: printed stale True lines from earlier paste!\n{out2}"
-    assert "ObjectLostError" in err2 and ("FAILED" in out2 or "Error" in err2), (out2, err2)
+    assert "ObjectLostError" in err2 and "CHECK ABORTED (board read failed)" in err2 and "AssertionError" in err2, (
+        out2,
+        err2,
+    )
 
 
 # ---------------------------------------------------------------------------
