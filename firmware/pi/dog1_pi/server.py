@@ -190,10 +190,21 @@ class Bridge:
             # Loopback with no token: a web page open in the operator's browser could otherwise open /control.
             # Browsers always send Origin; refuse one that is not loopback (Neon review 2026-12-02, M25).
             origin = request.headers.get("Origin")
-            if origin is not None and urlsplit(origin).hostname not in LOOPBACK_HOSTS:
-                return connection.respond(HTTPStatus.FORBIDDEN, "origin not allowed without a token\n")
+            if origin is not None:
+                try:
+                    parts = urlsplit(origin)
+                    host = parts.hostname
+                    _ = parts.port
+                except ValueError:
+                    host = None
+                if host not in LOOPBACK_HOSTS:
+                    return connection.respond(HTTPStatus.FORBIDDEN, "origin not allowed without a token\n")
             return None
-        sent = parse_qs(urlsplit(request.path).query).get("token", [""])[0]
+        try:
+            query = urlsplit(request.path).query
+        except ValueError:
+            query = ""
+        sent = parse_qs(query).get("token", [""])[0]
         if hmac.compare_digest(sent.encode(), self.token.encode()):
             return None
         return connection.respond(HTTPStatus.FORBIDDEN, "token required\n")
@@ -260,8 +271,14 @@ class Bridge:
                     self._take_over(ws)
         finally:
             self.controls.discard(ws)
+            if self._demoted[0] is ws:
+                self._demoted = (None, 0.0)
             if self.driver is ws:
                 self.driver = None
+                if self.controls:
+                    nxt = next(iter(self.controls))
+                    self.driver = nxt
+                    broadcast([nxt], json.dumps({"type": "hello", **self.info, "driver": True}))
 
     def _just_demoted(self, ws: ServerConnection) -> bool:
         """A driver that has just lost the link to another client's stop still has its own disarmed commands in
