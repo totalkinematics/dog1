@@ -574,6 +574,20 @@ int main() {
   CHECK(fake::gSpiTxCount <= 4u, "poll work must be strictly bounded per tick");
   CHECK(fake::gSawSetupDelayBeforeFirstByte, "every SPI transfer must observe t_cssu setup delay");
 
+  // 10. CARBON-1: poll() after a failed begin() (gSh2Open == false) with INT == LOW must return false
+  // immediately without touching SPI or dereferencing a NULL sh2/shtp instance.
+  fake::gStuckLowJunk = false;
+  fake::gOnHardwareReset = nullptr;
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  CHECK(!dog1::imuhw::begin(2u), "begin() without IMU must fail cleanly");
+  fake::gIntLevel = LOW;
+  fake::gSpiTxCount = 0;
+  fake::gDelayCalls = 0;
+  CHECK(!dog1::imuhw::poll(roll, pitch), "CARBON-1: poll() after failed begin() must return false");
+  CHECK(fake::gSpiTxCount == 0u, "CARBON-1: poll() when closed must not issue SPI transactions");
+  CHECK(fake::gDelayCalls == 0, "CARBON-1: poll() when closed must never call delay()");
+
   std::printf("OK\n");
   return 0;
 }

@@ -245,6 +245,9 @@ bool begin(uint16_t interval_ms) {
 }
 
 bool poll(float& roll_rad, float& pitch_rad) {
+  if (!gSh2Open) {
+    return false;
+  }
   const uint32_t now_us = micros();
 
   // Strictly non-blocking hardware RST recovery state machine (zero delay() calls):
