@@ -1879,6 +1879,23 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
         stop(sim_proc)
 
 
+# ---------------------------------------------------------------------------
+# DOG1-CAD-BOM-DOCS-10 handoff: 1 Hz USB serial prints raw 12-bit FSR counts
+# ---------------------------------------------------------------------------
+
+def test_main_usb_serial_prints_raw_fsr_counts():
+    """DOG1-CAD-BOM-DOCS-10 handoff: main.cpp must capture the 4 raw analogRead(kFsr[l]) counts
+    in senseTick() and print `, fsr <FL> <FR> <BL> <BR>` on the 1 Hz USB serial line."""
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    sense = main.split("void senseTick", 1)[1].split("\n}\n", 1)[0]
+    assert "analogRead(dog1::pins::kFsr[l])" in sense
+    assert "gFsrRaw[l]" in sense
+    report = main.split("lastReport = nowMs;", 1)[1]
+    assert '", fsr "' in report
+    for idx in range(4):
+        assert f"gFsrRaw[{idx}]" in report, f"missing gFsrRaw[{idx}] on 1 Hz USB telemetry line"
+
+
 
 
 
