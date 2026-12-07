@@ -198,6 +198,7 @@ TENSIONER_NYLOCK_H = 4.0                   # DIN 985 M3 nylon-insert nut
 TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at full slack
 TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
 TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
+TENSIONER_ANTIROT_CLEAR = 0.15             # sliding clearance from hex flat to full-slack anti-rotation stop
 LARGE_DRUM_WEB_MIN = 2.4
 ROPE_CORNER_BOUND = 0.6
 """mm the rope's surface may overlap the rim's inner corner off the cap, measured toward the drum's axis, while D55
@@ -378,6 +379,14 @@ CHASSIS_SPLICE_OPENING_W = 60.0   # harness pass-through in both splice walls
 CHASSIS_SPLICE_OPENING_H = 60.0
 HIP_BLOCK_BOLT_Y = 38.0           # 4x M4 through each end wall into its hip block
 HIP_BLOCK_BOLT_Z = 40.0
+# Cable pass-through cutouts in the chassis core and ToF flange (Audit 2026-12-07, DOG1-CAD-BOM-DOCS-8).
+TOF_CABLE_SLOT_W = 12.0           # along Y, inside the hip block's ToF notch and clear of ToF M3 bolts
+TOF_CABLE_SLOT_H = 8.0            # along Z, below the ToF bracket arm
+TOF_CABLE_SLOT_Z = 17.5           # z in [13.5, 21.5]
+CHASSIS_HARNESS_HOLE_X = 130.0    # centre X of the leg harness pass-through in each core side wall
+CHASSIS_HARNESS_HOLE_Z = 31.0     # centre Z, below the top lip (z = 47)
+CHASSIS_HARNESS_HOLE_W = 14.0     # span along Z (45 deg self-supporting roof in +X for x-up printing)
+CHASSIS_HARNESS_HOLE_H = 10.0     # straight section along X (x in [124, 134], roof peak at x = 141)
 
 # Hip layout (decisions D9): the ab/ad axis runs along X at the spec hip-to-hip
 # half-width; the 5-bar plane sits e outboard of it; the pitch drums sit between.
@@ -710,6 +719,9 @@ OUTBOARD_STRUT_CLOCK_DEG = 260.0
 OUTBOARD_STRUT_R0 = SMALL_DRUM_FLANGE_D / 2 + 4.25   # 4.25 mm past the flanges
 OUTBOARD_STRUT_R1 = OUTBOARD_STRUT_R0 + 6.0
 OUTBOARD_STRUT_W = 8.0
+PITCH_B_STRUT_DEPTH = 12.0        # radial depth of joint B's 693 strut (replaces 6 mm)
+PITCH_B_STRUT_W = 12.0            # tangential width of joint B's 693 strut (replaces 8 mm)
+PITCH_STRUT_BRIDGE_T = 6.0        # triangulation bridge wall connecting joint A and joint B 693 struts
 OUTBOARD_HOUSING_R = BEARING_693[1] / 2 + 3.0
 OUTBOARD_HOUSING_WALL = 2.0       # shoulder wall behind the 693
 OUTBOARD_SHOULDER_D = 5.5         # passes the dowel and inner ring, holds the outer ring

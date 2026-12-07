@@ -212,17 +212,30 @@ def carrier_front(side: int) -> cq.Workplane:
         dx, dz = cx - XH, cz - za
         ln = math.hypot(dx, dz)
         body = body.union(_xz_box((XH + cx) / 2, (za + cz) / 2, dx / ln, dz / ln, ln, P.CARRIER_WEB_W, s * py0, s * py1))
-        r0, r1 = P.OUTBOARD_STRUT_R0, P.OUTBOARD_STRUT_R1
+        r0 = P.OUTBOARD_STRUT_R0
+        r1 = r0 + P.PITCH_B_STRUT_DEPTH if j == "B" else P.OUTBOARD_STRUT_R1
+        sw = P.PITCH_B_STRUT_W if j == "B" else P.OUTBOARD_STRUT_W
         rm = (r0 + r1) / 2
-        body = body.union(_xz_box(cx + ux * rm, cz + uz * rm, ux, uz, r1 - r0, P.OUTBOARD_STRUT_W,
+        body = body.union(_xz_box(cx + ux * rm, cz + uz * rm, ux, uz, r1 - r0, sw,
                                   s * (py0 + py1) / 2, s * st["back"]))
         body = body.union(_ycyl(s * st["brg0"], s * st["back"], cx, cz, P.OUTBOARD_HOUSING_R))
-        body = body.union(_xz_box(cx + ux * r1 / 2, cz + uz * r1 / 2, ux, uz, r1, P.OUTBOARD_STRUT_W,
+        body = body.union(_xz_box(cx + ux * r1 / 2, cz + uz * r1 / 2, ux, uz, r1, sw,
                                   s * st["brg0"], s * st["back"]))
     (ax, az), (bx, bz) = centres["A"], centres["B"]
     ln = math.hypot(bx - ax, bz - az)
     body = body.union(_xz_box((ax + bx) / 2, (az + bz) / 2, (bx - ax) / ln, (bz - az) / ln, ln,
                               P.CARRIER_WEB_W, s * py0, s * py1))
+    # Triangulation bridge wall tying joint A and joint B 693 struts together over y = [plate_y1, stA.back]
+    # (Audit 2026-12-07, DOG1-CAD-BOM-DOCS-6): cuts joint B's unbraced cantilever from 39 mm to 14 mm.
+    st_a = pitch_stations("A")
+    u_a, u_b = outward(st_a["clock"]), outward(pitch_stations("B")["clock"])
+    rm_br = (P.OUTBOARD_STRUT_R0 + P.OUTBOARD_STRUT_R1) / 2
+    pa = (ax + u_a[0] * rm_br, az + u_a[1] * rm_br)
+    pb = (bx + u_b[0] * rm_br, bz + u_b[1] * rm_br)
+    bdx, bdz = pb[0] - pa[0], pb[1] - pa[1]
+    bln = math.hypot(bdx, bdz)
+    body = body.union(_xz_box((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, bdx / bln, bdz / bln, bln,
+                              P.PITCH_STRUT_BRIDGE_T, s * py1, s * st_a["back"]))
 
     # Nothing aft of the hub face: the hip boss is there.
     body = body.cut(_box(x0 - 100.0, x0, -400.0, 400.0, -400.0, 400.0))
@@ -431,13 +444,33 @@ def rope_strand_segments(end: str) -> list:
     return out
 
 
-def plane_samples(clock: float):
+def joint_b_strut_metrics() -> dict[str, float]:
+    """Analytical stiffness and preload bending stress of joint B's unbraced 693 stub beyond the A-to-B bridge."""
+    st_a, st_b = pitch_stations("A"), pitch_stations("B")
+    brg_mid = (st_b["brg0"] + st_b["brg1"]) / 2
+    unbraced = brg_mid - st_a["back"]
+    h, w = P.PITCH_B_STRUT_DEPTH, P.PITCH_B_STRUT_W
+    e_petg = 2100.0
+    ix = w * (h ** 3) / 12.0
+    sx = w * (h ** 2) / 6.0
+    k_stub = 3.0 * e_petg * ix / (unbraced ** 3)
+    f_preload = 2.0 * 100.0 * math.sin(math.radians(P.CAPSTAN_TANGENT_DEG))
+    sigma_pre = f_preload * unbraced / sx
+    return {
+        "unbraced_mm": unbraced,
+        "stub_stiffness_n_per_mm": k_stub,
+        "stub_stress_preload_mpa": sigma_pre,
+    }
+
+
+def plane_samples(clock: float, joint: str = "A"):
     c = _pol(R, clock)
     u = _pol(1.0, clock)
     v = np.array([-u[1], u[0]])
     a = np.radians(np.arange(0.0, 360.0, 5.0))
-    w = P.OUTBOARD_STRUT_W
-    r0, r1 = P.OUTBOARD_STRUT_R0, P.OUTBOARD_STRUT_R1
+    w = P.PITCH_B_STRUT_W if joint == "B" else P.OUTBOARD_STRUT_W
+    r0 = P.OUTBOARD_STRUT_R0
+    r1 = r0 + P.PITCH_B_STRUT_DEPTH if joint == "B" else P.OUTBOARD_STRUT_R1
     housing = [c + P.OUTBOARD_HOUSING_R * np.array([math.cos(t), math.sin(t)]) for t in a] + [c]
     housing += [c + u * r + v * q for r in np.linspace(0.0, r1, 9) for q in (-w / 2, w / 2)]
     strut = [c + u * r + v * q for r in np.linspace(r0, r1, 7) for q in (-w / 2, w / 2)]
@@ -445,24 +478,40 @@ def plane_samples(clock: float):
     return np.array(housing), np.array(strut)
 
 
+def bridge_samples(end: str) -> np.ndarray:
+    """2D pitch-plane samples of the A-to-B 693 strut triangulation bridge."""
+    rm = (P.OUTBOARD_STRUT_R0 + P.OUTBOARD_STRUT_R1) / 2
+    pa = _pol(R + rm, P.pitch_motor_clock_deg(end, "A"))
+    pb = _pol(R + rm, P.pitch_motor_clock_deg(end, "B"))
+    d = pb - pa
+    u = d / np.linalg.norm(d)
+    n = np.array([-u[1], u[0]])
+    t_vals = np.linspace(0.0, 1.0, 21)
+    hw = P.PITCH_STRUT_BRIDGE_T / 2
+    return np.array([pa + t * d + sgn * hw * n for t in t_vals for sgn in (-1.0, 0.0, 1.0)])
+
+
 def plane_clearances(end: str, links: list):
     worst_link, worst_rope = (99.0, "none"), (99.0, "none")
     strands = rope_strand_segments(end)
+    st_a = pitch_stations("A")
+    components = [("strut bridge A-B", P.PITCH_MOTOR_PLATE_Y1, st_a["back"], bridge_samples(end))]
     for j in JOINTS:
         st = pitch_stations(j)
-        housing, strut = plane_samples(P.pitch_motor_clock_deg(end, j))
-        for cname, y0, y1, q in ((f"693 housing {j}", st["brg0"], st["back"], housing),
-                                 (f"strut {j}", P.PITCH_MOTOR_PLATE_Y1, st["back"], strut)):
-            for lname, ly0, ly1, fn in links:
-                if y0 < ly1 and y1 > ly0:
-                    val = float(fn(q).min())
-                    if val < worst_link[0]:
-                        worst_link = (val, f"{cname} vs {lname}")
-            for sname, sy0, sy1, a, b in strands:
-                if y0 < sy1 and y1 > sy0:
-                    val = float(_seg1(q, a, b).min()) - P.ROPE_DIAMETER / 2
-                    if val < worst_rope[0]:
-                        worst_rope = (val, f"{cname} vs {sname}")
+        housing, strut = plane_samples(P.pitch_motor_clock_deg(end, j), j)
+        components.append((f"693 housing {j}", st["brg0"], st["back"], housing))
+        components.append((f"strut {j}", P.PITCH_MOTOR_PLATE_Y1, st["back"], strut))
+    for cname, y0, y1, q in components:
+        for lname, ly0, ly1, fn in links:
+            if y0 < ly1 and y1 > ly0:
+                val = float(fn(q).min())
+                if val < worst_link[0]:
+                    worst_link = (val, f"{cname} vs {lname}")
+        for sname, sy0, sy1, a, b in strands:
+            if y0 < sy1 and y1 > sy0:
+                val = float(_seg1(q, a, b).min()) - P.ROPE_DIAMETER / 2
+                if val < worst_rope[0]:
+                    worst_rope = (val, f"{cname} vs {sname}")
     return worst_link, worst_rope
 
 
@@ -486,12 +535,16 @@ if __name__ == "__main__":
     print(f"pitch shaft y {P.PITCH_SHAFT_Y0:.1f}-{P.PITCH_SHAFT_Y1:.1f} ({P.PITCH_SHAFT_L:.1f} mm), "
           f"ab/ad shafts x {P.ABAD_SHAFT_X0:.1f}-{abad_shaft_x1(1):.1f} (left) / -{abad_shaft_x1(-1):.1f} (right), "
           f"strand trim {P.ABAD_STRAND_TRIM:.1f} mm")
+    m_b = joint_b_strut_metrics()
     geom = {
         "pitch boss radius differs from the ab/ad hub radius": abs(P.CARRIER_PITCH_BOSS_R - P.CARRIER_HUB_R) >= 0.5,
         "pitch shaft wall beyond the cross hole >= 4 mm":
             P.ABAD_AXIS_Y - P.ABAD_SHAFT_CROSS_HOLE_D / 2 - P.PITCH_SHAFT_Y0 >= 4.0,
         "carrier wall aft of the pitch shaft >= 3 mm": XH - P.HIP_SHAFT_D / 2 - P.CARRIER_X0 >= 3.0,
         "6801 seats and shoulder fit the shortened boss": P.ABAD_BOSS_L >= 2 * P.BEARING_6801[2] + 4.0,
+        "joint B 693 stub stiffened and braced (unbraced <= 16 mm, preload <= 15 MPa)":
+            m_b["unbraced_mm"] <= 16.0 and m_b["stub_stiffness_n_per_mm"] >= 300.0
+            and m_b["stub_stress_preload_mpa"] <= 15.0,
     }
     hip = hip_block_front().val()
     for side in SIDES:

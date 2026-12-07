@@ -132,3 +132,142 @@ def test_hip_block_abad_web_has_zero_overhang_and_low_neck_stress():
 
     checks = H.design_checks(front, rear)
     assert all(checks.values()), [k for k, ok in checks.items() if not ok]
+
+
+def test_carrier_joint_b_strut_triangulated_and_stiff():
+    """DOG1-CAD-BOM-DOCS-6: Carrier joint B's 693 support must be stiffened and triangulated to joint A's strut
+    so the 693 bearing carries substantial rope load and PETG bending stress stays well below yield."""
+    from cad import build_carrier as K
+
+    front_l = K.carrier_front(1)
+    s = front_l.val()
+    assert s.isValid() and len(s.Solids()) == 1
+
+    st_a, st_b = K.pitch_stations("A"), K.pitch_stations("B")
+    c_a = K.pitch_xz(P.CAPSTAN_CENTRE_DIST, st_a["clock"])
+    c_b = K.pitch_xz(P.CAPSTAN_CENTRE_DIST, st_b["clock"])
+    u_a = K.outward(st_a["clock"])
+    u_b = K.outward(st_b["clock"])
+    rm = (P.OUTBOARD_STRUT_R0 + P.OUTBOARD_STRUT_R1) / 2
+    p_a = (c_a[0] + u_a[0] * rm, c_a[1] + u_a[1] * rm)
+    p_b = (c_b[0] + u_b[0] * rm, c_b[1] + u_b[1] * rm)
+
+    # A-to-B triangulation bridge midpoint must be solid PETG over y = [plate_y1, stA.back].
+    ym_bridge = (P.PITCH_MOTOR_PLATE_Y1 + st_a["back"]) / 2
+    assert s.isInside(cq.Vector((p_a[0] + p_b[0]) / 2, ym_bridge, (p_a[1] + p_b[1]) / 2)), (
+        "missing triangulation bridge between joint A and joint B 693 struts"
+    )
+    # Strut B itself must be deepened past the old 6 mm section (probe at r = R0 + 9.0 mm along u_b).
+    assert s.isInside(cq.Vector(c_b[0] + u_b[0] * (P.OUTBOARD_STRUT_R0 + 9.0), st_b["brg0"] - 4.0,
+                                c_b[1] + u_b[1] * (P.OUTBOARD_STRUT_R0 + 9.0))), (
+        "joint B 693 strut still only 6 mm deep"
+    )
+
+    metrics = K.joint_b_strut_metrics()
+    assert metrics["unbraced_mm"] <= 16.0
+    assert metrics["stub_stiffness_n_per_mm"] >= 300.0
+    assert metrics["stub_stress_preload_mpa"] <= 15.0
+
+    links = K.link_bodies()
+    for end in ("front", "rear"):
+        (lv, lw), (rv, rw) = K.plane_clearances(end, links)
+        assert lv >= P.CARRIER_LINK_CLEARANCE_MIN, (end, lv, lw)
+        assert rv >= P.ROPE_STRAND_MARGIN, (end, rv, rw)
+
+
+def test_large_drum_jackscrew_spanner_clearance_and_anti_rotation():
+    """DOG1-CAD-BOM-DOCS-7: Every large drum jackscrew must leave full 5.5 mm spanner clearance (+n rim side)
+    at the hex head and clamp nut even at full slack (shift=0), provide a full-slack anti-rotation stop under
+    the hex head so clamping never needs a spanner across the routed rope, and keep the clamp nut clear of the rope."""
+    from cad import build_capstan as C
+    from cad import build_carrier as K
+    from cad import build_hip as H
+
+    lay = C.tensioner_layout()
+    r_s = lay["axis_r"]
+    below = lay["below"]
+    zm = P.LARGE_DRUM_RIM_THICK / 2
+
+    # Probe pitch drum FL A (both ends): rim-side 5.75 mm spanner clearance at head_top, head_mid, head at shift=0.
+    drum = C.pitch_drum("FL", "A").val()
+    centre = C.pitch_drum_centre_deg("FL", "A")
+    half = P.PITCH_DRUM_SECTOR_DEG / 2
+    for end in (1, -1):
+        xy, _ = C._end_frame(centre, half, end)
+        for s_pos in (lay["head_top"] + 0.1, (lay["head_top"] + lay["head"]) / 2, lay["head"] - 0.1):
+            assert not drum.isInside(cq.Vector(*xy(s_pos, r_s + below - 0.05), zm)), (
+                f"end {end} s={s_pos:.2f} clashes with 5.5 mm spanner jaw on rim side"
+            )
+        # Anti-rotation ledge on -n side at full-slack hex head: clear of hex flat (2.75), solid before corner (3.18).
+        s_mid = (lay["head_top"] + lay["head"]) / 2
+        assert not drum.isInside(cq.Vector(*xy(s_mid, r_s - P.M3_NUT_AF / 2), zm)), (
+            f"end {end} anti-rotation ledge binds hex flat"
+        )
+        assert drum.isInside(cq.Vector(*xy(s_mid, r_s - P.M3_NUT_AF / 2 - 0.6), zm)), (
+            f"end {end} missing anti-rotation stop under full-slack hex head"
+        )
+        # Washer (r=3.5) at s >= head must clear the anti-rotation stop over the whole stroke.
+        assert not drum.isInside(cq.Vector(*xy(lay["head"] + 0.1, r_s - P.TENSIONER_WASHER_D / 2), zm)), (
+            f"end {end} washer hits anti-rotation stop"
+        )
+
+    # Clamp nut sits completely clear of routed rope over both slack and full travel.
+    for shift in (0.0, P.TENSIONER_TRAVEL):
+        c0 = -P.TENSIONER_BLOCK_L / 2 - P.TENSIONER_TRAVEL - P.M3_NUT_THICK + shift
+        s_rope_max = max(s for s, _n in C.rope_into_clamp(lay, 0, shift, 100))
+        assert c0 - s_rope_max >= 1.0, f"rope crowds clamp nut at shift={shift}"
+
+    # Verify ab/ad drums stay valid single solids with full web integrity and motor clearance.
+    for side in (1, -1):
+        ab = K.abad_drum(side)
+        assert ab.isValid() and len(ab.Solids()) == 1
+        assert K.abad_web_missing_mm3(side, ab) < K.TOL_MM3
+        jack, fixed = K.abad_tensioner_clearances(side)
+        assert min(jack, fixed) >= P.TENSIONER_CLEAR
+        # Tensioning end on ab/ad drum must also have the full-slack anti-rotation stop intact.
+        plane = K.abad_drum_plane(side)
+        c_ab = H.side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
+        h_ab = P.ABAD_DRUM_SECTOR_DEG / 2
+        tens_end = 1 if side > 0 else -1
+        xy, _ = C._end_frame(c_ab, h_ab, tens_end)
+        s_mid = (lay["head_top"] + lay["head"]) / 2
+        pt_stop = plane.toWorldCoords((*xy(s_mid, r_s - P.M3_NUT_AF / 2 - 0.6), zm))
+        assert ab.isInside(pt_stop), f"ab/ad side={side} tensioning end missing anti-rotation stop"
+
+
+def test_chassis_core_and_tof_mount_have_cable_passthroughs():
+    """DOG1-CAD-BOM-DOCS-8: Front core end wall and ToF bracket flange must have a continuous ToF cable
+    pass-through slot inside the hip block's ToF notch, and both core halves must have side-wall leg harness
+    pass-through cutouts for all four legs."""
+    from cad import build_chassis as CH
+    from cad import build_hip as H
+
+    cf = CH.core_half(front=True).val()
+    cr = CH.core_half(front=False).val()
+    tof = CH.tof_mount().val()
+    hip = H.hip_block_front().val()
+    assert cf.isValid() and len(cf.Solids()) == 1
+    assert cr.isValid() and len(cr.Solids()) == 1
+    assert tof.isValid() and len(tof.Solids()) == 1
+
+    # Continuous ToF cable slot through front end wall (x=152..160) AND ToF bracket flange (x=160..164),
+    # unobstructed by the hip block.
+    z_tof_slot = P.TOF_CABLE_SLOT_Z
+    for x in (CH.CAVITY_X1 + 2.0, CH.HALF_L - 2.0):
+        assert not cf.isInside(cq.Vector(x, 0.0, z_tof_slot)), f"front end wall blocked at x={x}"
+    assert not tof.isInside(cq.Vector(CH.HALF_L + P.TOF_BRACKET_FLANGE_T / 2, 0.0, z_tof_slot)), (
+        "ToF flange blocks ToF cable pass-through"
+    )
+    assert not hip.isInside(cq.Vector(CH.HALF_L + P.HIP_BLOCK_PLATE_T / 2, 0.0, z_tof_slot)), (
+        "hip block blocks ToF cable pass-through"
+    )
+
+    # Side-wall leg harness pass-through cutouts on all four corners (front/rear x left/right).
+    wall_y = CH.HALF_W - P.CHASSIS_WALL / 2
+    for tag, solid, sx in (("front", cf, 1.0), ("rear", cr, -1.0)):
+        for sy in (-1, 1):
+            pt = cq.Vector(sx * P.CHASSIS_HARNESS_HOLE_X, sy * wall_y, P.CHASSIS_HARNESS_HOLE_Z)
+            assert not solid.isInside(pt), f"{tag} side wall sy={sy} missing leg harness pass-through"
+
+    checks = CH.design_checks()
+    assert all(checks.values()), [k for k, ok in checks.items() if not ok]

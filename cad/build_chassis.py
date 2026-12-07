@@ -60,16 +60,29 @@ def core_half(front: bool) -> cq.Workplane:
         body = body.cut(_rod(P.EBOX_MOUNT_X, sy * P.EBOX_MOUNT_Y, Z_TOP - P.M3_INSERT_DEPTH,
                              P.M3_INSERT_D, P.M3_INSERT_DEPTH + 1, (0, 0, 1)))
 
+    # Side-wall leg harness pass-throughs (both sides, mirrored to rear half too): 45 deg pitched roof in +X
+    # so the core half prints x-up standing on its splice face with zero supports (Audit 2026-12-07, DOG1-CAD-BOM-DOCS-8).
+    hx0 = P.CHASSIS_HARNESS_HOLE_X - P.CHASSIS_HARNESS_HOLE_H / 2
+    hx1 = P.CHASSIS_HARNESS_HOLE_X + P.CHASSIS_HARNESS_HOLE_H / 2
+    hz0 = P.CHASSIS_HARNESS_HOLE_Z - P.CHASSIS_HARNESS_HOLE_W / 2
+    hz1 = P.CHASSIS_HARNESS_HOLE_Z + P.CHASSIS_HARNESS_HOLE_W / 2
+    hpeak = hx1 + P.CHASSIS_HARNESS_HOLE_W / 2
+    harness_pts = [(hx0, hz0), (hx1, hz0), (hpeak, P.CHASSIS_HARNESS_HOLE_Z), (hx1, hz1), (hx0, hz1)]
+    harness_cut = cq.Workplane("XZ").polyline(harness_pts).close().extrude(2 * HALF_W + 4.0, both=True)
+    body = body.cut(harness_cut)
+
     if front:
         # Lip inserts for the camera bracket.
         for bx in P.CAM_BRACKET_BOLT_X:
             for sy in (-1, 1):
                 body = body.cut(_rod(bx, sy * P.CAM_BRACKET_BOLT_Y, Z_TOP - P.M3_INSERT_DEPTH,
                                      P.M3_INSERT_D, P.M3_INSERT_DEPTH + 1, (0, 0, 1)))
-        # End wall inserts for the ToF bracket.
+        # End wall inserts for the ToF bracket and ToF cable pass-through slot inside the hip-block notch.
         for sy in (-1, 1):
             body = body.cut(_rod(HALF_L - P.M3_INSERT_DEPTH, sy * P.TOF_BRACKET_BOLT_Y, P.TOF_MOUNT_Z,
                                  P.M3_INSERT_D, P.M3_INSERT_DEPTH + 1, (1, 0, 0)))
+        body = body.cut(_box(CAVITY_X1 - 1, HALF_L + 1, -P.TOF_CABLE_SLOT_W / 2, P.TOF_CABLE_SLOT_W / 2,
+                             P.TOF_CABLE_SLOT_Z - P.TOF_CABLE_SLOT_H / 2, P.TOF_CABLE_SLOT_Z + P.TOF_CABLE_SLOT_H / 2))
         # IMU standoffs with M3 inserts on the floor.
         z0 = Z_BOT + P.CHASSIS_FLOOR
         d = P.IMU_HOLE_SPACING / 2
@@ -142,6 +155,9 @@ def tof_mount() -> cq.Workplane:
     for sy in (-1, 1):
         flange = flange.cut(_rod(x0 - 1, sy * P.TOF_BRACKET_BOLT_Y, fz, P.M3_CLEAR,
                                  P.TOF_BRACKET_FLANGE_T + 2, (1, 0, 0)))
+    # Matching ToF cable pass-through slot below the arm, aligned with the front core end wall slot.
+    flange = flange.cut(_box(x0 - 1, x1 + 1, -P.TOF_CABLE_SLOT_W / 2, P.TOF_CABLE_SLOT_W / 2,
+                             P.TOF_CABLE_SLOT_Z - P.TOF_CABLE_SLOT_H / 2, P.TOF_CABLE_SLOT_Z + P.TOF_CABLE_SLOT_H / 2))
     arm_x1 = _midplane_x(fc, P.TOF_PLATE_T, P.TOF_PITCH_DEG, fc[2])
     aw, ah = P.TOF_BRACKET_ARM_W / 2, P.TOF_BRACKET_ARM_H / 2
     arm = _box(x1 - 1, arm_x1, -aw, aw, fc[2] - ah, fc[2] + ah)
@@ -206,6 +222,16 @@ def design_checks() -> dict[str, bool]:
         "hip bolts clear ToF flange": P.HIP_BLOCK_BOLT_Y - nut >= P.TOF_BRACKET_FLANGE_W / 2 + 1,
         "ToF beam centre meets ground 0.7-1.2 m ahead": 700.0 <= centre_hit <= 1200.0,
         "ToF FOV lower edge meets ground >= 0.4 m ahead": low_hit >= 400.0,
+        "ToF cable slot inside ToF flange and below arm": (
+            P.TOF_CABLE_SLOT_Z - P.TOF_CABLE_SLOT_H / 2 >= P.TOF_MOUNT_Z - P.TOF_BRACKET_FLANGE_H / 2 + 2.0
+            and P.TOF_CABLE_SLOT_Z + P.TOF_CABLE_SLOT_H / 2 <= tof_fc[2] - P.TOF_BRACKET_ARM_H / 2 - 1.5
+            and P.TOF_CABLE_SLOT_W / 2 <= P.TOF_BRACKET_BOLT_Y - P.M3_NUT_AF / 2 - 1.5
+        ),
+        "side-wall leg harness cutouts below top lips and clear of end walls": (
+            P.CHASSIS_HARNESS_HOLE_Z + P.CHASSIS_HARNESS_HOLE_W / 2 <= Z_TOP - P.CHASSIS_LIP_THICK - 5.0
+            and P.CHASSIS_HARNESS_HOLE_X + P.CHASSIS_HARNESS_HOLE_H / 2 + P.CHASSIS_HARNESS_HOLE_W / 2 <= CAVITY_X1 - 5.0
+            and P.CHASSIS_HARNESS_HOLE_X - P.CHASSIS_HARNESS_HOLE_H / 2 >= SPLICE_T + 10.0
+        ),
     }
 
 

@@ -135,13 +135,23 @@ def tensioner_layout() -> dict:
         (L / 2, nylock_end, below, False),                            # washer, nylon-insert nut, a spanner
         (nylock_end, tail, P.M3_CLEAR / 2, True),                     # tail
     ]
-    # Highest screw axis that keeps all of it TENSIONER_CLEAR inside the rim over the travel. The rope crosses the
-    # head-side washer's rim on its way into the clamp, so that row keeps a rope diameter more under the rim's inner
-    # face (Neon re-check 2026-12-02, dog1-hardware-3 R3-1: it kept 0.5 mm, half a rope).
+    # Highest screw axis that keeps all of it AND a 5.5 mm open-end spanner jaw (`below`) on the hex head,
+    # clamp nut and nylock nut TENSIONER_CLEAR inside the rim over the full travel (Audit 2026-12-07,
+    # DOG1-CAD-BOM-DOCS-7). Also leaves >= a rope diameter above the head-side washer's rim (D55).
     r_ok = r_in - P.TENSIONER_CLEAR
-    over = (0.0, P.ROPE_DIAMETER, 0.0, 0.0)
-    axis_r = min(math.sqrt(r_ok ** 2 - s ** 2) - rad - o
-                 for (s0, s1, rad, m), o in zip(hardware, over) for s in (s0, s1 + tr * m))
+    rim_radii = (
+        below,
+        max(P.TENSIONER_WASHER_D / 2 + P.ROPE_DIAMETER, below),
+        below,
+        P.M3_CLEAR / 2,
+    )
+    axis_r = min(math.sqrt(r_ok ** 2 - s ** 2) - r_req
+                 for (s0, s1, _rad, m), r_req in zip(hardware, rim_radii) for s in (s0, s1 + tr * m))
+    # Anti-rotation shelf on the -n side of the full-slack hex head: flat (2.75 mm) slides with 0.15 mm clearance,
+    # corners (3.18 mm) lock against it so tightening the clamp nut at slack never needs a spanner across the rope.
+    antirot_s0 = head_top - 0.5
+    antirot_s1 = head - 0.4
+    antirot_n = axis_r - P.M3_NUT_AF / 2 - P.TENSIONER_ANTIROT_CLEAR
     # The rim ends in a half-round cap above the head, so the rope comes off it toward the clamp.
     # Flush with the rim's outer face, so its groove carries on from the rim groove; 0.1 mm off
     # its inner face, where the pocket below would otherwise touch it.
@@ -150,6 +160,7 @@ def tensioner_layout() -> dict:
     cap_deg = math.degrees(math.asin(cap_r / cap_c))
     return {
         "axis_r": axis_r, "head": head, "head_top": head_top, "tail": tail, "below": below,
+        "antirot": (antirot_s0, antirot_s1, antirot_n),
         "hardware": hardware,
         # Pockets through the web, (s from, s to, depth below the axis): the clamp and its
         # travel; the nylon-insert nut and a spanner on it; the screw's tail.
@@ -201,11 +212,16 @@ def _terminate(drum: cq.Workplane, centre_deg: float, half: float) -> cq.Workpla
         groove = cq.Solid.makeTorus(r_eff - r_c, P.ROPE_DIAMETER / 2 + 0.1).translate(cq.Vector(x, y, z_mid))
         drum = drum.cut(beyond.val().intersect(groove))
     bores = []
+    ar_s0, ar_s1, ar_n = lay["antirot"]
+    z0_w, z1_w = (t_rim - P.LARGE_DRUM_WEB_THICK) / 2, (t_rim + P.LARGE_DRUM_WEB_THICK) / 2
     for end in (1, -1):
         xy, t = _end_frame(centre_deg, half, end)
         drum = drum.union(_frame_box(xy, -L / 2, L / 2, r_s - lay["below"], r_in + 0.5, 0.0, t_rim))
         for s0, s1, depth in lay["pockets"]:
             drum = drum.cut(_frame_box(xy, s0, s1, r_s - depth, r_in + 1.0, -1.0, t_rim + 1.0).intersect(inside_rim))
+        # Full-slack anti-rotation stop under the hex head (-n side), tied back into the web below the pocket.
+        drum = drum.union(_frame_box(xy, ar_s0, ar_s1, r_s - lay["below"] - 2.5, ar_n, z0_w, z1_w))
+        drum = drum.union(_frame_box(xy, ar_s0, -14.0, r_s - lay["below"] - 2.5, r_s - lay["below"], z0_w, z1_w))
         x, y = xy(-L / 2 - 1.0, r_s)
         bores.append(cq.Solid.makeCylinder(P.M3_CLEAR / 2, L + 2.0, cq.Vector(x, y, z_mid), cq.Vector(t[0], t[1], 0)))
     for b in bores:
@@ -237,9 +253,24 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
              for c, q in ring + [(0.0, 0.0)]])
         out[f"{tag}: block solid round the bore"] = all(
             inside(*xy(s, r_s + 2.7 * c), zm + z_sign * 2.7 * q) for s in (-L / 4, L / 4) for c, q in ring)
-        out[f"{tag}: screw hardware clear over the travel"] = clear(
-            [(s0 + 0.05 + (s1 - s0 - 0.1) * i / 4, r_s + (rad - 0.1) * c, (rad - 0.1) * q)
-             for s0, s1, rad in hardware_span(lay) for i in range(5) for c, q in ring])
+        # Screw hardware clear over the travel: at s <= antirot_s1 the full-slack anti-rotation stop intentionally
+        # engages the hex head corners on -n (keeping flat radius M3_NUT_AF / 2 free to slide).
+        ar_s1 = lay["antirot"][1]
+        hw_pts = []
+        for s0, s1, rad in hardware_span(lay):
+            for i in range(5):
+                sv = s0 + 0.05 + (s1 - s0 - 0.1) * i / 4
+                for c, q in ring:
+                    eff_r = (P.M3_NUT_AF / 2) if (sv <= ar_s1 + 0.05 and c < 0) else (rad - 0.1)
+                    hw_pts.append((sv, r_s + eff_r * c, eff_r * q))
+        out[f"{tag}: screw hardware clear over the travel"] = clear(hw_pts)
+        # 5.5 mm open-end spanner clearance on the rim (+n) side at the hex head and clamp nut even at full slack.
+        spanner_rim_pts = [
+            (sv, r_s + lay["below"] - 0.1, 0.0)
+            for sv in (lay["head_top"] + 0.1, (lay["head_top"] + lay["head"]) / 2, lay["head"] - 0.1,
+                       -L / 2 - tr - P.M3_NUT_THICK + 0.1, -L / 2 - tr - 0.1, -L / 2 - 0.2)
+        ]
+        out[f"{tag}: 5.5 mm spanner clears rim at hex head and clamp nut"] = clear(spanner_rim_pts)
         # Rope: along the rim groove onto the cap. Off the cap, over the head-side washer's rim and into the clamp it
         # crosses the rim's inner corner (its centre line by 0.005 mm at full travel, its surface by up to 0.5 mm):
         # rope_surface_open() asks that, held for the owner (D55; Neon re-check 2026-12-02, dog1-hardware-4 R4-2: a
