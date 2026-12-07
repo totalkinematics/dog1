@@ -2403,6 +2403,16 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             # Arm normally, then verify Meta+Escape still disarms immediately.
             cdp.eval("document.getElementById('arm').click()")
             assert cdp.eval("window.dog1.arm.state") != "off"
+            # CARBON-R5-4: OS key-repeat on Enter must never reset ArmSequencer (even if arm.state
+            # already reached 'on' while telemetry still reports 'idle' under lag).
+            cdp.eval("""(() => {
+              window.dog1.arm.state = 'on';
+              window.dog1.arm.count = 0;
+              window.dog1.state.telemetry = {...(window.dog1.state.telemetry || {}), mode: 'idle'};
+              document.activeElement && document.activeElement.blur();
+              document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true}));
+            })()""")
+            assert cdp.eval("window.dog1.arm.state") == "on", "CARBON-R5-4: Enter key-repeat reset ArmSequencer to arming!"
             cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true, bubbles: true, cancelable: true}))")
             assert cdp.eval("window.dog1.arm.state") == "off", "Meta+Escape failed to disarm"
 

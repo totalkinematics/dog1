@@ -364,10 +364,13 @@ function wireInput() {
     if (typingIn(e.target)) return;
     if (applyDriveKeyDown(state.keys, e)) {
       // handled by physical e.code / drive key
-    } else if (k === " " && !onButton(e.target)) setGait("stand");  // Space on a button presses it
-    else if (k === "t") setGait("trot");
-    else if (k === "enter" && nothingFocused(e.target)) armIfNeutral();
-    else return;
+    } else if (k === " " && !onButton(e.target)) {
+      if (!e.repeat) setGait("stand");  // Space on a button presses it; ignore OS key-repeat (CARBON-R5-4)
+    } else if (k === "t") {
+      if (!e.repeat) setGait("trot");
+    } else if (k === "enter" && nothingFocused(e.target)) {
+      if (!e.repeat) armIfNeutral();
+    } else return;
     e.preventDefault();
   });
   window.addEventListener("keyup", (e) => {

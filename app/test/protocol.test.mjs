@@ -249,3 +249,52 @@ test("Cmd/Option/Ctrl modifiers and Option-mutated keyups never stick drive keys
     assert.equal(keys.size, 0);
   }
 });
+
+test("non-QWERTY layouts use physical e.code only when present, preventing Shift runaway (CARBON-R5-3)", () => {
+  const keys = new Set();
+
+  // Dvorak: physical Comma produces 'w', and '<' under Shift. Because e.code is non-empty
+  // and not in DRIVE_CODE_MAP, it must NOT fall back to e.key and latch 'w'.
+  assert.equal(applyDriveKeyDown(keys, { key: "w", code: "Comma" }), false);
+  assert.equal(keys.size, 0);
+  applyDriveKeyUp(keys, { key: "<", code: "Comma", shiftKey: true });
+  assert.equal(keys.size, 0);
+  assert.deepEqual(driveFromKeys(keys, L, 0.6), { vx: 0, vy: 0, wz: 0 });
+
+  // Dvorak physical WASD cluster: KeyW produces ',' and '<' under Shift — still drives & releases cleanly.
+  assert.equal(applyDriveKeyDown(keys, { key: ",", code: "KeyW" }), true);
+  assert.equal(driveFromKeys(keys, L, 0.6).vx > 0, true);
+  applyDriveKeyUp(keys, { key: "<", code: "KeyW", shiftKey: true });
+  assert.equal(keys.size, 0);
+  assert.deepEqual(driveFromKeys(keys, L, 0.6), { vx: 0, vy: 0, wz: 0 });
+
+  // Synthetic events without e.code (undefined or "") still fall back to e.key cleanly.
+  assert.equal(applyDriveKeyDown(keys, { key: "w" }), true);
+  assert.equal(keys.size, 1);
+  applyDriveKeyUp(keys, { key: "w" });
+  assert.equal(keys.size, 0);
+
+  assert.equal(applyDriveKeyDown(keys, { key: "s", code: "" }), true);
+  assert.equal(keys.size, 1);
+  applyDriveKeyUp(keys, { key: "s", code: "" });
+  assert.equal(keys.size, 0);
+});
+
+test("repeated Arm calls during in-progress arming/resuming do not reset ArmSequencer (CARBON-R5-4)", () => {
+  const a = new ArmSequencer(2);
+  a.arm("idle");
+  assert.equal(a.next(), false);  // tick 1 (50 ms)
+  a.arm("idle");                  // repeat at ~33 ms must NOT reset count back to 2
+  assert.equal(a.next(), false);  // tick 2 (100 ms) -> transitions to "on"
+  assert.equal(a.next(), true);   // tick 3 (150 ms) -> armed!
+
+  // Same for Holding resume sequence under rapid repeats
+  a.arm("holding");
+  assert.deepEqual(a.step(), { enable: true, resume: false });
+  a.arm("holding");               // repeat must NOT reset count
+  assert.deepEqual(a.step(), { enable: true, resume: false });
+  a.arm("holding");               // repeat must NOT reset resumeHigh
+  assert.deepEqual(a.step(), { enable: true, resume: true });
+  assert.deepEqual(a.step(), { enable: true, resume: true });
+  assert.deepEqual(a.step(), { enable: true, resume: false });
+});

@@ -70,9 +70,12 @@ export const DRIVE_CODE_MAP = {
 const DRIVE_KEYS = new Set(Object.values(DRIVE_CODE_MAP));
 export const MODIFIER_KEYS = new Set(["Meta", "Alt", "Control", "OS", "AltGraph"]);
 
+// When e.code is populated (all real browser KeyboardEvents), use physical e.code ONLY
+// (never fall back to e.key) so non-QWERTY layouts (e.g. Dvorak Comma 'w' -> '<' under Shift)
+// cannot latch a drive key that fails to match on keyup (CARBON-R5-3).
 export function driveKeyForEvent(e) {
-  if (e && typeof e.code === "string" && Object.prototype.hasOwnProperty.call(DRIVE_CODE_MAP, e.code)) {
-    return DRIVE_CODE_MAP[e.code];
+  if (e && typeof e.code === "string" && e.code.length > 0) {
+    return Object.prototype.hasOwnProperty.call(DRIVE_CODE_MAP, e.code) ? DRIVE_CODE_MAP[e.code] : null;
   }
   const k = e && typeof e.key === "string" ? e.key.toLowerCase() : "";
   return DRIVE_KEYS.has(k) ? k : null;
@@ -105,7 +108,9 @@ export function applyDriveKeyUp(keys, e) {
   }
   const dk = driveKeyForEvent(e);
   if (dk) keys.delete(dk);
-  if (e && typeof e.key === "string") keys.delete(e.key.toLowerCase());
+  if ((!e || typeof e.code !== "string" || e.code.length === 0) && e && typeof e.key === "string") {
+    keys.delete(e.key.toLowerCase());
+  }
 }
 
 // Keys (lower case): w/s forward and back, a/d left and right, q/e turn left and right.
