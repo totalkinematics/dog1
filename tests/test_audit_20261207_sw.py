@@ -1012,4 +1012,166 @@ def test_sim_model_hull_includes_protruding_right_abad_motor():
     assert no_motor_clear - all_clear >= 4.5, (all_clear, no_motor_clear)
 
 
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-9: Malformed Origin header returns 403 (not 500)
+# ---------------------------------------------------------------------------
+
+def test_bridge_rejects_malformed_origin_with_403_not_500():
+    """DOG1-FIRMWARE-PI-SIM-APP-9: Bridge.check_token() must catch ValueError from malformed
+    Origin headers and return HTTP 403 Forbidden rather than raising HTTP 500."""
+    import asyncio
+    import types
+    from http import HTTPStatus
+
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+
+    from dog1_pi.camera import LatestFrame
+    from dog1_pi.server import Bridge, start_server
+
+    b = Bridge(None, None, {})
+    conn = types.SimpleNamespace(respond=lambda status, body: (status, body))
+    for bad_origin in ("http://[::1", "http://[::1]:badport", "http://[invalid"):
+        req = types.SimpleNamespace(headers={"Origin": bad_origin}, path="/control")
+        resp = b.check_token(conn, req)
+        assert resp is not None and resp[0] == HTTPStatus.FORBIDDEN, (bad_origin, resp)
+
+    # Also verify over a live WebSocket server handshake: status code must be 403, not 500.
+    async def body():
+        loop = asyncio.get_running_loop()
+        bridge = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            with pytest.raises(InvalidStatus) as exc:
+                async with connect(f"ws://127.0.0.1:{port}/control", origin="http://[::1"):
+                    pass
+            assert exc.value.response.status_code == 403
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+
+    asyncio.run(body())
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-14: Promote viewer on driver disconnect & close cam on init failure
+# ---------------------------------------------------------------------------
+
+def test_bridge_promotes_viewer_on_driver_disconnect_and_camera_closes_on_failure(monkeypatch):
+    """DOG1-FIRMWARE-PI-SIM-APP-14: (1) when active driver disconnects, a waiting viewer is
+    promoted and sent hello with driver=True; (2) PiCameraSource.start() closes Picamera2 on
+    configure() or start_recording() failure."""
+    import asyncio
+    import json
+    import sys
+    import types
+
+    from websockets.asyncio.client import connect
+
+    from dog1_pi.camera import LatestFrame, PiCameraSource
+    from dog1_pi.server import Bridge, start_server
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        bridge = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        url = f"ws://127.0.0.1:{port}/control"
+        try:
+            c1 = await connect(url)
+            c2 = await connect(url)
+            try:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                await c1.close()
+                promoted = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert promoted["type"] == "hello" and promoted["driver"] is True, promoted
+                assert bridge.driver is not None
+            finally:
+                await c1.close()
+                await c2.close()
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+
+    asyncio.run(body())
+
+    # Part 2: PiCameraSource.start() must close cam if configure() or start_recording() fails.
+    for fail_step in ("configure", "start_recording"):
+        closed = []
+
+        class FakeCam:
+            def create_video_configuration(self, **kwargs):
+                return kwargs
+
+            def configure(self, cfg):
+                if fail_step == "configure":
+                    raise RuntimeError("configure failed")
+
+            def set_controls(self, ctrl):
+                pass
+
+            def start_recording(self, enc, out, quality=None):
+                if fail_step == "start_recording":
+                    raise RuntimeError("start_recording failed")
+
+            def close(self):
+                closed.append(True)
+
+        fake_picam = types.ModuleType("picamera2")
+        fake_picam.Picamera2 = FakeCam
+        fake_enc = types.ModuleType("picamera2.encoders")
+        fake_enc.MJPEGEncoder = lambda: object()
+        fake_enc.Quality = types.SimpleNamespace(MEDIUM="medium")
+        fake_out = types.ModuleType("picamera2.outputs")
+        fake_out.Output = object
+
+        monkeypatch.setitem(sys.modules, "picamera2", fake_picam)
+        monkeypatch.setitem(sys.modules, "picamera2.encoders", fake_enc)
+        monkeypatch.setitem(sys.modules, "picamera2.outputs", fake_out)
+
+        src = PiCameraSource(lambda _: None)
+        with pytest.raises(RuntimeError, match=fail_step):
+            src.start()
+        assert closed == [True], f"camera handle leaked when {fail_step}() raised"
+        assert src._cam is None
+
+
+# ---------------------------------------------------------------------------
+# CROSS-13 (Pi side): setup_pi.sh umask/no-raw-token + dog1-pi.service sandboxing
+# ---------------------------------------------------------------------------
+
+def test_pi_setup_script_and_systemd_unit_hardening():
+    """CROSS-13: setup_pi.sh must create /opt/dog1/token with umask 077 / 0600 (no TOCTOU race)
+    and never print the raw token to stdout; dog1-pi.service must include zero-cost systemd sandboxing."""
+    setup_sh = ROOT / "firmware" / "pi" / "setup_pi.sh"
+    service = ROOT / "firmware" / "pi" / "dog1-pi.service"
+
+    sh_text = setup_sh.read_text()
+    assert "umask 077" in sh_text, "setup_pi.sh must set umask 077 when creating the token"
+    assert "$(cat /opt/dog1/token)" not in sh_text, "setup_pi.sh must not print the raw token to stdout/logs"
+    res = subprocess.run(["bash", "-n", str(setup_sh)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+    svc_text = service.read_text()
+    for directive in (
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "ReadOnlyPaths=/opt/dog1",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectControlGroups=yes",
+        "RestrictSUIDSGID=yes",
+        "LockPersonality=yes",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
+    ):
+        assert directive in svc_text, f"missing systemd hardening directive: {directive}"
+
+
+
 
