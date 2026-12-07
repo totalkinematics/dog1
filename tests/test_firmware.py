@@ -887,7 +887,7 @@ def test_receive_loops_are_capped_and_leaving_joint_mode_settles():
     link = main.split("void readLink", 1)[1].split("\n}\n", 1)[0]
     assert "n < kLinkBytesPerPass" in link
     tick = main.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
-    assert "gLastGait == lk::GaitMode::Joint && !joint_mode" in tick
+    assert "(gLastGait == lk::GaitMode::Joint) != joint_mode" in tick
     assert "gSettling = true;" in tick and "gGait.reset();" in tick
 
 
