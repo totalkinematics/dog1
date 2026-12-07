@@ -347,3 +347,224 @@ def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path):
     )
     res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
     assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-2: xdrive_config.py --stage check IPython parity
+# ---------------------------------------------------------------------------
+
+def _load_module(name: str, path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _fake_odrv0(xc, node: int = 5, commissioning: bool = False, overrides=None, with_axis1: bool = True):
+    import struct
+    import types
+
+    from cad import parameters as P
+
+    def f32(v: float) -> float:
+        return struct.unpack("<f", struct.pack("<f", v))[0]
+
+    enums = {
+        "PROTOCOL_SIMPLE": 1,
+        "MOTOR_TYPE_HIGH_CURRENT": 0,
+        "ENCODER_MODE_SPI_ABS_AMS": 257,
+        "CONTROL_MODE_POSITION_CONTROL": 3,
+        "INPUT_MODE_PASSTHROUGH": 1,
+    }
+    values = [
+        ("odrv0.can.config.baud_rate", P.CAN_BAUD),
+        *((n, v) for n, v, _ in xc.settings(node, commissioning) + xc.watchdog()),
+        ("odrv0.axis0.motor.config.pre_calibrated", True),
+        ("odrv0.axis0.encoder.config.pre_calibrated", True),
+    ]
+    root = types.SimpleNamespace()
+    for name, value in values:
+        if not with_axis1 and name.startswith("odrv0.axis1."):
+            continue
+        value = (overrides or {}).get(name, value)
+        if isinstance(value, str) and value in enums:
+            value = enums[value]
+        elif isinstance(value, float):
+            value = f32(value)
+        obj = root
+        parts = name.split(".")[1:]
+        for p in parts[:-1]:
+            if not hasattr(obj, p):
+                setattr(obj, p, types.SimpleNamespace())
+            obj = getattr(obj, p)
+        setattr(obj, parts[-1], value)
+    return root, enums
+
+
+def test_xdrive_check_stage_executes_and_reports_all_32_checks():
+    """DOG1-FIRMWARE-PI-SIM-APP-2: pasting --stage check into odrivetool's IPython must execute,
+    print, and assert ALL 32 checks rather than dropping the first 31 bare expressions."""
+    import ast
+    import contextlib
+    import io
+
+    xc = _load_module("xdrive_config", ROOT / "firmware" / "xdrive_config.py")
+    script = xc.render(5, stage="check")
+    tree = ast.parse(script)
+
+    # No bare comparison/bool expressions that IPython silently discards.
+    bare_exprs = [n for n in tree.body if isinstance(n, ast.Expr) and not isinstance(n.value, ast.Call)]
+    assert not bare_exprs, f"found {len(bare_exprs)} bare expressions IPython would drop"
+
+    # Never mutates odrv0 attributes.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                assert not isinstance(tgt, ast.Attribute), "stage check must not mutate odrv0"
+
+    def run_block(odrv0, enums):
+        ns = {"odrv0": odrv0, **enums}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            exec(compile(script, "<odrivetool>", "exec"), ns)
+        return buf.getvalue()
+
+    # Valid 2-axis and 1-axis boards both pass and print all 32 checks.
+    for with_axis1 in (True, False):
+        odrv0, enums = _fake_odrv0(xc, with_axis1=with_axis1)
+        out = run_block(odrv0, enums)
+        assert out.count("True ") >= 32, out
+        assert "ALL 32 CHECKS PASSED" in out, out
+
+    # Failing ANY single check (including check #1, #2, middle safety settings, or #32) raises AssertionError.
+    vg = "odrv0.axis0.controller.config.vel_gain"
+    vg_val = {n: val for n, val, _ in xc.settings(5)}[vg]
+    bad_cases = [
+        ("odrv0.can.config.baud_rate", 500000),
+        ("odrv0.axis0.config.can_node_id", 6),
+        ("odrv0.axis0.motor.config.current_lim", 50.0),
+        ("odrv0.axis0.config.enable_watchdog", False),
+        ("odrv0.axis0.config.watchdog_timeout", 0.5),
+        (vg, vg_val * 1.01),
+        ("odrv0.axis0.motor.config.torque_constant", 0.04),
+        ("odrv0.axis0.encoder.config.pre_calibrated", False),
+    ]
+    for key, bad_val in bad_cases:
+        odrv0, enums = _fake_odrv0(xc, overrides={key: bad_val})
+        with pytest.raises(AssertionError, match=re.escape(key)):
+            run_block(odrv0, enums)
+
+
+# ---------------------------------------------------------------------------
+# DOG1-FIRMWARE-PI-SIM-APP-3: VL53L1X timing budget & period hardware minimums
+# ---------------------------------------------------------------------------
+
+FAKE_WIRE_H = r"""#pragma once
+#include <stdint.h>
+class TwoWire {
+ public:
+  void begin() {}
+  void setClock(uint32_t) {}
+};
+extern TwoWire Wire;
+"""
+
+
+def test_tof_gen_params_and_hw_enforce_vl53l1x_minimums(tmp_path):
+    """DOG1-FIRMWARE-PI-SIM-APP-3: gen_params.py and tof_hw.cpp must enforce ST UM2510
+    hardware minimums (>= 20 ms Short, >= 33 ms Long, period >= budget + 4 ms)."""
+    from cad import parameters as P
+
+    gp = _load_module("dog1_gen_params_test", ROOT / "firmware" / "gen_params.py")
+    assert hasattr(gp, "tof_timing"), "gen_params.py must expose tof_timing() validator/clamp"
+    assert gp.tof_timing(15000, 20, mode="short") == (20000, 24)
+    assert gp.tof_timing(15000, 20, mode="long") == (33000, 37)
+    assert gp.tof_timing(25000, 25, mode="short") == (25000, 29)
+    assert gp.tof_timing(40000, 50, mode="long") == (40000, 50)
+
+    rendered = gp.render(P)
+    budget = int(re.search(r"TOF_TIMING_BUDGET_US = (\d+)u;", rendered).group(1))
+    period = int(re.search(r"TOF_PERIOD_MS = (\d+)u;", rendered).group(1))
+    assert budget >= 20000, f"budget {budget} us violates VL53L1X Short minimum 20000 us"
+    assert period * 1000 >= budget + 4000, f"period {period} ms violates ST UM2510 budget + 4 ms guard"
+
+    # Compile the real firmware/lib/sensors_hw/src/tof_hw.cpp against a recording fake VL53L1X.
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "Wire.h").write_text(FAKE_WIRE_H)
+    (inc / "VL53L1X.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+class TwoWire;
+namespace tof_spy {
+extern int mode;
+extern uint32_t budget_us;
+extern uint32_t period_ms;
+extern uint8_t roi_w, roi_h;
+}
+class VL53L1X {
+ public:
+  enum DistanceMode { Short = 1, Medium = 2, Long = 3, Unknown = 0 };
+  enum RangeStatus { RangeValid = 0, SigmaFail = 1, SignalFail = 2 };
+  struct RangingData { uint16_t range_mm = 0; RangeStatus range_status = RangeValid; } ranging_data;
+  void setBus(TwoWire*) {}
+  void setTimeout(uint16_t) {}
+  bool init() { return true; }
+  bool setDistanceMode(DistanceMode m) { tof_spy::mode = static_cast<int>(m); return true; }
+  bool setMeasurementTimingBudget(uint32_t us) { tof_spy::budget_us = us; return true; }
+  void setROISize(uint8_t w, uint8_t h) { tof_spy::roi_w = w; tof_spy::roi_h = h; }
+  void startContinuous(uint32_t ms) { tof_spy::period_ms = ms; }
+  bool dataReady() { return false; }
+  uint16_t read(bool = true) { return 0; }
+};
+"""
+    )
+    harness = tmp_path / "tof_harness.cpp"
+    harness.write_text(
+        r"""#include <cstdio>
+#include "Wire.h"
+#include "VL53L1X.h"
+#include "sensors_hw.h"
+
+TwoWire Wire;
+namespace tof_spy { int mode = 0; uint32_t budget_us = 0; uint32_t period_ms = 0; uint8_t roi_w = 0, roi_h = 0; }
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s (mode=%d budget=%u period=%u)\n", m, tof_spy::mode, tof_spy::budget_us, tof_spy::period_ms); return 1; } } while (0)
+
+int main() {
+  CHECK(dog1::tofhw::begin(15000, 20, 8), "begin(15000, 20, 8) failed");
+  const uint32_t min_budget = (tof_spy::mode == VL53L1X::Short) ? 20000u : 33000u;
+  CHECK(tof_spy::mode == VL53L1X::Short || tof_spy::mode == VL53L1X::Long, "mode must be Short or Long");
+  CHECK(tof_spy::budget_us >= min_budget, "timing budget below hardware minimum");
+  CHECK(tof_spy::period_ms * 1000u >= tof_spy::budget_us + 4000u, "period below budget + 4 ms guard");
+
+  CHECK(dog1::tofhw::begin(30000, 30, 8), "begin(30000, 30, 8) failed");
+  CHECK(tof_spy::budget_us >= 30000u, "valid budget must not be shrunk");
+  CHECK(tof_spy::period_ms >= 34u, "period must be clamped to budget_ms + 4 ms");
+
+  CHECK(dog1::tofhw::begin(40000, 50, 8), "begin(40000, 50, 8) failed");
+  CHECK(tof_spy::budget_us == 40000u && tof_spy::period_ms == 50u, "valid larger values must pass through");
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "tof_test"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+            str(ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+

@@ -12,9 +12,32 @@ The header is written only when its content changes, and it is not committed.
 import sys
 from pathlib import Path
 
+# ST UM2510 / Pololu VL53L1X hardware minimums: 20 ms in Short mode, 33 ms in Medium/Long mode,
+# and inter-measurement period >= timing budget + 4 ms (Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-3).
+TOF_MIN_BUDGET_SHORT_US = 20000
+TOF_MIN_BUDGET_LONG_US = 33000
+TOF_INTERMEASUREMENT_GUARD_MS = 4
+
+
+def tof_timing(budget_us: int, period_ms: int, mode: str = "short") -> tuple[int, int]:
+    """Validate and clamp VL53L1X timing budget (us) and period (ms) to hardware minimums."""
+    if mode == "short":
+        min_budget = TOF_MIN_BUDGET_SHORT_US
+    elif mode in ("medium", "long"):
+        min_budget = TOF_MIN_BUDGET_LONG_US
+    else:
+        raise ValueError(f"unknown VL53L1X distance mode: {mode!r}")
+    if budget_us < 0 or period_ms < 0:
+        raise ValueError("VL53L1X timing values must be non-negative")
+    eff_budget = max(int(budget_us), min_budget)
+    min_period = (eff_budget + 999) // 1000 + TOF_INTERMEASUREMENT_GUARD_MS
+    eff_period = max(int(period_ms), min_period)
+    return eff_budget, eff_period
+
 
 def entries(P):
     """(name, value, comment) for every constant the firmware reads."""
+    tof_budget_us, tof_period_ms = tof_timing(P.TOF_TIMING_BUDGET_US, P.TOF_PERIOD_MS, mode="short")
     return [
         ("LEG_UPPER_LINK_C", P.LEG_UPPER_LINK_C, "crank length c (mm)"),
         ("LEG_LOWER_LINK_D", P.LEG_LOWER_LINK_D, "distal link length d (mm)"),
@@ -74,8 +97,8 @@ def entries(P):
         ("IMU_STALE_MS", P.IMU_STALE_MS, "IMU data timeout (ms, D24)"),
         ("BALANCE_SHIFT_MAX", P.BALANCE_SHIFT_MAX, "CoM shift clamp (mm, D24)"),
         ("BALANCE_FILTER_S", P.BALANCE_FILTER_S, "CoM shift filter (s, D24)"),
-        ("TOF_PERIOD_MS", P.TOF_PERIOD_MS, "range sensor period (ms, D24)"),
-        ("TOF_TIMING_BUDGET_US", P.TOF_TIMING_BUDGET_US, "range sensor timing budget (us, D24)"),
+        ("TOF_PERIOD_MS", tof_period_ms, "range sensor period (ms, D24, clamped to VL53L1X min)"),
+        ("TOF_TIMING_BUDGET_US", tof_budget_us, "range sensor timing budget (us, D24, clamped to VL53L1X min)"),
         ("TOF_ROI_SPADS", P.TOF_ROI_SPADS, "range sensor ROI side (SPADs, D24)"),
         ("TOF_ROI_HALF_FOV_DEG", P.TOF_ROI_HALF_FOV_DEG, "range sensor ROI half angle (deg, D24)"),
         ("TOF_STALE_MS", P.TOF_STALE_MS, "range data timeout (ms, D24)"),
