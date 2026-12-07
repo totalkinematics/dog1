@@ -258,6 +258,7 @@ class Bridge:
                 broadcast(other_viewers, self._hello(False, True))
             async for message in ws:
                 if not isinstance(message, str):
+                    self.stats["rejected"] += 1
                     continue
                 try:
                     cmd = command_from_json(json.loads(message), self.seq)

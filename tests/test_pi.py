@@ -486,10 +486,15 @@ def test_malformed_control_messages_are_dropped_and_counted_without_closing_sock
                 ]
                 for payload in malformed:
                     await ws.send(payload)
+                # CARBON-R5-5: unexpected binary WebSocket frames on /control must also be
+                # dropped and counted in stats["rejected"] without disconnecting the driver (D25).
+                binary_payloads = [b"\x00\x01\x02\xff", b'{"type": "command", "enable": true}']
+                for payload in binary_payloads:
+                    await ws.send(payload)
                 await ws.send(json.dumps({"type": "command", "enable": True, "gait": "trot", "vx": 120}))
                 await asyncio.sleep(0.2)
                 assert bridge.driver is not None, "driver disconnected on malformed payload"
-                assert bridge.stats["rejected"] == len(malformed), bridge.stats
+                assert bridge.stats["rejected"] == len(malformed) + len(binary_payloads), bridge.stats
                 data = os.read(master, 4096)
                 got = [Command.decode(p) for p in SlipDecoder().feed(data)]
                 assert len(got) == 1 and got[0] is not None
