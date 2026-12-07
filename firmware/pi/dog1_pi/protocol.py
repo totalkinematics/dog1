@@ -2,7 +2,7 @@
 both speak it, so the app cannot tell them apart.
 
 Client -> robot, on /control:
-    {"type": "command", "enable": bool, "clear_fault": bool,
+    {"type": "command", "enable": bool, "clear_fault": bool, "resume": bool,
      "gait": "stand" | "trot" | "joint", "vx": mm/s, "vy": mm/s, "wz": rad/s,
      "joints": [12 joint targets in rad, CAN node order FL ab A B, FR, BL, BR]}
 Robot -> client: {"type": "hello", "robot": "dog1", "source": ..., "driver": bool}
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 
-from .link import FLAG_CLEAR_FAULT, FLAG_ENABLE, JOINT_COUNT, Command, GaitMode, i16
+from .link import FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME, JOINT_COUNT, Command, GaitMode, i16
 
 GAITS = {"stand": GaitMode.STAND, "trot": GaitMode.TROT, "joint": GaitMode.JOINT}
 
@@ -40,8 +40,11 @@ def command_from_json(msg: object, seq: int) -> Command:
     joints = msg.get("joints", [0.0] * JOINT_COUNT)
     if not isinstance(joints, list) or len(joints) != JOINT_COUNT:
         raise ValueError("joints must be a list of 12 numbers")
-    flags = (FLAG_ENABLE if msg.get("enable") is True else 0) | (
-        FLAG_CLEAR_FAULT if msg.get("clear_fault") is True else 0)
+    flags = (
+        (FLAG_ENABLE if msg.get("enable") is True else 0)
+        | (FLAG_CLEAR_FAULT if msg.get("clear_fault") is True else 0)
+        | (FLAG_RESUME if msg.get("resume") is True else 0)
+    )
     return Command(
         seq=seq & 0xFF,
         flags=flags,

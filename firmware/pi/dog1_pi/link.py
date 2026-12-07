@@ -24,6 +24,7 @@ TELEMETRY_LEN = 37
 MAX_PACKET = 64
 FLAG_ENABLE = 0x01
 FLAG_CLEAR_FAULT = 0x02
+FLAG_RESUME = 0x04  # rising edge while enabled leaves Holding without dropping to Idle (NEON-R5-1)
 STATUS_OBSTACLE_STOP = 0x01
 STATUS_CONTACT_FL = 0x02  # FL, FR, BL, BR in bits 1-4
 STATUS_SELF_TEST_OK = 0x20

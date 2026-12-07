@@ -2536,6 +2536,347 @@ def test_docs_d41_matches_systemd_service_sandboxing():
             assert directive in svc and directive in d41, f"D41 missing systemd directive {directive}"
 
 
+# ---------------------------------------------------------------------------
+# Council R5 (NEON-R5-1): Direct Holding -> Active without limp Idle drop,
+# and reconnecting while Holding never sends uncommanded Disarm
+# ---------------------------------------------------------------------------
+
+def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_path):
+    """NEON-R5-1:
+    (1) C++ Supervisor transitions directly Holding -> Active on a rising resume edge
+        (kFlagResume while enable=true) at real 50 ms app cadence without ever visiting Idle;
+        steady enable=true or stuck resume=true never auto-resumes; explicit Disarm still
+        drops Holding -> Idle; Idle -> Active and Fault -> Idle -> Active remain strictly
+        guarded by an enable=false -> enable=true rising edge (resume cannot bypass it).
+    (2) Pi Bridge encodes FLAG_RESUME, refuses viewer resume frames, and never collapses
+        FLAG_ENABLE with FLAG_ENABLE | FLAG_RESUME in its TX queue.
+    (3) SimRobot transitions directly Holding -> Active at 50 ms cadence (never visiting Idle),
+        resets gait phase, and settles at <= 1 rad/s.
+    (4) Headless Chrome app connecting while robot is in Holding does NOT send enable=false /
+        collapse the standing robot to Idle, resumes directly Holding -> Active on Arm, and
+        drops to Idle on explicit Disarm."""
+    import asyncio
+    import json
+    import socket
+    import time
+
+    import numpy as np
+    from websockets.asyncio.client import connect
+
+    from cad import parameters as P
+    from conftest import PY, free_port, stop, wait_port
+    from dog1_pi import link as pi_link
+    from dog1_pi.protocol import command_from_json
+    from dog1_pi.server import Bridge
+    from sim import firmware_lib as fw
+    from sim import model as M
+    from sim.sim_server import MODE_ACTIVE, MODE_HOLDING, MODE_IDLE, SimRobot
+    from tests.test_app import CHROME, NODE, _chrome_page
+
+    # (1) C++ Supervisor at 50 ms cadence
+    assert hasattr(pi_link, "FLAG_RESUME") and pi_link.FLAG_RESUME == 0x04
+
+    def feed_drivers(sup, t, state=fw.AXIS_CLOSED_LOOP):
+        for n in range(1, 13):
+            sup.heartbeat(n, t, 0, state)
+            sup.encoder(n, t)
+
+    # Boot / Idle: resume edge alone MUST NOT arm from Idle!
+    sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    for t in range(0, 250, 50):
+        feed_drivers(sup, t, fw.AXIS_IDLE)
+        sup.command(t, True, t >= 100)
+        assert sup.update(t) == MODE_IDLE, f"resume bypassed Idle rising-edge guard at t={t}"
+
+    # Proper Idle -> Active via enable=False -> enable=True
+    feed_drivers(sup, 250, fw.AXIS_IDLE)
+    sup.command(250, False, False)
+    assert sup.update(250) == MODE_IDLE
+    feed_drivers(sup, 300, fw.AXIS_IDLE)
+    sup.command(300, True, False)
+    assert sup.update(300) == MODE_ACTIVE
+
+    # Advance into Holding via COMMAND_TIMEOUT_MS lapse (no commands for 350 ms)
+    for t in range(310, 660, 10):
+        feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+        m = sup.update(t)
+    assert m == MODE_HOLDING
+
+    # Steady enable=True, resume=False at 50 ms does NOT auto-resume and does NOT drop to Idle.
+    for t in range(660, 810, 10):
+        feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+        if t % 50 == 10:
+            sup.command(t, True, False)
+        assert sup.update(t) == MODE_HOLDING
+
+    # ArmSequencer Holding-resume sequence at 50 ms cadence:
+    # (enable=True, resume=False) x 2 -> (enable=True, resume=True) x 2 -> (enable=True, resume=False)
+    seq = [
+        (True, False), (True, False),
+        (True, True), (True, True),
+        (True, False), (True, False),
+    ]
+    modes_seen = []
+    t_base = 810
+    for idx, (en, res) in enumerate(seq):
+        for step in range(5):
+            t = t_base + idx * 50 + step * 10
+            feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+            if step == 0:
+                sup.command(t, en, res)
+            modes_seen.append(sup.update(t))
+    assert MODE_IDLE not in modes_seen, f"NEON-R5-1: Holding -> Active visited limp Idle: {modes_seen}"
+    assert modes_seen[-1] == MODE_ACTIVE, f"failed to resume Holding -> Active: {modes_seen}"
+
+    # Stuck resume=True entering Holding must NOT auto-resume when link returns still sending resume=True!
+    t = t_base + len(seq) * 50
+    feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+    sup.command(t, True, True)
+    assert sup.update(t) == MODE_ACTIVE
+    for dt in range(10, int(P.COMMAND_TIMEOUT_MS) + 40, 10):
+        t += 10
+        feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+        m = sup.update(t)
+    assert m == MODE_HOLDING
+    for _ in range(4):
+        t += 50
+        feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+        sup.command(t, True, True)  # still high -> no rising edge!
+        assert sup.update(t) == MODE_HOLDING, "stuck resume=True auto-resumed without rising edge"
+    # Fresh rising edge (resume=False then resume=True) while keeping enable=True resumes cleanly!
+    t += 50
+    feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+    sup.command(t, True, False)
+    assert sup.update(t) == MODE_HOLDING
+    t += 50
+    feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+    sup.command(t, True, True)
+    assert sup.update(t) == MODE_ACTIVE
+
+    # Explicit Disarm from Holding still transitions Holding -> Idle immediately!
+    for _ in range(int(P.COMMAND_TIMEOUT_MS) // 10 + 4):
+        t += 10
+        feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+        m = sup.update(t)
+    assert m == MODE_HOLDING
+    t += 10
+    feed_drivers(sup, t, fw.AXIS_CLOSED_LOOP)
+    sup.command(t, False, False)
+    assert sup.update(t) == MODE_IDLE
+
+    # Fault -> Clear -> Idle STILL requires enable=False -> enable=True (resume cannot arm from Idle).
+    t += 10
+    feed_drivers(sup, t, fw.AXIS_IDLE)
+    sup.command(t, True, False)
+    assert sup.update(t) == MODE_ACTIVE
+    t += 10
+    for n in range(1, 13):
+        sup.heartbeat(n, t, 1 if n == 1 else 0, fw.AXIS_CLOSED_LOOP)
+        sup.encoder(n, t)
+    assert sup.update(t) == 3  # Fault
+    t += 10
+    feed_drivers(sup, t, fw.AXIS_IDLE)
+    sup.clear_fault(t)
+    assert sup.update(t) == MODE_IDLE
+    t += 30
+    feed_drivers(sup, t, fw.AXIS_IDLE)
+    sup.command(t, True, False)
+    assert sup.update(t) == MODE_IDLE
+    t += 50
+    feed_drivers(sup, t, fw.AXIS_IDLE)
+    sup.command(t, True, True)
+    assert sup.update(t) == MODE_IDLE, "resume bypassed Fault -> Idle rising-edge guard!"
+    t += 50
+    feed_drivers(sup, t, fw.AXIS_IDLE)
+    sup.command(t, False, False)
+    assert sup.update(t) == MODE_IDLE
+    t += 50
+    feed_drivers(sup, t, fw.AXIS_IDLE)
+    sup.command(t, True, False)
+    assert sup.update(t) == MODE_ACTIVE
+
+    # (2) Pi protocol & Bridge checks
+    c_res = command_from_json({"type": "command", "enable": True, "resume": True}, 1)
+    assert c_res.flags == (pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME)
+    c_nores = command_from_json({"type": "command", "enable": True}, 2)
+    assert c_nores.flags == pi_link.FLAG_ENABLE
+
+    b = Bridge(None, 999, {"robot": "dog1"})
+    b._flush = lambda: None  # keep frames queued in b.tx to inspect collapsing
+    b._write(b"en", pi_link.FLAG_ENABLE)
+    b._write(b"res", pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME)
+    b._write(b"en2", pi_link.FLAG_ENABLE)
+    assert [f for f, _ in b.tx] == [
+        pi_link.FLAG_ENABLE,
+        pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME,
+        pi_link.FLAG_ENABLE,
+    ]
+
+    # Viewer cannot send FLAG_RESUME (even with enable=False) to hijack or resume Holding.
+    async def check_viewer_cannot_resume():
+        from dog1_pi.camera import LatestFrame
+        from dog1_pi.server import start_server
+
+        loop = asyncio.get_running_loop()
+        written = []
+        br = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        br._write = lambda data, flags: written.append(flags)
+        srv = await start_server(br, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        try:
+            async with connect(f"ws://127.0.0.1:{port}/control") as c1, connect(f"ws://127.0.0.1:{port}/control") as c2:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                await c2.send(json.dumps({"type": "command", "enable": False, "resume": True}))
+                await c2.send(json.dumps({"type": "command", "enable": True, "resume": True}))
+                await asyncio.sleep(0.08)
+                assert written == [], f"viewer resume was forwarded: {written}"
+                assert br.driver is not None
+        finally:
+            srv.close()
+            await srv.wait_closed()
+            br.detach(loop)
+
+    asyncio.run(check_viewer_cannot_resume())
+
+    # (3) SimRobot direct Holding -> Active at real 50 ms app cadence
+    a_sock, b_sock = socket.socketpair()
+    for s in (a_sock, b_sock):
+        s.setblocking(False)
+    try:
+        robot = SimRobot(b_sock, lambda _: None, fps=0.0)
+        robot._setup()
+        a_sock.send(pi_link.Command(seq=1, flags=0, gait=pi_link.GaitMode.STAND).encode())
+        for _ in range(15):
+            robot._tick()
+        a_sock.send(pi_link.Command(seq=2, flags=pi_link.FLAG_ENABLE, gait=pi_link.GaitMode.TROT, vx_mm_s=400).encode())
+        seq_n = 3
+        for k in range(250):
+            if k % 50 == 0 and k > 0:
+                a_sock.send(
+                    pi_link.Command(seq=seq_n & 0xFF, flags=pi_link.FLAG_ENABLE, gait=pi_link.GaitMode.TROT, vx_mm_s=400).encode()
+                )
+                seq_n += 1
+            robot._tick()
+        assert robot.mode == MODE_ACTIVE and robot.ctl.gait.phase > 0.05
+        # Timeout into Holding
+        for _ in range(int(P.COMMAND_TIMEOUT_MS) + 20):
+            robot._tick()
+            if robot.mode == MODE_HOLDING:
+                break
+        assert robot.mode == MODE_HOLDING
+
+        # Send 50 ms spaced Holding-resume sequence (NEVER flags=0!)
+        sim_modes = []
+        arm_step = P.ARM_SPEED_MAX_RAD_S * robot.ctl.dt
+        for flags in (
+            pi_link.FLAG_ENABLE,
+            pi_link.FLAG_ENABLE,
+            pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME,
+            pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME,
+            pi_link.FLAG_ENABLE,
+        ):
+            a_sock.send(pi_link.Command(seq=seq_n & 0xFF, flags=flags, gait=pi_link.GaitMode.TROT, vx_mm_s=400).encode())
+            seq_n += 1
+            for _ in range(50):
+                prev = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+                robot._tick()
+                cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+                sim_modes.append(robot.mode)
+                if robot.mode == MODE_ACTIVE and robot.settling:
+                    assert float(np.abs(cur - prev).max()) <= arm_step + 1e-5
+        assert MODE_IDLE not in sim_modes, f"NEON-R5-1: SimRobot visited Idle during 50 ms Holding resume: {set(sim_modes)}"
+        assert robot.mode == MODE_ACTIVE
+    finally:
+        a_sock.close()
+        b_sock.close()
+
+    # (4) Headless Chrome app E2E: reconnect while Holding must NOT drop robot to Idle,
+    # Arm must resume directly Holding -> Active, and Disarm must drop to Idle.
+    if NODE is None or CHROME is None:
+        return
+
+    sim_port = free_port()
+    app_port = free_port()
+    sim_proc = subprocess.Popen(
+        [PY, "sim/sim_server.py", "--port", str(sim_port), "--fps", "0"],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    app_proc = subprocess.Popen(
+        [NODE, "app/serve.mjs", "--port", str(app_port)],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_port(sim_port, sim_proc, 120)
+        wait_port(app_port, app_proc, 20)
+        sim_url = f"ws://127.0.0.1:{sim_port}"
+        app_url = f"http://127.0.0.1:{app_port}"
+
+        async def put_robot_in_holding():
+            async with connect(f"{sim_url}/control") as ws:
+                assert json.loads(await ws.recv())["driver"] is True
+                await ws.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.08)
+                await ws.send(json.dumps({"type": "command", "enable": True, "gait": "stand"}))
+                end = asyncio.get_running_loop().time() + 3.0
+                while asyncio.get_running_loop().time() < end:
+                    m = json.loads(await asyncio.wait_for(ws.recv(), 1.0))
+                    if m.get("type") == "telemetry" and m.get("mode") == "active":
+                        break
+                else:
+                    raise AssertionError("failed to arm robot before disconnect")
+            # Wait > COMMAND_TIMEOUT_MS (300 ms) so robot enters Holding with no driver connected.
+            await asyncio.sleep(0.45)
+
+        asyncio.run(put_robot_in_holding())
+
+        with _chrome_page(tmp_path) as cdp:
+            cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
+            cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                      15, "connected as driver")
+            cdp.until("window.dog1.state.telemetryCount >= 3", 5, "initial telemetry")
+            # Wait 400 ms (8 x 50 ms app command ticks): robot MUST remain in Holding (NOT Idle!).
+            time.sleep(0.4)
+            assert cdp.eval("window.dog1.state.telemetry.mode") == "holding", (
+                f"NEON-R5-1: reconnecting app dropped Holding robot to {cdp.eval('window.dog1.state.telemetry.mode')!r}"
+            )
+            assert cdp.eval("window.dog1.arm.state") == "off"
+
+            # Record EVERY telemetry mode seen while clicking Arm to resume from Holding!
+            cdp.eval("""(() => {
+              window.__r5Modes = [];
+              window.dog1.state.link.addEventListener('telemetry', (e) => window.__r5Modes.push(e.detail.mode));
+            })()""")
+            cdp.eval("document.getElementById('arm').click()")
+            cdp.until("window.dog1.state.telemetry.mode === 'active'", 5, "direct Holding -> Active on Arm")
+            seen = cdp.eval("window.__r5Modes")
+            assert "idle" not in seen, f"NEON-R5-1: Arm from Holding dropped through limp idle! modes={seen}"
+            assert "active" in seen, seen
+
+            # Explicit Disarm must still drop Active -> Idle immediately.
+            cdp.eval("document.getElementById('disarm').click()")
+            cdp.until("window.dog1.state.telemetry.mode === 'idle'", 5, "Idle after Disarm")
+
+            # Re-arm, drop link to enter Holding, reconnect via Connect button, then explicit Disarm -> Idle.
+            cdp.eval("document.getElementById('arm').click()")
+            cdp.until("window.dog1.state.telemetry.mode === 'active'", 5, "active before second drop")
+            cdp.eval("window.dog1.state.link.close()")
+            time.sleep(0.45)  # robot enters Holding
+            cdp.eval("document.getElementById('connect').click()")
+            cdp.until("window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver",
+                      15, "reconnected via Connect button")
+            cdp.until("window.dog1.state.telemetryCount >= 3", 5, "telemetry after Connect")
+            time.sleep(0.35)
+            assert cdp.eval("window.dog1.state.telemetry.mode") == "holding", "Connect button dropped Holding to Idle"
+            cdp.eval("document.getElementById('disarm').click()")
+            cdp.until("window.dog1.state.telemetry.mode === 'idle'", 5, "Idle after explicit Disarm from Holding")
+    finally:
+        stop(app_proc)
+        stop(sim_proc)
+
+
+
 
 
 

@@ -88,7 +88,7 @@ export class RobotLink extends EventTarget {
   sendNow() {
     if (!this.connected) return;
     const cmd = this.commandSource();
-    if (!cmd || (!this.driver && cmd.enable)) return;
+    if (!cmd || (!this.driver && (cmd.enable || cmd.resume))) return;
     this.control.send(JSON.stringify(cmd));
     this.sent += 1;
   }

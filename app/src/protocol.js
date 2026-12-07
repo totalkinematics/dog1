@@ -37,6 +37,7 @@ export function buildCommand(limits, c) {
   return {
     type: "command",
     enable: c.enable === true,
+    resume: c.resume === true,
     clear_fault: c.clearFault === true,
     gait: GAITS.includes(c.gait) ? c.gait : "stand",
     vx: clamp(finite(c.vx), -vmax, vmax),
@@ -131,33 +132,63 @@ export function gamepadActive(axes, dead = 0.12) {
   return Array.from(axes).slice(0, 3).some((a) => Math.abs(finite(a)) >= dead);
 }
 
-// Arming sends `lowCycles` disabled commands, then enabled ones: the rising
-// enable edge the firmware supervisor needs to leave Idle or Holding (D22).
+// Arming from Idle sends `lowCycles` disabled commands, then enabled ones: the rising
+// enable edge the firmware supervisor needs to leave Idle (D22). Resuming from Holding
+// keeps enable true and emits a rising resume edge (resume: false -> true -> false) so
+// closed-loop torque is never dropped to limp Idle (NEON-R5-1).
 export class ArmSequencer {
   constructor(lowCycles = 2) {
     this.low = lowCycles;
     this.state = "off";
     this.count = 0;
+    this.resumeHigh = 0;
   }
   // mode is the robot's, from telemetry: with it active, pressing Arm again is a no-op, since a new edge
   // would drop enable for two commands and the walking robot to Idle (Neon review 2026-12-02, minor).
+  // While an arm or resume sequence is already in flight, repeated calls are also a no-op (CARBON-R5-4).
   arm(mode) {
+    if (this.state === "arming" || this.state === "resuming") return;
     if (mode === "active" && this.state !== "off") return;
+    if (mode === "holding" || (mode === "active" && this.state === "off")) {
+      this.state = "resuming";
+      this.count = this.low;
+      this.resumeHigh = this.low;
+      return;
+    }
     this.state = "arming";
     this.count = this.low;
+    this.resumeHigh = 0;
   }
   disarm() {
     this.state = "off";
+    this.count = 0;
+    this.resumeHigh = 0;
   }
   get armed() {
     return this.state !== "off";
   }
-  next() {
+  step() {
     if (this.state === "arming") {
       this.count -= 1;
       if (this.count <= 0) this.state = "on";
-      return false;
+      return { enable: false, resume: false };
     }
-    return this.state === "on";
+    if (this.state === "resuming") {
+      if (this.count > 0) {
+        this.count -= 1;
+        return { enable: true, resume: false };
+      }
+      if (this.resumeHigh > 0) {
+        this.resumeHigh -= 1;
+        if (this.resumeHigh <= 0) this.state = "on";
+        return { enable: true, resume: true };
+      }
+      this.state = "on";
+      return { enable: true, resume: false };
+    }
+    return { enable: this.state === "on", resume: false };
+  }
+  next() {
+    return this.step().enable;
   }
 }

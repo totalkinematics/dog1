@@ -32,6 +32,7 @@ const state = {
   sentJoints: new Array(12).fill(0),
   blocked: [false, false, false, false],
   clearFault: 0,
+  allowDisarmSend: false,  // stays false on connect until telemetry shows idle/fault or operator Disarms (NEON-R5-1)
   token: "",  // the Pi's access token, from ?token= (D41)
   lastCommand: null,
   decoding: false,
@@ -61,9 +62,14 @@ function currentDrive() {
 }
 
 function currentCommand() {
+  // Never emit an uncommanded enable=false keepalive while waiting for first telemetry or
+  // newly connected to a standing robot in Holding (NEON-R5-1).
+  if (arm.state === "off" && state.clearFault === 0 && !state.allowDisarmSend) return null;
   const drive = currentDrive();
+  const { enable, resume } = arm.step();
   const cmd = buildCommand(state.limits, {
-    enable: arm.next(),
+    enable,
+    resume,
     clearFault: state.clearFault > 0,
     gait: state.gait,
     vx: drive.vx,
@@ -80,6 +86,7 @@ function currentCommand() {
 function connect() {
   if (state.link) state.link.close();
   arm.disarm();
+  state.allowDisarmSend = false;
   // Nothing from the last link carries over: old readings, held keys, pending fault clears, or joint mode.
   state.hello = null;
   state.telemetry = null;
@@ -103,6 +110,8 @@ function connect() {
     state.telemetry = e.detail;
     state.telemetryAt = performance.now();
     state.telemetryCount += 1;
+    // Only enable automatic disarmed keepalives once telemetry confirms the robot is not standing in Holding (NEON-R5-1).
+    if (e.detail.mode === "idle" || e.detail.mode === "fault") state.allowDisarmSend = true;
     // Fault e-stops the robot: sync local arm state to disarmed (keeping clearFault intact) so
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
     if (e.detail.mode === "fault") arm.disarm();
@@ -310,6 +319,7 @@ function typingIn(target) {
 
 // Every stop: disarm, drop held keys and any stale fault-clear request, and send enable off now.
 function disarmNow() {
+  state.allowDisarmSend = true;
   arm.disarm();
   state.clearFault = 0;
   state.keys.clear();
@@ -412,7 +422,9 @@ function everySecond() {
 function everyTenth() {
   renderTelemetry();
   const c = state.lastCommand;
-  const armText = arm.state === "off" ? "disarmed" : arm.state;
+  const armText = arm.state === "off"
+    ? (state.telemetry?.mode === "holding" && !state.allowDisarmSend ? "holding" : "disarmed")
+    : arm.state;
   $("drive-readout").textContent = c
     ? `${armText}, ${c.gait}, vx ${c.vx.toFixed(0)} mm/s, vy ${c.vy.toFixed(0)} mm/s, wz ${c.wz.toFixed(2)} rad/s` +
       (state.pad.active ? " (gamepad)" : "")

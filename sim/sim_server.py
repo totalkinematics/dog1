@@ -36,7 +36,7 @@ import numpy as np  # noqa: E402
 from cad import parameters as P  # noqa: E402
 from dog1_pi.camera import LatestFrame  # noqa: E402
 from dog1_pi.link import (  # noqa: E402
-    FLAG_CLEAR_FAULT, FLAG_ENABLE, STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
+    FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME, STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
     Command, GaitMode, SlipDecoder, Telemetry, i16,
 )
 from dog1_pi.server import Bridge, start_server  # noqa: E402
@@ -159,7 +159,7 @@ class SimRobot(threading.Thread):
                 continue
             self.cmd = c
             self.stats["commands"] += 1
-            self.sup.command(now, bool(c.flags & FLAG_ENABLE))
+            self.sup.command(now, bool(c.flags & FLAG_ENABLE), bool(c.flags & FLAG_RESUME))
             if c.flags & FLAG_CLEAR_FAULT:
                 self.sup.clear_fault(now)
 

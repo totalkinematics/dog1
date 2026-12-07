@@ -33,7 +33,7 @@ from websockets.exceptions import ConnectionClosed
 
 from . import config
 from .camera import LatestFrame
-from .link import FLAG_ENABLE, SlipDecoder, Telemetry
+from .link import FLAG_ENABLE, FLAG_RESUME, SlipDecoder, Telemetry
 from .protocol import command_from_json
 
 log = logging.getLogger("dog1_pi")
@@ -265,8 +265,8 @@ class Bridge:
                     self.stats["rejected"] += 1
                     continue
                 viewer = self.driver is not ws
-                if viewer and cmd.flags & FLAG_ENABLE:
-                    continue  # a viewer cannot drive
+                if viewer and cmd.flags & (FLAG_ENABLE | FLAG_RESUME):
+                    continue  # a viewer cannot drive or resume Holding
                 if not viewer and cmd.flags & FLAG_ENABLE:
                     # Once the new driver arms, the old one's stop must take over again, or the new driver's next
                     # enable re-arms on the supervisor's edge (Neon re-check 2026-12-02, dog1-code-7 R1).

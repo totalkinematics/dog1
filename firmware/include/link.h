@@ -5,7 +5,7 @@
 // preceding bytes, little endian. Multi-byte fields are little endian.
 //
 // Command (Pi -> Teensy), 34 bytes + CRC:
-//   0 type 0x01 | 1 seq | 2 flags (bit0 enable, bit1 clear fault) | 3 gait
+//   0 type 0x01 | 1 seq | 2 flags (bit0 enable, bit1 clear fault, bit2 resume holding) | 3 gait
 //   (0 stand, 1 trot, 2 joint) | 4 vx mm/s i16 | 6 vy mm/s i16 | 8 wz mrad/s i16
 //   | 10..33 12 x joint target mrad i16, CAN node order (joint mode only)
 // Telemetry (Teensy -> Pi), 37 bytes + CRC:
@@ -35,6 +35,7 @@ constexpr size_t kMaxPacket = 64;  // unframed, CRC included
 
 constexpr uint8_t kFlagEnable = 0x01;
 constexpr uint8_t kFlagClearFault = 0x02;
+constexpr uint8_t kFlagResume = 0x04;  // rising edge while enabled leaves Holding without dropping to Idle (NEON-R5-1)
 
 constexpr uint8_t kStatusObstacleStop = 0x01;
 constexpr uint8_t kStatusContactFL = 0x02;  // FL, FR, BL, BR in bits 1-4

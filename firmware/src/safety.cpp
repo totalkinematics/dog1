@@ -10,12 +10,16 @@ bool validNode(uint8_t node) { return node >= 1u && node <= kNodeCount; }
 Supervisor::Supervisor(uint32_t command_timeout_ms, uint32_t feedback_timeout_ms)
     : command_timeout_ms_(command_timeout_ms), feedback_timeout_ms_(feedback_timeout_ms) {}
 
-void Supervisor::onCommand(uint32_t now_ms, bool enable) {
+void Supervisor::onCommand(uint32_t now_ms, bool enable, bool resume) {
   last_command_ms_ = now_ms;
   command_seen_ = true;
-  if (enable && !enable_) arm_request_ = true;  // rising edge arms
+  if (enable && !enable_) arm_request_ = true;  // rising edge arms from Idle
   if (!enable) arm_request_ = false;
+  // Rising edge on resume while enabled leaves Holding directly without dropping to limp Idle (NEON-R5-1).
+  if (enable && resume && !resume_) resume_request_ = true;
+  if (!enable || !resume) resume_request_ = false;
   enable_ = enable;
+  resume_ = resume;
 }
 
 void Supervisor::onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error, uint8_t axis_state) {
@@ -162,6 +166,7 @@ void Supervisor::enterFault(FaultCode code, uint8_t node) {
   fault_ = code;
   fault_node_ = node;
   arm_request_ = false;
+  resume_request_ = false;
   clear_requested_ = false;
   awaiting_clear_ = false;
 }
@@ -175,6 +180,7 @@ Mode Supervisor::update(uint32_t now_ms) {
       (mode_ == Mode::Active || mode_ == Mode::Holding) ? checkClosedLoop(idle_node) : FaultCode::None;
   switch (mode_) {
     case Mode::Idle:
+      resume_request_ = false;  // resume only leaves Holding; Idle strictly requires enable rising edge
       if (!(fresh && enable_ && arm_request_)) break;
       // After a clear, wait for every driver's first heartbeat since it: that word, not the
       // one the clear wiped, says whether its errors really cleared (C26). A driver that
@@ -199,6 +205,7 @@ Mode Supervisor::update(uint32_t now_ms) {
       }
       break;
     case Mode::Active:
+      resume_request_ = false;
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
       } else if (idle != FaultCode::None) {
@@ -208,8 +215,10 @@ Mode Supervisor::update(uint32_t now_ms) {
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (!fresh) {
+        arm_request_ = false;
         mode_ = Mode::Holding;
       } else if (!enable_) {
+        arm_request_ = false;
         mode_ = Mode::Idle;
       }
       break;
@@ -223,9 +232,12 @@ Mode Supervisor::update(uint32_t now_ms) {
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (fresh && !enable_) {
-        mode_ = Mode::Idle;
-      } else if (fresh && enable_ && arm_request_) {
         arm_request_ = false;
+        resume_request_ = false;
+        mode_ = Mode::Idle;
+      } else if (fresh && enable_ && (arm_request_ || resume_request_)) {
+        arm_request_ = false;
+        resume_request_ = false;
         mode_ = Mode::Active;
       }
       break;
@@ -240,6 +252,7 @@ Mode Supervisor::update(uint32_t now_ms) {
           fault_ = FaultCode::None;
           fault_node_ = 0;
           arm_request_ = false;
+          resume_request_ = false;
           clear_ms_ = now_ms;
           awaiting_clear_ = true;
           for (uint8_t i = 0; i < kNodeCount; ++i) {

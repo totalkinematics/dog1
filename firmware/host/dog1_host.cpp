@@ -158,8 +158,8 @@ void* dog1_sup_new(unsigned int command_timeout_ms, unsigned int feedback_timeou
   return new (std::nothrow) dog1::Supervisor(command_timeout_ms, feedback_timeout_ms);
 }
 void dog1_sup_free(void* s) { delete static_cast<dog1::Supervisor*>(s); }
-void dog1_sup_command(void* s, unsigned int now_ms, int enable) {
-  static_cast<dog1::Supervisor*>(s)->onCommand(now_ms, enable != 0);
+void dog1_sup_command(void* s, unsigned int now_ms, int enable, int resume) {
+  static_cast<dog1::Supervisor*>(s)->onCommand(now_ms, enable != 0, resume != 0);
 }
 void dog1_sup_heartbeat(void* s, int node, unsigned int now_ms, unsigned int axis_error, int axis_state) {
   if (node < 0 || node > 255 || axis_state < 0 || axis_state > 255) return;

@@ -257,7 +257,7 @@ void readLink(uint32_t now_ms) {
     lk::Command c{};
     if (gRx.feed(static_cast<uint8_t>(b)) && lk::decodeCommand(gRx.data(), gRx.size(), c)) {
       gCmd = c;
-      gSupervisor.onCommand(now_ms, (c.flags & lk::kFlagEnable) != 0);
+      gSupervisor.onCommand(now_ms, (c.flags & lk::kFlagEnable) != 0, (c.flags & lk::kFlagResume) != 0);
       if (c.flags & lk::kFlagClearFault) gSupervisor.requestClearFault(now_ms);
     }
   }

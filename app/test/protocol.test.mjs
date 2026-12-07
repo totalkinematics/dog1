@@ -101,16 +101,49 @@ test("a replaced link's old sockets cannot stop or disconnect the new one", () =
   }
 });
 
-test("pressing Arm while walking does not drop enable; from Holding it re-arms", () => {
-  // Neon review 2026-12-02 dog1 minor (protocol.js:91-94): arm() while on sent two disabled commands, dropping
-  // a walking robot to Idle. With the robot active it is now a no-op; from Holding it still makes a new edge.
+test("pressing Arm while walking does not drop enable; from Holding it resumes without dropping enable (NEON-R5-1)", () => {
+  // Neon review 2026-12-02 dog1 minor (protocol.js:91-94): arm() while active is a no-op.
+  // Council R5 (NEON-R5-1): resuming from Holding must keep enable=true on every 50 ms tick
+  // (never emitting enable=false, which drops all 12 motors to limp od::kIdle for ~110 ms)
+  // and emit a rising resume edge (resume: false -> true -> false) so the supervisor transitions
+  // directly Holding -> Active.
   const a = new ArmSequencer();
-  a.arm();
-  assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
+  a.arm("idle");
+  assert.deepEqual(
+    [a.step(), a.step(), a.step()],
+    [
+      { enable: false, resume: false },
+      { enable: false, resume: false },
+      { enable: true, resume: false },
+    ],
+  );
   a.arm("active");
-  assert.deepEqual([a.next(), a.next()], [true, true]);
-  a.arm("holding");
-  assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
+  assert.deepEqual(
+    [a.step(), a.step()],
+    [
+      { enable: true, resume: false },
+      { enable: true, resume: false },
+    ],
+  );
+  // Resuming from Holding (both from "on" in same session and from "off" after reconnect):
+  for (const startOff of [false, true]) {
+    if (startOff) a.disarm();
+    a.arm("holding");
+    const seq = Array.from({ length: 6 }, () => a.step());
+    assert.ok(seq.every((s) => s.enable === true), `Holding resume emitted enable=false: ${JSON.stringify(seq)}`);
+    assert.deepEqual(seq, [
+      { enable: true, resume: false },
+      { enable: true, resume: false },
+      { enable: true, resume: true },
+      { enable: true, resume: true },
+      { enable: true, resume: false },
+      { enable: true, resume: false },
+    ]);
+  }
+  const cmd = buildCommand(L, { enable: true, resume: true, gait: "stand" });
+  assert.equal(cmd.enable, true);
+  assert.equal(cmd.resume, true);
+  assert.equal(buildCommand(L, { enable: true, gait: "stand" }).resume, false);
 });
 
 test("messages", () => {

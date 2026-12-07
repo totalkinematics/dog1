@@ -83,7 +83,7 @@ _SIGNATURES = {
     "dog1_contact_update": (_i, [_v, _f, _f]),
     "dog1_sup_new": (_v, [_u, _u]),
     "dog1_sup_free": (None, [_v]),
-    "dog1_sup_command": (None, [_v, _u, _i]),
+    "dog1_sup_command": (None, [_v, _u, _i, _i]),
     "dog1_sup_heartbeat": (None, [_v, _i, _u, _u, _i]),
     "dog1_sup_encoder": (None, [_v, _i, _u]),
     "dog1_sup_clear_fault": (None, [_v, _u]),
@@ -325,8 +325,8 @@ class Supervisor(_Handle):
     def __init__(self, command_timeout_ms: int, feedback_timeout_ms: int) -> None:
         super().__init__(command_timeout_ms, feedback_timeout_ms)
 
-    def command(self, now_ms: int, enable: bool) -> None:
-        self._lib.dog1_sup_command(self._h, now_ms & 0xFFFFFFFF, int(bool(enable)))
+    def command(self, now_ms: int, enable: bool, resume: bool = False) -> None:
+        self._lib.dog1_sup_command(self._h, now_ms & 0xFFFFFFFF, int(bool(enable)), int(bool(resume)))
 
     def heartbeat(self, node: int, now_ms: int, axis_error: int = 0, axis_state: int = AXIS_CLOSED_LOOP) -> None:
         """axis_state as the 0.5.1 heartbeat carries it; the default is a driver in closed loop."""

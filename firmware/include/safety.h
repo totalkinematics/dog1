@@ -6,7 +6,8 @@
 //   Idle     drivers idle (no torque).
 //   Active   closed loop, following commands.
 //   Holding  closed loop, holding the last targets: commands stopped arriving
-//            for COMMAND_TIMEOUT_MS. Leaving it needs a fresh enable edge.
+//            for COMMAND_TIMEOUT_MS. Leaving it without dropping to Idle needs a
+//            rising resume edge while enabled (NEON-R5-1); enable off goes Idle.
 //   Fault    a driver stopped reporting or reported an error, or an arm request
 //            found one so, or the body tipped or a joint stayed far from its
 //            target (D45): e-stop all, latched until a clear request with every
@@ -36,8 +37,9 @@ class Supervisor {
   void setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms,
                        uint32_t follow_window_ms);
 
-  // Every valid command from the link. enable is the operator's enable bit.
-  void onCommand(uint32_t now_ms, bool enable);
+  // Every valid command from the link. enable is the operator's enable bit;
+  // resume is a rising edge while enabled to leave Holding directly without dropping to Idle.
+  void onCommand(uint32_t now_ms, bool enable, bool resume = false);
   // axis_state is the heartbeat's: in Active or Holding, one sent DRIVER_FEEDBACK_TIMEOUT_MS
   // or more after arming that is not closed loop faults DriverIdle (Neon review 2026-12-02, C28).
   void onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error, uint8_t axis_state);
@@ -95,6 +97,8 @@ class Supervisor {
   // dog1-code-4 F3).
   bool enable_ = true;
   bool arm_request_ = false;
+  bool resume_ = true;  // starts high like enable_ so a stuck resume bit never auto-resumes Holding
+  bool resume_request_ = false;
   bool pose_ok_ = true;
   float tilt_max_rad_ = 0.0f;
   uint32_t tilt_hold_ms_ = 0;
