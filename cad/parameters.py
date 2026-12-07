@@ -385,7 +385,7 @@ TOF_CABLE_SLOT_Z = 17.5           # z in [13.5, 21.5]
 CHASSIS_HARNESS_HOLE_X = 130.0    # centre X of the leg harness pass-through in each core side wall
 CHASSIS_HARNESS_HOLE_Z = 31.0     # centre Z, below the top lip (z = 47)
 CHASSIS_HARNESS_HOLE_W = 14.0     # span along Z (45 deg self-supporting roof in +X for x-up printing)
-CHASSIS_HARNESS_HOLE_H = 10.0     # straight section along X (x in [124, 134], roof peak at x = 141)
+CHASSIS_HARNESS_HOLE_H = 10.0     # straight section along X (x in [125, 135], roof peak at x = 142)
 
 # Hip layout (decisions D9): the ab/ad axis runs along X at the spec hip-to-hip
 # half-width; the 5-bar plane sits e outboard of it; the pitch drums sit between.
@@ -514,6 +514,9 @@ M3_INSERT_DEPTH = 5.7
 M3_NUT_AF = 5.5
 M3_NUT_THICK = 2.4
 M4_NUT_AF = 7.0
+M4_WASHER_D = 9.0              # DIN 125 M4 flat washer outer diameter
+M4_WASHER_T = 0.8              # DIN 125 M4 flat washer thickness
+M4_NYLOCK_H = 5.0              # DIN 985 M4 nylon-insert locknut height
 PRESS_FIT = 0.05               # bearing seat undersize (radial, per side)
 CLEARANCE = 0.3                # sliding fit
 FILLET = 1.0
@@ -617,7 +620,10 @@ SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 6
 # Small drum shaft fit and outboard support (decisions D14). Built from the
 # motor end: hub (+ SMALL_DRUM_B_HUB_EXT on joint B), flange, core, flange, boss.
 SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
-SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # blind 5 mm bore
+SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # blind 5 mm bore (drum A & ab/ad)
+SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # extended 5 mm bore past hub shoulder to 1.05 mm inboard of cross hole (D36a / CARBON-R3-5)
+SMALL_DRUM_B_HUB_STEP_Z = SMALL_DRUM_HUB_LEN + 1.0              # z = 5.0 mm: above set-screw boss & M3 bolt heads
+SMALL_DRUM_B_HUB_UPPER_D = 16.0                                 # stepped upper hub OD on joint B (2.35x section modulus; clears M3 heads & 20.5 mm flange)
 SMALL_DRUM_SET_SCREW_Z = SMALL_DRUM_HUB_LEN / 2                  # from the motor end
 SMALL_DRUM_BOSS_D = 8.0                                          # outboard dowel boss
 SMALL_DRUM_BOSS_L = 3.0
@@ -711,6 +717,15 @@ ABAD_PLATE_WEB_Y_IN = 3.0         # web inner edge past y = 0 (opposite centreli
 ABAD_PLATE_WEB_W = HIP_SPINE_HALF_W + ABAD_PLATE_WEB_Y_IN   # 17 mm web seated flush under the spine (zero overhang)
 ABAD_PLATE_WEB_Z0 = -45.0         # web bottom, inside the plate disc and 2 mm above the upper M3 motor washers
 ABAD_PLATE_GUSSET_T = 5.0         # drum-side web thickening above the motor bolts/flange (9 mm total neck along X)
+HIP_DORSAL_X1 = 204.0             # dorsal spine box end X (tapers to z=HIP_SPINE_Z1 at x=220, >= 10 deg clear of ToF FOV)
+HIP_DORSAL_RAMP_X1 = 220.0
+HIP_DORSAL_Z1 = 6.0               # dorsal spine top Z (aft of ToF sensor; clears ToF mount & carriers)
+HIP_PORTAL_WALL_Y_IN = 2.5        # inner |y| face of cross-tied 693-to-opposite-plate shear walls (clears M3 washers >= 1.5 mm)
+HIP_PORTAL_WALL_Z0 = -78.0        # bottom of cross-tied shear walls (eliminates z = -45 mm 4 mm motor-plate hinge)
+HIP_PORTAL_COLLAR_Y_OUT = 18.5    # outer |y| wrap around each ab/ad 693 housing
+HIP_PORTAL_COLLAR_Z0 = -67.0
+HIP_KEEL_Z0 = -55.0               # lower longitudinal keel on -Y side from end plate into right 693 shear wall
+HIP_OUTBOARD_STRUT_EXTRA_D = 2.0  # deeper lower 693 strut (8.0 mm radial depth, keeping 8.0 mm width clear of M3 washers)
 # Outboard 693 support for each ab/ad small drum: a strut parallel to X from the
 # motor plate to a bearing housing past the drum's dowel boss. Clock around the
 # small drum axis, from +Y toward +Z, left side (right side mirrored).
@@ -719,9 +734,18 @@ OUTBOARD_STRUT_R0 = SMALL_DRUM_FLANGE_D / 2 + 4.25   # 4.25 mm past the flanges
 OUTBOARD_STRUT_R1 = OUTBOARD_STRUT_R0 + 6.0
 OUTBOARD_STRUT_W = 8.0
 PITCH_A_STRUT_DEPTH = 13.0        # radial depth of joint A's 693 strut (catches A-B bridge clear of M3 washers)
+PITCH_A_STRUT_W = 12.0            # tangential width of joint A's 693 spine
+PITCH_A_CHEEK_INNER = 14.5        # inner face of twin cheek gussets flanking Motor A (> 13.84 mm M3 washer + 1.5 mm)
+PITCH_A_CHEEK_NEG_T = 4.5         # thickness of Joint A -v_a cheek (clears Crank A by >= 2.5 mm over all D12/D19 poses)
+PITCH_A_CHEEK_POS_T = 8.0         # thickness of Joint A +v_a cheek (Motor-B side, tied into A-B bridge)
+PITCH_A_CHEEK_U0_LOW = -16.0      # Joint A low cheek shoulder overlap with boss-motor arm
+PITCH_A_CHEEK_U0_HI = 5.0         # Joint A upper cheek edge (y > CARRIER_PITCH_BOSS_Y1, clears Rope A by > 5 mm)
+PITCH_A_PORTAL_U0 = -2.0          # Joint A top portal cross-bridge -u_a edge (clears Crank A at v_a=-19.0 by >= 2.5 mm)
+PITCH_A_PORTAL_U1 = 5.0           # Joint A top portal cross-bridge +u_a edge (clears M3 bolt heads by 1.09 mm)
+PITCH_A_REAR_TIE_DEPTH = 9.0      # full-height rear flange tying Joint A cheeks into its spine
 PITCH_B_STRUT_DEPTH = 26.0        # radial depth of joint B's in-plane 693 spine along +u_b (|u_b . n| = 0)
 PITCH_B_STRUT_W = 12.0            # tangential width of joint B's 693 spine
-PITCH_B_CAP_NECK_W = 10.5         # housing-to-spine cap width at y=brg0..back (clears M3 bolt heads by >= 3.3 mm)
+PITCH_B_CAP_NECK_W = 10.5         # housing-to-spine cap width at y=brg0..back (clears M3 socket heads by 0.84 mm, washers by 0.09 mm axial drop)
 PITCH_STRUT_BRIDGE_R = 23.5       # radial station of A-to-B bridge chord (clears M3 motor washers by >= 2.6 mm)
 PITCH_STRUT_BRIDGE_T = 8.0        # thickness of A-to-B triangulation bridge wall (seated on full-chord base plate)
 PITCH_B_CHEEK_INNER = 14.5        # inner face of twin cheek gussets (> 13.84 mm M3 washer + 1.5 mm radial clearance)
@@ -733,15 +757,19 @@ PITCH_B_CHEEK_U0_HI = 2.0         # upper cheek edge (y=126..stB.back, clears Ro
 PITCH_B_CHEEK_Y_RAMP = 126.0      # Y station where cheek ramp meets upper vertical edge below Rope B
 PITCH_B_PORTAL_BRIDGE_U = 9.0     # u_b width of closed portal cross-bridge at y=brg0..back (clears M3 heads by 1.59 mm)
 PITCH_B_REAR_TIE_DEPTH = 14.0     # full-height rear flange tying both cheeks solidly into Joint B's spine to stB.back
-PITCH_B_BYPASS_HALF_W = 32.0      # +/-v_b half-width of continuous boss-to-Motor-B outboard flare & inboard bypass beams
-PITCH_B_INBOARD_POS_Y0 = 88.0     # inboard +v_b bypass beam start Y (clears hip block & cam over +/-30 deg ab/ad)
+PITCH_B_BYPASS_HALF_W = 36.0      # +/-v_b half-width of continuous boss-to-Motor-B bypass beams (6.0 mm solid arch past 30 mm motor cut)
+PITCH_B_INBOARD_U0 = -86.0        # inboard bypass beam root U behind pitch boss centre
+PITCH_B_INBOARD_U1 = 36.0         # inboard bypass beam tip U past Motor B
+PITCH_AB_INBOARD_W = 32.0         # inboard bridge web width tying Motor A and Motor B at y = CARRIER_PITCH_BOSS_Y0..PITCH_MOTOR_FACE_Y
+PITCH_BOSS_INBOARD_COLLAR_R = 24.0  # inboard reinforcement collar around pitch boss (y = CARRIER_PITCH_BOSS_Y0..PITCH_MOTOR_FACE_Y)
 PITCH_WEB_INBOARD_CUT_MARGIN = 2.0  # radial trim margin around 56 mm OD pitch motor bodies for inboard ribs
-PITCH_WEB_INBOARD_R1 = 50.0       # nominal inboard boss-to-motor rib reach (inboard beams hug motors via circular trim)
-PITCH_WEB_INBOARD_W = 12.0
-PITCH_WEB_A_INBOARD_R1 = 62.0     # Joint A inboard rib reach (trimmed around 56 mm motor bodies)
-PITCH_WEB_A_INBOARD_W = 20.0
-PITCH_WEB_A_OUTBOARD_W = 26.0     # Joint A outboard boss-to-motor web width (y <= CARRIER_PITCH_BOSS_Y1)
+PITCH_WEB_A_INBOARD_R1 = 74.0     # Joint A inboard rib reach (trimmed around 56 mm motor bodies)
+PITCH_WEB_A_INBOARD_W = 40.0
+PITCH_WEB_A_OUTBOARD_W = 42.0     # Joint A outboard boss-to-motor web width (y <= CARRIER_PITCH_BOSS_Y1)
 PITCH_WEB_OUTBOARD_R1 = 66.0      # outboard boss-to-motor web thickening (clears M3 washers by >= 2.6 mm)
+PITCH_A_SETSCREW_WIN_DEG = (195.0, 260.0)  # radial coaxial hex-key access window on Small Drum A (local u_a/v_a deg)
+PITCH_B_SETSCREW_WIN_DEG = (122.0, 168.0)  # radial coaxial hex-key access window on Small Drum B (local u_b/v_b deg, >= 40 deg open)
+PITCH_SETSCREW_WIN_Y0 = 103.5     # floor of set-screw hex-key window (1.4 mm below 1.7 mm key at y=105.75, keeping 4.75 mm plate)
 OUTBOARD_HOUSING_R = BEARING_693[1] / 2 + 3.0
 OUTBOARD_HOUSING_WALL = 2.0       # shoulder wall behind the 693
 OUTBOARD_SHOULDER_D = 5.5         # passes the dowel and inner ring, holds the outer ring
@@ -750,7 +778,9 @@ ROPE_STRAND_MARGIN = 1.0          # hip block to the ab/ad rope strands
 
 # Leg carriers (decisions D17). Front end, left leg; side -1 builds the right
 # carriers, and the rear carriers are the front ones mirrored fore-aft.
-CARRIER_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + 0.5     # hub aft face, 0.5 mm ahead of the hip boss
+CARRIER_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + 0.5     # hub aft face, 0.5 mm ahead of the hip boss (applied for z <= CARRIER_HUB_TRIM_Z)
+CARRIER_UPPER_X0 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T  # 168.0 mm: upper aft trim flush with hip end plate so Motor B's +v_b arch stays continuous
+CARRIER_HUB_TRIM_Z = -8.0                         # Z ceiling for the CARRIER_X0 hip-boss cut (hip boss spans z = [-50, -20])
 CARRIER_HUB_R = ABAD_ENVELOPE_R                   # ab/ad hub and ab/ad drum hub radius
 # Boss around the pitch shaft seat. Must differ from CARRIER_HUB_R: two equal
 # cylinders on crossing axes meet tangentially and break the boolean (D17).
