@@ -315,8 +315,8 @@ from pin 6, and exhausts upward into the 15 mm gap under the battery cradle.
    chain and record the peak offset during either (a) unrestrained rapid
    joint-mode sweeps on the stand and a loaded stand on the floor, or (b) one
    unroped driver loaded in `odrivetool` current/torque mode while the Teensy
-   polls CAN: peak under 1 V. Then check that `CAN frames dropped` still reads
-   0 and no `driver_silent` fault came.
+   polls CAN: peak under 1 V. Then check that `CAN frames dropped` and `CAN rx
+   dropped` still read 0 and no `driver_silent` fault came.
 2. **Logic supplies.** Read the LM2596 output again (5.0 V; the trimmer is
    locked, section 1) and run `vcgencmd get_throttled` on the Pi after 10
    minutes of camera streaming and joint moves on the stand: `0x0`

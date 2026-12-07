@@ -395,9 +395,11 @@ def test_chassis_core_and_tof_mount_have_cable_passthroughs():
 
 
 def test_tof_timing_budget_and_period_satisfy_vl53l1x_hardware_minimums():
-    """DOG1-FIRMWARE-PI-SIM-APP-3: VL53L1X requires >= 33 ms timing budget in Long mode (20 ms in Short)
+    """DOG1-FIRMWARE-PI-SIM-APP-3 & OPUS-2: VL53L1X runs in Short distance mode (136 cm dark / 135 cm bright
+    ambient vs 73 cm Long mode in strong ambient) with timing budget >= 20 ms (33 ms, also valid in Long mode)
     and inter-measurement period >= timing_budget + 4 ms (ST UM2510 / Pololu VL53L1X README)."""
-    assert P.TOF_TIMING_BUDGET_US >= 33000, f"TOF_TIMING_BUDGET_US={P.TOF_TIMING_BUDGET_US} < 33000 us Long-mode min"
+    assert P.TOF_DISTANCE_MODE == "short"
+    assert P.TOF_TIMING_BUDGET_US >= 33000, f"TOF_TIMING_BUDGET_US={P.TOF_TIMING_BUDGET_US} < 33000 us budget"
     assert P.TOF_PERIOD_MS * 1000 >= P.TOF_TIMING_BUDGET_US + 4000, (
         f"TOF_PERIOD_MS={P.TOF_PERIOD_MS} ms too short for {P.TOF_TIMING_BUDGET_US} us budget + 4 ms guard"
     )
@@ -531,8 +533,15 @@ def test_docs_parity_calibration_wiring_safety_perception_readme_decisions():
     # DOG1-CAD-BOM-DOCS-9: wiring.md section 8 step 1 must not contradict section 7 step 5 by holding a live joint.
     assert "With one joint held at its current limit" not in wir_md
 
-    # DOG1-CAD-BOM-DOCS-10: calibration.md section 5 must honestly note firmware does not yet expose raw FSR ADC counts.
-    assert "does not yet print the raw 12-bit counts" in cal_md
+    # DOG1-CAD-BOM-DOCS-10 & firmware R2/R3 handoffs: calibration.md reflects 1 Hz `, fsr <FL> <FR> <BL> <BR>`,
+    # `--cs-pin`, `CAN rx dropped` 10-min 12-driver bench gate (D1E-16), and mid-run BNO086 RST recovery check.
+    assert ", fsr <FL> <FR> <BL> <BR>" in cal_md
+    assert "does not yet print the raw 12-bit counts" not in cal_md
+    assert "--cs-pin" in cal_md
+    assert "CAN rx dropped 0" in cal_md and "10-minute" in cal_md
+    assert "BNO086 `RST` pin" in cal_md or "BNO086 reset recovery" in cal_md
+    assert "CAN rx dropped" in dec_md and "BUF7I" in dec_md
+    assert "without auto-promoting a passive viewer" in dec_md
 
     # DOG1-CAD-BOM-DOCS-11: safety.md must not claim following-error catches a "slipping joint".
     assert "slipping joint" not in saf_md
@@ -544,13 +553,18 @@ def test_docs_parity_calibration_wiring_safety_perception_readme_decisions():
     assert "Proof-pull one printed drum (`docs/rope_routing.md` section 3)" in dec_md
     assert "6 x 20 mm" in asm_md and "outboard face" in asm_md
 
-    # DOG1-FIRMWARE-PI-SIM-APP-3: perception.md reflects 33 ms timing budget / 25 Hz (40 ms period).
+    # DOG1-FIRMWARE-PI-SIM-APP-3 & Council R2 OPUS-2: perception.md reflects Short distance mode, 33 ms / 25 Hz.
+    import re
+
     assert "15 ms timing budget" not in per_md
     assert "33 ms timing budget" in per_md and "25 Hz" in per_md
+    m_mode = re.search(r"Settings\.\*\*\s+(\w+)\s+distance mode", per_md)
+    assert m_mode and m_mode.group(1).lower() == P.TOF_DISTANCE_MODE.lower(), (m_mode, P.TOF_DISTANCE_MODE)
+    assert "135 cm" in per_md and "73 cm" in per_md
+    assert "Short distance mode" in dec_md and "135 cm" in dec_md
 
     # Council R1 OPUS-R1-2: governing decisions (D17, D24, D59) and docs/spec.md must agree on ToF timing
-    # (33 ms / 40 ms Long mode, with latency/stop-distance justification in D59) and pitch-shaft length (PITCH_SHAFT_L).
-    import re
+    # (33 ms / 40 ms Short mode, with latency/stop-distance & ambient-light justification in D59) and PITCH_SHAFT_L.
 
     superseded_re = re.compile(r"superseded|replaced by d59|listed 50\s*hz|had 50\s*hz", re.I)
     tof_re = re.compile(r"vl53l1x|tof_range|\*\*range\.\*\*", re.I)

@@ -65,7 +65,7 @@
 joints are limited to **9.4 Nm**, the motor's tested 20.6 A through the 9.6:1 capstan, not the 12 Nm above
 (decisions D39). Section 4.5's budget (a 3 Ah pack, a Pi Zero 2 W) is also superseded: D2, D35 and
 `bom/bom.csv`. The VL53L1X range rate and latency below (50 Hz / <30 ms) are superseded by D59:
-**25 Hz (40 ms period) with a 33 ms Long-mode timing budget** (~73 ms worst-case latency; +23 mm at 0.6 m/s).
+**25 Hz (40 ms period) with a 33 ms timing budget in Short distance mode** (~73 ms worst-case latency; +23 mm at 0.6 m/s; Short mode retains 135 cm range in strong ambient light where Long mode drops to 73 cm).
 
 ---
 
@@ -77,7 +77,7 @@ dog1 uses CARA 2.0 kinematics/dimensions as baseline, restores v1 creep-resistan
 1. **Perception & Compute Subsystem (New Requirement):**
    - **Companion SBC ($15.00):** Raspberry Pi Zero 2 W (quad-core ARM, 16g). Teensy 4.1 executes 1kHz motor CAN loops and IK, but lacks video encoders, CSI, and streaming bandwidth. Pi Zero 2 W streams video and handles vision, linking to Teensy via 460.8k baud UART/USB.
    - **Forward Camera ($35.00):** Raspberry Pi Camera Module 3 Wide (12MP Sony IMX708, 120° diagonal FOV, autofocus, HDR). Connects via 15-pin CSI to Pi Zero 2 W. Streams 720p30 H.264/WebRTC to control app.
-   - **Forward Range Sensor ($8.95):** VL53L1X ToF distance sensor (4.0m range, 25Hz / 40ms period, 33ms Long-mode timing budget, 27° FOV; originally 50Hz / <30ms latency, superseded by D59). Connects via I2C to Teensy 4.1 for reactive emergency obstacle stops (~73ms worst-case latency) independent of video frame rate.
+   - **Forward Range Sensor ($8.95):** VL53L1X ToF distance sensor (Short distance mode: 1.36 m dark / 1.35 m bright ambient, 25Hz / 40ms period, 33ms timing budget, 27° FOV; originally 50Hz / <30ms latency / Long mode, superseded by D59). Connects via I2C to Teensy 4.1 for reactive emergency obstacle stops (~73ms worst-case latency) independent of video frame rate.
    - **Foot Contact Sensing ($15.80):** Hybrid strategy: (a) Teensy CAN current monitoring (I_q torque spike); (b) Interlink FSR402 resistors in squash ball mounts for ground pressure, preventing swing-phase stumbling.
    - **IMU ($34.95):** SparkFun BNO086 9-axis sensor over SPI at 400Hz to Teensy 4.1 for drift-free quaternion orientation and CoM shift dynamic balance.
    - **Joint Position:** 12x AS5047P 14-bit magnetic absolute encoders on XDrive boards reading 8mm diametric neodymium magnets.

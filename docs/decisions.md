@@ -1134,8 +1134,13 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   healthy one always has a return; a reading it marks invalid (covered, blinded, no
   return) is not counted as data (Neon review 2026-12-02, C29).
 - **Range.** 50 Hz, 15 ms timing budget, long distance mode. (Replaced by D59:
-  **25 Hz / 40 ms period**, **33 ms timing budget**, Long distance mode — 15 ms
-  violates the VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard.)
+  **25 Hz / 40 ms period**, **33 ms timing budget**, **Short distance mode**
+  (`TOF_DISTANCE_MODE = "short"` in `cad/parameters.py`) — 15 ms violates the
+  VL53L1X timing budget minimum + 4 ms inter-measurement guard, and per the ST
+  VL53L1X datasheet Short mode reaches 136 cm dark / 135 cm in strong ambient
+  light—covering the 733-965 mm flat-ground slant return and 1,000 mm
+  `OBSTACLE_RANGE_MAX` outdoors—whereas Long mode drops to 73 cm in strong
+  ambient light and would trigger false C29 fail-safe obstacle stops outdoors.)
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
@@ -1178,7 +1183,13 @@ Wi-Fi; on 2.4 GHz run `--fps 15`. The H.264 block on the same chip remains
 an option later.
 
 **Who drives.** The first `/control` client drives; later clients only receive
-telemetry until it disconnects. The bridge never makes commands of its own, so
+telemetry while it holds control. When the driver disconnects, the bridge clears
+`driver = None` and notifies remaining viewers (`has_driver: false`) without
+auto-promoting a passive viewer (a passive viewer's disarmed keepalive would
+drop an armed robot to limp `Idle` within 50 ms instead of letting the Teensy's
+250/300 ms watchdog enter safe closed-loop `Holding` per D22); the next newly
+connected client takes control, or an existing viewer can take over by sending a
+disarm/stop. The bridge never makes commands of its own, so
 if the app or the Wi-Fi drops, commands stop and the Teensy holds within
 300 ms (D22). A malformed or non-finite command is dropped and counted. Any
 client can stop: a command with enable off from a viewer reaches the Teensy and
@@ -2064,10 +2075,17 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
 - **Mass (D1M-12).** 7.53 kg is a top-down figure (CARA 2's mass with corrections); the review's bottom-up
   estimate is 7.0 to 7.4 kg. Weigh parts as they arrive.
 
-Left for the bench: D1E-16, CAN receive from FlexCAN_T4's default mailboxes with no FIFO. The library's FIFO
-with its interrupt queue (`enableFIFO`, `enableFIFOInterrupt`, `events`) is the fix, but it changes how every
-frame arrives and cannot be proven without a Teensy and a bus; watch for `driver_silent` faults with all 12
-drivers on the bus first.
+Implemented in firmware (`firmware/lib/can_hw/src/can_hw.cpp`, Audit 2026-12-07 D1E-16):
+CAN3 uses FlexCAN_T4's hardware RX FIFO + FIFO interrupt (`enableFIFO`, `enableFIFOInterrupt`,
+`onReceive(FIFO, onRx)`) directly into a lock-free 256-frame SPSC ring without calling
+`FlexCAN_T4::events()` (avoiding its multi-mailbox TX drain bug), masks `IRQ_CAN3` with
+Cortex-M7 `dsb`/`isb` barriers around `bus.write()` and ESR1 checks (`CanIrqGuard`), clears
+`FLEXCAN_CTRL2_MRP` and tightens TX mailbox masks `RXIMR[8..15]` in freeze mode, reclaims any
+overflow-spilled TX mailbox back to `TX_INACTIVE`, and counts both ring-full drops and
+hardware FIFO overflows (`FLEXCAN_IFLAG1_BUF7I`) via `canhw::rxDropped()` (printed on the
+1 Hz USB serial line as `, CAN rx dropped <n>`). Still requires the 10-minute 12-driver armed
+bench gate on the stand (`docs/calibration.md` section 2) confirming zero `driver_silent`
+faults and `CAN rx dropped 0`.
 
 ## D49. Large drum rope terminations take the rope and the jackscrew (amends D13 and the spec 4.1 item 3 wording; review 2026-12-01, D1M-2)
 
@@ -2534,13 +2552,19 @@ under the motor's torque).
   all four core side walls.
 
 **Fixed in parameters, BOM and docs:**
-- **VL53L1X timing (`DOG1-FIRMWARE-PI-SIM-APP-3`).** `TOF_TIMING_BUDGET_US` raised from
-  15000 to **33000 us** and `TOF_PERIOD_MS` from 20 to **40 ms** (25 Hz), satisfying the
-  VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard (and also valid in Short mode;
-  supersedes D24's 50 Hz / 15 ms and spec 4.1/4.3's 50 Hz / <30 ms latency; `docs/perception.md`,
-  `docs/spec.md` and D24 updated). Worst-case obstacle-to-data latency rises from ~35 ms to
-  **~73 ms** (40 ms period + 33 ms integration); at `GAIT_SPEED_MAX_MM_S = 600 mm/s` the extra
-  ~38 ms adds only **~23 mm** of travel out of the ~633 mm flat-ground trigger range (D24).
+- **VL53L1X timing & Short distance mode (`DOG1-FIRMWARE-PI-SIM-APP-3`, Council R2 `OPUS-2`).**
+  `TOF_TIMING_BUDGET_US` raised from 15000 to **33000 us**, `TOF_PERIOD_MS` from 20 to **40 ms**
+  (25 Hz), and `TOF_DISTANCE_MODE = "short"` made the single source of truth in `cad/parameters.py`
+  (validated by `firmware/gen_params.py` and enforced by compile-time `static_assert`s in
+  `firmware/lib/sensors_hw/src/tof_hw.cpp`). Satisfies the VL53L1X timing minimum plus 4 ms
+  inter-measurement guard; per the ST VL53L1X datasheet, Short mode reaches 136 cm dark /
+  135 cm in strong ambient light (covering the 733-965 mm nominal flat-ground slant return and
+  `OBSTACLE_RANGE_MAX = 1000 mm` outdoors), whereas Long mode drops to 73 cm in strong ambient
+  light and would trigger false C29 fail-safe stops outdoors (supersedes D24's 50 Hz / 15 ms /
+  Long mode and spec 4.1/4.3's 50 Hz / <30 ms latency; `docs/perception.md`, `docs/spec.md` and
+  D24 updated). Worst-case obstacle-to-data latency rises from ~35 ms to **~73 ms** (40 ms period
+  + 33 ms integration); at `GAIT_SPEED_MAX_MM_S = 600 mm/s` the extra ~38 ms adds only **~23 mm**
+  of travel out of the ~633 mm flat-ground trigger range (D24).
 - **BOM shortfalls (`DOG1-CAD-BOM-DOCS-1`, `-8`, `-12`).** Added the 22 mm OD x 0.9 mm wall
   pitch-shaft spacer tube, replaced retired `PRT-14425` with active `SparkFun PRT-17912`
   (150 mm flexible Qwiic-to-male-pin jumper) extended with 4 of the BOM's 200 mm
@@ -2555,11 +2579,15 @@ under the motor's torque).
   stray "forearm" typo. Totals (`bom/total.py`): **$2,370.53** as bought and **$2,425.53**
   with Pi 4 replacement (over the $2,200 D34 ceiling, D46 owner's call).
 - **Calibration, wiring, safety and assembly docs (`DOG1-CAD-BOM-DOCS-4`, `-9`, `-10`, `-11`,
-  `-13`).** Fixed `docs/calibration.md` section 3 from radians to degrees (`value_deg x 9.6 /
-  360`) matching `app/src/main.js` M25; removed `docs/wiring.md` section 8's live-stall
-  contradiction with section 7; documented the raw FSR ADC readout gap honestly in
-  `docs/calibration.md` section 5; removed `docs/safety.md:85`'s stale "slipping joint" claim;
-  and updated stale cross-references and elbow pin press directions.
+  `-13`, firmware R2/R3 handoffs).** Fixed `docs/calibration.md` section 3 from radians to
+  degrees (`value_deg x 9.6 / 360`) matching `app/src/main.js` M25; removed `docs/wiring.md`
+  section 8's live-stall contradiction with section 7; updated `docs/calibration.md` section 1
+  for `xdrive_config.py --cs-pin`, section 2 for `CAN rx dropped 0` + 10-minute 12-driver
+  CAN3 bench gate (D1E-16), section 4 for the mid-run BNO086 `RST` pulse recovery check, and
+  section 5 for the 1 Hz USB serial `, fsr <FL> <FR> <BL> <BR>` readout (`firmware/src/main.cpp`);
+  updated D25 ("Who drives") for no passive viewer auto-promotion on driver disconnect; removed
+  `docs/safety.md:85`'s stale "slipping joint" claim; and updated stale cross-references and
+  elbow pin press directions.
 
 **New owner-decision hold folded into D36/D47 (`DOG1-CAD-BOM-DOCS-5`, `-15`):**
 - **12-motor small-drum assembly Catch-22.** Monolithic 693 housings leave 11.0 / 29.0 mm past

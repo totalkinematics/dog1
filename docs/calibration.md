@@ -56,10 +56,11 @@ the board, and recovering it needs an ST-Link.
    to id 63 with no heartbeat; skip those two lines only if `odrv0.axis1` does not exist (the check stage reads
    axis1 only where it exists). The script also sets position control, passthrough input, CANSimple, 11-bit ids
    and the high-current motor type: all 0.5.1 defaults, set so a board changed by earlier bench work cannot pass
-   the check. The line before the encoder CS pin prints the board's own value: if it is not 7, set that value
-   back after this stage and save (note: `--stage check` below still compares `abs_spi_cs_gpio_pin == 7`, so on a
-   board whose factory CS pin is not 7, that single check line will read `False` — verify that it matches the
-   restored factory pin while every other line prints `True`). The watchdog is not in this stage: it would stop the calibration in step 3,
+   the check. The line before the encoder CS pin prints the board's own value: if it is not 7, re-run
+   `firmware/xdrive_config.py` with `--cs-pin <pin>` for both `--stage settings` and `--stage check`
+   (e.g. `uv run python firmware/xdrive_config.py NODE --commissioning --cs-pin <pin>` and
+   `--stage check --cs-pin <pin>`) so the board's factory CS pin is preserved and every check line prints
+   `True`. The watchdog is not in this stage: it would stop the calibration in step 3,
    which nothing feeds (D38). In the watchdog stage the timeout is set before the watchdog is enabled; 0.5.1's
    default timeout is 0 s, so the other order trips the axis at once.
 3. Reboot. Run the motor and encoder calibration with the motor unloaded (before the rope goes on):
@@ -75,7 +76,7 @@ the board, and recovering it needs an ST-Link.
 
    ```sh
    uv run python firmware/xdrive_config.py NODE --commissioning --stage watchdog
-   uv run python firmware/xdrive_config.py NODE --commissioning --stage check
+   uv run python firmware/xdrive_config.py NODE --commissioning --stage check   # add --cs-pin <pin> if factory CS != 7
    ```
 
    A `False` is a setting that did not stick: fix it before the board goes on the robot. From here on the axis
@@ -108,20 +109,25 @@ within +/-15 deg of the zero pose when the switch goes on.
 
 1. Logic only (`docs/wiring.md` section 7). USB serial on the Teensy prints
    once a second: `dog1 self-test ok, mode idle, rejected targets 0, CAN
-   frames dropped 0, imu ok, range sensor ok`. A `FAILED` self-test or a
-   missing sensor stops here. The dropped count climbs while no driver is on
+   frames dropped 0, CAN rx dropped 0, imu ok, range sensor ok, follow peak
+   0.000 rad node 0, fsr <FL> <FR> <BL> <BR>`. A `FAILED` self-test or a
+   missing sensor stops here. The TX dropped count climbs while no driver is on
    the bus: nothing acknowledges the frames.
 2. Start the app (`README.md`), connect to the robot. Telemetry shows mode
    `idle`, fault `none`, self-test `ok`.
 3. Connect the CAN bus and power the drivers. If any driver is silent the
    app shows the fault and its node id once you arm; fix wiring or the node
-   id before going on. Reset the Teensy: `CAN frames dropped` must stay at
-   0, in Idle and armed, and through ten cycles of arm, disarm, and a fault
-   (pull one driver's CAN lead) then Clear. The count shows only frames
-   refused with all 40 places full (8 transmit mailboxes and FlexCAN_T4's
-   32-frame queue); a frame that waits in the queue counts as sent. If it
-   climbs, the transmit queue overflows: note how fast, and do not trot until
-   it is fixed (the check's C7; Neon review 2026-12-02, M24).
+   id before going on. Reset the Teensy: `CAN frames dropped` and `CAN rx
+   dropped` must both stay at 0, in Idle and armed, through ten cycles of arm,
+   disarm, and a fault (pull one driver's CAN lead) then Clear, and across a
+   **10-minute armed bench run on the stand with all 12 drivers on CAN3**
+   confirming zero `driver_silent` faults and `CAN rx dropped 0` (D1E-16).
+   `CAN frames dropped` counts TX frames refused with all 40 places full (8
+   transmit mailboxes and FlexCAN_T4's 32-frame queue); a frame that waits in
+   the queue counts as sent. `CAN rx dropped` counts both SPSC RX ring-full
+   drops and FlexCAN3 hardware RX FIFO overflows (`BUF7I`). If either count
+   climbs, note how fast, and do not trot until it is fixed (the check's C7;
+   Neon review 2026-12-02, M24; D1E-16).
 4. Restart detection (D51), robot on its stand, disarmed. A driver whose
    heartbeats stop for a second or more has lost its turn, because a
    restarted driver sends none for 1.5 s. Three trials on one driver. After
@@ -204,19 +210,22 @@ Arm: the app must show fault `imu_stale` and nothing moves. Plug it back,
 reset the Teensy, and arm once to check it arms. Any arm that goes ahead with
 the IMU unplugged: stop (D45).
 
+Also run a **mid-run BNO086 reset recovery check** on the stand (drivers idle
+or armed on stand): momentarily ground the BNO086 `RST` pin (~10-50 ms) while
+the Teensy is running and confirm that IMU roll/pitch samples resume
+automatically via the firmware's non-blocking reset recovery without rebooting
+the Teensy.
+
 ---
 
 ## 5. Foot contact sensors
 
-1. **Open gap (raw FSR ADC readout):** the current firmware
-   (`firmware/src/main.cpp`) reads `analogRead(kFsr[l])` internally but does
-   not yet print the raw 12-bit counts on USB serial or in binary telemetry
-   (only the 4 boolean contact flags are sent). Until a raw `fsr` print is
-   added to the 1 Hz USB serial line, check with feet off the ground that
-   all four contact lights stay **off** (under 400 counts) — or measure the
-   divider voltage on Teensy pins A0-A3 with a DMM (`counts = V / 3.3 *
-   4095`) to read each foot's unloaded zero. Record each zero once measured
-   (section 0: not yet loaded by the firmware).
+1. With the feet off the ground, read each foot's unloaded raw 12-bit ADC
+   count directly from the Teensy's 1 Hz USB serial line, which ends with
+   `, fsr <FL> <FR> <BL> <BR>` (`firmware/src/main.cpp`). Check that all four
+   unloaded counts stay well under 400 and all four contact lights in the app
+   stay **off**, and record each foot's unloaded **zero** (section 0: storing
+   the zeros in firmware is still to do).
 2. Press each foot with your hand: the app's contact light comes on above
    **400** counts over the zero and goes off below **200** (D24).
 3. If a foot reads high with no load, the bolt clamp is preloading the pad
