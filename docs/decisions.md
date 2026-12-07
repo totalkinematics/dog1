@@ -2524,8 +2524,12 @@ under the motor's torque).
   VL53L1X Long-mode 33 ms minimum + 4 ms inter-measurement guard (and also valid in Short mode;
   `docs/perception.md` updated).
 - **BOM shortfalls (`DOG1-CAD-BOM-DOCS-1`, `-8`, `-12`).** Added the 22 mm OD x 0.9 mm wall
-  pitch-shaft spacer tube, upgraded the VL53L1X Qwiic cable from 150 to 300 mm (`PRT-17259`),
-  added 200 mm female-to-female Dupont jumpers for the 8-wire SPI0 BNO086 IMU, bumped DIN 125
+  pitch-shaft spacer tube, replaced retired `PRT-14425` with active `SparkFun PRT-17912`
+  (150 mm flexible Qwiic-to-male-pin jumper) extended with 4 of the BOM's 200 mm
+  female-to-female Dupont jumpers (heat-shrunk inline) for a 350 mm Qwiic-to-female-socket
+  VL53L1X lead mating with Teensy 4.1 male headers, added the 40-pack of 200 mm
+  female-to-female Dupont jumpers covering the 8-wire SPI0 BNO086 IMU, VL53L1X extension,
+  UART3 and fan leads, bumped DIN 125
   M3 washers to qty 2 (200 >= 128 needed), added dedicated M3 x 8, M3 x 10 and M3 x 25/30
   socket-head screw packs, added the mandatory 5 mm silver-steel drill rod (D56), specified the
   DIN 705 20 x 32 x 14 mm shaft collar and bumped the 20 mm x 300 mm pitch-shaft bar to qty 2

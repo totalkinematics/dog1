@@ -383,13 +383,31 @@ def test_bom_covers_spacers_qwiic_imu_washers_screws_and_test_rod():
     spacer_rows = [r for r in rows if "22 mm OD" in r["part"] and "spacer" in r["part"].lower()]
     assert len(spacer_rows) == 1, "missing 22 mm OD pitch-shaft spacer tube in BOM"
 
-    # VL53L1X Qwiic cable >= 300 mm (not 150 mm) and separate 8-wire SPI jumper wiring for BNO086 IMU (DOG1-CAD-BOM-DOCS-8).
+    # VL53L1X Qwiic harness: verified active SKU PRT-17912 (150 mm JST-SH to 4x male pins, replacing retired PRT-14425
+    # and mis-cited 100 mm JST-SH-to-JST-SH PRT-17259) extended with 4x 200 mm female-to-female Dupont jumpers from the
+    # 40-pack for a 350 mm (>= 300 mm) Qwiic-to-female-socket lead mating directly with Teensy 4.1's 2.54 mm male headers
+    # (DOG1-CAD-BOM-DOCS-8, Council R1 CARBON-1).
+    assert "PRT-17259" not in parts_text and "17259" not in "\n".join(r["link"] for r in rows), (
+        "mis-cited 100 mm Qwiic-to-Qwiic PRT-17259 still present in bom.csv"
+    )
     qwiic_rows = [r for r in rows if "qwiic cable" in r["part"].lower()]
-    assert len(qwiic_rows) == 1 and "300 mm" in qwiic_rows[0]["part"], qwiic_rows
-    assert "150 mm" not in qwiic_rows[0]["part"]
+    assert len(qwiic_rows) == 1, qwiic_rows
+    qrow = qwiic_rows[0]
+    assert "PRT-17912" in qrow["part"] and "150 mm" in qrow["part"], qrow
+    assert qrow["link"].rstrip("/").endswith("/17912"), qrow["link"]
+    dupont_rows = [r for r in rows if "female-to-female dupont" in r["part"].lower()]
+    assert len(dupont_rows) == 1 and "200 mm" in dupont_rows[0]["part"], dupont_rows
+    assert int(dupont_rows[0]["qty"]) * 40 >= 8 + 3 + 2 + 4  # BNO086 SPI (8) + UART3 (3) + fan (2) + VL53L1X ext (4)
+    harness_mm = 150 + 200
+    assert harness_mm >= 300 and "350 mm" in qrow["note"], qrow["note"]
     assert any("bno086" in r["note"].lower() and "spi" in r["note"].lower() for r in rows), (
         "missing 8-wire SPI jumper/wire entry for BNO086 IMU"
     )
+    wir_txt = (root / "docs" / "wiring.md").read_text()
+    dec_txt = (root / "docs" / "decisions.md").read_text()
+    assert "PRT-17259" not in wir_txt, "mis-cited PRT-17259 still in docs/wiring.md"
+    assert "PRT-17259" not in dec_txt, "mis-cited PRT-17259 still in docs/decisions.md"
+    assert "PRT-17912" in wir_txt and "350 mm" in wir_txt, "docs/wiring.md must document PRT-17912 + 4x 200 mm Dupont (350 mm)"
 
     # DIN 125 M3 flat washers: 72 jackscrews + 48 motors + 8 foot clamps = 128 needed -> qty >= 2 (200 pack).
     washer_rows = [r for r in rows if "m3 flat washers din 125" in r["part"].lower()]

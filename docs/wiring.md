@@ -202,11 +202,17 @@ in the front core half (D8). `docs/calibration.md` checks the axis signs.
 | SCL | pin 19 (SCL0) |
 | 3V3, GND | 3.3 V, GND |
 
-It sits on the ToF bracket on the front end wall. Use the BOM's **300 mm**
-Qwiic-to-pin cable (`PRT-17259`; a 150 mm cable is too short) and route it
-straight through the aligned ToF cable slot in the `tof_mount` flange and
-front core end wall (inside the hip block's ToF notch), back through the
-core cavity, and up through the e-box floor harness slot to the Teensy.
+It sits on the ToF bracket on the front end wall. Plug the BOM's **150 mm**
+Qwiic breadboard jumper (`SparkFun PRT-17912`, 4-pin JST-SH to 4x 2.54 mm male
+pins: Black = GND, Red = 3.3 V, Blue = SDA, Yellow = SCL; active replacement
+for retired `PRT-14425`) into **4 of the BOM's 200 mm female-to-female Dupont
+jumper wires** and sleeve the inline pin-to-socket joint with heat-shrink
+tubing to make a **350 mm** Qwiic-to-female-socket harness (a bare 150 mm
+cable is too short for the ~205–235 mm routed run, and the female sockets mate
+directly with the Teensy 4.1's 2.54 mm male pin headers). Route it straight
+through the aligned ToF cable slot in the `tof_mount` flange and front core
+end wall (inside the hip block's ToF notch), back through the core cavity, and
+up through the e-box floor harness slot to the Teensy.
 Route each leg's 24 V drops, CAN twisted pair, and sleeved FSR tail out of
 the core through its corner's side-wall leg harness pass-through cutout
 (`x = +/-130 mm, z = 31 mm`).
