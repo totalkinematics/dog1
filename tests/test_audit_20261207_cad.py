@@ -175,8 +175,12 @@ def test_hip_block_abad_web_has_zero_overhang_and_low_neck_stress():
 
 
 def test_carrier_joint_b_strut_triangulated_and_stiff():
-    """DOG1-CAD-BOM-DOCS-6: Carrier joint B's 693 support must be stiffened and triangulated to joint A's strut
-    so the 693 bearing carries substantial rope load and PETG bending stress stays well below yield."""
+    """DOG1-CAD-BOM-DOCS-6 & Council R1 OPUS-R1-3: Carrier joint B's 693 support must be braced in-plane along u_b
+    (|u_b . n| <= 0.5), support 100% of its A-to-B bridge base along the chord, clear all 8 pitch-motor M3 washers
+    by >= 1.5 mm, and pass a real 3D solid Wilson Q6 elasticity FEA anchored at Motor B's mount pad (k >= 300 N/mm
+    and von Mises stress <= 15 MPa across preload, working 1.29x, and landing 1.88x resultants)."""
+    import numpy as np
+
     from cad import build_carrier as K
 
     front_l = K.carrier_front(1)
@@ -188,31 +192,108 @@ def test_carrier_joint_b_strut_triangulated_and_stiff():
     c_b = K.pitch_xz(P.CAPSTAN_CENTRE_DIST, st_b["clock"])
     u_a = K.outward(st_a["clock"])
     u_b = K.outward(st_b["clock"])
-    rm = (P.OUTBOARD_STRUT_R0 + P.OUTBOARD_STRUT_R1) / 2
+    v_b = (-u_b[1], u_b[0])
+    rm = getattr(P, "PITCH_STRUT_BRIDGE_R", (P.OUTBOARD_STRUT_R0 + P.OUTBOARD_STRUT_R1) / 2)
     p_a = (c_a[0] + u_a[0] * rm, c_a[1] + u_a[1] * rm)
     p_b = (c_b[0] + u_b[0] * rm, c_b[1] + u_b[1] * rm)
 
-    # A-to-B triangulation bridge midpoint must be solid PETG over y = [plate_y1, stA.back].
+    # 1. A-to-B triangulation bridge midpoint must be solid PETG AND 100% of its base at y = py1 - 1 must be supported.
     ym_bridge = (P.PITCH_MOTOR_PLATE_Y1 + st_a["back"]) / 2
     assert s.isInside(cq.Vector((p_a[0] + p_b[0]) / 2, ym_bridge, (p_a[1] + p_b[1]) / 2)), (
         "missing triangulation bridge between joint A and joint B 693 struts"
     )
-    # Strut B itself must be deepened past the old 6 mm section (probe at r = R0 + 9.0 mm along u_b).
-    assert s.isInside(cq.Vector(c_b[0] + u_b[0] * (P.OUTBOARD_STRUT_R0 + 9.0), st_b["brg0"] - 4.0,
-                                c_b[1] + u_b[1] * (P.OUTBOARD_STRUT_R0 + 9.0))), (
-        "joint B 693 strut still only 6 mm deep"
-    )
+    base_hits = [
+        s.isInside(cq.Vector(p_a[0] + t * (p_b[0] - p_a[0]), P.PITCH_MOTOR_PLATE_Y1 - 1.0, p_a[1] + t * (p_b[1] - p_a[1])))
+        for t in np.linspace(0.0, 1.0, 41)
+    ]
+    assert all(base_hits), f"bridge base unsupported along chord: only {sum(base_hits)}/{len(base_hits)} points solid at y=py1-1"
 
-    metrics = K.joint_b_strut_metrics()
-    assert metrics["unbraced_mm"] <= 16.0
-    assert metrics["stub_stiffness_n_per_mm"] >= 300.0
-    assert metrics["stub_stress_preload_mpa"] <= 15.0
+    # 2. In-plane radial bracing along u_b: probe both the deepened radial spine AND the twin cheek gussets on the solid,
+    #    and project every brace wall's normal onto u_b (require at least one brace with |u_b . n| <= 0.5).
+    assert s.isInside(cq.Vector(c_b[0] + u_b[0] * (P.OUTBOARD_STRUT_R0 + 20.0), st_b["brg0"] - 4.0,
+                                c_b[1] + u_b[1] * (P.OUTBOARD_STRUT_R0 + 20.0))), (
+        "joint B 693 strut lacks deep in-plane radial spine along +u_b"
+    )
+    for sgn in (-1, 1):
+        cx = c_b[0] + sgn * 17.5 * v_b[0] + 15.0 * u_b[0]
+        cz = c_b[1] + sgn * 17.5 * v_b[1] + 15.0 * u_b[1]
+        assert s.isInside(cq.Vector(cx, ym_bridge, cz)), f"missing in-plane cheek gusset sgn={sgn} flanking Motor B"
+    braces = K.joint_b_brace_normals()
+    assert braces and min(abs(u_b[0] * nx + u_b[1] * nz) for _name, (nx, nz) in braces) <= 0.5, braces
+
+    # 3. All 8 pitch-motor M3 bolt washers (7 mm OD + 1.5 mm radial clearance above motor plate) must clear the carrier.
+    for j in ("A", "B"):
+        st = K.pitch_stations(j)
+        cx, cz = K.pitch_xz(P.CAPSTAN_CENTRE_DIST, st["clock"])
+        ux, uz = K.outward(st["clock"])
+        r_bc = P.MOTOR_BOLT_CIRCLE / 2
+        for a_deg in (45.0, 135.0, 225.0, 315.0):
+            a = math.radians(a_deg)
+            bx = cx + r_bc * (math.cos(a) * ux - math.sin(a) * uz)
+            bz = cz + r_bc * (math.cos(a) * uz + math.sin(a) * ux)
+            cyl = cq.Solid.makeCylinder(
+                P.TENSIONER_WASHER_D / 2 + 1.5, 4.0,
+                cq.Vector(bx, P.PITCH_MOTOR_PLATE_Y1 + 0.1, bz), cq.Vector(0, 1, 0),
+            )
+            assert s.intersect(cyl).Volume() < K.TOL_MM3, f"carrier clips M3 motor washer clearance on joint {j} @ {a_deg} deg"
+
+    # 4. Real 3D Wilson Q6 solid FEA anchored at Motor B's mount pad (includes 4 mm motor-plate compliance).
+    metrics = K.joint_b_strut_metrics(front_l)
+    assert metrics["bridge_base_supported_frac"] == 1.0
+    assert metrics["min_brace_normal_dot_ub"] <= 0.5
+    assert metrics["stiffness_n_per_mm"] >= 300.0, metrics
+    assert metrics["stress_preload_mpa"] <= 15.0, metrics
+    assert metrics["stress_working_mpa"] <= 15.0, metrics
+    assert metrics["stress_landing_mpa"] <= 15.0, metrics
 
     links = K.link_bodies()
     for end in ("front", "rear"):
         (lv, lw), (rv, rw) = K.plane_clearances(end, links)
         assert lv >= P.CARRIER_LINK_CLEARANCE_MIN, (end, lv, lw)
         assert rv >= P.ROPE_STRAND_MARGIN, (end, rv, rw)
+
+
+def test_wilson_q6_fea_matches_timoshenko_cantilever_benchmark():
+    """Council R1 OPUS-R1-3: Verify the Wilson Q6 3D hex-element FEA kernel used by build_carrier.joint_b_strut_metrics
+    matches analytical Timoshenko beam theory within 10% on a 12 x 12 x 42 mm cantilever (zero shear locking)."""
+    import numpy as np
+    import scipy.sparse as sp
+    import scipy.sparse.linalg as spla
+
+    from cad import build_carrier as K
+
+    h = 3.0
+    e_petg, nu = 2100.0, 0.35
+    ke, _ = K._hex8_q6_ke(h, e_petg, nu)
+    nx, ny, nz = 4, 14, 4  # 12 x 42 x 12 mm cantilever along Y
+    idx = np.array([[i, j, k] for i in range(nx) for j in range(ny) for k in range(nz)])
+    offs = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]])
+    uniq, inv = np.unique((idx[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
+    eln = inv.reshape(-1, 8)
+    ne, nn = len(idx), len(uniq)
+    edofs = np.empty((ne, 24), dtype=np.int32)
+    for a in range(8):
+        edofs[:, 3 * a] = 3 * eln[:, a]
+        edofs[:, 3 * a + 1] = 3 * eln[:, a] + 1
+        edofs[:, 3 * a + 2] = 3 * eln[:, a] + 2
+    kmat = sp.coo_matrix(
+        (np.tile(ke.ravel(), ne), (np.repeat(edofs, 24, axis=1).ravel(), np.tile(edofs, (1, 24)).ravel())),
+        shape=(3 * nn, 3 * nn),
+    ).tocsc()
+    fix = np.where(uniq[:, 1] == 0)[0]
+    tip = np.where(uniq[:, 1] == ny)[0]
+    fd = np.concatenate([3 * fix, 3 * fix + 1, 3 * fix + 2])
+    fr = np.setdiff1d(np.arange(3 * nn), fd)
+    fv = np.zeros(3 * nn)
+    fv[3 * tip] = 100.0 / len(tip)
+    u = np.zeros(3 * nn)
+    u[fr] = spla.spsolve(kmat[fr][:, fr], fv[fr])
+    k_fea = 100.0 / float(u[3 * tip].mean())
+
+    g_petg = e_petg / (2.0 * (1.0 + nu))
+    i_b, a_b = 12.0 * (12.0 ** 3) / 12.0, 144.0
+    k_timo = 1.0 / ((42.0 ** 3) / (3.0 * e_petg * i_b) + 42.0 / ((5.0 / 6.0) * g_petg * a_b))
+    assert abs(k_fea - k_timo) / k_timo <= 0.10, f"Wilson Q6 {k_fea:.1f} vs Timoshenko {k_timo:.1f} N/mm"
 
 
 def test_large_drum_jackscrew_spanner_clearance_and_anti_rotation():

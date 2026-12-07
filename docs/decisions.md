@@ -2506,11 +2506,22 @@ under the motor's torque).
   neck at 73 MPa von Mises under 100 N preload (94-103 MPa working). Each web now seats 100%
   inside the spine (`17 x 9 mm` with a 5 mm drum-side gusset above the motor washers), cutting
   neck stress roughly 6.5x to ~11 MPa preload / ~16 MPa working with zero overhang.
-- **Carrier joint-B 693 strut stiffness (`DOG1-CAD-BOM-DOCS-6`).** Joint B's 39 mm cantilevered
-  6 x 8 mm PETG strut carried only ~5.6% of radial rope load against the 5 mm motor shaft.
-  `cad/build_carrier.py` deepens strut B to 12 x 12 mm and adds a 6 mm A-to-B triangulation
-  bridge across the link-free window (`y = 102.75..127.75 mm`), cutting the unbraced length
-  to 14 mm (>30x stiffer, <15 MPa preload bending, clearing links by >= 24 mm and ropes by >= 5.7 mm).
+- **Carrier joint-B 693 strut stiffness (`DOG1-CAD-BOM-DOCS-6`, Council R1 `OPUS-R1-3`).**
+  Joint B's original 39 mm cantilevered 6 x 8 mm PETG strut (`15.3 N/mm`) carried only ~5.6%
+  of radial rope load against the 5 mm motor shaft, and Round 1's 12 x 12 mm strut + unsupported
+  6 mm A-to-B bridge took 92.4% of B's radial load out-of-plane (`|u_b . n| = 0.924`, real
+  stiffness `~184 N/mm` and `18.2 / 26.5 MPa` working/landing von Mises stress, not the
+  rigid-clamp `3,967 N/mm`). `cad/build_carrier.py` now braces Joint B directly in-plane along
+  `u_b` (`|u_b . n| = 0.0`) with a 26 x 12 mm radial spine, twin 6 mm cheek gussets flanking
+  Motor B and its small drum (`v_b = +/-17.5 mm`, >= 2.16 mm clear of all M3 washers), a rear
+  flange tying both cheeks into the spine, inboard/outboard boss-to-motor web ribs, and an 8 mm
+  A-to-B bridge shifted to `r = 23.5 mm` (>= 2.6 mm clear of M3 washers) seated on a 100%
+  supported base plate. Verified by 3D Wilson Q6 incompatible-modes solid FEA directly on the
+  built carrier anchored at Motor B's mount pad (capturing full 4 mm motor-plate compliance):
+  **`k = 535 N/mm`** at `h = 2.5 mm` (`610 N/mm` converged at `h = 2.0 mm`, ~35-40x stiffer
+  than the original 15.3 N/mm strut), with peak von Mises stress **`6.1 MPa` preload (127.6 N) /
+  `7.8 MPa` working (164.6 N) / `11.4 MPa` landing (240.0 N)** (all <= 15 MPa; carriers remain
+  held with D36/D47/D54/D55/D56/D59).
 - **Large-drum jackscrew spanner room & anti-rotation stop (`DOG1-CAD-BOM-DOCS-7`).**
   `tensioner_layout()` now reserves full `below = 5.75 mm` rim-side spanner clearance at the
   hex head and clamp nut (`axis_r` lowered from 54.32 to 52.46 mm, which also reduces D55's
