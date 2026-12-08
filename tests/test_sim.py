@@ -55,6 +55,7 @@ def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch
     from cad import parameters as P
     from sim import dog1_sim as S
     from sim import firmware_lib as fw
+    from sim.sim_server import body_tilt_rad
 
     hold_steps = 5
     torque = P.MOTOR_KT_NM_PER_A * P.DRIVER_CURRENT_LIM_A * P.CAPSTAN_RATIO * P.CAPSTAN_EFFICIENCY  # 8.66 Nm
@@ -124,7 +125,7 @@ def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch
             if t % int(P.TOF_PERIOD_MS) == 0:
                 r = float(data.sensor("tof_low").data[0])  # every ray must hit the floor: a miss blocks walking
                 rays.append((r * 1000.0, fw.obstacle_threshold(ctl.pitch_up)))
-        s.motion(t, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[j]), j + 1)
+        s.motion(t, body_tilt_rad(ctl.roll, ctl.pitch_up), float(err[j]), j + 1)
         assert s.update(t) == 1, (t, s.fault(), s.fault_node())
     assert peak < P.FOLLOW_ERROR_MAX_RAD, peak
     assert len(rays) >= 4000 // int(P.TOF_PERIOD_MS) and all(r >= th for r, th in rays), min(r - th for r, th in rays)
@@ -402,3 +403,79 @@ def test_r16_sim_parity_tick0_tilt_and_finite_checks():
         finally:
             a.close()
             b.close()
+
+
+def test_sim_server_start_raises_timeout_and_cleans_up_when_ready_wait_times_out(monkeypatch):
+    """CARBON-R16-5: SimServer.start() must check the boolean return of self.robot.ready.wait(120)
+    and raise TimeoutError (cleaning up thread and socketpair) when wait() returns False even if
+    self.robot.error is None, while still raising RuntimeError when self.robot.error is set."""
+    import asyncio
+    import os
+    import threading
+
+    from sim import sim_server as SS
+
+    class FakeReady:
+        def __init__(self, result: bool):
+            self._result = result
+            self.waits = []
+
+        def wait(self, timeout=None):
+            self.waits.append(timeout)
+            return self._result
+
+    created = []
+
+    def make_fake_robot(wait_result: bool, error: str | None = None):
+        class FakeRobot:
+            def __init__(self, link, publish, fps=SS.DEFAULT_FPS, obstacle_mm=None):
+                self.link = link
+                self.link_fd = link.fileno()
+                self.ready = FakeReady(wait_result)
+                self.error = error
+                self.stop_event = threading.Event()
+                self.started = False
+                self.joined = False
+                created.append(self)
+
+            def start(self):
+                self.started = True
+
+            def join(self, timeout=None):
+                self.joined = True
+
+        return FakeRobot
+
+    async def body():
+        # (1) ready.wait(120) returns False with error=None -> TimeoutError + full cleanup
+        created.clear()
+        monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=False, error=None))
+        srv = SS.SimServer(fps=0.0)
+        try:
+            with pytest.raises(TimeoutError):
+                await srv.start()
+        finally:
+            await srv.stop()
+        assert len(created) == 1
+        bot = created[0]
+        assert bot.started is True and bot.ready.waits == [120]
+        assert bot.stop_event.is_set() and bot.joined is True
+        assert srv.server is None and srv.bridge is None and srv.robot is None and srv._socks is None
+        with pytest.raises(OSError):
+            os.fstat(bot.link_fd)  # socketpair closed cleanly
+
+        # (2) self.robot.error set -> still raises RuntimeError + full cleanup
+        created.clear()
+        monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=True, error="RuntimeError: EGL boom"))
+        srv2 = SS.SimServer(fps=0.0)
+        try:
+            with pytest.raises(RuntimeError, match="EGL boom"):
+                await srv2.start()
+        finally:
+            await srv2.stop()
+        assert srv2.server is None and srv2.bridge is None and srv2.robot is None and srv2._socks is None
+        assert created[0].stop_event.is_set() and created[0].joined is True
+        with pytest.raises(OSError):
+            os.fstat(created[0].link_fd)
+
+    asyncio.run(body())

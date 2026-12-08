@@ -1827,20 +1827,23 @@ int main() {
 # ---------------------------------------------------------------------------
 
 def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
-    """NEON-1 / OPUS-2 / OPUS-3 / OPUS-R16-1 / NEON-R16-1: can_hw.cpp must use single-MB9
-    strict-FIFO TX from its 64-slot ring (never calling bus.write(), shrinking unused vendor TX
-    storage to TX_SIZE_2), reserve MB8 permanently TX_INACTIVE with double TX_INACTIVE writes
-    after every MB9 activation per i.MX RT1062 FlexCAN erratum ERR005829, mask IRQ_CAN3 around
-    all TX state and Bus-Off checks, recover from vendor-stolen IFLAG, clear CTRL2[MRP] in freeze
-    mode, tighten RXIMR[8..15], wrap the CAN3 ISR to count BUF7I hardware FIFO overflows and
-    reclaim spilled RX_FULL mailboxes (MB9..15, never MB8), count ring-full RX drops, and report
-    canhw::rxDropped() on the 1 Hz USB serial line."""
+    """NEON-1 / OPUS-2 / OPUS-3 / OPUS-R16-1 / NEON-R16-1 / CARBON-R16-1: can_hw.cpp must use
+    single-MB9 strict-FIFO TX from its 64-slot ring (never calling bus.write(), shrinking unused
+    vendor TX storage to TX_SIZE_2), reserve MB8 permanently TX_INACTIVE with double TX_INACTIVE
+    writes after every MB9 activation per i.MX RT1062 FlexCAN erratum ERR005829, clear MCR[AEN]
+    in freeze mode and never write TX_ABORT per i.MX RT1062 FlexCAN erratum ERR009527, mask
+    IRQ_CAN3 around all TX state and Bus-Off checks, recover from vendor-stolen IFLAG, clear
+    CTRL2[MRP] in freeze mode, tighten RXIMR[8..15], wrap the CAN3 ISR to count BUF7I hardware
+    FIFO overflows and reclaim spilled RX_FULL mailboxes (MB9..15, never MB8), count ring-full
+    RX drops, and report canhw::rxDropped() on the 1 Hz USB serial line."""
     src = (ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp").read_text()
     assert "TX_SIZE_2" in src and "TX_SIZE_32" not in src
     assert "bus.write(" not in src, "can_hw.cpp must not call FlexCAN_T4::write()"
     q_match = re.search(r"kTxQueueSize\s*=\s*(\d+)u;", src)
     assert q_match and int(q_match.group(1)) >= 64, src
     assert "ERR005829" in src
+    assert "ERR009527" in src
+    assert "FLEXCAN_MB_CODE_TX_ABORT" not in src, "TX_ABORT triggers i.MX RT1062 erratum ERR009527"
     assert "enableFIFO()" in src
     assert "enableFIFOInterrupt()" in src
     assert "onReceive(" in src
@@ -1892,8 +1895,10 @@ namespace can_spy {
 struct FakeMcr {
   uint32_t val = 15u;  // MAXMB = 15 -> 16 mailboxes (MB0..MB15)
   bool everFrozen = false;
+  bool aenModifiedOutsideFreeze = false;
   operator uint32_t() const { return val; }
   FakeMcr& operator|=(uint32_t m) {
+    if ((m & FLEXCAN_MCR_AEN) != 0u && (val & FLEXCAN_MCR_FRZ_ACK) == 0u) aenModifiedOutsideFreeze = true;
     val |= m;
     if ((val & (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) == (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) {
       val |= FLEXCAN_MCR_FRZ_ACK;
@@ -1902,6 +1907,7 @@ struct FakeMcr {
     return *this;
   }
   FakeMcr& operator&=(uint32_t m) {
+    if ((~m & FLEXCAN_MCR_AEN) != 0u && (val & FLEXCAN_MCR_FRZ_ACK) == 0u) aenModifiedOutsideFreeze = true;
     val &= m;
     if ((val & FLEXCAN_MCR_HALT) == 0u) val &= ~FLEXCAN_MCR_FRZ_ACK;
     return *this;
@@ -2014,6 +2020,7 @@ class FlexCAN_T4 {
   void begin() {
     _VectorsRam[16 + IRQ_CAN3] = can_spy::fakeOrigCan3Isr;
     can_spy::gMcr |= (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT);
+    can_spy::gMcr |= FLEXCAN_MCR_AEN;      // FlexCAN_T4::begin() sets MCR[AEN]=1 (FlexCAN_T4.tpp:166)
     can_spy::gCtrl2 |= FLEXCAN_CTRL2_MRP;  // FlexCAN_T4::begin() sets MRP=1
     can_spy::gMcr &= ~FLEXCAN_MCR_HALT;
     can_spy::gIrqEnabled = true;
@@ -2122,9 +2129,12 @@ int main() {
   CHECK(can_spy::gFifoEnabled && can_spy::gFifoIntEnabled, "RX FIFO + interrupt not enabled");
   CHECK(can_spy::gRxHandler != nullptr, "FIFO onReceive handler not registered");
 
-  // NEON-1 + OPUS-R16-1: CTRL2[MRP] cleared in freeze, freeze exited, TX MB RXIMR tightened,
-  // and IMASK1[15:8] enables ONLY MB9 (MB8 reserved ERR005829 dummy, MB10..15 unused).
+  // NEON-1 + OPUS-R16-1 + CARBON-R16-1: CTRL2[MRP] and MCR[AEN] (ERR009527) cleared in freeze,
+  // freeze exited, TX MB RXIMR tightened, and IMASK1[15:8] enables ONLY MB9 (MB8 reserved ERR005829 dummy).
   CHECK(!can_spy::gCtrl2.modifiedOutsideFreeze, "CTRL2 modified outside FlexCAN freeze mode");
+  CHECK(!can_spy::gMcr.aenModifiedOutsideFreeze, "MCR[AEN] modified outside FlexCAN freeze mode");
+  CHECK((static_cast<uint32_t>(can_spy::gMcr) & FLEXCAN_MCR_AEN) == 0u,
+        "MCR[AEN] must be cleared in freeze mode (NXP ERR009527)");
   CHECK((static_cast<uint32_t>(can_spy::gCtrl2) & FLEXCAN_CTRL2_MRP) == 0u, "CTRL2[MRP] must be cleared");
   CHECK((static_cast<uint32_t>(can_spy::gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u, "must exit freeze mode after CTRL2 update");
   CHECK((can_spy::gImask1 & 0x0000FF00u) == (1u << 9), "IMASK1[15:8] must enable only MB9 (not MB8 or MB10..15)");
@@ -2230,25 +2240,28 @@ int main() {
     CHECK(FLEXCAN_get_code(can_spy::gMbCs[mb]) == FLEXCAN_MB_CODE_TX_INACTIVE, "MB10..15 must remain inactive");
   }
 
-  // Simulate abortTx() on Mode::Fault followed by estopAll(): stale queued clear2/cl1 are discarded,
-  // active MB9 gets TX_ABORT, ISR handles TX_ABORT without passing MB9 IFLAG to FlexCAN_T4, and pumps estop!
+  // CARBON-R16-1 (NXP ERR009527): Simulate abortTx() on Mode::Fault followed by estopAll():
+  // stale queued clear2/cl1 are discarded, active MB9 stays TX_ONCE (NEVER written TX_ABORT!)
+  // to finish its <=130 us wire frame, and its completion ISR pumps estop1..2 immediately in FIFO order!
   dog1::canhw::abortTx();
-  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_ABORT, "abortTx() must write TX_ABORT to active MB9");
-  CHECK(!dog1::canhw::txIdle(), "txIdle() must remain false while TX_ABORT is pending");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_ONCE,
+        "abortTx() must leave active MB9 TX_ONCE to finish without TX_ABORT (ERR009527)");
+  CHECK(!dog1::canhw::txIdle(), "txIdle() must remain false while in-flight MB9 frame finishes");
   dog1::odrive::Frame estop1{};
   estop1.id = (1u << 5) | 0x02u;
   estop1.len = 0;
   dog1::odrive::Frame estop2{};
   estop2.id = (2u << 5) | 0x02u;
   estop2.len = 0;
-  CHECK(dog1::canhw::write(estop1) && dog1::canhw::write(estop2), "estop frames queue cleanly behind aborting MB9");
+  CHECK(dog1::canhw::write(estop1) && dog1::canhw::write(estop2), "estop frames queue cleanly behind in-flight MB9");
 
-  // Hardware completes abort on MB9 (CODE stays TX_ABORT, sets IFLAG1[9]).
+  // Hardware finishes in-flight clear1 on MB9 (CODE -> TX_INACTIVE, sets IFLAG1[9]).
   can_spy::gOrigIsrSawMb9Flag = false;
+  can_spy::gMbCs[9].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE));
   can_spy::gHwIflag1.hwSet(1UL << 9);
   _VectorsRam[16 + IRQ_CAN3]();
   CHECK(!can_spy::gOrigIsrSawMb9Flag, "can3IsrWrapper must consume MB9 IFLAG before chaining to FlexCAN_T4");
-  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_ONCE, "ISR must pump estop1 after abort");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_ONCE, "ISR must pump estop1 immediately after in-flight frame");
   CHECK((can_spy::gMbId[9] >> 18) == estop1.id, "estop1 must be transmitted next (not stale clear2/cl1)");
   CHECK(!dog1::canhw::txIdle(), "txIdle() false while estop1 transmitting and estop2 queued");
 
@@ -2290,13 +2303,30 @@ int main() {
   _VectorsRam[16 + IRQ_CAN3]();
   CHECK(dog1::canhw::txIdle(), "txIdle() must be true after fC completes");
 
-  // Verify ERR005829 CS write log invariants across every write() and ISR activation:
-  // - MB8 is NEVER written with anything other than TX_INACTIVE.
+  // CARBON-R16-1: abortTx() also reclaims MB9 immediately when IFLAG1[9] is already set (or MB9 is RX_EMPTY).
+  CHECK(dog1::canhw::write(fA) && dog1::canhw::write(fB), "re-arm MB9 + queue fB");
+  can_spy::gMbCs[9].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE));
+  can_spy::gHwIflag1.hwSet(1UL << 9);
+  dog1::canhw::abortTx();
+  CHECK((static_cast<uint32_t>(can_spy::gHwIflag1) & (1UL << 9)) == 0u, "abortTx() must clear completed IFLAG1[9]");
+  CHECK(dog1::canhw::txIdle(), "abortTx() must reclaim already-completed MB9 immediately");
+  CHECK(dog1::canhw::write(estop1), "estop1 loads directly into reclaimed idle MB9");
+  CHECK((can_spy::gMbId[9] >> 18) == estop1.id, "estop1 must take MB9 directly (stale fB discarded)");
+  // Simulate RTR completion with IFLAG already cleared (RX_EMPTY) -> abortTx() reclaims to TX_INACTIVE.
+  can_spy::gMbCs[9].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_EMPTY));
+  dog1::canhw::abortTx();
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_INACTIVE && dog1::canhw::txIdle(),
+        "abortTx() must reclaim non-TX_ONCE MB9 (e.g. RX_EMPTY) to TX_INACTIVE");
+
+  // Verify ERR005829 + ERR009527 CS write log invariants across every write(), abortTx(), and ISR activation:
+  // - TX_ABORT (0b1001) is NEVER written to any mailbox (ERR009527).
+  // - MB8 is NEVER written with anything other than TX_INACTIVE (ERR005829).
   // - TX_ONCE is ONLY ever written to MB9.
   // - Every single (MB9, TX_ONCE) is immediately followed by exactly two (MB8, TX_INACTIVE) writes.
   int txOnceCount = 0;
   for (size_t i = 0; i < can_spy::gCsLog.size(); ++i) {
     const auto& e = can_spy::gCsLog[i];
+    CHECK(e.code != FLEXCAN_MB_CODE_TX_ABORT, "TX_ABORT must never be written to any mailbox (ERR009527)");
     if (e.mb == 8u) {
       CHECK(e.code == FLEXCAN_MB_CODE_TX_INACTIVE, "MB8 must only ever be written TX_INACTIVE (ERR005829)");
     }
@@ -2314,7 +2344,7 @@ int main() {
       }
     }
   }
-  CHECK(txOnceCount == 6, "expected 6 MB9 TX_ONCE activations across write(), ISR reload, and kick paths");
+  CHECK(txOnceCount == 8, "expected 8 MB9 TX_ONCE activations across write(), ISR reload, kick, and abortTx reclaim paths");
 
   std::printf("OK\n");
   return 0;
@@ -5463,6 +5493,8 @@ def test_r16_docs_and_xdrive_cs_pin_contracts():
     d38 = decisions.split("## D38.", 1)[1].split("## D39.", 1)[0]
     assert "sends Clear_Errors and Set_Axis_State(IDLE) to every node at boot" not in d38, d38
     assert "shows its last trusted reading until its heartbeat judges it" not in d38, d38
+    d48 = decisions.split("## D48.", 1)[1].split("## D49.", 1)[0]
+    assert "sets `MCR[AEN]`" not in d48 and "ERR009527" in d48 and "ERR005829" in d48, d48
 
     d_nums = [int(m) for m in re.findall(r"^## D(\d+)\.", decisions, re.M)]
     assert d_nums, "no D headers found in docs/decisions.md"

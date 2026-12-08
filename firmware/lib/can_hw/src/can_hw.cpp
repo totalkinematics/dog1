@@ -15,8 +15,9 @@ namespace {
 // so multi-mailbox tie-breaks cannot reorder IDLE/CLOSED_LOOP or Clear_Errors/Estop, and
 // abortTx()/txIdle() are exact (R16). MB8 (first valid mailbox after RX FIFO MB0..7) is
 // permanently reserved TX_INACTIVE and written TX_INACTIVE twice after each MB9 activation per
-// NXP i.MX RT1062 FlexCAN erratum ERR005829 (R17, OPUS-R16-1). FlexCAN_T4::write() is never
-// called, so its template TX queue is kept at the minimum TX_SIZE_2 (NEON-R16-1).
+// NXP i.MX RT1062 FlexCAN erratum ERR005829 (R17, OPUS-R16-1). MCR[AEN] is explicitly cleared in
+// freeze mode and TX_ABORT (0b1001) is never written per NXP erratum ERR009527 (CARBON-R16-1).
+// FlexCAN_T4::write() is never called, so its template TX queue is kept at TX_SIZE_2 (NEON-R16-1).
 FlexCAN_T4<CAN3, RX_SIZE_16, TX_SIZE_2> bus;
 
 constexpr uint16_t kRxQueueSize = 256u;  // power of two (255 usable slots)
@@ -143,9 +144,9 @@ void can3IsrWrapper() {
       onRx(stolen);
     }
   }
-  // Service our dedicated single-mailbox FIFO transmitter (MB9) before chaining to FlexCAN_T4:
-  // FlexCAN_T4::flexcan_interrupt() does not handle FLEXCAN_MB_CODE_TX_ABORT and would spin on
-  // an uncleared IFLAG1[9] after abortTx().
+  // Service our dedicated single-mailbox FIFO transmitter (MB9) before chaining to FlexCAN_T4
+  // so gTxQueue drains immediately in strict FIFO order and FlexCAN_T4 never re-arms an
+  // RTR-completed MB9 as RX_EMPTY.
   if ((FLEXCANb_IFLAG1(CAN3) & (1u << kTxMb)) != 0u) {
     FLEXCANb_IFLAG1(CAN3) = (1u << kTxMb);
     if (gTxTail != gTxHead) {
@@ -175,12 +176,13 @@ void begin(uint32_t baud) {
   bus.enableFIFO();
   {
     CanIrqGuard guard;
-    // Clear CTRL2[MRP] and ensure MCR[AEN] (TX abort) in freeze mode so the match-all Rx FIFO
-    // always has matching priority over MB8..MB15, preventing RTR-completed TX mailboxes from
-    // hijacking RX frames (NEON-1). Tighten TX mailbox individual masks RXIMR[8..15].
+    // Clear CTRL2[MRP] and MCR[AEN] in freeze mode: MRP=0 keeps the match-all Rx FIFO prioritized
+    // over MB8..MB15 so RTR-completed TX mailboxes cannot hijack RX frames (NEON-1), and AEN=0
+    // overrides FlexCAN_T4::begin() per NXP i.MX RT1062 erratum ERR009527 (never use TX_ABORT,
+    // CARBON-R16-1). Tighten TX mailbox individual masks RXIMR[8..15].
     FLEXCANb_MCR(CAN3) |= static_cast<uint32_t>(FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT);
     while ((FLEXCANb_MCR(CAN3) & static_cast<uint32_t>(FLEXCAN_MCR_FRZ_ACK)) == 0u) {}
-    FLEXCANb_MCR(CAN3) |= static_cast<uint32_t>(FLEXCAN_MCR_AEN);
+    FLEXCANb_MCR(CAN3) &= ~static_cast<uint32_t>(FLEXCAN_MCR_AEN);
     FLEXCANb_CTRL2(CAN3) &= ~static_cast<uint32_t>(FLEXCAN_CTRL2_MRP);
     const uint32_t maxMb = FLEXCANb_MAXMB_SIZE(CAN3);
     for (uint8_t mb = kFirstTxMailbox; mb < maxMb; ++mb) {
@@ -228,16 +230,15 @@ void abortTx() {
   const uint32_t iflag = FLEXCANb_IFLAG1(CAN3);
   const uint32_t code = FLEXCAN_get_code(FLEXCANb_MBn_CS(CAN3, kTxMb));
   if ((iflag & (1u << kTxMb)) != 0u) {
-    // Previous TX or abort already completed in hardware: reclaim immediately.
+    // Previous TX already completed in hardware: clear IFLAG and reclaim MB9 immediately.
     FLEXCANb_IFLAG1(CAN3) = (1u << kTxMb);
     FLEXCANb_MBn_CS(CAN3, kTxMb) = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
-  } else if (code == FLEXCAN_MB_CODE_TX_ONCE) {
-    // Request hardware TX abort (MCR[AEN]=1); hardware sets IFLAG1[kTxMb] once cancelled
-    // (or after the single on-wire frame finishes) and can3IsrWrapper() pumps any new frames.
-    FLEXCANb_MBn_CS(CAN3, kTxMb) = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_ABORT);
-  } else if (code != FLEXCAN_MB_CODE_TX_ABORT) {
+  } else if (code != FLEXCAN_MB_CODE_TX_ONCE && code != FLEXCAN_MB_CODE_TX_INACTIVE) {
     FLEXCANb_MBn_CS(CAN3, kTxMb) = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
   }
+  // If MB9 is still TX_ONCE with IFLAG1[9] == 0, leave the single in-flight frame to finish on
+  // the wire (<= 130 us at 1 Mbit/s) rather than writing TX_ABORT (0b1001, NXP ERR009527). Its
+  // completion ISR pumps freshly queued estopAll() frames immediately in strict FIFO order.
 }
 
 bool txIdle() {

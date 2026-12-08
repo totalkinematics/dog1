@@ -87,13 +87,21 @@ class Bridge:
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
-        if self.fd is not None:
+        fd, self.fd = self.fd, None
+        if fd is not None:
             if self._reader:
-                loop.remove_reader(self.fd)
+                loop.remove_reader(fd)
                 self._reader = False
             if self._writer:
-                loop.remove_writer(self.fd)
+                loop.remove_writer(fd)
                 self._writer = False
+            if self.owns_fd:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        self.tx.clear()
+        self.tx_buf.clear()
         self.loop = None
 
     def _on_serial(self) -> None:
@@ -150,6 +158,8 @@ class Bridge:
 
     def _try_reopen(self, delay: float) -> None:
         self._retry = None
+        if self.loop is None:
+            return
         try:
             fd = self.reopen()
         except Exception as e:  # noqa: BLE001 - any failure to open (missing tty, termios) is retried

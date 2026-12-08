@@ -2137,7 +2137,8 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
 **Implemented (Audit 2026-12-07, NEON-1 / OPUS-3 / R16 / R17): D1E-16 FlexCAN3 RX FIFO and single-MB strict-FIFO TX.**
 `firmware/lib/can_hw/src/can_hw.cpp` enables FlexCAN3's hardware RX FIFO and interrupt (`enableFIFO`,
 `enableFIFOInterrupt`, `onReceive(FIFO, onRx)`) into a 256-slot SPSC RX ring with ISR arrival timestamps, clears
-`CTRL2[MRP]` and sets `MCR[AEN]` in freeze mode with `RXIMR[8..15] = 0xFFFFFFFF`, and counts both ring-full and
+`CTRL2[MRP]` and `MCR[AEN]` (NXP i.MX RT1062 erratum **ERR009527**, never writing `TX_ABORT`) in freeze mode with
+`RXIMR[8..15] = 0xFFFFFFFF`, and counts both ring-full and
 hardware `BUF7I` FIFO overflows via a CAN3 ISR wrapper without calling `events()` or `FlexCAN_T4::write()`. For TX, it
 masks `IRQ_CAN3` around a dedicated single hardware mailbox (`MB9`) fed in strict FIFO order from a 64-slot software
 ring (63 usable slots + `MB9` = 64 frames; `TxPacer` conservatively models 40) with exact `abortTx()` / `txIdle()`, and

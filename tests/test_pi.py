@@ -74,7 +74,7 @@ def test_bridge_over_pty():
             await server.wait_closed()
             bridge.detach(loop)
             src.stop()
-            for f in (fd, master, slave):
+            for f in (master, slave):
                 os.close(f)
 
     asyncio.run(body())
@@ -164,6 +164,8 @@ def test_bridge_never_drops_a_disarm_and_survives_a_lost_link(monkeypatch):
             await server.wait_closed()
             bridge.detach(loop)
             for p in spare:
+                with pytest.raises(OSError):
+                    os.fstat(p[2])  # reopened serial fd closed by bridge.detach()
                 for f in p[:2]:
                     os.close(f)
 
@@ -232,7 +234,7 @@ def test_any_client_can_stop_and_a_web_page_cannot_drive_the_loopback_bridge():
             server.close()
             await server.wait_closed()
             bridge.detach(loop)
-            for f in (fd, master, slave):
+            for f in (master, slave):
                 os.close(f)
 
     asyncio.run(body())
@@ -503,7 +505,7 @@ def test_malformed_control_messages_are_dropped_and_counted_without_closing_sock
             server.close()
             await server.wait_closed()
             bridge.detach(loop)
-            for f in (fd, master, slave):
+            for f in (master, slave):
                 os.close(f)
 
     asyncio.run(body())
@@ -889,5 +891,96 @@ def test_r17_pi_bridge_startup_cleanup_keepalive_demoted_and_serial_hardening(mo
             br.detach(loop)
             sa.close()
             sb.close()
+
+    asyncio.run(body())
+
+
+def test_bridge_detach_closes_owned_and_reopened_fds_without_closing_borrowed_fds():
+    """CARBON-R16-2: Bridge.detach(loop) must always close self.fd when owns_fd=True (both initial
+    owned fds — attached or unattached — and fds opened by _try_reopen()), clear tx queues and
+    self.fd, stay idempotent on repeat detach, and leave borrowed (owns_fd=False) fds open."""
+    import socket
+
+    async def body():
+        loop = asyncio.get_running_loop()
+
+        # (a) Attached owned fd (owns_fd=True default): closed on detach, tx cleared, idempotent.
+        r1, w1 = os.pipe()
+        os.set_blocking(r1, False)
+        try:
+            br1 = Bridge(LatestFrame(loop), r1, {"robot": "dog1"})
+            br1.attach(loop)
+            br1.tx.append((0, b"queued"))
+            br1.tx_buf.extend(b"partial")
+            br1.detach(loop)
+            assert br1.fd is None and br1.loop is None
+            assert not br1.tx and not br1.tx_buf
+            with pytest.raises(OSError):
+                os.fstat(r1)  # owned fd must be closed by detach()
+            br1.detach(loop)  # idempotent
+        finally:
+            os.close(w1)
+            try:
+                os.close(r1)
+            except OSError:
+                pass
+
+        # (b) Unattached owned fd (e.g. start_server() failed before attach()): still closed on detach.
+        r2, w2 = os.pipe()
+        try:
+            br2 = Bridge(LatestFrame(loop), r2, {"robot": "dog1"})
+            br2.detach(loop)
+            assert br2.fd is None
+            with pytest.raises(OSError):
+                os.fstat(r2)
+        finally:
+            os.close(w2)
+            try:
+                os.close(r2)
+            except OSError:
+                pass
+
+        # (c) Reopened fd via _try_reopen() (even starting from owns_fd=False): reopened fd is closed on detach.
+        sa, sb = socket.socketpair()
+        r3, w3 = os.pipe()
+        os.set_blocking(r3, False)
+        try:
+            br3 = Bridge(LatestFrame(loop), sa.fileno(), {"robot": "dog1"}, reopen=lambda: r3, owns_fd=False)
+            br3.attach(loop)
+            br3._lost("simulated disconnect")
+            # Borrowed initial fd must stay open; cancel scheduled timer and invoke _try_reopen directly.
+            os.fstat(sa.fileno())
+            if br3._retry is not None:
+                br3._retry.cancel()
+                br3._retry = None
+            br3._try_reopen(0.5)
+            assert br3.fd == r3 and br3.owns_fd is True
+            br3.detach(loop)
+            assert br3.fd is None
+            with pytest.raises(OSError):
+                os.fstat(r3)  # reopened fd must be closed by detach()
+            os.fstat(sa.fileno())  # borrowed original socket still open
+        finally:
+            sa.close()
+            sb.close()
+            os.close(w3)
+            try:
+                os.close(r3)
+            except OSError:
+                pass
+
+        # (d) Borrowed fd (owns_fd=False, never reopened — e.g. SimServer socketpair): stays open on detach.
+        sc, sd = socket.socketpair()
+        try:
+            sc_fd = sc.fileno()
+            br4 = Bridge(LatestFrame(loop), sc_fd, {"robot": "dog1"}, owns_fd=False)
+            br4.attach(loop)
+            br4.detach(loop)
+            assert br4.fd is None
+            assert loop.remove_reader(sc_fd) is False
+            os.fstat(sc_fd)  # borrowed fd must NOT be closed
+        finally:
+            sc.close()
+            sd.close()
 
     asyncio.run(body())

@@ -78,13 +78,9 @@ async def amain(args: argparse.Namespace) -> None:
             await server.wait_closed()
         if bridge is not None:
             bridge.detach(loop)
-            cur_fd = bridge.fd
-            bridge.fd = None
-        else:
-            cur_fd = fd
-        if cur_fd is not None:
+        elif fd is not None:
             try:
-                os.close(cur_fd)
+                os.close(fd)
             except OSError:
                 pass
         if source_started:
