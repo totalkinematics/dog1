@@ -28,8 +28,12 @@ FL, FR, BL, BR (front/back, left/right).
   7 mm brass tube (D58), the pitch-shaft axial spacers are cut from 22 mm OD
   x 0.9 mm wall (20.2 mm ID) aluminum tube (per leg: 3x 1.0 mm, 1x 9.0 mm,
   1x 8.5 mm; D59), the collar outboard of crank B on each pitch shaft is a
-  20 mm DIN 705 shaft collar (32 mm OD x 14 mm wide, M6 set screw), and the clip behind each ab/ad shaft is a 12 mm E-clip
-  (groove the shaft). All four are in the BOM (D46, D58, D59).
+  20 mm DIN 705 shaft collar (32 mm OD x 14 mm wide, M6 set screw), the clip
+  behind each ab/ad shaft is a 12 mm E-clip (groove the shaft), and each of
+  the four `capstan_small_drum_b` parts takes a full-length 35.5 mm seamless
+  8 mm OD x 5 mm ID stainless steel reinforcement sleeve plus a 6.5 mm
+  outboard 5 mm OD x 3 mm ID steel dowel bushing (D59). All are in the BOM
+  (D46, D58, D59).
 - **Not in the BOM; buy only if needed:** an ST-Link V2 to recover a driver
   whose firmware was overwritten (`docs/calibration.md` section 1), and a 3 A
   inline fuse for the Pi's header fallback (`docs/wiring.md` section 1).
@@ -68,11 +72,12 @@ the knee pin's edge pressure and the rear links' bending at the FSR groove are
 the owner's call (D58, decision 6), and either fix redraws them. **Hold**
 `battery_cradle` while where the fuse goes is open (D53). **Hold** the
 carriers (they carry the ab/ad drums), both hip blocks, both small drums and
-the eight pitch drums: even though the hip-block structural frame & 693
-portals, carrier Joint A & B 693 portals, bypass box & coaxial set-screw
-windows, Small Drum B extended shaft bore, and large-drum jackscrew
-spanner/Z-channel anti-rotation bugs are fixed in CAD (D59), the small drum's
-rope travel, its drive, where
+the eight pitch drums: even though the hip-block structural frame, straight
+coaxial M3 hex-key access corridors & 693 portals, carrier Joint A & B 693
+portals, M4-cleared wrapped bypass box & coaxial set-screw windows, steel-
+sleeved Small Drum B, and large-drum jackscrew spanner/6-flat hex-socket
+anti-rotation bugs are fixed in CAD (D59), the small drum's rope travel,
+its drive, where
 the XDrive boards go, and the 12-motor small-drum assembly Catch-22 remain
 blocked on the unified D36/D47/D54/D55/D56 drive redraw. Buy two motors and
 two drivers first, not twelve.
@@ -115,8 +120,16 @@ drums and four carriers are all different.
   inner-ring stack). Bought bar is rarely within the bearings' fit: slide a
   6704 and a 6801 on before cutting, and turn or lap to fit if they bind or
   rock. Drill the cross hole on a drill press with the shaft in a V-block.
-- **Small drums:** press a 3 x 12 mm hardened dowel 6.5 mm into each boss,
-  except where section 5 says to fit it later.
+- **Small drums:** press a 3 x 12 mm hardened dowel 6.5 mm into each
+  `capstan_small_drum_a` boss (except where section 5 says to fit it later).
+  For each of the four `capstan_small_drum_b` parts, press a 35.5 mm length of
+  8 mm OD x 5 mm ID seamless 304 stainless steel tube flush through the
+  full-length 7.90 mm bore, press a 6.5 mm length of 5 mm OD x 3 mm ID steel
+  bushing flush into its outboard end (`z = 29.0..35.5 mm`), cross-drill the
+  1.4 mm rope hole through the sleeve at `z = 27.25 mm` using the printed hole
+  as a guide (deburr the steel edges smooth with a 2 mm drill turned by hand),
+  tap the M3 set-screw hole through the sleeve wall at `z = 2.0 mm`, and press
+  the 3 x 12 mm hardened dowel 6.5 mm into the 3 mm steel bushing (D59).
 
 ---
 
@@ -151,10 +164,14 @@ drums and four carriers are all different.
    the plate overlapping the M3 motor washers/heads, while bolting the motor
    first leaves only 11.0 mm past the 8.0 mm shaft for the 17.5 mm drum.
    Once the D36/D47 redraw adds removable 693 bearing caps or bell-mounted
-   drums, bolt each motor with M3 screws whose length leaves no more thread
-   in the motor than its mount holes are deep (measure on a sample, section 7
-   of `docs/calibration.md`: M3 x 8 with a DIN 125 washer on the 4 mm plate
-   for 3.5 mm or more, M3 x 6 below that; a longer screw reaches the windings).
+   drums, bolt each motor through the hip block's 6.0 mm coaxial M3 socket-head
+   and 2.5 mm hex-key access corridors (install one ab/ad motor first with a
+   straight hex driver, then the opposing motor with 34.5 mm axial room between
+   plates for a standard 2.5 mm L-key) using M3 screws whose length leaves no
+   more thread in the motor than its mount holes are deep (measure on a sample,
+   section 7 of `docs/calibration.md`: M3 x 8 with a DIN 125 washer on the 4 mm
+   plate for 3.5 mm or more, M3 x 6 below that; a longer screw reaches the
+   windings).
 
 ---
 

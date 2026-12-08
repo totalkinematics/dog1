@@ -98,24 +98,33 @@ small drums.** Never use a motor's shaft for these: at 345 N the drum turns
 its shaft with 2.3 Nm and pushes it sideways with 345 N.
 For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`): its hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
-above, with an extended 25.5 mm blind 5 mm bore so D36 path (a)'s cut-to-length
-5 mm silver-steel shaft runs past the hub shoulder to 1.05 mm inboard of the
-1.4 mm cross hole, cutting notched rotating inter-layer bending at the cross
-hole from 28.9 to 7.3 MPa under a 345 N landing). Support the drum across its
-**real in-situ bearing span** (`z = 0` to `z = 38.0 mm`, **never** clamping the
-hub out to `z = 22 mm`, which would shorten the bending lever arm to 5.25 mm and
-test only 22% of the real bending moment): press a 3 x 12 mm dowel into the boss
-and seat it in a spare 693 bearing held in a rigid wood/metal support block at
-`z = 38.0 mm`, insert a 5 mm silver-steel drill rod into the 5 mm bore to the
-actual shaft depth being qualified (**25.0 mm** for D36 path (a)'s extended
-shaft, or **7.0 mm** if testing a short-shaft stock hub), clamp the rod in vice
-jaws flush with the `z = 0` motor face (never past `z = 0`), and lock rotation
-at the `z = 0..4 mm` hub face with a pin/flat or set screw left un-loaded in
-pure bending (for pure cross-hole tear without set-screw slip, file a small flat
-over `z = 0..4 mm` and seat a temporary M3 pin/screw, or clamp only the first
-4 mm hub collar at `z = 0..4 mm` while keeping `z = 4..38.0 mm` 100% unsupported
-between the `z = 0..4 mm` root and the `z = 38.0 mm` 693 bearing). Mark the drum
-and rod; if that mark moves, re-seat and restart the test.
+above, with a 12 mm outboard boss and a full-length 7.90 mm press-fit bore
+carrying a continuous **35.5 mm seamless 8 mm OD x 5 mm ID 304 stainless steel
+reinforcement sleeve** plus a **6.5 mm outboard 5 mm OD x 3 mm ID steel dowel
+bushing**, cross-drilled 1.4 mm at `z = 27.25 mm` with smoothly deburred steel
+edges and M3 tapped at `z = 2.0 mm`, D59). Under a 345 N D50 landing across the
+real bearing span, the coupled two-body contact beam solver shows an un-sleeved
+PET-CF drum reaches 24.2 to 31.5 MPa notched rotating inter-layer bending at
+the cross hole even with a 25 mm 5 mm shaft, whereas the full-length 8 x 5 mm
+steel sleeve carries ~92% of the bending moment and cuts notched PET-CF
+`sigma_zz` to **3.7 to 6.5 MPa** across all clamped/pinned D56 and in-situ
+bounds (55 to 76 MPa in the steel sleeve, 144 to 551 MPa in the hardened 5 mm
+silver-steel shaft root, and 186 to 241 MPa in the 3 mm dowel). Support the
+sleeved drum across its **real in-situ bearing span** (`z = 0` to `z = 38.0 mm`,
+**never** clamping the hub out to `z = 22 mm`, which would shorten the bending
+lever arm to 5.25 mm and test only 22% of the real bending moment): press a
+3 x 12 mm dowel 6.5 mm into the 5 x 3 mm steel bushing and seat it in a spare
+693 bearing held in a rigid wood/metal support block at `z = 38.0 mm`, insert a
+5 mm silver-steel drill rod into the 5 mm bore to the actual shaft depth being
+qualified (**25.0 mm** for D36 path (a)'s extended shaft, or **7.0 mm** if
+testing a short-shaft stock hub), clamp the rod in vice jaws flush with the
+`z = 0` motor face (never past `z = 0`), and lock rotation at the `z = 0..4 mm`
+hub face with a pin/flat or set screw left un-loaded in pure bending (for pure
+cross-hole tear without set-screw slip, file a small flat over `z = 0..4 mm`
+and seat a temporary M3 pin/screw, or clamp only the first 4 mm hub collar at
+`z = 0..4 mm` while keeping `z = 4..38.0 mm` 100% unsupported between the
+`z = 0..4 mm` root and the `z = 38.0 mm` 693 bearing). Mark the drum and rod;
+if that mark moves, re-seat and restart the test.
 (1) Friction: wrap the pre-stretched cord two full turns round the core,
 hang 1 kg (9.8 N) from one end, and pull the other end with the luggage
 scale until the cord slips; note the force F. mu is ln(F / 9.8) / 12.6; at
@@ -127,14 +136,15 @@ until the core is lengthened, D47). Hang 3.3 kg (32 N, the slack strand at the
 torque limit) on the 4.1-turn half and pull the 0.9-turn half along its tangent
 to **170 N** (17.3 kg) for 10 s, the tight strand at the torque limit, then
 **345 N** (35.2 kg), the strand of a hard landing (D50): across the full
-bearing span (`z = 0` to `38.0 mm`), this applies 100% of the real in-situ
-bending moment (`~634 N*mm` / `7.3 MPa` notched `sigma_zz` with the 25 mm shaft;
-`~2520 N*mm` / `28.9 MPa` if tested with a 7 mm shaft) and puts 196 to 260 N on
-the hole after the 0.9 turn's friction (D56). The cord must not cut, the hole's
-edges must not crack or tear, and the PET-CF layers must show zero delamination
-at the cross hole or hub step. If it fails at 170 N, do not rope the drives
-with these drums (the owner's call, D56); if only at 345 N, rope them for the
-stand tests and hold the floor tests.
+bearing span (`z = 0` to `38.0 mm`), this applies the real full-span bending
+moment (`2121 to 2625 N*mm` at the cross hole -> `3.7 to 6.3 MPa` notched
+PET-CF `sigma_zz` with the pressed 8 x 5 mm steel sleeve, vs `24.2 to 30.1 MPa`
+un-sleeved) and puts 196 to 260 N on the hole after the 0.9 turn's friction
+(D56, D59). The cord must not cut, the hole's edges must not crack or tear,
+the sleeve must not slip in the PET-CF bore, and the PET-CF layers must show
+zero delamination at the cross hole or hub step. If it fails at 170 N, do not
+rope the drives with these drums (the owner's call, D56); if only at 345 N,
+rope them for the stand tests and hold the floor tests.
 (3) Set screw, on a second spare drum (`capstan_small_drum_a`, never one
 that has been in the jaws): slide it onto a 5 mm silver-steel (drill rod)
 rod with a flat filed only over the drum's bore length, not mild steel, and tighten its M3 set screw
@@ -171,38 +181,48 @@ turn freely; tape the large drum in place so it stays there.
    the external tangents, into the rim groove.
 3. **Rim.** Lay each half along the groove toward its end of the sector.
    Keep it in the groove; it must not cross itself.
-4. **Fixed end.** Both ends of every large drum are the same: the rim stops
-   in a grooved half-round cap, and just inside it an end block carries an
-   M3 x 30 hex head jackscrew (in order: head, washer, washer, clamp nut, the
-   block, washer, nylon-insert nut; screw axis at r = 52.46 mm, leaving full
-   5.5 mm spanner clearance to the rim over the whole stroke, D59); the
-   washers are 7 mm DIN 125. On the ab/ad drums the fixed end is the one next
-   to the pitch motors; on the pitch drums, either. At full slack (clamp nut
-   8 mm off the block), orient the hex head with its parallel flats parallel
-   to the drum faces (`+/-Z`) inside the pocket's dual-flank `5.80 mm`
-   anti-rotation Z-channel (`z = 0..1.60` and `7.40..9.00 mm`, bridged from web
-   to rim, clearing the 1.0 mm rope lane by 2.40 mm on both sides) so the head
-   cannot rotate or cam out even under `+n` rope pull while you tighten the
-   clamp nut — no spanner needs to cross the routed rope over the hex head. Lead the rope along the groove to the end of the rim, round the
-   cap in its groove, and back inside the rim to the screw. Lay the rope two
-   turns round the screw between the two washers, clockwise seen from the
-   block (the washers are too small for both turns side by side, so the
-   second may lie on the first; the screw is long enough for that, D55), pull
-   it snug and tighten the clamp nut (2 mm clear of the routed rope) with a
-   5.5 mm spanner. Cut the tail to 10 mm and heat-seal it. Then draw the
-   fixed end fully in (holding the **clamp nut** with one 5.5 mm spanner
-   while turning the nylon-insert nut with the other) until the clamp nut
-   sits against the block. On the ab/ad carriers, clamp and draw the fixed
-   end in before bolting the pitch motors (on the right ab/ad fixed end the
-   pitch-motor web trim removes the full-slack ledge, so clamp before
-   installing the pitch motors with the slack loop held to one side of the
-   head).
-5. **Jackscrew end.** At the other end start at full slack: the nylon-insert
-   nut on only until a thread or two of the screw shows past it, the clamp
-   nut 8 mm off the block, and the hex head seated with its `+/-Z` flats inside
-   the dual-flank anti-rotation Z-channel. Lead the rope round that cap and back to the screw as
-   in step 4, pull the slack out by hand, and tighten the clamp nut with one
-   5.5 mm spanner.
+4. **Fixed end.** Both ends of every large drum are built with the same
+   termination geometry: the rim stops in a grooved half-round cap, and just
+   inside it an end block carries an M3 x 30 hex head jackscrew (in order:
+   head, washer, washer, clamp nut, the block, washer, nylon-insert nut; screw
+   axis at r = 52.46 mm, leaving full 5.5 mm spanner clearance to the rim over
+   the whole stroke, D59); the washers are 7 mm DIN 125. On the ab/ad drums
+   the fixed end is the one next to the pitch motors; on the pitch drums,
+   either. Slide the M3 x 30 screw straight in axially from the rim-end (`-s`)
+   side through the **monolithic 6-flat 5.70 mm AF hexagonal socket** (0.10 mm
+   per side sliding clearance on the 5.50 mm AF ISO 4017 hex head, flats
+   aligned along `+/-n` and `+/-60 deg` with a 1.50 mm open central rope slot
+   framed by twin 3.75 mm rim shoulders and a full-height 9 mm `-n` tie beam
+   into the end block, D59). At full slack (clamp nut 8 mm off the block), the
+   socket captures all six corners of the hex head symmetrically (`23.7 MPa`
+   away von Mises and `5.87 mm` printed effective AF at `0.5 N*m`; `28.5 MPa`
+   and `5.94 < 6.01 mm` even at ISO 4017 `e_min`) so the head cannot rotate or
+   cam out while you tighten the clamp nut — no spanner needs to cross the
+   routed rope over the hex head. Lead the rope along the groove to the end of
+   the rim, round the cap in its groove, and back inside the rim to the screw.
+   Lay the rope two turns round the screw between the two washers, clockwise
+   seen from the block (the washers are too small for both turns side by side,
+   so the second may lie on the first; the screw is long enough for that, D55),
+   pull it snug and tighten the clamp nut (2 mm clear of the routed rope) with
+   a 5.5 mm spanner. Cut the tail to 10 mm and heat-seal it. Then draw the
+   fixed end fully in (holding the **clamp nut** with one 5.5 mm spanner while
+   turning the nylon-insert nut with the other) until the clamp nut sits
+   against the block. On the ab/ad carriers, clamp and draw the fixed end in
+   **before bolting the pitch motors**: on the right ab/ad fixed end
+   (`carrier_fr` / `carrier_br`, `side = -1, end = +1`), Pitch Motor A's
+   envelope cutout trims four of the six walls of the full-slack hex socket,
+   so hold that fixed-end hex head with the second 5.5 mm spanner while
+   tightening its clamp nut before installing the pitch motors (once drawn
+   fully in, the fixed end clears Pitch Motor A by 3.66 mm; all 16 pitch-drum
+   ends, both left ab/ad ends, and both right ab/ad tensioning ends retain all
+   six hex-socket walls intact).
+5. **Jackscrew end.** At the other end start at full slack: the clamp nut 8 mm
+   off the block, the hex head seated inside its 6-flat 5.70 mm AF hex socket,
+   and the nylon-insert nut threaded on to the end block (for an M3 x 30 screw
+   at full slack, **~5 mm (`5.1 mm`)** of screw thread protrudes past the
+   nylon-insert nut's outboard face into the tail pocket). Lead the rope round
+   that cap and back to the screw as in step 4, pull the slack out by hand,
+   and tighten the clamp nut with one 5.5 mm spanner.
 6. **Draw it up.** Hold the **clamp nut** (clear of the routed rope) with one
    5.5 mm spanner and turn the nylon-insert nut with the other, from either
    face of the drum through the pocket. Each turn draws the screw and the
