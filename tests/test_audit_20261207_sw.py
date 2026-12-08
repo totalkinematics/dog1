@@ -1286,8 +1286,9 @@ int main() {
                 static_cast<uint32_t>(pulseTimesUs[2] - pulseTimesUs[1]) < 1000000u,
             "NEON-R19-1: first 3 unrecovered attempts must run at fast ~500 ms cadence");
       for (size_t i = 3; i < pulseTimesUs.size(); ++i) {
-        CHECK(static_cast<uint32_t>(pulseTimesUs[i] - pulseTimesUs[i - 1]) >= 2000000u,
-              "NEON-R19-1: attempts after kMaxFastResetAttempts must back off to >= 2 s slow cadence");
+        const uint32_t slowGapUs = static_cast<uint32_t>(pulseTimesUs[i] - pulseTimesUs[i - 1]);
+        CHECK(slowGapUs >= 2000000u && slowGapUs <= 2200000u,
+              "NEON-R19-1/OPUS-R20-1: attempts after kMaxFastResetAttempts must hold 2.0-2.2 s slow cadence (docs/calibration.md:238,250-251)");
       }
       CHECK(fake::gDelayCalls == 0u, "NEON-R19-1: degraded BNO086 backoff must never call delay()");
 
@@ -1352,6 +1353,47 @@ int main() {
       if (feedDriversAndTick(false, false)) recoveredFinal = true;
     }
     CHECK(recoveredFinal, "OPUS-R19-1: final clean recovery must succeed");
+
+    // 12g. OPUS-R20-1: Unplugged-IMU bench cadence (no packets after a confirmed stream) must match
+    // docs/calibration.md:250-251: RST pulses at ~0.50 s, 1.01 s, 1.52 s, then every ~2.26 s (+/-50 ms).
+    hangAnswerRst = false;
+    hangEmitGetFeatureOnSf = false;
+    hangEmitGrvOnSf = false;
+    std::vector<uint32_t> unplugPulsesUs;
+    uint32_t lastRstUnplug = fake::gRstLowPulses;
+    const uint32_t unplugStartUs = fake::gMicros;
+    while (static_cast<uint32_t>(fake::gMicros - unplugStartUs) < 8600000u) {
+      fake::advanceTick(1000u);
+      CHECK(!feedDriversAndTick(false, false), "OPUS-R20-1: unplugged IMU must return false");
+      if (fake::gRstLowPulses != lastRstUnplug) {
+        unplugPulsesUs.push_back(fake::gMicros);
+        lastRstUnplug = fake::gRstLowPulses;
+      }
+    }
+    CHECK(unplugPulsesUs.size() == 6u,
+          "OPUS-R20-1: unplugged IMU over 8.6 s must fire exactly 6 RST pulses (3 fast + 3 slow)");
+    const uint32_t p0 = static_cast<uint32_t>(unplugPulsesUs[0] - unplugStartUs);
+    const uint32_t p1 = static_cast<uint32_t>(unplugPulsesUs[1] - unplugStartUs);
+    const uint32_t p2 = static_cast<uint32_t>(unplugPulsesUs[2] - unplugStartUs);
+    CHECK(p0 >= 450000u && p0 <= 550000u, "OPUS-R20-1: unplugged RST #1 must land at 0.50 s +/- 50 ms");
+    CHECK(p1 >= 960000u && p1 <= 1060000u, "OPUS-R20-1: unplugged RST #2 must land at 1.01 s +/- 50 ms");
+    CHECK(p2 >= 1470000u && p2 <= 1570000u, "OPUS-R20-1: unplugged RST #3 must land at 1.52 s +/- 50 ms");
+    for (size_t i = 3; i < unplugPulsesUs.size(); ++i) {
+      const uint32_t periodUs = static_cast<uint32_t>(unplugPulsesUs[i] - unplugPulsesUs[i - 1]);
+      CHECK(periodUs >= 2210000u && periodUs <= 2310000u,
+            "OPUS-R20-1: unplugged slow RST period must land at 2.26 s +/- 50 ms (docs/calibration.md:250-251)");
+    }
+
+    // Re-recover cleanly so RST is released in INPUT_PULLUP before the final pin assertions.
+    hangAnswerRst = true;
+    hangEmitGetFeatureOnSf = true;
+    hangEmitGrvOnSf = true;
+    bool recoveredAfterUnplug = false;
+    for (int t = 0; t < 2600 && !recoveredAfterUnplug; ++t) {
+      fake::advanceTick(1000u);
+      if (feedDriversAndTick(false, false)) recoveredAfterUnplug = true;
+    }
+    CHECK(recoveredAfterUnplug, "OPUS-R20-1: clean recovery after unplugged-cadence probe must succeed");
     CHECK(fake::gRstPushPullViolations == 0u,
           "OPUS-R18-3: hang recovery must never drive kImuRst push-pull");
 #if defined(TEENSYDUINO)
