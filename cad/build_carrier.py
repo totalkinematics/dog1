@@ -1149,6 +1149,545 @@ def joint_a_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
     return out
 
 
+def _centroid_matched_weights(coord: np.ndarray, target: float) -> np.ndarray:
+    """Positive affine nodal weights summing to 1.0 whose weighted centroid equals `target` to machine precision
+    (NEON-R8-1 / CARBON-R8-3: eliminates back-wall centroid shift between 3D FEA and 1D bearing midplane)."""
+    n = len(coord)
+    mean_c = float(coord.mean())
+    dc = coord - mean_c
+    var = float((dc ** 2).sum())
+    if var <= 1e-12:
+        return np.full(n, 1.0 / n, dtype=float)
+    w = np.full(n, 1.0 / n, dtype=float) + ((target - mean_c) / var) * dc
+    if float(w.min()) <= 0.0:
+        raise ValueError(f"centroid weight went non-positive (min={w.min():.4e}) targeting {target:.3f} vs mean {mean_c:.3f}")
+    return w
+
+
+def _build_small_drum_1d_beam(
+    hub_ext: float,
+    z0: float,
+    z_brg_eff: float,
+    e_petcf: float = 3500.0,
+    z_eval: float | None = None,
+) -> dict:
+    """Assemble the linear two-body 1D Euler-Bernoulli stepped beam for a sleeved small drum (5 mm hardened motor
+    shaft + bonded 8x5 mm 304 SS sleeve + PET-CF hub with exact 3.2 mm clearance bore + 5x3 mm dowel bushing +
+    3 mm steel dowel) for monolithic Schur-complement coupling with 3D carrier or hip FEA (NEON-R8-1 / CARBON-R8-2)."""
+    from cad.build_capstan import _i_annulus, _small_drum_m3_section_props, small_drum_core_mid
+
+    z_core_mid = small_drum_core_mid(hub_ext)
+    z_total = P.small_drum_length(hub_ext)
+    z_shaft_end = P.SMALL_DRUM_SHAFT_ENGAGE
+    e_shaft, e_sleeve = 210000.0, 193000.0
+    i_sh5 = _i_annulus(P.SMALL_DRUM_BORE_D, 0.0)
+    i_dow3 = _i_annulus(P.SMALL_DRUM_DOWEL_D, 0.0)
+    sl_od, sl_id = P.SMALL_DRUM_B_SLEEVE_OD, P.SMALL_DRUM_B_SLEEVE_ID
+    i_sl = _i_annulus(sl_od, sl_id)
+    i_sl_hole = _i_annulus(sl_od, sl_id, P.ROPE_HOLE_D)
+    z_ss = P.SMALL_DRUM_SET_SCREW_Z
+    r_m3 = P.SMALL_DRUM_SET_SCREW / 2.0
+    r_clr = P.SMALL_DRUM_SET_SCREW_CLEAR_D / 2.0
+    r_hole = P.ROPE_HOLE_D / 2.0
+    z_hub_end = P.SMALL_DRUM_HUB_LEN + hub_ext
+    z_core0 = z_hub_end + P.SMALL_DRUM_FLANGE_T
+    z_core1 = z_core0 + P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH
+    z_boss0 = z_total - P.SMALL_DRUM_BOSS_L
+    z_dowel0 = z_total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
+    dy_out = 2.0 * P.ROPE_GROOVE_PITCH
+
+    raw_keys = [
+        z0, 0.0, max(0.0, z_ss - r_clr), max(0.0, z_ss - r_m3), z_ss, z_ss + r_m3, z_ss + r_clr,
+        P.SMALL_DRUM_HUB_LEN, min(z_hub_end, P.SMALL_DRUM_B_HUB_STEP_Z), z_hub_end,
+        z_core0, z_core1, z_shaft_end,
+        z_core_mid - dy_out, z_core_mid - r_hole, z_core_mid, z_core_mid + r_hole, z_core_mid + dy_out,
+        z_dowel0, z_boss0, z_total, z_brg_eff,
+    ]
+    if z_eval is not None:
+        raw_keys.append(float(z_eval))
+    keys = sorted(set(raw_keys))
+    zs = []
+    for a, b in zip(keys[:-1], keys[1:]):
+        if b - a < 1e-9:
+            continue
+        n_seg = max(1, int(round((b - a) / 0.5)))
+        zs.extend(np.linspace(a, b, n_seg, endpoint=False))
+    zs.append(keys[-1])
+    zs_arr = np.array(zs, dtype=float)
+    i1_max = int(np.argmin(np.abs(zs_arr - z_shaft_end)))
+    i2_min = int(np.argmin(np.abs(zs_arr - 0.0)))
+    z1, z2 = zs_arr[:i1_max + 1], zs_arr[i2_min:]
+    n1, n2 = len(z1), len(z2)
+    ndof = 2 * n1 + 2 * n2
+
+    def _drum_od(zm: float) -> float:
+        if hub_ext > 0.0:
+            if zm < P.SMALL_DRUM_B_HUB_STEP_Z:
+                return P.SMALL_DRUM_HUB_D
+            if zm < z_hub_end:
+                return P.SMALL_DRUM_B_HUB_UPPER_D
+        else:
+            if zm < z_hub_end:
+                return P.SMALL_DRUM_HUB_D
+        if zm < z_core0 or (z_core1 <= zm < z_boss0):
+            return P.SMALL_DRUM_FLANGE_D
+        if zm < z_core1:
+            return P.SMALL_DRUM_CORE_D
+        return P.SMALL_DRUM_BOSS_D
+
+    def _drum_ei(zm: float) -> float:
+        if zm >= z_total:
+            return e_shaft * i_dow3
+        od = _drum_od(zm)
+        in_hole = (z_core_mid - r_hole) <= zm <= (z_core_mid + r_hole)
+        in_clr = (z_ss - r_clr) <= zm <= (z_ss + r_clr)
+        if in_clr and abs(od - P.SMALL_DRUM_HUB_D) < 1e-6:
+            return _small_drum_m3_section_props(zm, e_sleeve=e_sleeve, e_petcf=e_petcf)[0]
+        hd = P.ROPE_HOLE_D if in_hole else 0.0
+        ei_s = e_sleeve * (i_sl_hole if in_hole else i_sl)
+        if zm >= z_dowel0:
+            ei_s += e_sleeve * _i_annulus(sl_id, P.SMALL_DRUM_DOWEL_D) + e_shaft * i_dow3
+        return ei_s + e_petcf * _i_annulus(od, sl_od, hd)
+
+    def _asm(z_arr: np.ndarray, ei_fn, dof_off: int) -> np.ndarray:
+        k_loc = np.zeros((ndof, ndof))
+        for e in range(len(z_arr) - 1):
+            l_el = z_arr[e + 1] - z_arr[e]
+            ei = ei_fn(0.5 * (z_arr[e] + z_arr[e + 1]))
+            ke = (ei / (l_el ** 3)) * np.array([
+                [12, 6 * l_el, -12, 6 * l_el],
+                [6 * l_el, 4 * l_el ** 2, -6 * l_el, 2 * l_el ** 2],
+                [-12, -6 * l_el, 12, -6 * l_el],
+                [6 * l_el, 2 * l_el ** 2, -6 * l_el, 4 * l_el ** 2],
+            ])
+            d = [dof_off + 2 * e, dof_off + 2 * e + 1, dof_off + 2 * e + 2, dof_off + 2 * e + 3]
+            k_loc[np.ix_(d, d)] += ke
+        return k_loc
+
+    k_base = _asm(z1, lambda _z: e_shaft * i_sh5, 0) + _asm(z2, _drum_ei, 2 * n1)
+    i_ss2 = int(np.argmin(np.abs(z2 - z_ss)))
+    i_ss1 = i2_min + i_ss2
+    k_pin = 1e7
+    d1_ss, d2_ss = 2 * i_ss1, 2 * n1 + 2 * i_ss2
+    k_base[d1_ss, d1_ss] += k_pin
+    k_base[d2_ss, d2_ss] += k_pin
+    k_base[d1_ss, d2_ss] -= k_pin
+    k_base[d2_ss, d1_ss] -= k_pin
+    overlap = [(i2_min + i2, i2) for i2, zv in enumerate(z2) if zv <= z_shaft_end + 1e-9 and i2 != i_ss2]
+    return {
+        "z1": z1, "z2": z2, "n1": n1, "n2": n2, "ndof": ndof, "k_base": k_base,
+        "overlap": overlap, "i_ss1": i_ss1, "i_ss2": i_ss2,
+        "i_neg": int(np.argmin(np.abs(z2 - (z_core_mid - dy_out)))),
+        "i_pos": int(np.argmin(np.abs(z2 - (z_core_mid + dy_out)))),
+        "i_eval": int(np.argmin(np.abs(z2 - z_eval))) if z_eval is not None else None,
+        "dof_L": 2 * n1 + 2 * (n2 - 1), "dof_P": 0, "dof_th": 1,
+    }
+
+
+def _condense_small_drum_1d_beam(
+    bm: dict,
+    k_theta_motor: float | None,
+    active_dict: dict[tuple[int, int], float],
+):
+    """Exact Schur static condensation of a 1D 2-body small-drum beam onto the 3D interface DOFs [u_L, u_P, theta_P]."""
+    ndof = bm["ndof"]
+    k_mat = bm["k_base"].copy()
+    rhs_g = np.zeros(ndof)
+    k_cont = 1e6
+    for (i1, i2), bound in active_dict.items():
+        d1, d2 = 2 * i1, 2 * bm["n1"] + 2 * i2
+        k_mat[d1, d1] += k_cont
+        k_mat[d2, d2] += k_cont
+        k_mat[d1, d2] -= k_cont
+        k_mat[d2, d1] -= k_cont
+        rhs_g[d2] += k_cont * bound
+        rhs_g[d1] -= k_cont * bound
+    if k_theta_motor is None:
+        b_dofs = [bm["dof_L"], bm["dof_P"], bm["dof_th"]]
+        i_dofs = [i for i in range(ndof) if i not in b_dofs]
+        k_bb = k_mat[np.ix_(b_dofs, b_dofs)]
+        k_bi = k_mat[np.ix_(b_dofs, i_dofs)]
+        k_ii = k_mat[np.ix_(i_dofs, i_dofs)]
+        rhs_b = rhs_g[b_dofs]
+        rhs_i = rhs_g[i_dofs]
+    else:
+        k_aug = np.zeros((ndof + 1, ndof + 1))
+        k_aug[:ndof, :ndof] = k_mat
+        if k_theta_motor > 0.0:
+            d_s, d_p = bm["dof_th"], ndof
+            k_aug[d_s, d_s] += k_theta_motor
+            k_aug[d_p, d_p] += k_theta_motor
+            k_aug[d_s, d_p] -= k_theta_motor
+            k_aug[d_p, d_s] -= k_theta_motor
+        elif not active_dict:
+            d1_r, d2_r = 2 * bm["i_ss1"] + 1, 2 * bm["n1"] + 2 * bm["i_ss2"] + 1
+            k_aug[d1_r, d1_r] += 1.0
+            k_aug[d2_r, d2_r] += 1.0
+            k_aug[d1_r, d2_r] -= 1.0
+            k_aug[d2_r, d1_r] -= 1.0
+        b_dofs = [bm["dof_L"], bm["dof_P"], ndof]
+        i_dofs = [i for i in range(ndof) if i not in (bm["dof_L"], bm["dof_P"])]
+        k_bb = k_aug[np.ix_(b_dofs, b_dofs)]
+        k_bi = k_aug[np.ix_(b_dofs, i_dofs)]
+        k_ii = k_aug[np.ix_(i_dofs, i_dofs)]
+        rhs_b = np.array([rhs_g[bm["dof_L"]], rhs_g[bm["dof_P"]], 0.0])
+        rhs_i = rhs_g[i_dofs]
+    k_ii_inv_k_ib = np.linalg.solve(k_ii, k_bi.T)
+    k_cond = k_bb - k_bi @ k_ii_inv_k_ib
+    return k_cond, k_ii, k_bi, k_ii_inv_k_ib, b_dofs, i_dofs, rhs_b, rhs_i
+
+
+def _solve_monolithic_carrier_slip(
+    k_car: np.ndarray,
+    f_t_b: np.ndarray,
+    f_t_a: np.ndarray,
+    bm_b: dict,
+    bm_a: dict,
+    k_theta_motor: float | None,
+    loads_4: list[tuple[float, float]],
+    t_b: float,
+    t_a: float,
+    gap_mm: float,
+    one_sided_sign: float = 0.0,
+) -> float:
+    """Exact monolithic 3D-carrier + 4-beam unilateral bore-contact active-set solve for one landing state,
+    returning direct coupled drum radial gap loss at z_out_hi = 31.75 mm (NEON-R8-1)."""
+    if one_sided_sign > 0.0:
+        g_lo, g_hi = 0.0, 2.0 * gap_mm
+    elif one_sided_sign < 0.0:
+        g_lo, g_hi = -2.0 * gap_mm, 0.0
+    else:
+        g_lo, g_hi = -gap_mm, gap_mm
+    bms = (bm_b, bm_b, bm_a, bm_a)
+    actives = [{pair: 0.0 for pair in bm["overlap"]} if gap_mm == 0.0 else {} for bm in bms]
+    seen: set = set()
+    q = np.zeros(12)
+    c_data = []
+    for _it in range(50):
+        k_sys = k_car.copy()
+        rhs_sys = t_b * f_t_b + t_a * f_t_a
+        c_data = []
+        for k in range(4):
+            bm = bms[k]
+            f_neg, f_pos = loads_4[k]
+            k_c, k_ii, k_bi, k_inv, b_d, i_d, r_b, r_i = _condense_small_drum_1d_beam(bm, k_theta_motor, actives[k])
+            k_sys[3 * k:3 * k + 3, 3 * k:3 * k + 3] += k_c
+            f_i = r_i.copy()
+            f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_neg"])] += f_neg
+            f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_pos"])] += f_pos
+            u_i0 = np.linalg.solve(k_ii, f_i)
+            rhs_sys[3 * k:3 * k + 3] += r_b - k_bi @ u_i0
+            c_data.append((bm, k_inv, b_d, i_d, u_i0))
+        q = np.linalg.solve(k_sys, rhs_sys)
+        if gap_mm == 0.0:
+            break
+        changed = False
+        nxt_all = []
+        for k in range(4):
+            bm, k_inv, b_d, i_d, u_i0 = c_data[k]
+            q_b = q[3 * k:3 * k + 3]
+            u_i = u_i0 - k_inv @ q_b
+            u_full = np.zeros(bm["ndof"] + 1)
+            for idx_b, dof in enumerate(b_d):
+                u_full[dof] = q_b[idx_b]
+            for idx_i, dof in enumerate(i_d):
+                u_full[dof] = u_i[idx_i]
+            act = actives[k]
+            nxt: dict[tuple[int, int], float] = {}
+            for i1, i2 in bm["overlap"]:
+                dw = float(u_full[2 * bm["n1"] + 2 * i2] - u_full[2 * i1])
+                if (i1, i2) in act:
+                    bo = act[(i1, i2)]
+                    if (bo == g_hi and dw >= g_hi - 1e-12) or (bo == g_lo and dw <= g_lo + 1e-12):
+                        nxt[(i1, i2)] = bo
+                else:
+                    if dw > g_hi + 1e-9:
+                        nxt[(i1, i2)] = g_hi
+                    elif dw < g_lo - 1e-9:
+                        nxt[(i1, i2)] = g_lo
+            if nxt != act:
+                changed = True
+            nxt_all.append(nxt)
+        if not changed and (k_theta_motor != 0.0 or all(bool(a) for a in actives)):
+            break
+        key = tuple(tuple(sorted((p[0], p[1], round(v, 9)) for p, v in a.items())) for a in nxt_all)
+        if key in seen:
+            break
+        seen.add(key)
+        actives = nxt_all
+    w_ev = []
+    for k in (0, 1):
+        bm, k_inv, _b_d, i_d, u_i0 = c_data[k]
+        u_i = u_i0 - k_inv @ q[3 * k:3 * k + 3]
+        w_ev.append(float(u_i[i_d.index(2 * bm["n1"] + 2 * bm["i_eval"])]))
+    return R - math.hypot(R - w_ev[0], w_ev[1])
+
+
+def _solve_carrier_monolithic_og(
+    node_xyz: np.ndarray,
+    nn: int,
+    fr_boss: np.ndarray,
+    lu_boss,
+    lb_n: np.ndarray,
+    wb: np.ndarray,
+    la_n: np.ndarray,
+    wa: np.ndarray,
+    pad_b: np.ndarray,
+    pad_a: np.ndarray,
+    c_b: tuple[float, float],
+    c_a: tuple[float, float],
+    e1b: np.ndarray,
+    e2b: np.ndarray,
+    e1a: np.ndarray,
+    e2a: np.ndarray,
+    st_b: dict,
+    st_a: dict,
+    z_brg_b_eff: float,
+    z_brg_a_eff: float,
+    z_out_hi_b: float,
+    ab_labeled: list[tuple[str, np.ndarray]],
+    include_stator_torque: bool,
+    printed_e_factor: float = 0.75,
+) -> dict[str, float]:
+    """Exact monolithic Schur-complement 3D-carrier + 4-beam (B1, B2, A1, A2) coupled outer-groove solver
+    (NEON-R8-1 / CARBON-R8-3): couples the full 12x12 printed carrier interface compliance (including the 4.0 mm
+    PETG motor-plate rotational compliance) directly to the 4 two-body stepped small-drum beams, evaluates
+    coupled drum displacement w_drum_B(z = 31.75 mm) directly from beam DOFs, checks exact 3D moment equilibrium
+    on the ACTUAL monolithic production interface reactions for BOTH Joint B and Joint A, and sweeps symmetric
+    and one-sided bore slip-fit clearance (gap = 0.025 / 0.05 mm)."""
+    from cad.build_capstan import motor_bearing_series_kr_n_per_mm, small_drum_core_mid
+
+    th = math.radians(P.CAPSTAN_TANGENT_DEG)
+    s_th, c_th = math.sin(th), math.cos(th)
+    r_small = P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0
+    dy_out = 2.0 * P.ROPE_GROOVE_PITCH
+
+    f_basis = np.zeros((3 * nn, 14))
+    idx_map: dict[tuple[str, ...], int] = {}
+    ci = 0
+    for j_name, l_n, wl, p_n, c_j, e1, e2 in (
+        ("B", lb_n, wb, pad_b, c_b, e1b, e2b),
+        ("A", la_n, wa, pad_a, c_a, e1a, e2a),
+    ):
+        rx = node_xyz[p_n, 0] - c_j[0]
+        rz = node_xyz[p_n, 2] - c_j[1]
+        rx_c, rz_c = rx - rx.mean(), rz - rz.mean()
+        for d_name, e in (("1", e1), ("2", e2)):
+            f_basis[3 * l_n, ci] = e[0] * wl
+            f_basis[3 * l_n + 2, ci] = e[1] * wl
+            idx_map[(j_name, d_name, "L")] = ci
+            ci += 1
+            f_basis[3 * p_n, ci] = e[0] / len(p_n)
+            f_basis[3 * p_n + 2, ci] = e[1] / len(p_n)
+            idx_map[(j_name, d_name, "P")] = ci
+            ci += 1
+            re = rx * e[0] + rz * e[1]
+            re_c = re - re.mean()
+            f_basis[3 * p_n + 1, ci] = -re_c / float((re_c ** 2).sum())
+            idx_map[(j_name, d_name, "M")] = ci
+            ci += 1
+        if include_stator_torque:
+            r2_sum = float((rx_c ** 2 + rz_c ** 2).sum())
+            my_unit = -r_small / c_th
+            f_basis[3 * p_n, ci] = my_unit * rz_c / r2_sum
+            f_basis[3 * p_n + 2, ci] = -my_unit * rx_c / r2_sum
+        idx_map[(j_name, "T")] = ci
+        ci += 1
+
+    u_basis = np.zeros((3 * nn, 14))
+    u_basis[fr_boss] = lu_boss.solve(f_basis[fr_boss])
+
+    cols12 = [idx_map[(j, d, k)] for j in ("B", "A") for d in ("1", "2") for k in ("L", "P", "M")]
+    b12 = f_basis[:, cols12]
+    u12 = u_basis[:, cols12]
+    c_car = (b12.T @ u12) / printed_e_factor
+    c_sym_err = float(np.max(np.abs(c_car - c_car.T)))
+    k_car = np.linalg.inv(c_car)
+    f_t_b = k_car @ ((b12.T @ u_basis[:, idx_map[("B", "T")]]) / printed_e_factor)
+    f_t_a = k_car @ ((b12.T @ u_basis[:, idx_map[("A", "T")]]) / printed_e_factor)
+
+    y_pad_b = float(node_xyz[pad_b, 1].mean())
+    y_pad_a = float(node_xyz[pad_a, 1].mean())
+    bm_b = _build_small_drum_1d_beam(P.SMALL_DRUM_B_HUB_EXT, y_pad_b - st_b["y_sd0"], z_brg_b_eff, z_eval=z_out_hi_b)
+    bm_a = _build_small_drum_1d_beam(0.0, y_pad_a - st_a["y_sd0"], z_brg_a_eff, z_eval=None)
+    tight_b = {pair: 0.0 for pair in bm_b["overlap"]}
+    tight_a = {pair: 0.0 for pair in bm_a["overlap"]}
+
+    k_r_ser = motor_bearing_series_kr_n_per_mm()
+    s2_half = (P.MOTOR_BEARING_SPACING_MM ** 2) / 2.0
+    kth_el20 = 20000.0 * s2_half
+    kth_ser = k_r_ser * s2_half
+    y_s_b = st_b["y_sd0"] + small_drum_core_mid(P.SMALL_DRUM_B_HUB_EXT) + dy_out
+    y_s_a = st_a["y_sd0"] + small_drum_core_mid(0.0) + dy_out
+
+    res: dict[str, float] = {
+        "c_car_sym_err": c_sym_err,
+        "motor_plate_k_theta_b1_nmm_per_rad": float(1.0 / c_car[2, 2]),
+        "motor_plate_k_theta_a1_nmm_per_rad": float(1.0 / c_car[8, 8]),
+    }
+    max_eq_res = 0.0
+    for bc_key, kth in (
+        ("coupled_clamped", None),
+        ("coupled_elast20k", kth_el20),
+        ("coupled_series", kth_ser),
+        ("static_pinned", 0.0),
+    ):
+        kb_c, kb_ii, kb_bi, kb_inv, _bbd, ib_d, _, _ = _condense_small_drum_1d_beam(bm_b, kth, tight_b)
+        ka_c, ka_ii, ka_bi, ka_inv, _bad, ia_d, _, _ = _condense_small_drum_1d_beam(bm_a, kth, tight_a)
+        k_sys = k_car.copy()
+        for blk, k_loc in ((0, kb_c), (3, kb_c), (6, ka_c), (9, ka_c)):
+            k_sys[blk:blk + 3, blk:blk + 3] += k_loc
+
+        def _unit_f(bm, k_bi, k_ii, i_d, idx2):
+            fi = np.zeros(len(i_d))
+            fi[i_d.index(2 * bm["n1"] + 2 * idx2)] = 1.0
+            ui0 = np.linalg.solve(k_ii, fi)
+            return -(k_bi @ ui0), ui0
+
+        f_bn, u_bn = _unit_f(bm_b, kb_bi, kb_ii, ib_d, bm_b["i_neg"])
+        f_bp, u_bp = _unit_f(bm_b, kb_bi, kb_ii, ib_d, bm_b["i_pos"])
+        f_an, _ = _unit_f(bm_a, ka_bi, ka_ii, ia_d, bm_a["i_neg"])
+        f_ap, _ = _unit_f(bm_a, ka_bi, ka_ii, ia_d, bm_a["i_pos"])
+
+        r_mat = np.zeros((12, 10))
+        r_mat[0:3, 0], r_mat[0:3, 1] = f_bn, f_bp
+        r_mat[3:6, 2], r_mat[3:6, 3] = f_bn, f_bp
+        r_mat[6:9, 4], r_mat[6:9, 5] = f_an, f_ap
+        r_mat[9:12, 6], r_mat[9:12, 7] = f_an, f_ap
+        r_mat[:, 8], r_mat[:, 9] = f_t_b, f_t_a
+        q_mat = np.linalg.solve(k_sys, r_mat)
+
+        # Exact 3D moment equilibrium check directly on the PRODUCTION monolithic interface reaction vectors
+        # for BOTH Joint B (unit B1+ load) and Joint A (unit A1+ load; CARBON-R8-3 / NEON-R8-1):
+        for j_name, f_vec3, c_j, y_pad, y_s, e_vec in (
+            ("B", f_bp - kb_c @ q_mat[0:3, 1], c_b, y_pad_b, y_s_b, e1b),
+            ("A", f_ap - ka_c @ q_mat[6:9, 5], c_a, y_pad_a, y_s_a, e1a),
+        ):
+            f_eq = (
+                f_vec3[0] * f_basis[:, idx_map[(j_name, "1", "L")]]
+                + f_vec3[1] * f_basis[:, idx_map[(j_name, "1", "P")]]
+                + f_vec3[2] * f_basis[:, idx_map[(j_name, "1", "M")]]
+            )
+            m_app = np.cross(node_xyz - np.array([c_j[0], y_pad, c_j[1]]), f_eq.reshape(-1, 3)).sum(axis=0)
+            m_ex = np.cross(np.array([0.0, y_s - y_pad, 0.0]), np.array([e_vec[0], 0.0, e_vec[1]]))
+            max_eq_res = max(max_eq_res, float(np.linalg.norm(m_app - m_ex)))
+
+        pos_ev = ib_d.index(2 * bm_b["n1"] + 2 * bm_b["i_eval"])
+        row_q = -kb_inv[pos_ev, :]
+        w_n, w_p = float(u_bn[pos_ev]), float(u_bp[pos_ev])
+
+        worst_all4, worst_apos = 0.0, 0.0
+        max_r693_b, max_r693_a = 0.0, 0.0
+        best_a4 = None
+        best_ap = None
+        for hb in (+1, -1):
+            for ha in (+1, -1):
+                for _ln, w in ab_labeled:
+                    b1, b2, a1, a2 = w
+                    t1b, t2b = 0.5 * (b1 / s_th + b2 / c_th), 0.5 * (b1 / s_th - b2 / c_th)
+                    t1a, t2a = 0.5 * (a1 / s_th + a2 / c_th), 0.5 * (a1 / s_th - a2 / c_th)
+                    fb1p, fb1n = (t1b * s_th, t2b * s_th) if hb > 0 else (t2b * s_th, t1b * s_th)
+                    fb2p, fb2n = (t1b * c_th, -t2b * c_th) if hb > 0 else (-t2b * c_th, t1b * c_th)
+                    fa1p, fa1n = (t1a * s_th, t2a * s_th) if ha > 0 else (t2a * s_th, t1a * s_th)
+                    fa2p, fa2n = (t1a * c_th, -t2a * c_th) if ha > 0 else (-t2a * c_th, t1a * c_th)
+                    tb_v, ta_v = (t1b - t2b) * c_th, (t1a - t2a) * c_th
+                    c10 = np.array([fb1n, fb1p, fb2n, fb2p, fa1n, fa1p, fa2n, fa2p, tb_v, ta_v])
+                    q = q_mat @ c10
+                    du = float(row_q @ q[0:3] + fb1n * w_n + fb1p * w_p)
+                    dv = float(row_q @ q[3:6] + fb2n * w_n + fb2p * w_p)
+                    gl = R - math.hypot(R - du, dv)
+                    if gl > worst_all4:
+                        worst_all4 = gl
+                        best_a4 = ([(fb1n, fb1p), (fb2n, fb2p), (fa1n, fa1p), (fa2n, fa2p)], tb_v, ta_v)
+                    if ha == +1 and gl > worst_apos:
+                        worst_apos = gl
+                        best_ap = ([(fb1n, fb1p), (fb2n, fb2p), (fa1n, fa1p), (fa2n, fa2p)], tb_v, ta_v)
+                    r693b = math.hypot(
+                        float(fb1n * f_bn[0] + fb1p * f_bp[0] - kb_c[0, :] @ q[0:3]),
+                        float(fb2n * f_bn[0] + fb2p * f_bp[0] - kb_c[0, :] @ q[3:6]),
+                    )
+                    r693a = math.hypot(
+                        float(fa1n * f_an[0] + fa1p * f_ap[0] - ka_c[0, :] @ q[6:9]),
+                        float(fa2n * f_an[0] + fa2p * f_ap[0] - ka_c[0, :] @ q[9:12]),
+                    )
+                    max_r693_b = max(max_r693_b, r693b)
+                    max_r693_a = max(max_r693_a, r693a)
+
+        assert best_a4 is not None and best_ap is not None
+        gl_a4_s05 = _solve_monolithic_carrier_slip(k_car, f_t_b, f_t_a, bm_b, bm_a, kth, best_a4[0], best_a4[1], best_a4[2], 0.05, 0.0)
+        gl_ap_s025 = _solve_monolithic_carrier_slip(k_car, f_t_b, f_t_a, bm_b, bm_a, kth, best_ap[0], best_ap[1], best_ap[2], 0.025, 0.0)
+        gl_ap_s05 = _solve_monolithic_carrier_slip(k_car, f_t_b, f_t_a, bm_b, bm_a, kth, best_ap[0], best_ap[1], best_ap[2], 0.05, 0.0)
+        gl_ap_1s05 = max(
+            _solve_monolithic_carrier_slip(k_car, f_t_b, f_t_a, bm_b, bm_a, kth, best_ap[0], best_ap[1], best_ap[2], 0.05, sg)
+            for sg in (+1.0, -1.0)
+        )
+        res[f"{bc_key}_total_mm"] = worst_all4
+        res[f"{bc_key}_slip05_total_mm"] = max(worst_all4, gl_a4_s05)
+        res[f"a_pos_out_{bc_key}_total_mm"] = worst_apos
+        res[f"a_pos_out_{bc_key}_slip025_total_mm"] = max(worst_apos, gl_ap_s025)
+        res[f"a_pos_out_{bc_key}_slip05_total_mm"] = max(worst_apos, gl_ap_s05, gl_ap_1s05)
+        res[f"{bc_key}_max_r693_b_n"] = max_r693_b
+        res[f"{bc_key}_max_r693_a_n"] = max_r693_a
+    res["moment_eq_res_nmm"] = max_eq_res
+    return res
+
+
+def carrier_fea_gate_checks(m_a: dict[str, float], m_b: dict[str, float]) -> dict[str, bool]:
+    """Importable self-check gate dictionary for Carrier Pitch Joint A & B 3D Q6 FEA, including ALL monolithic
+    outer-groove coupled FBD gates (OPUS-R8-4 / NEON-R8-1 / CARBON-R8-3)."""
+    lim = 0.80 * P.CAPSTAN_RUNNING_GAP
+    return {
+        "joint A 693 support passes exact-volume 3D Q6 FEA (pad-fixed, 0.75x printed)": (
+            abs(m_a["vox_vol_ratio"] - 1.0) <= 0.04 and m_a["odd_ray_cols"] == 0.0
+            and m_a["stiffness_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_a["stiffness_v_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_a["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_a["stress_preload_gp_mpa"] <= 15.0 and m_a["stress_working_gp_mpa"] <= 15.0
+            and m_a["stress_landing_p995_gp_mpa"] <= 15.0 and m_a["stress_landing_gp_mpa"] <= 30.0
+        ),
+        "joint B 693 support passes exact-volume 3D Q6 FEA (pad & combined A+B boss-fixed @ 0.75x)": (
+            m_b["bridge_base_supported_frac"] == 1.0 and m_b["min_brace_normal_dot_ub"] <= 0.05
+            and abs(m_b["vox_vol_ratio"] - 1.0) <= 0.04 and m_b["odd_ray_cols"] == 0.0
+            and m_b["stiffness_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_b["stiffness_v_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_b["stiffness_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_b["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_b["stress_preload_gp_mpa"] <= 15.0 and m_b["stress_working_gp_mpa"] <= 15.0
+            and m_b["stress_landing_p995_gp_mpa"] <= 15.0 and m_b["stress_landing_gp_mpa"] <= 30.0
+            and m_b["boss_drum_collapse_printed_preload_mm"] <= 0.45
+            and m_b["moment_equilibrium_residual_nmm"] < 1.0
+            and m_b["boss_combined_ab_flange_printed_landing_mm"] <= lim
+            and m_b["boss_combined_ab_flange_total_clamped_mm"] <= lim
+            and m_b["boss_combined_ab_flange_total_pinned_mm"] <= lim
+            and m_b["boss_combined_ab_both_flanges_total_clamped_mm"] <= lim
+            and m_b["boss_combined_ab_both_flanges_total_pinned_mm"] <= lim
+            and m_b["boss_joint_a_flange_printed_preload_mm"] <= 0.45
+            and m_b["boss_joint_a_flange_printed_landing_mm"] <= lim
+            and m_b["boss_stress_preload_gp_mpa"] <= 15.0
+            and m_b["boss_stress_landing_gp_mpa"] <= 30.0
+            and m_b["boss_stress_landing_p995_gp_mpa"] <= 15.0
+        ),
+        "outer-groove monolithic 3D+1D coupled FBD equilibrium residual < 1.0 N*mm & C_car symmetric": (
+            m_b["outer_groove_coupled_moment_eq_res_nmm"] < 1.0
+            and m_b["outer_groove_c_car_sym_err"] < 1e-11
+        ),
+        "outer-groove monolithic 3D+1D coupled totals (mandatory A+ outboard, zero & 0.05 mm bore slip) <= 0.80 * gap": (
+            m_b["boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_slip05_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_slip05_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_a_pos_out_coupled_series_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_a_pos_out_coupled_series_slip05_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_backwall_a_pos_out_series_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_backwall_a_pos_out_series_slip05_total_mm"] <= lim
+        ),
+        "outer-groove monolithic static-pinned (mandatory A+ outboard, zero & 0.05 mm bore slip) <= 0.80 * gap": (
+            m_b["boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm"] <= lim
+            and m_b["boss_combined_ab_outer_groove_a_pos_out_static_pinned_slip05_total_mm"] <= lim
+        ),
+    }
+
+
 def _carrier_ab_load_vectors() -> tuple[list[tuple[str, np.ndarray]], list[np.ndarray]]:
     """Full 64-combination B x A Cartesian product {0, pre, work+/-, 32+/-, 0+/-}^2 (OPUS-R4-1 & OPUS-R4-2(c))
     plus the 24 non-zero extreme vertices for convex GP von Mises stress evaluation."""
@@ -1370,127 +1909,37 @@ def joint_b_strut_metrics(
     in_tot_cl = max(tot_cl[z_in_lo], tot_cl[z_in_hi])
     in_tot_pn = max(tot_pn[z_in_lo], tot_pn[z_in_hi])
 
-    # NEON-R7-2: Exact 5-turn outer strand groove offset (+/-2.0 * ROPE_GROOVE_PITCH = +/-2.6 mm) across all 4
-    # physical winding handednesses (hb, ha) in {+1, -1}^2 and all 64 B x A load combinations, comparing:
-    # (1) conservative static-pinned shaft split vs (2) coupled clamped / elastic (k_r=20k) / series (k_r=10,560)
-    # motor-shaft transfers (R_693 + V_root + M_root on pad_b/pad_a; reuses lu_boss with zero extra factorization).
+    # NEON-R8-1 / CARBON-R8-3: Exact monolithic Schur-complement 3D-carrier + 4-beam (B1, B2, A1, A2) coupled
+    # outer-groove solver (+/-2.0 * ROPE_GROOVE_PITCH = +/-2.6 mm across all 4 winding handednesses and 64 B x A
+    # load combinations, including 4.0 mm PETG motor-plate rotational compliance and bore slip-fit clearance):
+    # 1) Primary physical 693 bearing-seat basis ([brg0 - 1, brg1 + 1] weighted to exact y_brg = 141.750 / 123.750 mm;
+    #    zero solid back-wall centroid shift and exact 3D moment equilibrium < 0.4 N*mm on production reactions).
+    # 2) Conservative back-wall-included sensitivity (original full-housing load_b/load_a with z_brg = 38.0 / 20.0 mm,
+    #    confirming mandatory A+ outboard clears <= 0.800 mm even under worst-case back-wall lever & 0.05 mm bore slip).
     dy_out = 2.0 * P.ROPE_GROOVE_PITCH
-    f_basis = np.zeros((3 * nn, 14))
-    idx_map: dict[tuple[str, ...], int] = {}
-    ci = 0
-    for j_name, l_n, p_n, c_j, e1, e2 in (("B", load_b, pad_b, c_b, e1b, e2b), ("A", load_a, pad_a, c_a, e1a, e2a)):
-        rx = node_xyz[p_n, 0] - c_j[0]
-        rz = node_xyz[p_n, 2] - c_j[1]
-        rx_c, rz_c = rx - rx.mean(), rz - rz.mean()
-        for d_name, e in (("1", e1), ("2", e2)):
-            f_basis[3 * l_n, ci] = e[0] / len(l_n)
-            f_basis[3 * l_n + 2, ci] = e[1] / len(l_n)
-            idx_map[(j_name, d_name, "L")] = ci
-            ci += 1
-            f_basis[3 * p_n, ci] = e[0] / len(p_n)
-            f_basis[3 * p_n + 2, ci] = e[1] / len(p_n)
-            idx_map[(j_name, d_name, "P")] = ci
-            ci += 1
-            re = rx * e[0] + rz * e[1]
-            re_c = re - re.mean()
-            f_basis[3 * p_n + 1, ci] = -re_c / float((re_c ** 2).sum())
-            idx_map[(j_name, d_name, "M")] = ci
-            ci += 1
-        if include_stator_torque:
-            r2_sum = float((rx_c ** 2 + rz_c ** 2).sum())
-            my_unit = -r_small / c_th
-            f_basis[3 * p_n, ci] = my_unit * rz_c / r2_sum
-            f_basis[3 * p_n + 2, ci] = -my_unit * rx_c / r2_sum
-        idx_map[(j_name, "T")] = ci
-        ci += 1
-    u_basis = np.zeros((3 * nn, 14))
-    u_basis[fr_boss] = lu_boss.solve(f_basis[fr_boss])
-
-    k_r_ser = motor_bearing_series_kr_n_per_mm()
-    z_mid_a = small_drum_core_mid(0.0)
-    z_out_b_gr = z_mid_b + dy_out
-    y_pad_b = float(node_xyz[pad_b, 1].mean())
-    y_pad_a = float(node_xyz[pad_a, 1].mean())
-    k_brg_b_live = max(out["stiffness_printed_dir_min_n_per_mm"], P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM)
-    k_brg_a_eff = P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
-
-    # Verify exact 3D moment equilibrium of the coupled shaft transfer (R_693 + V_root + M_root) on Joint B:
-    res_eq_b = small_drum_b_beam_analysis(
-        f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True, k_brg=k_brg_b_live,
-        gap_mm=0.0, z_anchor=z_out_b_gr, k_r_motor_n_per_mm=k_r_ser,
+    dist_a = np.hypot(node_xyz[:, 0] - c_a[0], node_xyz[:, 2] - c_a[1])
+    dist_b = np.hypot(node_xyz[:, 0] - c_b[0], node_xyz[:, 2] - c_b[1])
+    lb_seat = np.where((dist_b <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 1] >= st_b["brg0"] - 1.0)
+                       & (node_xyz[:, 1] <= st_b["brg1"] + 1.0))[0]
+    la_seat = np.where((dist_a <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 1] >= st_a["brg0"] - 1.0)
+                       & (node_xyz[:, 1] <= st_a["brg1"] + 1.0))[0]
+    wb_seat = _centroid_matched_weights(node_xyz[lb_seat, 1], y_brg_b)
+    wa_seat = _centroid_matched_weights(node_xyz[la_seat, 1], y_brg_a)
+    og_mono = _solve_carrier_monolithic_og(
+        node_xyz, nn, fr_boss, lu_boss,
+        lb_seat, wb_seat, la_seat, wa_seat,
+        pad_b, pad_a, c_b, c_a, e1b, e2b, e1a, e2a,
+        st_b, st_a, y_brg_b - st_b["y_sd0"], y_brg_a - st_a["y_sd0"], z_out_hi,
+        ab_labeled, include_stator_torque, printed_e_factor=printed_e_factor,
     )
-    rb_eq = res_eq_b["r_brg_n"] / 345.0
-    y_s_eq = st_b["y_sd0"] + z_out_b_gr
-    y_l_eq = float(node_xyz[load_b, 1].mean())
-    mp_eq = (y_s_eq - y_pad_b) - rb_eq * (y_l_eq - y_pad_b)
-    f_eq_vec = (
-        rb_eq * f_basis[:, idx_map[("B", "1", "L")]]
-        + (1.0 - rb_eq) * f_basis[:, idx_map[("B", "1", "P")]]
-        + mp_eq * f_basis[:, idx_map[("B", "1", "M")]]
+    og_bw = _solve_carrier_monolithic_og(
+        node_xyz, nn, fr_boss, lu_boss,
+        load_b, np.full(len(load_b), 1.0 / len(load_b)),
+        load_a, np.full(len(load_a), 1.0 / len(load_a)),
+        pad_b, pad_a, c_b, c_a, e1b, e2b, e1a, e2a,
+        st_b, st_a, y_brg_b - st_b["y_sd0"], y_brg_a - st_a["y_sd0"], z_out_hi,
+        ab_labeled, include_stator_torque, printed_e_factor=printed_e_factor,
     )
-    m_applied = np.cross(node_xyz - np.array([c_b[0], y_pad_b, c_b[1]]), f_eq_vec.reshape(-1, 3)).sum(axis=0)
-    m_exact = np.cross(np.array([0.0, y_s_eq - y_pad_b, 0.0]), np.array([e1b[0], 0.0, e1b[1]]))
-    og_moment_eq_res = float(np.linalg.norm(m_applied - m_exact))
-
-    og_results: dict[str, tuple[float, float, float]] = {}
-    for bc_key, z0_cl, kr_val, gap_flx in (
-        ("static_pinned", False, None, 0.05),
-        ("coupled_clamped", True, None, 0.0),
-        ("coupled_elast20k", True, 20000.0, 0.0),
-        ("coupled_series", True, k_r_ser, 0.0),
-    ):
-        tr: dict[tuple[str, int], tuple[float, float, float]] = {}
-        for j_name, fn, zm, y_pad, y_brg, y_sd0, kb in (
-            ("B", small_drum_b_beam_analysis, z_mid_b, y_pad_b, y_brg_b, st_b["y_sd0"], k_brg_b_live),
-            ("A", small_drum_a_beam_analysis, z_mid_a, y_pad_a, y_brg_a, st_a["y_sd0"], k_brg_a_eff),
-        ):
-            for sg in (-1, +1):
-                z_s = zm + sg * dy_out
-                y_s = y_sd0 + z_s
-                if bc_key == "static_pinned":
-                    rb = (y_s - y_mot) / (y_brg - y_mot)
-                    mp = 0.0
-                else:
-                    res_tr = fn(
-                        f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True, k_brg=kb,
-                        gap_mm=0.0, z_anchor=z_s, k_r_motor_n_per_mm=kr_val,
-                    )
-                    rb = res_tr["r_brg_n"] / 345.0
-                    mp = (y_s - y_pad) - rb * (y_brg - y_pad)
-                tr[(j_name, sg)] = (rb, 1.0 - rb, mp)
-
-        flex_og = small_drum_b_beam_analysis(
-            f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=z0_cl, k_brg=1e12,
-            gap_mm=gap_flx, z_anchor=z_out_b_gr, k_r_motor_n_per_mm=kr_val, z_eval_deflection_mm=z_out_hi,
-        )["w_eval_mm"]
-
-        worst_all4 = 0.0
-        worst_apos = 0.0
-        for hb in (+1, -1):
-            for ha in (+1, -1):
-                c_max = 0.0
-                for w in ab_full_vecs:
-                    b1, b2, a1, a2 = w
-                    t1b, t2b = 0.5 * (b1 / s_th + b2 / c_th), 0.5 * (b1 / s_th - b2 / c_th)
-                    t1a, t2a = 0.5 * (a1 / s_th + a2 / c_th), 0.5 * (a1 / s_th - a2 / c_th)
-                    coef = np.zeros(14)
-                    for j_name, t1, t2, hj in (("B", t1b, t2b, hb), ("A", t1a, t2a, ha)):
-                        rb1, vp1, mp1 = tr[(j_name, +hj)]
-                        rb2, vp2, mp2 = tr[(j_name, -hj)]
-                        coef[idx_map[(j_name, "1", "L")]] = t1 * s_th * rb1 + t2 * s_th * rb2
-                        coef[idx_map[(j_name, "1", "P")]] = t1 * s_th * vp1 + t2 * s_th * vp2
-                        coef[idx_map[(j_name, "1", "M")]] = t1 * s_th * mp1 + t2 * s_th * mp2
-                        coef[idx_map[(j_name, "2", "L")]] = t1 * c_th * rb1 - t2 * c_th * rb2
-                        coef[idx_map[(j_name, "2", "P")]] = t1 * c_th * vp1 - t2 * c_th * vp2
-                        coef[idx_map[(j_name, "2", "M")]] = t1 * c_th * mp1 - t2 * c_th * mp2
-                        coef[idx_map[(j_name, "T")]] = (t1 - t2) * c_th
-                    gl = _gap_loss_b(u_basis @ coef, fb_flange) / printed_e_factor
-                    if gl > c_max:
-                        c_max = gl
-                worst_all4 = max(worst_all4, c_max)
-                if ha == +1:
-                    worst_apos = max(worst_apos, c_max)
-        og_results[bc_key] = (worst_all4, worst_all4 + flex_og, worst_apos + flex_og)
 
     de_boss = np.hypot(el_xyz[:, 0] - XH, el_xyz[:, 2] - ZA)
     de_b = np.hypot(el_xyz[:, 0] - c_b[0], el_xyz[:, 2] - c_b[1])
@@ -1530,16 +1979,34 @@ def joint_b_strut_metrics(
         "boss_combined_ab_both_flanges_total_clamped_mm": max(out_tot_cl, in_tot_cl),
         "boss_combined_ab_both_flanges_total_pinned_mm": max(out_tot_pn, in_tot_pn),
         "outer_groove_offset_mm": dy_out,
-        "outer_groove_coupled_moment_eq_res_nmm": og_moment_eq_res,
-        "boss_combined_ab_outer_groove_static_pinned_carrier_mm": og_results["static_pinned"][0],
-        "boss_combined_ab_outer_groove_static_pinned_total_mm": og_results["static_pinned"][1],
-        "boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm": og_results["static_pinned"][2],
-        "boss_combined_ab_outer_groove_coupled_clamped_carrier_mm": og_results["coupled_clamped"][0],
-        "boss_combined_ab_outer_groove_coupled_clamped_total_mm": og_results["coupled_clamped"][1],
-        "boss_combined_ab_outer_groove_coupled_elast20k_carrier_mm": og_results["coupled_elast20k"][0],
-        "boss_combined_ab_outer_groove_coupled_elast20k_total_mm": og_results["coupled_elast20k"][1],
-        "boss_combined_ab_outer_groove_coupled_series_carrier_mm": og_results["coupled_series"][0],
-        "boss_combined_ab_outer_groove_coupled_series_total_mm": og_results["coupled_series"][1],
+        "outer_groove_coupled_moment_eq_res_nmm": og_mono["moment_eq_res_nmm"],
+        "outer_groove_c_car_sym_err": og_mono["c_car_sym_err"],
+        "outer_groove_motor_plate_k_theta_b1_nmm_per_rad": og_mono["motor_plate_k_theta_b1_nmm_per_rad"],
+        "outer_groove_motor_plate_k_theta_a1_nmm_per_rad": og_mono["motor_plate_k_theta_a1_nmm_per_rad"],
+        "boss_combined_ab_outer_groove_static_pinned_total_mm": og_mono["static_pinned_total_mm"],
+        "boss_combined_ab_outer_groove_static_pinned_slip05_total_mm": og_mono["static_pinned_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm": og_mono["a_pos_out_static_pinned_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_static_pinned_slip05_total_mm": og_mono["a_pos_out_static_pinned_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_coupled_clamped_total_mm": og_mono["coupled_clamped_total_mm"],
+        "boss_combined_ab_outer_groove_coupled_clamped_slip05_total_mm": og_mono["coupled_clamped_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_total_mm": og_mono["a_pos_out_coupled_clamped_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_slip05_total_mm": og_mono["a_pos_out_coupled_clamped_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_coupled_elast20k_total_mm": og_mono["coupled_elast20k_total_mm"],
+        "boss_combined_ab_outer_groove_coupled_elast20k_slip05_total_mm": og_mono["coupled_elast20k_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_total_mm": og_mono["a_pos_out_coupled_elast20k_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_slip05_total_mm": og_mono["a_pos_out_coupled_elast20k_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_coupled_series_total_mm": og_mono["coupled_series_total_mm"],
+        "boss_combined_ab_outer_groove_coupled_series_slip05_total_mm": og_mono["coupled_series_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_coupled_series_total_mm": og_mono["a_pos_out_coupled_series_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_coupled_series_slip025_total_mm": og_mono["a_pos_out_coupled_series_slip025_total_mm"],
+        "boss_combined_ab_outer_groove_a_pos_out_coupled_series_slip05_total_mm": og_mono["a_pos_out_coupled_series_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_coupled_clamped_max_r693_b_n": og_mono["coupled_clamped_max_r693_b_n"],
+        "boss_combined_ab_outer_groove_coupled_series_max_r693_b_n": og_mono["coupled_series_max_r693_b_n"],
+        "boss_combined_ab_outer_groove_backwall_all4_series_total_mm": og_bw["coupled_series_total_mm"],
+        "boss_combined_ab_outer_groove_backwall_all4_series_slip05_total_mm": og_bw["coupled_series_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_backwall_a_pos_out_series_total_mm": og_bw["a_pos_out_coupled_series_total_mm"],
+        "boss_combined_ab_outer_groove_backwall_a_pos_out_series_slip05_total_mm": og_bw["a_pos_out_coupled_series_slip05_total_mm"],
+        "boss_combined_ab_outer_groove_backwall_a_pos_out_static_pinned_total_mm": og_bw["a_pos_out_static_pinned_total_mm"],
         "stator_torque_included": float(include_stator_torque),
         "moment_equilibrium_residual_nmm": m_eq_res,
         "boss_joint_a_flange_preload_mm": collapse_a_flange_pre,
@@ -1773,6 +2240,17 @@ if __name__ == "__main__":
           f"JointA-land={m_b['boss_joint_a_flange_printed_landing_mm']:.3f} mm "
           f"(VM={m_b['boss_stress_landing_gp_mpa']:.1f} MPa, p99.5={m_b['boss_stress_landing_p995_gp_mpa']:.1f}, "
           f"tilt={m_b['boss_pad_tilt_preload_deg']:.2f}/{m_b['boss_pad_tilt_landing_deg']:.2f} deg); "
+          f"outer-groove +/-{m_b['outer_groove_offset_mm']:.1f} mm monolithic 3D+1D (m_eq_res={m_b['outer_groove_coupled_moment_eq_res_nmm']:.3f} N*mm, "
+          f"A+ outboard mandatory: clamped={m_b['boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_total_mm']:.3f}/"
+          f"slip05={m_b['boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_slip05_total_mm']:.3f}, "
+          f"elast20k={m_b['boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_total_mm']:.3f}/"
+          f"slip05={m_b['boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_slip05_total_mm']:.3f}, "
+          f"series={m_b['boss_combined_ab_outer_groove_a_pos_out_coupled_series_total_mm']:.3f}/"
+          f"slip05={m_b['boss_combined_ab_outer_groove_a_pos_out_coupled_series_slip05_total_mm']:.3f}, "
+          f"pinned={m_b['boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm']:.3f}/"
+          f"slip05={m_b['boss_combined_ab_outer_groove_a_pos_out_static_pinned_slip05_total_mm']:.3f} mm; "
+          f"backwall-sens A+ series={m_b['boss_combined_ab_outer_groove_backwall_a_pos_out_series_total_mm']:.3f}/"
+          f"slip05={m_b['boss_combined_ab_outer_groove_backwall_a_pos_out_series_slip05_total_mm']:.3f} mm); "
           f"bridge_base={100*m_b['bridge_base_supported_frac']:.0f}%, "
           f"|u_b.n|=[{m_b['min_brace_normal_dot_ub']:.3f},{m_b['max_brace_normal_dot_ub']:.3f}]")
     geom = {
@@ -1785,34 +2263,7 @@ if __name__ == "__main__":
             and 13.6 <= P.CARRIER_6801_STEP_D <= P.BEARING_6801_INNER_LAND_D
             and P.ABAD_AFT_WASHER_OD <= P.BEARING_6801_INNER_LAND_D
             and (P.ABAD_BOSS_X0 - P.ABAD_SHAFT_X0 - P.ABAD_AFT_WASHER_T - P.ABAD_ECLIP_GROOVE_W) >= P.ABAD_ECLIP_LAND_MIN - 1e-9,
-        "joint A 693 support passes exact-volume 3D Q6 FEA (pad-fixed, 0.75x printed)":
-            abs(m_a["vox_vol_ratio"] - 1.0) <= 0.04 and m_a["odd_ray_cols"] == 0.0
-            and m_a["stiffness_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
-            and m_a["stiffness_v_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
-            and m_a["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
-            and m_a["stress_preload_gp_mpa"] <= 15.0 and m_a["stress_working_gp_mpa"] <= 15.0
-            and m_a["stress_landing_p995_gp_mpa"] <= 15.0 and m_a["stress_landing_gp_mpa"] <= 30.0,
-        "joint B 693 support passes exact-volume 3D Q6 FEA (pad & combined A+B boss-fixed @ 0.75x)":
-            m_b["bridge_base_supported_frac"] == 1.0 and m_b["min_brace_normal_dot_ub"] <= 0.05
-            and abs(m_b["vox_vol_ratio"] - 1.0) <= 0.04 and m_b["odd_ray_cols"] == 0.0
-            and m_b["stiffness_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
-            and m_b["stiffness_v_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
-            and m_b["stiffness_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
-            and m_b["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
-            and m_b["stress_preload_gp_mpa"] <= 15.0 and m_b["stress_working_gp_mpa"] <= 15.0
-            and m_b["stress_landing_p995_gp_mpa"] <= 15.0 and m_b["stress_landing_gp_mpa"] <= 30.0
-            and m_b["boss_drum_collapse_printed_preload_mm"] <= 0.45
-            and m_b["moment_equilibrium_residual_nmm"] < 1.0
-            and m_b["boss_combined_ab_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-            and m_b["boss_combined_ab_flange_total_clamped_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-            and m_b["boss_combined_ab_flange_total_pinned_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-            and m_b["boss_combined_ab_both_flanges_total_clamped_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-            and m_b["boss_combined_ab_both_flanges_total_pinned_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-            and m_b["boss_joint_a_flange_printed_preload_mm"] <= 0.45
-            and m_b["boss_joint_a_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-            and m_b["boss_stress_preload_gp_mpa"] <= 15.0
-            and m_b["boss_stress_landing_gp_mpa"] <= 30.0
-            and m_b["boss_stress_landing_p995_gp_mpa"] <= 15.0,
+        **carrier_fea_gate_checks(m_a, m_b),
     }
     hip = hip_block_front().val()
     for side in SIDES:

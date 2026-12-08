@@ -168,24 +168,30 @@ drums and four carriers are all different.
      to a clean slip / light-transition fit (`0.00 to +0.03 mm` clearance; max
      `0.015 mm` interference — **never** force-press into an unreamed 7.90 mm
      bore, which induces ~55 MPa hoop splitting stress at the cross hole, D59).
-     Degrease the sleeve OD, apply a thin even coat of **2-part epoxy or
-     Loctite 638 retaining compound**, slide the finished 17.5 / 35.5 mm 304 SS
-     sleeve flush into the PET-CF bore using a 1.4 mm alignment pin through the
-     rope hole and an M3 screw passing cleanly through the **3.2 mm**
-     (`SMALL_DRUM_SET_SCREW_CLEAR_D`) PET-CF outer clearance bore into the
-     pre-tapped `M3 x 0.5` 304 SS sleeve, wipe any adhesive squeeze-out from
-     the threads before curing, let cure fully, and lightly break the outer
-     PET-CF rope-hole mouth.
+     Degrease the sleeve OD, apply a thin even coat of **plastic-rated
+     structural 2-part epoxy ONLY** (never anaerobic retaining compound on
+     thermoplastic PET-CF, which risks stress-crazing at the notched cross hole
+     and slow/incomplete cure on passive 304 stainless), slide the finished
+     17.5 / 35.5 mm 304 SS sleeve flush into the PET-CF bore using a 1.4 mm
+     alignment pin through the rope hole and an M3 screw passing cleanly
+     through the **3.2 mm** (`SMALL_DRUM_SET_SCREW_CLEAR_D`) PET-CF outer
+     clearance bore into the pre-tapped `M3 x 0.5` 304 SS sleeve (wetting the
+     hub bond line right up to the M3 thread relief — keeping epoxy clear of
+     the threads themselves without leaving `z = 0..3.6 mm` unbonded), wipe any
+     adhesive squeeze-out from the threads before curing, let cure fully, and
+     lightly break the outer PET-CF rope-hole mouth.
   5. **Last**, lap/polish 12x 6.5 mm lengths of 5 mm OD x 3 mm ID 304 stainless
      bushing OD to a **0.01-0.03 mm diametral slip fit** inside the reamed
      5.0 mm sleeve bore (zero steel-in-steel press interference that would yield
-     the 304 SS wall), bond each flush into the outboard end (`z = 11.0..17.5 mm`
-     on Drum A, `z = 29.0..35.5 mm` on Drum B) with 2-part epoxy or retaining
-     compound, and check/ream the commercial 5 x 3 mm seamless tube's 3 mm ID
-     (typically +/-0.05..0.10 mm, not an H7 press-fit bore) before seating the
-     3 x 12 mm hardened dowel 6.5 mm deep — bonding the dowel with 2-part epoxy
-     or Loctite 638 retaining compound whenever slip-fit (except where section 5
-     says to fit it later; D59).
+     the 304 SS wall), bond each steel-in-steel flush into the outboard end
+     (`z = 11.0..17.5 mm` on Drum A, `z = 29.0..35.5 mm` on Drum B) with 2-part
+     epoxy or **Loctite 638 + Henkel SF 7649 activator** (required for passive
+     stainless steel; keep anaerobic compound strictly on steel-in-steel joints
+     and off PET-CF), and check/ream the commercial 5 x 3 mm seamless tube's
+     3 mm ID (typically +/-0.05..0.10 mm, not an H7 press-fit bore) before
+     seating the 3 x 12 mm hardened dowel 6.5 mm deep — bonding the dowel
+     steel-in-steel with 2-part epoxy or Loctite 638 + SF 7649 activator
+     whenever slip-fit (except where section 5 says to fit it later; D59).
   *(If D36 path (a) is chosen after testing the two sample motors, replace the
   internal motor shafts ONLY with 5 mm h6 hardened & ground 52100/GCr15 linear
   shafting at 58-62 HRC [Sy >= 1200 MPa, abrasive cut-off & ground D-flat] or
@@ -200,11 +206,18 @@ drums and four carriers are all different.
    **6x M4 x 20** ISO 4762 socket-head through-bolts, two **DIN 125 M4 flat
    washers** per bolt (under head and nut), and **DIN 985 M4 nylon-insert
    locknuts** inside (10.0 mm grip + 1.6 mm washers + 5.0 mm nylock = 16.6 mm
-   stack). Tighten all structural M4 printed-plastic joints to **0.5-0.7 N*m**
-   (snug onto the DIN 985 nylock: ~750 N clamp preload, keeping DIN 125 washer
-   bearing stress <= 16-18 MPa below PETG's ~20 MPa creep threshold while
-   exceeding the ~370-500 N peak single-bolt landing tension; never over-torque
-   and crush the printed walls).
+   stack). Tighten all structural M4 printed-plastic joints to **each nut's
+   measured running (prevailing) torque `T_p` + 0.5-0.7 N*m** (read `T_p` on
+   the last free turn before the DIN 985 nylock seats — ISO 2320 allows up to
+   `0.9-1.2 N*m` first-on prevailing torque on M4, so torquing to a flat
+   `0.5-0.7 N*m` without adding `T_p` can leave zero clamp preload! — or
+   substitute plain DIN 934 M4 nuts with medium-strength threadlocker so
+   `T_seat = 0.5-0.7 N*m` directly satisfies `F = T_seat / (K * d)` with
+   `K = 0.20`, giving **`625-875 N`** clamp preload, keeping DIN 125 washer
+   bearing stress `<= 17.8 MPa < 20 MPa` PETG creep while exceeding `>= 1.25x`
+   the `cad/build_hip.py` FEA peak single-bolt landing tension of **`170-225 N`**
+   [`170-187 N` rope-only, `214-225 N` with self-consistent `259.6 N @ x = 330 mm`
+   foot load]; never over-torque and crush the printed walls).
 2. IMU: SparkFun BNO086 on the four standoffs in the front half, flat, x
    forward (D8).
 3. `tof_mount` on the front end wall with 2x M3 into the inserts; VL53L1X on
@@ -225,8 +238,10 @@ drums and four carriers are all different.
    the under-core saddle and core floor (`x = +/-121, +/-140 mm`, 12.0 mm grip
    -> 18.6 mm stack), and **4x M4 x 20** through the side-wall cheek flanges
    and core side walls (`x = +/-121, +/-140 mm`, `z = -12 mm`, 12.0 mm grip ->
-   18.6 mm stack; tighten to **0.5-0.7 N*m** per section 3 so DIN 125 washers do
-   not creep into PETG/PLA+; D59). The rear block is the front block mirrored fore-aft
+   18.6 mm stack; tighten to **measured prevailing torque `T_p` + 0.5-0.7 N*m**
+   per section 3, or plain DIN 934 nuts + medium threadlocker at `0.5-0.7 N*m`,
+   so clamp preload is `625-875 N` and DIN 125 washers stay `<= 17.8 MPa < 20 MPa`
+   PETG/PLA+ creep; D59). The rear block is the front block mirrored fore-aft
    (D15); do not swap them.
 3. **Ab/ad motors and small drums (BLOCKED on D36/D47/D59 — do not print hip
    blocks yet):** the monolithic 693 housings create an assembly Catch-22

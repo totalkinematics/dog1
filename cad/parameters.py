@@ -539,8 +539,13 @@ M3_NUT_AF = 5.5
 M3_NUT_THICK = 2.4
 M4_NUT_AF = 7.0
 M4_WASHER_D = 9.0              # DIN 125 M4 flat washer outer diameter
+M4_WASHER_ID = 4.3             # DIN 125 M4 flat washer inner diameter (A_washer = 49.10 mm^2; OPUS-R8-1)
 M4_WASHER_T = 0.8              # DIN 125 M4 flat washer thickness
 M4_NYLOCK_H = 5.0              # DIN 985 M4 nylon-insert locknut height
+M4_NUT_FACTOR_K = 0.20         # dry stainless/steel nut factor K in T_seat = K * d * F (OPUS-R8-1)
+M4_SEAT_TORQUE_MIN_NM = 0.50   # seating torque ABOVE each DIN 985 nut's measured running prevailing torque T_p (625 N preload)
+M4_SEAT_TORQUE_MAX_NM = 0.70   # seating torque ABOVE T_p (875 N preload -> 17.8 MPa <= 20 MPa PETG creep; OPUS-R8-1)
+PETG_WASHER_CREEP_LIMIT_MPA = 20.0  # conservative PETG bearing creep limit under DIN 125 M4 flat washer
 PRESS_FIT = 0.05               # bearing seat undersize (radial, per side)
 CLEARANCE = 0.3                # sliding fit
 FILLET = 1.0
@@ -657,9 +662,9 @@ SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
 SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # max open 5 mm ID depth inside 8x5 steel sleeve (1.05 mm inboard of cross hole); standard D36 path (a) 12 mm shaft engages SMALL_DRUM_SHAFT_ENGAGE = 7.0 mm (OPUS-R4-3)
 SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # bonded 8 mm OD x 5 mm ID seamless 304 SS reinforcement sleeve (17.5 mm on Drum A, 35.5 mm on Drum B; NEON-R4-4/CARBON-R4-2/NEON-R6-3)
 SMALL_DRUM_B_SLEEVE_ID = 5.0
-SMALL_DRUM_B_SLEEVE_BORE_D = SMALL_DRUM_B_SLEEVE_OD             # 8.00 mm nominal bore (reamed 8.0 H7 slip/transition fit + epoxy / Loctite 638; avoids 55 MPa press-fit hoop stress, OPUS-R5-4)
+SMALL_DRUM_B_SLEEVE_BORE_D = SMALL_DRUM_B_SLEEVE_OD             # 8.00 mm nominal bore (reamed 8.0 H7 slip/transition fit + plastic-rated structural 2-part epoxy ONLY — never anaerobic methacrylate retaining compound on PET-CF; avoids 55 MPa press-fit hoop stress, OPUS-R5-4 / OPUS-R8-2)
 SMALL_DRUM_B_SLEEVE_MAX_INTERF_MM = 0.015                       # max residual diametral interference after 8.0 mm H7 reaming (<= 8.3 MPa hoop; 0.0 MPa nominal slip fit)
-SMALL_DRUM_B_BUSHING_CLEAR_MM = 0.02                            # 5x3 mm 304 SS dowel bushing lapped to 0.01-0.03 mm diametral slip fit inside 5.0 mm sleeve bore + retaining compound/epoxy (OPUS-R5-4)
+SMALL_DRUM_B_BUSHING_CLEAR_MM = 0.02                            # 5x3 mm 304 SS dowel bushing lapped to 0.01-0.03 mm diametral slip fit inside 5.0 mm sleeve bore + epoxy or Loctite 638 with SF 7649 activator (steel-in-steel only; OPUS-R5-4 / OPUS-R8-2)
 SMALL_DRUM_BOSS_D = 12.0                                        # outboard dowel boss OD on all 12 small drums (2.00 mm PET-CF wall around 8.00 mm sleeve bore; NEON-R6-3)
 SMALL_DRUM_B_BOSS_D = SMALL_DRUM_BOSS_D                         # 12.0 mm outboard boss OD on joint B
 JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                    # carrier Joint A 693 printed stiffness gate floor (FL live 532.3 N/mm; m13)

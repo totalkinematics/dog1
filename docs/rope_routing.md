@@ -104,58 +104,67 @@ down to `<= 4.01 MPa <= 12 MPa`, `SF = 6.86` bond shear, D59): Drum B's hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
 above, with a 12 mm outboard boss and a full-length 8.00 mm H7-reamed bonded
 slip/light-transition bore carrying a continuous **35.5 mm seamless 8 mm OD x
-5 mm ID 304 stainless steel reinforcement sleeve** plus a **6.5 mm outboard
-5 mm OD x 3 mm ID 304 stainless dowel bushing** lapped to 0.01-0.03 mm slip fit
-and bonded with 2-part epoxy or Loctite 638; per `docs/assembly.md` section 2,
-each sleeve is cross-drilled 1.4 mm at `z = 9.25 / 27.25 mm`, drilled **2.5 mm**
-before M3 tapping at `z = 2.0 mm`, outer-countersunk, **5.0 mm** through-bore
-reamed and internal rope edges polished smooth with abrasive cord **before**
-bonding into the PET-CF drum and bonding the 5 x 3 mm bushing last, D59). Under
-a 345 N D50 landing across the real bearing span, the physical coupled two-body
-contact beam solver (`E_sleeve = 193 GPa` 304 SS, `E_shaft = 210 GPa` hardened
-linear steel, zero rotational weld at `z = 0`, coupled to the carrier's
-guaranteed `k_693 = 400.0 N/mm` floor and live `423.6 N/mm`, swept across all
-rope grooves `z = 24.65..29.85 mm` and set-screw-seated one-sided/tight contact)
-shows an un-sleeved PET-CF drum reaches 29.4 MPa (D56 rigid-clamp `340.5 N`
-mid-groove; up to `31.9 MPa` in-situ pinned at `345/0 N`) notched rotating
-inter-layer bending at the cross hole (`13.95-23.90 MPa` on un-sleeved Drum A),
-whereas the full-length 8 x 5 mm 304 SS sleeve carries ~85-92% of the bending
-moment in the sleeved core and boss sections (0% at the hub mouth `z = 0^-`,
-where the bare 5 mm shaft carries 100%) and cuts notched PET-CF `sigma_zz` to
-**0.69 to 6.63 MPa** on Drum B (rising to `6.78 MPa` D56-pinned / `7.09 MPa`
-in-situ pinned at `E_petcf = 5000 MPa`, still `<= 12 MPa`) (**0.83 to 4.01 MPa**
-on Drum A; `<= 5.39 MPa` at `E_petcf = 5000 MPa`) across all
-clamped/pinned D56 and in-situ bounds (304 SS sleeve nominal net-section peak
-`9.9 to 75.7 MPa` at the rope cross hole and `2.5 to 185.1 MPa` bending /
-`<= 194.5 MPa` combined bending + torsion VM across the `z = 2.0 mm` M3 tap
-hole, with physical one-sided slip-fit + working sleeve torsion `tau = 11.52 MPa`
-DE-Goodman working-load fatigue `SF = 1.21` [bending-only `1.24`, peak `0.96`;
-`1.52` only at zero diametral clearance] at `Kt = 2.2`, `Kt_t = 2.0`; bare 5 mm
-shaft D-flat at `z = 0^-` sees **`531.9 MPa` bending / `563.5 MPa` von Mises**
-at `z = 27.25 mm, k = 423.6 N/mm` and up to **`594.1 MPa` bending /
-`622.6 MPa` von Mises** [`582.2 MPa` root VM] at `345/32.3 N` — rising to
-**`636.0 MPa` von Mises** [`594.0 MPa` root VM] at `345/0 N` slack-out — at the
-outer groove `z = 29.85 mm` and `k = 400.0 N/mm` carrier floor, plus
-`220-288 MPa` fully-reversed working-load bending amplitude and
-`46.6-58.5 MPa` mean torsion — confirming D36 path (a) MUST use a **5 mm h6
+5 mm ID 304 stainless steel reinforcement sleeve** bonded into PET-CF with
+**plastic-rated structural 2-part epoxy ONLY** (never anaerobic retaining
+compound on thermoplastic PET-CF), plus a **6.5 mm outboard 5 mm OD x 3 mm ID
+304 stainless dowel bushing** lapped to 0.01-0.03 mm slip fit and bonded
+steel-in-steel with 2-part epoxy or Loctite 638 + Henkel SF 7649 activator; per
+`docs/assembly.md` section 2, each sleeve is cross-drilled 1.4 mm at
+`z = 9.25 / 27.25 mm`, drilled **2.5 mm** before M3 tapping at `z = 2.0 mm`,
+outer-countersunk, **5.0 mm** through-bore reamed and internal rope edges
+polished smooth with abrasive cord **before** bonding into the PET-CF drum and
+bonding the 5 x 3 mm bushing last, D59). Under a 345 N D50 landing across the
+real bearing span, the physical coupled two-body contact beam solver
+(`E_sleeve = 193 GPa` 304 SS, `E_shaft = 210 GPa` hardened linear steel, exact
+closed-form 2D subtraction of both the `3.0 mm` steel M3 tap and the `3.2 mm`
+PET-CF outer clearance bore across `z = 0.4..3.6 mm`, zero rotational weld at
+`z = 0`, coupled to the carrier's guaranteed `k_693 = 400.0 N/mm` floor and
+live `423.6 N/mm`, swept across all rope grooves `z = 24.65..29.85 mm` and
+set-screw-seated one-sided/tight contact) shows an un-sleeved PET-CF drum
+reaches 29.4 MPa (D56 rigid-clamp `340.5 N` mid-groove; up to `31.9 MPa`
+in-situ pinned at `345/0 N`) notched rotating inter-layer bending at the cross
+hole (`13.95-23.90 MPa` on un-sleeved Drum A), whereas the full-length
+8 x 5 mm 304 SS sleeve carries ~85-92% of the bending moment in the sleeved
+core and boss sections (0% at the hub mouth `z = 0^-`, where the bare 5 mm
+shaft carries 100%) and cuts notched PET-CF `sigma_zz` to **0.68 to 6.63 MPa**
+on Drum B (rising to `6.78 MPa` D56-pinned / `7.09 MPa` in-situ pinned at
+`E_petcf = 5000 MPa`, still `<= 12 MPa`) (**0.83 to 4.01 MPa** on Drum A;
+`<= 5.39 MPa` at `E_petcf = 5000 MPa`) across all clamped/pinned D56 and
+in-situ bounds (304 SS sleeve nominal net-section peak `9.7 to 75.7 MPa` at the
+rope cross hole and `2.6 to 189.5 MPa` bending / **`<= 198.7 MPa` combined
+bending + torsion VM** [`198.62 MPa` exact, 96.9% of annealed 304 `Sy = 205 MPa`]
+when bonded across the `z = 2.0 mm` `3.2 mm`-cleared M3 tap — rising to
+`208.5 MPa` bending / **`216.8 MPa` VM > `205 MPa` annealed 304 yield** if
+epoxy is kept clear of `z <= 3.6 mm`, so bond right up to the M3 thread relief
+or use cold-drawn/1/8-hard 304 or 17-4PH if D36 path (a) is ever built — with
+physical one-sided slip-fit + working sleeve torsion `tau = 11.52 MPa`
+DE-Goodman working-load fatigue **`SF = 1.17`** [`1.173` bonded, bending-only
+`1.20`, peak `0.94`, zero-gap `1.42`; **`1.07`** if `z <= 3.6 mm` unbonded] at
+`Kt = 2.2`, `Kt_t = 2.0`; bare 5 mm shaft D-flat at `z = 0^-` sees **`534.0 MPa`
+bending / `565.5 MPa` von Mises** at `z = 27.25 mm, k = 423.6 N/mm` and up to
+**`596.4 MPa` bending / `624.8 MPa` von Mises** [`584.2 MPa` root VM] at
+`345/32.3 N` — rising to **`638.2 MPa` von Mises** [`596.0 MPa` root VM] at
+`345/0 N` slack-out — at the outer groove `z = 29.85 mm` and `k = 400.0 N/mm`
+carrier floor, plus `221-289 MPa` fully-reversed working-load bending amplitude
+and `46.6-58.5 MPa` mean torsion — confirming D36 path (a) MUST use a **5 mm h6
 hardened & ground 52100/GCr15 linear shaft [58-62 HRC, `Sy >= 1200 MPa`, static
-`SF >= 1.88` (`1.89` rounded), DE-Goodman elastic-bearing fatigue `SF = 1.49` with working mean
-torsion (`1.16` rigid clamp; `1.78` series shaft+bearing; `1.64` pure bending
-only)]** or verified **pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 [`Sy >=
-800-1000 MPa`, `SF >= 1.26-1.57`]** and NEVER as-supplied annealed
+`SF >= 1.88`, DE-Goodman elastic-bearing fatigue `SF = 1.48` (`1.485`) with
+working mean torsion (`1.16` rigid clamp; `1.77` series shaft+bearing; `1.63`
+pure bending only)]** or verified **pre-hardened 4140 HT >= 32 HRC / 17-4PH
+H900 [`Sy >= 800-1000 MPa`, `SF >= 1.25-1.57`]** and NEVER as-supplied annealed
 O1/4140/silver-steel drill rod [`Sy ~ 350-500 MPa`, DE-Goodman fatigue
 `SF = 0.54`]; dowel stress `99 to 264 MPa`, while under consistent elastic motor
 bearings `k_r = 20,000 N/mm` and series internal shaft bending
 `k_r_series = 10,560 N/mm`, clamped in-situ `693ZZ` reactions reach
-**`151.7-177.7 N > 150 N C0`** alongside motor internal `685ZZ/695ZZ` C0
+**`151.4-177.5 N > 150 N C0`** alongside motor internal `685ZZ/695ZZ` C0
 overload and sub-`1.5` working fatigue per D36/D59, decisively favoring D36
-path (b)). Support the sleeved drum across its **real in-situ
-bearing span** (`z = 0` to `z = 38.0 mm`, **never** clamping the hub out to
-`z = 22 mm`, which would shorten the bending lever arm to 5.25 mm and test only
-22% of the real bending moment): check/ream the commercial 5 x 3 mm steel
-bushing's 3 mm ID and seat a 3 x 12 mm dowel 6.5 mm deep (bonding with 2-part
-epoxy or Loctite 638 if slip-fit) in a spare 693 bearing held in a rigid wood/metal
-support block at `z = 38.0 mm`, insert a **5 mm h6 hardened & ground 52100/GCr15
+path (b)). Support the sleeved drum across its **real in-situ bearing span**
+(`z = 0` to `z = 38.0 mm`, **never** clamping the hub out to `z = 22 mm`, which
+would shorten the bending lever arm to 5.25 mm and test only 22% of the real
+bending moment): check/ream the commercial 5 x 3 mm steel bushing's 3 mm ID and
+seat a 3 x 12 mm dowel 6.5 mm deep (bonding steel-in-steel with 2-part epoxy or
+Loctite 638 + Henkel SF 7649 activator if slip-fit) in a spare 693 bearing held
+in a rigid wood/metal support block at `z = 38.0 mm`, insert a **5 mm h6 hardened & ground 52100/GCr15
 linear shaft** (58-62 HRC; or pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 —
 never annealed drill rod) into the 5 mm sleeve bore to the standard **7.0 mm**
 shaft engagement (`MOTOR_SHAFT_LEN = 12.0 mm` per D36 path (a); optional deeper
@@ -220,15 +229,53 @@ turn freely; tape the large drum in place so it stays there.
    length (all 12 small drums' 304 stainless sleeve edges are already
    countersunk, reamed and polished with abrasive cord before bonding per
    `docs/assembly.md` section 2; lightly break only the outer PET-CF mouth). Wind 2.5 turns of each half, in opposite directions, outward from
-   the hole, wraps lying side by side between the flanges. On pitch Joint A,
-   prefer winding the `A+` (`+v_a`) strand toward the **outboard** groove
-   (`y = 115.6 mm`) and the `A-` strand inboard (`y = 110.4 mm`) so even the
-   conservative static-pinned carrier FBD stays `<= 0.769 mm <= 0.800 mm` under
-   simultaneous A+B D50 landings (coupled motor-shaft BCs stay `<= 0.75 mm` for
-   all four winding handednesses; D59). The 6.5 mm core
-   holds exactly 5 wraps at 1.3 mm pitch; no wrap may ride on another. It has
-   no room for the joint's travel, so wraps ride beyond about 28 deg of joint
-   angle until the core is lengthened (D47).
+   the hole, wraps lying side by side between the flanges. **Mandatory winding
+   handedness rules (all four corners `FL`, `FR`, `BL`, `BR`; D59):**
+   - **Pitch Joint A (`A+` outboard mandatory):** physically, the **`A+` strand**
+     is the rope half leaving Small Drum A's `1.4 mm` cross hole on the
+     **Motor-B / `8 mm` thick-cheek side** (`+v_a` on front carriers `FL`/`FR`,
+     mirrored to `-v_a` on rear carriers `BL`/`BR`, still the Motor-B / `8 mm`
+     cheek side on every corner). You **MUST** wind the **`A+` (Motor-B-side)
+     strand onto the outboard half** of Small Drum A's core (toward the 693
+     bearing: `y = +115.6 mm` on left carriers `FL`/`BL`, `y = -115.6 mm` on
+     right carriers `FR`/`BR`) and the opposite **`A-` (Crank-A / `4.5 mm`
+     thin-cheek side) strand onto the inboard half** (toward the motor plate:
+     `y = +110.4 mm` left, `y = -110.4 mm` right). Under exact monolithic 3D
+     carrier + 4-beam coupling (including the 4.0 mm PETG motor-plate rotational
+     compliance and bore slip-fit clearance), winding `A-` outboard breaches
+     the `0.800 mm` running-gap gate (`0.803-0.816 mm` pinned; `0.807-0.829 mm`
+     under back-wall-included `coupled_series` + slip), whereas mandatory `A+`
+     outboard clears `<= 0.800 mm` across **every** BC (`0.681-0.695 mm`
+     coupled / `0.729-0.741 mm` pinned on exact bearing seat; `<= 0.740 mm`
+     coupled / `<= 0.788 mm` pinned even under back-wall sensitivity; D59).
+   - **Ab/ad drives (upper `+Z` strand inboard mandatory):** physically, on
+     every ab/ad small drum (front and rear, left and right), you **MUST** wind
+     the **upper (`+Z`, hip-spine-side) strand onto the inboard half** of the
+     core (closer to the `|x| = 160 mm` chassis core: `|x| = 216.9 mm`
+     motor-plate side on left drives `FL`/`BL`, `|x| = 226.9 mm` 693-bearing
+     side on right drives `FR`/`BR`) and the **lower (`-Z`, ground-side) strand
+     onto the outboard half** (away from the chassis core: `|x| = 222.1 mm`
+     693-bearing side on left drives, `|x| = 232.1 mm` motor-plate side on
+     right drives). This keeps converged `h = 1.5 mm` rigid-core `bolt_only`
+     outer-groove totals strictly `<= 0.800 mm` across all BCs (`static_pinned`
+     + 0.05 mm bore slip, `coupled_clamped`, `coupled_elast20k`, `coupled_series`,
+     and monolithic 3D+1D coupling; D59).
+
+   ```text
+   Pitch Joint A Small Drum (left FL/BL shown; right FR/BR mirrors y -> -y):
+     Motor plate (|y|=102.75)           Cross hole           693 brg (|y|=123.75)
+            |---- A- (Crank-A / 4.5 mm cheek) --|-- A+ (Motor-B / 8 mm cheek) ----|
+            |       inboard |y| = 110.4 mm      |     outboard |y| = 115.6 mm     |
+
+   Ab/Ad Small Drums (front +X shown; rear mirrors x -> -x):
+     Chassis core (|x|=160) <--- INBOARD (upper +Z spine-side strand) | OUTBOARD (lower -Z strand) --->
+       Left  (FL/BL): motor plate |x|=207.25 | upper +Z @ 216.9 | hole 219.5 | lower -Z @ 222.1 | 693 @ 230.25
+       Right (FR/BR): 693 bearing |x|=218.75 | upper +Z @ 226.9 | hole 229.5 | lower -Z @ 232.1 | plate @ 241.75
+   ```
+
+   The 6.5 mm core holds exactly 5 wraps at 1.3 mm pitch; no wrap may ride on
+   another. It has no room for the joint's travel, so wraps ride beyond about
+   28 deg of joint angle until the core is lengthened (D47).
 2. **Strands.** Lead each half from the small drum to the large drum along
    the external tangents, into the rim groove.
 3. **Rim.** Lay each half along the groove toward its end of the sector.

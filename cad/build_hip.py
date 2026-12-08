@@ -1278,7 +1278,8 @@ def hip_block_fea_metrics(
             3 * core_end, 3 * core_floor + 2, 3 * core_side + 1,
         ]))
         # BC 3: 12x M4 DIN 125 washer pads ONLY (zero face-contact credit — governing extreme prying bound; I5a).
-        r3 = _eval_bc(np.concatenate([3 * fix_bolts12, 3 * fix_bolts12 + 1, 3 * fix_bolts12 + 2]))
+        fd_b3 = np.concatenate([3 * fix_bolts12, 3 * fix_bolts12 + 1, 3 * fix_bolts12 + 2])
+        r3 = _eval_bc(fd_b3)
         out.update({
             "bolt_x_pinned_preload_printed_gap_loss_mm": r2["pp"] / printed_e_factor,
             "bolt_x_pinned_preload_total_mm": r2["pp"] / printed_e_factor + sf_pre,
@@ -1309,7 +1310,530 @@ def hip_block_fea_metrics(
             "bolt_only_cantilever_landing_stress_p995_gp_mpa": r3["c_lnd_p995"],
             "bolt_only_cantilever_landing_sigma_xx_max_mpa": r3["c_lnd_sxx"],
         })
+
+        # CARBON-R8-2 & OPUS-R8-1: Exact +/-2.6 mm 5-turn outer-groove offset + coupled motor-shaft reactions +
+        # monolithic 3D-hip + 4-beam coupling + Small Drum A flex on governing BC 3 (bolt-only), PLUS exact FEA
+        # peak single-bolt landing tensile & shear reactions across all 12 M4 bolts (rope-only, +160 N @ x=330,
+        # and self-consistent +259.6 N @ x=330 mm).
+        from cad.build_capstan import (
+            motor_bearing_series_kr_n_per_mm,
+            small_drum_a_beam_analysis,
+            small_drum_b_beam_analysis,
+            small_drum_core_mid,
+        )
+        from cad.build_carrier import (
+            _build_small_drum_1d_beam,
+            _centroid_matched_weights,
+            _condense_small_drum_1d_beam,
+        )
+
+        dy_out = 2.0 * P.ROPE_GROOVE_PITCH
+        z_mid_a = small_drum_core_mid(0.0)
+        t_345_0 = 345.0 * r_small
+        k_r_ser = motor_bearing_series_kr_n_per_mm()
+        k_brg_side = {
+            1: out.get("pad_left_k_printed_dir_min_n_per_mm", 514.9),
+            -1: out.get("pad_right_k_printed_dir_min_n_per_mm", 580.8),
+        }
+
+        # Bearing-seat-only nodes weighted to exact physical 693 midplane x_brg (zero back-wall shift) & motor pad centroid:
+        og_nodes = {}
+        f_bas = np.zeros((3 * nn, 24))
+        imap: dict[tuple, int] = {}
+        ci = 0
+        for side in SIDES:
+            v = st_d[side]
+            l_n_all, p_n, e1, e2, _fb, ym, zm, _b0, _b1, p0, p1, x_mot, x_brg = nodes[side]
+            s_rear, s_front, xr_m, xf_m = boss_seats[side]
+            br0, br1 = sorted((v["brg0"], v["brg1"]))
+            d_yz = np.hypot(node_xyz[:, 1] - ym, node_xyz[:, 2] - zm)
+            l_seat = np.where(
+                (d_yz <= P.OUTBOARD_HOUSING_R + 1.0)
+                & (node_xyz[:, 0] >= br0 - 1.0)
+                & (node_xyz[:, 0] <= br1 + 1.0)
+            )[0]
+            wl = _centroid_matched_weights(node_xyz[l_seat, 0], x_brg)
+            wp_n = _centroid_matched_weights(node_xyz[p_n, 0], x_mot)
+            og_nodes[side] = (l_seat, wl, p_n, wp_n, e1, e2, ym, zm, x_mot, x_brg)
+            ry, rz = node_xyz[p_n, 1] - ym, node_xyz[p_n, 2] - zm
+            ry_c, rz_c = ry - ry.mean(), rz - rz.mean()
+            r2_sum = float((ry_c ** 2 + rz_c ** 2).sum())
+            for dname, e in (("1", e1), ("2", e2)):
+                f_bas[3 * l_seat + 1, ci] = e[0] * wl
+                f_bas[3 * l_seat + 2, ci] = e[1] * wl
+                imap[(side, dname, "L")] = ci
+                ci += 1
+                f_bas[3 * p_n + 1, ci] = e[0] * wp_n
+                f_bas[3 * p_n + 2, ci] = e[1] * wp_n
+                imap[(side, dname, "P")] = ci
+                ci += 1
+                re = ry * e[0] + rz * e[1]
+                re_c = re - re.mean()
+                f_bas[3 * p_n, ci] = -re_c / float((re_c ** 2).sum())
+                imap[(side, dname, "M")] = ci
+                ci += 1
+                f_bas[3 * s_front + 1, ci] = e[0] / len(s_front)
+                f_bas[3 * s_front + 2, ci] = e[1] / len(s_front)
+                imap[(side, dname, "SF")] = ci
+                ci += 1
+                f_bas[3 * s_rear + 1, ci] = e[0] / len(s_rear)
+                f_bas[3 * s_rear + 2, ci] = e[1] / len(s_rear)
+                imap[(side, dname, "SR")] = ci
+                ci += 1
+            if include_stator_torque:
+                mx_unit = -r_small / c_th
+                f_bas[3 * p_n + 1, ci] = -mx_unit * rz_c / r2_sum
+                f_bas[3 * p_n + 2, ci] = +mx_unit * ry_c / r2_sum
+            imap[(side, "T")] = ci
+            ci += 1
+            # External vertical foot landing shear F_z = +1 N at full forward stride x = 330 mm (OPUS-R8-1):
+            span_s = xf_m - xr_m
+            f_bas[3 * s_front + 2, ci] = (+(330.0 - xr_m) / span_s) / len(s_front)
+            f_bas[3 * s_rear + 2, ci] = (-(330.0 - xf_m) / span_s) / len(s_rear)
+            imap[(side, "FZ330")] = ci
+            ci += 1
+
+        u_bas = _solve_sa_pcg(kmat, uniq_ijk, node_xyz, fd_b3, f_bas, agg=5, rtol=1e-6)
+
+        # OPUS-R8-1: Exact single-bolt peak tensile & shear reactions on all 12 M4 pads under D50 landing!
+        r_bas = kmat @ u_bas - f_bas
+        bolts_12 = []
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                m_b = (
+                    (np.abs(node_xyz[:, 0] - x_end_plane) <= 1e-3)
+                    & (np.hypot(node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, node_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= r_bolt_pad)
+                )
+                bolts_12.append((np.where(m_b)[0], 0, -1.0))
+        for bx in P.HIP_SADDLE_BOLT_X:
+            for sy in (-1, 1):
+                m_f = (
+                    (np.abs(node_xyz[:, 2] - z_flr_plane) <= 1e-3)
+                    & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y) <= r_bolt_pad)
+                )
+                bolts_12.append((np.where(m_f)[0], 2, +1.0))
+                m_s = (
+                    (np.abs(node_xyz[:, 1] - sy * y_side_plane) <= 1e-3)
+                    & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 2] - P.HIP_SADDLE_SIDE_BOLT_Z) <= r_bolt_pad)
+                )
+                bolts_12.append((np.where(m_s)[0], 1, -float(sy)))
+        coef_mid = np.zeros((24, 4))
+        for idx_s, side in enumerate(SIDES):
+            _ls, _wl, _pn, _wp, _e1, _e2, _ym, _zm, x_mot, x_brg = og_nodes[side]
+            _sr, _sf, xr_m, xf_m = boss_seats[side]
+            xr = st_d[side]["rope_x"]
+            fb = (xr - x_mot) / (x_brg - x_mot)
+            span_s = xf_m - xr_m
+            for j2, dn in enumerate(("1", "2")):
+                col = 2 * idx_s + j2
+                coef_mid[imap[(side, dn, "L")], col] = fb
+                coef_mid[imap[(side, dn, "P")], col] = 1.0 - fb
+                if include_boss_reaction:
+                    coef_mid[imap[(side, dn, "SF")], col] = -(xr - xr_m) / span_s
+                    coef_mid[imap[(side, dn, "SR")], col] = +(xr - xf_m) / span_s
+                if j2 == 1:
+                    coef_mid[imap[(side, "T")], col] = 1.0
+        r_mid = r_bas @ coef_mid
+        r_fz_l, r_fz_r = r_bas[:, imap[(1, "FZ330")]], r_bas[:, imap[(-1, "FZ330")]]
+
+        def _peak_bolt_load(fz_pairs: list[tuple[float, float]]) -> tuple[float, float]:
+            max_t, max_sh = 0.0, 0.0
+            for bnodes, dof_ax, sgn_t in bolts_12:
+                # Project 4 rope cols + 2 foot cols directly onto this bolt's 3-axis resultant:
+                b_rope = np.array([r_mid[3 * bnodes + ax, :].sum(axis=0) for ax in range(3)])
+                b_fl = np.array([r_fz_l[3 * bnodes + ax].sum() for ax in range(3)])
+                b_fr = np.array([r_fz_r[3 * bnodes + ax].sum() for ax in range(3)])
+                for w in land_vecs:
+                    f0 = b_rope @ np.array(w)
+                    for fzl, fzr in fz_pairs:
+                        fv = f0 + fzl * b_fl + fzr * b_fr
+                        tens = sgn_t * float(fv[dof_ax])
+                        sh = math.hypot(*[float(fv[ax]) for ax in range(3) if ax != dof_ax])
+                        if tens > max_t:
+                            max_t = tens
+                        if sh > max_sh:
+                            max_sh = sh
+            return max_t, max_sh
+
+        bolt_t_rope, _ = _peak_bolt_load([(0.0, 0.0)])
+        bolt_t_160, _ = _peak_bolt_load([(160.0, 0.0), (0.0, 160.0), (160.0, 160.0)])
+        bolt_t_260, bolt_sh_260 = _peak_bolt_load([(259.6, 0.0), (0.0, 259.6), (259.6, 259.6)])
+        a_washer_m4 = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - P.M4_WASHER_ID ** 2)
+        f_pre_min = P.M4_SEAT_TORQUE_MIN_NM * 1000.0 / (P.M4_NUT_FACTOR_K * 4.0)
+        f_pre_max = P.M4_SEAT_TORQUE_MAX_NM * 1000.0 / (P.M4_NUT_FACTOR_K * 4.0)
+        out.update({
+            "max_bolt_tension_rope_landing_n": bolt_t_rope,
+            "max_bolt_tension_d50_foot160_landing_n": bolt_t_160,
+            "max_bolt_tension_d50_sc260_landing_n": bolt_t_260,
+            "max_bolt_shear_d50_sc260_landing_n": bolt_sh_260,
+            "bolt_preload_min_n": f_pre_min,
+            "bolt_preload_max_n": f_pre_max,
+            "bolt_washer_area_mm2": a_washer_m4,
+            "bolt_washer_stress_max_mpa": f_pre_max / a_washer_m4,
+            "bolt_tension_preload_sf": f_pre_min / max(bolt_t_260, 1e-9),
+        })
+
+        # Pre-project u_bas onto the 16 scalar node-averaged interface displacements (shape 16 x 24) for instant exact sweep:
+        proj_rows = {}
+        for side in SIDES:
+            l_seat, wl, p_n, wp_n, e1, e2, _ym, _zm, _xm, _xb = og_nodes[side]
+            s_rear, s_front, _xr_m, _xf_m = boss_seats[side]
+            proj_rows[side] = (
+                u_bas[3 * s_rear + 1, :].mean(axis=0) * e1[0] + u_bas[3 * s_rear + 2, :].mean(axis=0) * e1[1],
+                u_bas[3 * s_front + 1, :].mean(axis=0) * e1[0] + u_bas[3 * s_front + 2, :].mean(axis=0) * e1[1],
+                u_bas[3 * s_rear + 1, :].mean(axis=0) * e2[0] + u_bas[3 * s_rear + 2, :].mean(axis=0) * e2[1],
+                u_bas[3 * s_front + 1, :].mean(axis=0) * e2[0] + u_bas[3 * s_front + 2, :].mean(axis=0) * e2[1],
+                (wp_n @ u_bas[3 * p_n + 1, :]) * e1[0] + (wp_n @ u_bas[3 * p_n + 2, :]) * e1[1],
+                (wp_n @ u_bas[3 * p_n + 1, :]) * e2[0] + (wp_n @ u_bas[3 * p_n + 2, :]) * e2[1],
+                (wl @ u_bas[3 * l_seat + 1, :]) * e1[0] + (wl @ u_bas[3 * l_seat + 2, :]) * e1[1],
+                (wl @ u_bas[3 * l_seat + 1, :]) * e2[0] + (wl @ u_bas[3 * l_seat + 2, :]) * e2[1],
+            )
+
+        def _og_gap_loss_from_coef(coef_vec: np.ndarray) -> float:
+            worst = 0.0
+            for side in SIDES:
+                _ls, _wl, _pn, _wp, _e1, _e2, _ym, _zm, x_mot, x_brg = og_nodes[side]
+                _sr, _sf, xr_m, xf_m = boss_seats[side]
+                r_dr1, r_df1, r_dr2, r_df2, r_dm1, r_dm2, r_db1, r_db2 = proj_rows[side]
+                dr1, df1 = float(r_dr1 @ coef_vec), float(r_df1 @ coef_vec)
+                dr2, df2 = float(r_dr2 @ coef_vec), float(r_df2 @ coef_vec)
+                dm1, dm2 = float(r_dm1 @ coef_vec), float(r_dm2 @ coef_vec)
+                db1, db2 = float(r_db1 @ coef_vec), float(r_db2 @ coef_vec)
+                for dx_off in flange_edge_offsets:
+                    xq = st_d[side]["rope_x"] + dx_off
+                    tl = (xq - xr_m) / (xf_m - xr_m)
+                    du_l, dv_l = dr1 + tl * (df1 - dr1), dr2 + tl * (df2 - dr2)
+                    fb_q = (xq - x_mot) / (x_brg - x_mot)
+                    du_s, dv_s = dm1 + fb_q * (db1 - dm1), dm2 + fb_q * (db2 - dm2)
+                    worst = max(worst, r_cap - math.hypot(r_cap - (du_s - du_l), dv_s - dv_l))
+            return worst / printed_e_factor
+
+        # Exact 3D moment equilibrium verification on actual production outer-groove transfer forces (Left & Right):
+        z_out_hi_a = min(P.small_drum_length(0.0) - P.SMALL_DRUM_BOSS_L, z_mid_a + 0.5 * P.LARGE_DRUM_RIM_THICK)
+        og_m_res = 0.0
+        for bc_key, z0_cl, kr_val, gap_flx in (
+            ("static_pinned", False, None, 0.05),
+            ("coupled_clamped", True, None, 0.0),
+            ("coupled_elast20k", True, 20000.0, 0.0),
+            ("coupled_series", True, k_r_ser, 0.0),
+        ):
+            tr: dict[tuple[int, int], tuple[float, float, float, float, float]] = {}
+            for side in SIDES:
+                _ls, _wl, _pn, _wp, e1, _e2, ym, zm, x_mot, x_brg = og_nodes[side]
+                _sr, _sf, xr_m, xf_m = boss_seats[side]
+                v = st_d[side]
+                span_s = xf_m - xr_m
+                for sg in (-1, +1):
+                    z_s = z_mid_a + sg * dy_out
+                    x_s = v["motor_end"] - v["facing"] * z_s
+                    if bc_key == "static_pinned":
+                        rb = (x_s - x_mot) / (x_brg - x_mot)
+                        mp = 0.0
+                    else:
+                        res_tr = small_drum_a_beam_analysis(
+                            f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True,
+                            k_brg=k_brg_side[side], gap_mm=0.0, z_anchor=z_s, k_r_motor_n_per_mm=kr_val,
+                        )
+                        rb = res_tr["r_brg_n"] / 345.0
+                        mp = (x_s - x_mot) - rb * (x_brg - x_mot)
+                    fac_f = -(x_s - xr_m) / span_s
+                    fac_r = +(x_s - xf_m) / span_s
+                    tr[(side, sg)] = (rb, 1.0 - rb, mp, fac_f, fac_r)
+                if bc_key == "coupled_series":
+                    rb_e, vp_e, mp_e, _ff, _fr = tr[(side, +1)]
+                    x_s_e = v["motor_end"] - v["facing"] * (z_mid_a + dy_out)
+                    f_chk = (
+                        rb_e * f_bas[:, imap[(side, "1", "L")]]
+                        + vp_e * f_bas[:, imap[(side, "1", "P")]]
+                        + mp_e * f_bas[:, imap[(side, "1", "M")]]
+                    )
+                    m_app = np.cross(node_xyz - np.array([x_mot, ym, zm]), f_chk.reshape(-1, 3)).sum(axis=0)
+                    m_ex = np.cross(np.array([x_s_e - x_mot, 0.0, 0.0]), np.array([0.0, e1[0], e1[1]]))
+                    og_m_res = max(og_m_res, float(np.linalg.norm(m_app - m_ex)))
+
+            flex_a = small_drum_b_beam_analysis(
+                f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=z0_cl, k_brg=1e12,
+                gap_mm=gap_flx, z_anchor=z_mid_a + dy_out, k_r_motor_n_per_mm=kr_val,
+                hub_ext=0.0, z_eval_deflection_mm=z_out_hi_a,
+            )["w_eval_mm"]
+
+            worst_all4 = 0.0
+            worst_ui = 0.0  # mandatory (hl = -1, hr = -1): upper (+Z) strand wound inboard toward |x| = 160 mm!
+            for hl in (+1, -1):
+                for hr in (+1, -1):
+                    c_max = 0.0
+                    for w in land_vecs:
+                        l1, l2, r1_w, r2_w = w
+                        coef = np.zeros(24)
+                        for side, f1, f2, hs in ((1, l1, l2, hl), (-1, r1_w, r2_w, hr)):
+                            t1 = 0.5 * (f1 / s_th + f2 / c_th)
+                            t2 = 0.5 * (f1 / s_th - f2 / c_th)
+                            rb1, vp1, mp1, ff1, fr1 = tr[(side, +hs)]
+                            rb2, vp2, mp2, ff2, fr2 = tr[(side, -hs)]
+                            coef[imap[(side, "1", "L")]] = t1 * s_th * rb1 + t2 * s_th * rb2
+                            coef[imap[(side, "1", "P")]] = t1 * s_th * vp1 + t2 * s_th * vp2
+                            coef[imap[(side, "1", "M")]] = t1 * s_th * mp1 + t2 * s_th * mp2
+                            coef[imap[(side, "2", "L")]] = t1 * c_th * rb1 - t2 * c_th * rb2
+                            coef[imap[(side, "2", "P")]] = t1 * c_th * vp1 - t2 * c_th * vp2
+                            coef[imap[(side, "2", "M")]] = t1 * c_th * mp1 - t2 * c_th * mp2
+                            if include_boss_reaction:
+                                coef[imap[(side, "1", "SF")]] = t1 * s_th * ff1 + t2 * s_th * ff2
+                                coef[imap[(side, "1", "SR")]] = t1 * s_th * fr1 + t2 * s_th * fr2
+                                coef[imap[(side, "2", "SF")]] = t1 * c_th * ff1 - t2 * c_th * ff2
+                                coef[imap[(side, "2", "SR")]] = t1 * c_th * fr1 - t2 * c_th * fr2
+                            coef[imap[(side, "T")]] = (t1 - t2) * c_th
+                        gl = _og_gap_loss_from_coef(coef)
+                        if gl > c_max:
+                            c_max = gl
+                    worst_all4 = max(worst_all4, c_max)
+                    if hl == -1 and hr == -1:
+                        worst_ui = max(worst_ui, c_max)
+            out[f"bolt_only_outer_groove_all4_{bc_key}_total_mm"] = worst_all4 + sf_lnd + flex_a
+            out[f"bolt_only_outer_groove_upper_inboard_{bc_key}_total_mm"] = worst_ui + sf_lnd + flex_a
+
+        # Exact monolithic 3D-hip + 4-beam Schur-complement check for mandatory upper-inboard (hl=-1, hr=-1) under
+        # coupled_series (including 4.0 mm hip motor-plate rotational compliance AND 0.05 mm bore slip-fit):
+        # Sign convention: drum +z runs along (-facing) * +X; on side=-1 (facing=+1), +z is -X so M_z = -M_x.
+        cols12_h = [imap[(sd, dn, k)] for sd in SIDES for dn in ("1", "2") for k in ("L", "P", "M")]
+        signs12_h = np.array([
+            1.0 if k != "M" else float(-st_d[sd]["facing"])
+            for sd in SIDES for _dn in ("1", "2") for k in ("L", "P", "M")
+        ])
+        b12_h = f_bas[:, cols12_h] * signs12_h[None, :]
+        u12_h = u_bas[:, cols12_h] * signs12_h[None, :]
+        c_hip = (b12_h.T @ u12_h) / printed_e_factor
+        k_hip = np.linalg.inv(c_hip)
+        bm_hip = {
+            side: _build_small_drum_1d_beam(
+                0.0,
+                -st_d[side]["facing"] * (og_nodes[side][8] - st_d[side]["motor_end"]),
+                -st_d[side]["facing"] * (og_nodes[side][9] - st_d[side]["motor_end"]),
+                z_eval=z_out_hi_a,
+            )
+            for side in SIDES
+        }
+        kth_ser_h = k_r_ser * (P.MOTOR_BEARING_SPACING_MM ** 2) / 2.0
+        tight_h = {side: {pair: 0.0 for pair in bm_hip[side]["overlap"]} for side in SIDES}
+        k_sys_h = k_hip.copy()
+        beam_cond_h = {}
+        for idx_s, side in enumerate(SIDES):
+            kc_s, kii_s, kbi_s, kinv_s, bd_s, id_s, _rb, _ri = _condense_small_drum_1d_beam(
+                bm_hip[side], kth_ser_h, tight_h[side],
+            )
+            beam_cond_h[side] = (kc_s, kii_s, kbi_s, kinv_s, bd_s, id_s)
+            for d_i in range(2):
+                blk = 6 * idx_s + 3 * d_i
+                k_sys_h[blk:blk + 3, blk:blk + 3] += kc_s
+        # Precompute boss-reaction & stator-torque free interface displacements on the 12 hip DOFs:
+        ext_cols = [imap[(sd, dn, k)] for sd in SIDES for dn in ("1", "2") for k in ("SF", "SR")] + [imap[(sd, "T")] for sd in SIDES]
+        f_ext_12 = k_hip @ ((b12_h.T @ u_bas[:, ext_cols]) / printed_e_factor)
+        # Also evaluate large-drum displacement at the 3 flange stations from u_bas directly:
+        l_disp_mats = {}
+        for side in SIDES:
+            _ls, _wl, _pn, _wp, e1, e2, _ym, _zm, _xm, _xb = og_nodes[side]
+            s_rear, s_front, xr_m, xf_m = boss_seats[side]
+            rows_l = []
+            for dx_off in flange_edge_offsets:
+                xq = st_d[side]["rope_x"] + dx_off
+                tl = (xq - xr_m) / (xf_m - xr_m)
+                r1_v = (1.0 - tl) * (u_bas[3 * s_rear + 1, :].mean(axis=0) * e1[0] + u_bas[3 * s_rear + 2, :].mean(axis=0) * e1[1]) + tl * (u_bas[3 * s_front + 1, :].mean(axis=0) * e1[0] + u_bas[3 * s_front + 2, :].mean(axis=0) * e1[1])
+                r2_v = (1.0 - tl) * (u_bas[3 * s_rear + 1, :].mean(axis=0) * e2[0] + u_bas[3 * s_rear + 2, :].mean(axis=0) * e2[1]) + tl * (u_bas[3 * s_front + 1, :].mean(axis=0) * e2[0] + u_bas[3 * s_front + 2, :].mean(axis=0) * e2[1])
+                rows_l.append((r1_v / printed_e_factor, r2_v / printed_e_factor))
+            l_disp_mats[side] = rows_l
+
+        def _hip_mono_ui_eval(gap_val: float) -> float:
+            worst_m = 0.0
+            for w in land_vecs:
+                l1, l2, r1_w, r2_w = w
+                # Build external boss/stator forcing + 4 beam groove loads for mandatory (hl=-1, hr=-1):
+                c_ext = np.zeros(len(ext_cols))
+                loads4 = []
+                for idx_s, (side, f1, f2) in enumerate(((1, l1, l2), (-1, r1_w, r2_w))):
+                    t1 = 0.5 * (f1 / s_th + f2 / c_th)
+                    t2 = 0.5 * (f1 / s_th - f2 / c_th)
+                    # hs = -1: strand 1 at -dy_out (i_neg), strand 2 at +dy_out (i_pos):
+                    loads4.append((t1 * s_th, t2 * s_th))
+                    loads4.append((t1 * c_th, -t2 * c_th))
+                    v = st_d[side]
+                    _sr, _sf, xr_m, xf_m = boss_seats[side]
+                    span_s = xf_m - xr_m
+                    x_s1 = v["motor_end"] - v["facing"] * (z_mid_a - dy_out)
+                    x_s2 = v["motor_end"] - v["facing"] * (z_mid_a + dy_out)
+                    ff1, fr1 = -(x_s1 - xr_m) / span_s, +(x_s1 - xf_m) / span_s
+                    ff2, fr2 = -(x_s2 - xr_m) / span_s, +(x_s2 - xf_m) / span_s
+                    if include_boss_reaction:
+                        c_ext[4 * idx_s + 0] = t1 * s_th * ff1 + t2 * s_th * ff2
+                        c_ext[4 * idx_s + 1] = t1 * s_th * fr1 + t2 * s_th * fr2
+                        c_ext[4 * idx_s + 2] = t1 * c_th * ff1 - t2 * c_th * ff2
+                        c_ext[4 * idx_s + 3] = t1 * c_th * fr1 - t2 * c_th * fr2
+                    c_ext[8 + idx_s] = (t1 - t2) * c_th
+                rhs_base = f_ext_12 @ c_ext
+                if gap_val == 0.0:
+                    rhs_h = rhs_base.copy()
+                    ui0_list = []
+                    for k in range(4):
+                        side = SIDES[k // 2]
+                        bm = bm_hip[side]
+                        kc_s, kii_s, kbi_s, kinv_s, _bd, id_s = beam_cond_h[side]
+                        fi = np.zeros(len(id_s))
+                        fi[id_s.index(2 * bm["n1"] + 2 * bm["i_neg"])] = loads4[k][0]
+                        fi[id_s.index(2 * bm["n1"] + 2 * bm["i_pos"])] = loads4[k][1]
+                        ui0 = np.linalg.solve(kii_s, fi)
+                        rhs_h[3 * k:3 * k + 3] += -(kbi_s @ ui0)
+                        ui0_list.append((bm, kc_s, kinv_s, id_s, ui0, kbi_s))
+                    q_h = np.linalg.solve(k_sys_h, rhs_h)
+                    # Build exact 24-col reaction vector on hip to evaluate large-drum displacement consistently:
+                    coef24 = np.zeros(24)
+                    for idx_c, col_i in enumerate(ext_cols):
+                        coef24[col_i] = c_ext[idx_c]
+                    for k in range(4):
+                        side = SIDES[k // 2]
+                        dn = "1" if (k % 2 == 0) else "2"
+                        bm, kc_s, kinv_s, id_s, ui0, kbi_s = ui0_list[k]
+                        f_b_car = -(kbi_s @ ui0) - kc_s @ q_h[3 * k:3 * k + 3]
+                        coef24[imap[(side, dn, "L")]] = f_b_car[0]
+                        coef24[imap[(side, dn, "P")]] = f_b_car[1]
+                        coef24[imap[(side, dn, "M")]] = f_b_car[2] * float(-st_d[side]["facing"])
+                    for idx_s, side in enumerate(SIDES):
+                        bm = bm_hip[side]
+                        pos_ev = beam_cond_h[side][5].index(2 * bm["n1"] + 2 * bm["i_eval"])
+                        _, _, kinv_1, _, ui0_1, _ = ui0_list[2 * idx_s]
+                        _, _, kinv_2, _, ui0_2, _ = ui0_list[2 * idx_s + 1]
+                        w_s1 = float(ui0_1[pos_ev] - kinv_1[pos_ev, :] @ q_h[6 * idx_s:6 * idx_s + 3])
+                        w_s2 = float(ui0_2[pos_ev] - kinv_2[pos_ev, :] @ q_h[6 * idx_s + 3:6 * idx_s + 6])
+                        for r1_row, r2_row in l_disp_mats[side]:
+                            du_l = float(r1_row @ coef24)
+                            dv_l = float(r2_row @ coef24)
+                            worst_m = max(worst_m, r_cap - math.hypot(r_cap - (w_s1 - du_l), w_s2 - dv_l))
+                else:
+                    # Active-set unilateral bore slip-fit on worst landing vector:
+                    actives_h = [{} for _ in range(4)]
+                    q_h = np.zeros(12)
+                    c_d = []
+                    for _it in range(30):
+                        ks_it = k_hip.copy()
+                        rh_it = rhs_base.copy()
+                        c_d = []
+                        for k in range(4):
+                            side = SIDES[k // 2]
+                            bm = bm_hip[side]
+                            kc_s, kii_s, kbi_s, kinv_s, bd_s, id_s, rb_s, ri_s = _condense_small_drum_1d_beam(bm, kth_ser_h, actives_h[k])
+                            ks_it[3 * k:3 * k + 3, 3 * k:3 * k + 3] += kc_s
+                            fi = ri_s.copy()
+                            fi[id_s.index(2 * bm["n1"] + 2 * bm["i_neg"])] += loads4[k][0]
+                            fi[id_s.index(2 * bm["n1"] + 2 * bm["i_pos"])] += loads4[k][1]
+                            ui0 = np.linalg.solve(kii_s, fi)
+                            rh_it[3 * k:3 * k + 3] += rb_s - kbi_s @ ui0
+                            c_d.append((bm, kc_s, kinv_s, bd_s, id_s, ui0, kbi_s, rb_s))
+                        q_h = np.linalg.solve(ks_it, rh_it)
+                        changed = False
+                        nxt_h = []
+                        for k in range(4):
+                            bm, _kc, kinv_s, bd_s, id_s, ui0, _kbi, _rb = c_d[k]
+                            qb = q_h[3 * k:3 * k + 3]
+                            ui = ui0 - kinv_s @ qb
+                            uf = np.zeros(bm["ndof"] + 1)
+                            for ib_i, dof in enumerate(bd_s):
+                                uf[dof] = qb[ib_i]
+                            for ii_i, dof in enumerate(id_s):
+                                uf[dof] = ui[ii_i]
+                            act = actives_h[k]
+                            nxt: dict[tuple[int, int], float] = {}
+                            for i1, i2 in bm["overlap"]:
+                                dw = float(uf[2 * bm["n1"] + 2 * i2] - uf[2 * i1])
+                                if (i1, i2) in act:
+                                    bo = act[(i1, i2)]
+                                    if (bo == gap_val and dw >= gap_val - 1e-12) or (bo == -gap_val and dw <= -gap_val + 1e-12):
+                                        nxt[(i1, i2)] = bo
+                                else:
+                                    if dw > gap_val + 1e-9:
+                                        nxt[(i1, i2)] = gap_val
+                                    elif dw < -gap_val - 1e-9:
+                                        nxt[(i1, i2)] = -gap_val
+                            if nxt != act:
+                                changed = True
+                            nxt_h.append(nxt)
+                        if not changed:
+                            break
+                        actives_h = nxt_h
+                    coef24 = np.zeros(24)
+                    for idx_c, col_i in enumerate(ext_cols):
+                        coef24[col_i] = c_ext[idx_c]
+                    for k in range(4):
+                        side = SIDES[k // 2]
+                        dn = "1" if (k % 2 == 0) else "2"
+                        bm, kc_s, _kinv, _bd, _id, ui0, kbi_s, rb_s = c_d[k]
+                        f_b_car = rb_s - kbi_s @ ui0 - kc_s @ q_h[3 * k:3 * k + 3]
+                        coef24[imap[(side, dn, "L")]] = f_b_car[0]
+                        coef24[imap[(side, dn, "P")]] = f_b_car[1]
+                        coef24[imap[(side, dn, "M")]] = f_b_car[2] * float(-st_d[side]["facing"])
+                    for idx_s, side in enumerate(SIDES):
+                        bm = bm_hip[side]
+                        _, _, kinv_1, _, id_1, ui0_1, _, _ = c_d[2 * idx_s]
+                        _, _, kinv_2, _, id_2, ui0_2, _, _ = c_d[2 * idx_s + 1]
+                        pos_ev = id_1.index(2 * bm["n1"] + 2 * bm["i_eval"])
+                        w_s1 = float(ui0_1[pos_ev] - kinv_1[pos_ev, :] @ q_h[6 * idx_s:6 * idx_s + 3])
+                        w_s2 = float(ui0_2[pos_ev] - kinv_2[pos_ev, :] @ q_h[6 * idx_s + 3:6 * idx_s + 6])
+                        for r1_row, r2_row in l_disp_mats[side]:
+                            du_l = float(r1_row @ coef24)
+                            dv_l = float(r2_row @ coef24)
+                            worst_m = max(worst_m, r_cap - math.hypot(r_cap - (w_s1 - du_l), w_s2 - dv_l))
+            return worst_m + sf_lnd
+
+        out.update({
+            "outer_groove_offset_mm": dy_out,
+            "outer_groove_moment_eq_res_nmm": og_m_res,
+            "bolt_only_outer_groove_upper_inboard_monolithic_series_total_mm": _hip_mono_ui_eval(0.0),
+            "bolt_only_outer_groove_upper_inboard_monolithic_series_slip05_total_mm": _hip_mono_ui_eval(0.05),
+        })
     return out
+
+
+def hip_fea_gate_checks(mh: dict[str, float]) -> dict[str, bool]:
+    """Importable self-check gate dictionary for hip_block 3D Q6 FEA, including +/-2.6 mm outer-groove coupled
+    motor-shaft + monolithic 3D+1D FBD gates (CARBON-R8-2) and structural M4 seating-torque preload/creep parity
+    (OPUS-R8-1)."""
+    lim = 0.80 * P.CAPSTAN_RUNNING_GAP
+    base_ok = (
+        mh["odd_ray_cols"] == 0.0 and abs(mh["vox_vol_ratio"] - 1.0) <= 0.04
+        and mh["max_constrained_abs_y_mm"] <= P.CHASSIS_CORE_WIDTH / 2 + 0.51
+        and mh["force_equilibrium_residual_n"] < 1e-9
+        and mh["moment_equilibrium_residual_nmm"] < 2.0
+        and mh["pad_left_k_printed_dir_min_n_per_mm"] >= 300.0
+        and mh["pad_right_k_printed_dir_min_n_per_mm"] >= 300.0
+        and mh["pinned_preload_total_mm"] <= 0.45
+        and mh["pinned_landing_total_mm"] <= lim
+        and mh["pinned_landing_stress_gp_mpa"] <= 30.0
+        and mh["pinned_landing_stress_p995_gp_mpa"] <= 15.0
+        and mh["bolt_x_pinned_preload_total_mm"] <= 0.45
+        and mh["bolt_x_pinned_landing_total_mm"] <= lim
+        and mh["bolt_x_pinned_landing_stress_gp_mpa"] <= 30.0
+        and mh["bolt_only_pinned_preload_total_mm"] <= 0.45
+        and mh["bolt_only_pinned_landing_total_mm"] <= lim
+        and mh["bolt_only_pinned_landing_stress_gp_mpa"] <= 30.0
+        and mh["bolt_only_pinned_landing_stress_p995_gp_mpa"] <= 15.0
+        and mh["pinned_landing_sigma_xx_max_mpa"] <= 15.0
+        and mh["bolt_only_pinned_landing_sigma_xx_max_mpa"] <= 15.0
+    )
+    og_ok = (
+        mh["outer_groove_offset_mm"] == 2.0 * P.ROPE_GROOVE_PITCH
+        and mh["outer_groove_moment_eq_res_nmm"] < 1.0
+        and mh["bolt_only_outer_groove_upper_inboard_static_pinned_total_mm"] <= lim
+        and mh["bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm"] <= lim
+        and mh["bolt_only_outer_groove_upper_inboard_coupled_elast20k_total_mm"] <= lim
+        and mh["bolt_only_outer_groove_upper_inboard_coupled_series_total_mm"] <= lim
+        and mh["bolt_only_outer_groove_upper_inboard_monolithic_series_total_mm"] <= lim
+        and mh["bolt_only_outer_groove_upper_inboard_monolithic_series_slip05_total_mm"] <= lim
+    )
+    bolt_ok = (
+        mh["bolt_preload_min_n"] >= 1.25 * mh["max_bolt_tension_d50_sc260_landing_n"]
+        and mh["bolt_washer_stress_max_mpa"] <= P.PETG_WASHER_CREEP_LIMIT_MPA
+    )
+    return {
+        "hip block passes ungrounded self-equilibrated 3D Q6 FEA (pinned + bare shaft flex @ 0.75x)": base_ok,
+        "hip block passes +/-2.6 mm outer-groove coupled & monolithic 3D+1D FBD (mandatory upper-strand inboard) <= 0.80 * gap": og_ok,
+        "hip block M4 seating-torque preload (>= 1.25x peak landing tension) & DIN 125 washer creep (<= 20 MPa) pass": bolt_ok,
+    }
 
 
 def hip_block_elastic_core_fea_metrics(
@@ -1506,8 +2030,10 @@ def hip_block_elastic_core_fea_metrics(
             s_front = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (hip_node_xyz[:, 0] >= x_boss1 - w6801 - 0.5) & (hip_node_xyz[:, 0] <= x_boss1 + 0.5))[0]
             boss_seats[side] = (s_rear, s_front, float(hip_node_xyz[s_rear, 0].mean()), float(hip_node_xyz[s_front, 0].mean()))
 
-        n_cols = 8 if mode == "bonded" else 4
-        f_all = np.zeros((3 * nn, n_cols))
+        # CARBON-R8-2: Also include 4 linear outer-groove gradient columns (d/dx_s of static-pinned load pair)
+        # so exact +/-2.6 mm 4-handedness outer-groove + Small Drum A bore-slip flex is computed on the same solve!
+        n_base_cols = 8 if mode == "bonded" else 4
+        f_all = np.zeros((3 * nn, n_base_cols + 4))
         for idx_s, side in enumerate(SIDES):
             l_n, p_n, e1, e2, ym, zm, x_mot, x_brg = nodes[side]
             s_rear, s_front, xr_m, xf_m = boss_seats[side]
@@ -1520,6 +2046,7 @@ def hip_block_elastic_core_fea_metrics(
             span = xf_m - xr_m
             fac_f = -(st_d[side]["rope_x"] - xr_m) / span
             fac_r = +(st_d[side]["rope_x"] - xf_m) / span
+            df_dx_brg = 1.0 / (x_brg - x_mot)
             for j2, e in enumerate((e1, e2)):
                 c_pin = 2 * idx_s + j2
                 cols = (c_pin, 4 + 2 * idx_s + j2) if mode == "bonded" else (c_pin,)
@@ -1544,6 +2071,16 @@ def hip_block_elastic_core_fea_metrics(
                     f_all[3 * s_front + 2, col] += e[1] * fac_f / len(s_front)
                     f_all[3 * s_rear + 1, col] += e[0] * fac_r / len(s_rear)
                     f_all[3 * s_rear + 2, col] += e[1] * fac_r / len(s_rear)
+                # Gradient column d/dx_s for +/-2.6 mm outer-groove static-pinned transfer:
+                c_dx = n_base_cols + 2 * idx_s + j2
+                f_all[3 * l_n + 1, c_dx] += e[0] * df_dx_brg / len(l_n)
+                f_all[3 * l_n + 2, c_dx] += e[1] * df_dx_brg / len(l_n)
+                f_all[3 * p_n + 1, c_dx] -= e[0] * df_dx_brg / len(p_n)
+                f_all[3 * p_n + 2, c_dx] -= e[1] * df_dx_brg / len(p_n)
+                f_all[3 * s_front + 1, c_dx] -= e[0] / (span * len(s_front))
+                f_all[3 * s_front + 2, c_dx] -= e[1] / (span * len(s_front))
+                f_all[3 * s_rear + 1, c_dx] += e[0] / (span * len(s_rear))
+                f_all[3 * s_rear + 2, c_dx] += e[1] / (span * len(s_rear))
 
         core_xyz_sub = node_xyz[core_node_offset:]
         ux = np.unique(core_xyz_sub[:, 0])
@@ -1552,6 +2089,7 @@ def hip_block_elastic_core_fea_metrics(
         fd = np.concatenate([3 * fix_splice, 3 * fix_splice + 1, 3 * fix_splice + 2])
         u_el = _solve_sa_pcg(kmat, uniq_ijk, node_xyz, fd, f_all, agg=5, rtol=1e-6, body_id=body_id, max_iter=max_iter)
         up = u_el[:, :4]
+        udx = u_el[:, n_base_cols:n_base_cols + 4]
 
         def _gl(u: np.ndarray, pinned: bool) -> float:
             worst = 0.0
@@ -1584,6 +2122,66 @@ def hip_block_elastic_core_fea_metrics(
             return worst
 
         pin_lnd = max(_gl(up @ np.array(w), True) for w in land_vecs) / printed_e_factor
+        # CARBON-R8-2: Exact +/-2.6 mm outer-groove static-pinned + Small Drum A bore-slip flex on elastic core:
+        from cad.build_capstan import small_drum_b_beam_analysis, small_drum_core_mid
+
+        dy_out_el = 2.0 * P.ROPE_GROOVE_PITCH
+        z_mid_a_el = small_drum_core_mid(0.0)
+        z_out_hi_a_el = min(P.small_drum_length(0.0) - P.SMALL_DRUM_BOSS_L, z_mid_a_el + 0.5 * P.LARGE_DRUM_RIM_THICK)
+        flex_a_pin_el = small_drum_b_beam_analysis(
+            f_landing_n=345.0, torque_nmm=345.0 * r_small, z0=-5.0, z0_clamp=False, k_brg=1e12,
+            gap_mm=0.05, z_anchor=z_mid_a_el + dy_out_el, hub_ext=0.0, z_eval_deflection_mm=z_out_hi_a_el,
+        )["w_eval_mm"]
+        u_og_8 = np.hstack([up, udx])
+        el_proj = {}
+        for side in SIDES:
+            l_n, p_n, e1, e2, _ym, _zm, _xm, _xb = nodes[side]
+            s_rear, s_front, _xr_m, _xf_m = boss_seats[side]
+            el_proj[side] = (
+                u_og_8[3 * s_rear + 1, :].mean(axis=0) * e1[0] + u_og_8[3 * s_rear + 2, :].mean(axis=0) * e1[1],
+                u_og_8[3 * s_front + 1, :].mean(axis=0) * e1[0] + u_og_8[3 * s_front + 2, :].mean(axis=0) * e1[1],
+                u_og_8[3 * s_rear + 1, :].mean(axis=0) * e2[0] + u_og_8[3 * s_rear + 2, :].mean(axis=0) * e2[1],
+                u_og_8[3 * s_front + 1, :].mean(axis=0) * e2[0] + u_og_8[3 * s_front + 2, :].mean(axis=0) * e2[1],
+                u_og_8[3 * p_n + 1, :].mean(axis=0) * e1[0] + u_og_8[3 * p_n + 2, :].mean(axis=0) * e1[1],
+                u_og_8[3 * p_n + 1, :].mean(axis=0) * e2[0] + u_og_8[3 * p_n + 2, :].mean(axis=0) * e2[1],
+                u_og_8[3 * l_n + 1, :].mean(axis=0) * e1[0] + u_og_8[3 * l_n + 2, :].mean(axis=0) * e1[1],
+                u_og_8[3 * l_n + 1, :].mean(axis=0) * e2[0] + u_og_8[3 * l_n + 2, :].mean(axis=0) * e2[1],
+            )
+        og_el_all4, og_el_ui = 0.0, 0.0
+        for hl in (+1, -1):
+            for hr in (+1, -1):
+                c_max = 0.0
+                for w in land_vecs:
+                    l1, l2, r1_w, r2_w = w
+                    dx_w = np.zeros(4)
+                    for idx_s, (side, f1, f2, hs) in enumerate(((1, l1, l2, hl), (-1, r1_w, r2_w, hr))):
+                        t1 = 0.5 * (f1 / s_th + f2 / c_th)
+                        t2 = 0.5 * (f1 / s_th - f2 / c_th)
+                        dx1 = -st_d[side]["facing"] * (+hs * dy_out_el)
+                        dx2 = -st_d[side]["facing"] * (-hs * dy_out_el)
+                        dx_w[2 * idx_s] = t1 * s_th * dx1 + t2 * s_th * dx2
+                        dx_w[2 * idx_s + 1] = t1 * c_th * dx1 - t2 * c_th * dx2
+                    c8 = np.concatenate([np.array(w), dx_w])
+                    w_gl = 0.0
+                    for side in SIDES:
+                        _l, _p, _e1, _e2, _ym, _zm, x_mot, x_brg = nodes[side]
+                        _sr, _sf, xr_m, xf_m = boss_seats[side]
+                        r_dr1, r_df1, r_dr2, r_df2, r_dm1, r_dm2, r_db1, r_db2 = el_proj[side]
+                        dr1, df1 = float(r_dr1 @ c8), float(r_df1 @ c8)
+                        dr2, df2 = float(r_dr2 @ c8), float(r_df2 @ c8)
+                        dm1, dm2 = float(r_dm1 @ c8), float(r_dm2 @ c8)
+                        db1, db2 = float(r_db1 @ c8), float(r_db2 @ c8)
+                        for dx_off in flange_offs:
+                            xq = st_d[side]["rope_x"] + dx_off
+                            tl = (xq - xr_m) / (xf_m - xr_m)
+                            du_l, dv_l = dr1 + tl * (df1 - dr1), dr2 + tl * (df2 - dr2)
+                            fb_q = (xq - x_mot) / (x_brg - x_mot)
+                            du_s, dv_s = dm1 + fb_q * (db1 - dm1), dm2 + fb_q * (db2 - dm2)
+                            w_gl = max(w_gl, r_cap - math.hypot(r_cap - (du_s - du_l), dv_s - dv_l))
+                    c_max = max(c_max, w_gl / printed_e_factor)
+                og_el_all4 = max(og_el_all4, c_max)
+                if hl == -1 and hr == -1:
+                    og_el_ui = max(og_el_ui, c_max)
         edofs_c = edofs[nh:]
         core_away = xyz_c[:, 0] > 5.0
         sgp_c = [[up[edofs_c, jj] @ dbg.T for dbg in db_gps_c] for jj in range(4)]
@@ -1593,11 +2191,13 @@ def hip_block_elastic_core_fea_metrics(
             core_vm = max(core_vm, float(vm[core_away].max()))
 
         if mode == "bonded":
-            uc = u_el[:, 4:]
+            uc = u_el[:, 4:8]
             cnt_lnd = max(_gl(uc @ np.array(w), False) for w in land_vecs) / printed_e_factor
             return {
                 "elastic_pinned_landing_printed_gap_loss_mm": pin_lnd,
                 "elastic_pinned_landing_total_with_bare_shaft_mm": pin_lnd + shaft_bare_lnd,
+                "elastic_pinned_outer_groove_upper_inboard_total_mm": og_el_ui + shaft_bare_lnd + flex_a_pin_el,
+                "elastic_pinned_outer_groove_all4_total_mm": og_el_all4 + shaft_bare_lnd + flex_a_pin_el,
                 "elastic_cantilever_landing_printed_gap_loss_mm": cnt_lnd,
                 "elastic_core_landing_stress_gp_mpa": core_vm,
             }
@@ -1605,6 +2205,8 @@ def hip_block_elastic_core_fea_metrics(
             "elastic_bolt_only_merged_pad_nodes": float(merged_pads),
             "elastic_bolt_only_pinned_landing_printed_gap_loss_mm": pin_lnd,
             "elastic_bolt_only_pinned_landing_total_with_bare_shaft_mm": pin_lnd + shaft_bare_lnd,
+            "elastic_bolt_only_outer_groove_upper_inboard_total_mm": og_el_ui + shaft_bare_lnd + flex_a_pin_el,
+            "elastic_bolt_only_outer_groove_all4_total_mm": og_el_all4 + shaft_bare_lnd + flex_a_pin_el,
             "elastic_bolt_only_core_landing_stress_gp_mpa": core_vm,
         }
 
@@ -1677,30 +2279,21 @@ if __name__ == "__main__":
         f"(total +bare shaft flex={mh['bolt_only_pinned_preload_total_mm']:.3f}/{mh['bolt_only_pinned_landing_total_mm']:.3f} mm, "
         f"VM={mh['bolt_only_pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['bolt_only_pinned_landing_stress_p995_gp_mpa']:.1f}); "
         f"unpinned-cantilever sensitivity (zero 693 credit, proves 693 mandatory) total={mh['cantilever_landing_total_mm']:.3f}..{mh['bolt_only_cantilever_landing_total_mm']:.3f} mm "
-        f"(12 mm steel shaft flex bare={mh['shaft_flex_bare_preload_mm']:.3f}/{mh['shaft_flex_bare_landing_mm']:.3f} mm)"
+        f"(12 mm steel shaft flex bare={mh['shaft_flex_bare_preload_mm']:.3f}/{mh['shaft_flex_bare_landing_mm']:.3f} mm); "
+        f"outer-groove +/-{mh['outer_groove_offset_mm']:.1f} mm bolt-only (m_eq_res={mh['outer_groove_moment_eq_res_nmm']:.3f} N*mm, "
+        f"mandatory upper-strand inboard: pinned+0.05={mh['bolt_only_outer_groove_upper_inboard_static_pinned_total_mm']:.3f}, "
+        f"clamped={mh['bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm']:.3f}, "
+        f"elast20k={mh['bolt_only_outer_groove_upper_inboard_coupled_elast20k_total_mm']:.3f}, "
+        f"series={mh['bolt_only_outer_groove_upper_inboard_coupled_series_total_mm']:.3f}, "
+        f"monolithic_series={mh['bolt_only_outer_groove_upper_inboard_monolithic_series_total_mm']:.3f}/"
+        f"slip05={mh['bolt_only_outer_groove_upper_inboard_monolithic_series_slip05_total_mm']:.3f} mm; "
+        f"all4 worst={mh['bolt_only_outer_groove_all4_coupled_clamped_total_mm']:.3f} mm); "
+        f"M4 bolt peak landing tension={mh['max_bolt_tension_rope_landing_n']:.1f} N rope / "
+        f"{mh['max_bolt_tension_d50_sc260_landing_n']:.1f} N +259.6N@x330 "
+        f"(preload {mh['bolt_preload_min_n']:.0f}-{mh['bolt_preload_max_n']:.0f} N -> SF={mh['bolt_tension_preload_sf']:.2f}, "
+        f"washer max={mh['bolt_washer_stress_max_mpa']:.1f} MPa)"
     )
-    fea_ok = (
-        mh["odd_ray_cols"] == 0.0 and abs(mh["vox_vol_ratio"] - 1.0) <= 0.04
-        and mh["max_constrained_abs_y_mm"] <= P.CHASSIS_CORE_WIDTH / 2 + 0.51
-        and mh["force_equilibrium_residual_n"] < 1e-9
-        and mh["moment_equilibrium_residual_nmm"] < 2.0
-        and mh["pad_left_k_printed_dir_min_n_per_mm"] >= 300.0
-        and mh["pad_right_k_printed_dir_min_n_per_mm"] >= 300.0
-        and mh["pinned_preload_total_mm"] <= 0.45
-        and mh["pinned_landing_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-        and mh["pinned_landing_stress_gp_mpa"] <= 30.0
-        and mh["pinned_landing_stress_p995_gp_mpa"] <= 15.0
-        and mh["bolt_x_pinned_preload_total_mm"] <= 0.45
-        and mh["bolt_x_pinned_landing_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-        and mh["bolt_x_pinned_landing_stress_gp_mpa"] <= 30.0
-        and mh["bolt_only_pinned_preload_total_mm"] <= 0.45
-        and mh["bolt_only_pinned_landing_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-        and mh["bolt_only_pinned_landing_stress_gp_mpa"] <= 30.0
-        and mh["bolt_only_pinned_landing_stress_p995_gp_mpa"] <= 15.0
-        and mh["pinned_landing_sigma_xx_max_mpa"] <= 15.0
-        and mh["bolt_only_pinned_landing_sigma_xx_max_mpa"] <= 15.0
-    )
-    checks_all["hip block passes ungrounded self-equilibrated 3D Q6 FEA (pinned + bare shaft flex @ 0.75x)"] = fea_ok
+    checks_all.update(hip_fea_gate_checks(mh))
     for check, ok in checks_all.items():
         print(f"check {check}: {ok}")
         if not ok:
