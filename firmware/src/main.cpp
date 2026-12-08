@@ -377,11 +377,12 @@ void sendTelemetry(uint32_t now_ms) {
     if (gContact[l].inContact()) status = static_cast<uint8_t>(status | (lk::kStatusContactFL << l));
   }
   if (gVbusSeen && gVbus < pr::BATTERY_LOW_V) status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
-  if (!imuFresh(now_ms)) status = static_cast<uint8_t>(status | lk::kStatusImuStale);
+  const bool imu_ok = imuFresh(now_ms);
+  if (!imu_ok) status = static_cast<uint8_t>(status | lk::kStatusImuStale);
   t.status = status;
-  t.roll_mrad = lk::toMrad(gRoll);
-  t.pitch_mrad = lk::toMrad(gPitchUp);
-  t.range_mm = static_cast<uint16_t>(lroundf(fminf(fmaxf(gRangeMm, 0.0f), 65535.0f)));
+  t.roll_mrad = lk::toMradIfFresh(imu_ok, gRoll);
+  t.pitch_mrad = lk::toMradIfFresh(imu_ok, gPitchUp);
+  t.range_mm = dog1::telemetryRangeMm(gObstacle, gRangeMm, now_ms);
   dog1::fillJointTelemetry(gJoint, now_ms, t.joint_mrad);
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeTelemetry(t, buf, sizeof(buf));

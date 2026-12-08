@@ -38,6 +38,8 @@ class ObstacleStop {
   // Every completed measurement; valid is the sensor's range status. Only a valid,
   // finite reading counts as data (C29).
   void onReading(uint32_t now_ms, bool valid, float range_mm, float pitch_up_rad);
+  // True when a valid, finite in-range reading arrived within TOF_STALE_MS (uint32 wrap-safe, NEON-R9-1).
+  bool fresh(uint32_t now_ms) const;
   // Forward motion blocked: obstacle within OBSTACLE_CLEAR_MS, or the sensor
   // never gave a valid reading, or its last valid one is older than TOF_STALE_MS.
   bool blocked(uint32_t now_ms) const;
@@ -48,6 +50,10 @@ class ObstacleStop {
   bool reading_seen_ = false;
   bool obstacle_seen_ = false;
 };
+
+// Telemetry range in mm gated by ToF freshness (NEON-R9-1): returns 0 when stale/unseen/non-finite
+// so an unplugged or faulted VL53L1X never freezes the last pre-fault range beside Obstacle stop.
+uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_ms);
 
 // Joint torque magnitude from a motor's measured Iq, through the capstan at
 // CAPSTAN_EFFICIENCY; 0 for NaN.

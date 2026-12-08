@@ -4611,6 +4611,99 @@ def test_docs_and_code_qualify_tof_short_mode_range_and_bench_check():
         assert token in sense_block, f"sim/dog1_sim.py sense() missing {token!r}:\n{sense_block}"
 
 
+def test_tof_and_imu_stale_telemetry_do_not_freeze_readings(tmp_path):
+    """NEON-R9-1: ObstacleStop::fresh() transitions false -> true -> false at TOF_STALE_MS
+    (including uint32 wraparound), telemetryRangeMm() drops to 0 when stale/unseen/non-finite
+    so an unplugged or faulted VL53L1X never freezes the last pre-fault range beside Obstacle stop,
+    toMradIfFresh() emits kNoReadingMrad (-32768 -> JSON null) when IMU is stale, and
+    main.cpp::sendTelemetry() wires both helpers directly."""
+    import os
+    import subprocess
+    from firmware.pi.dog1_pi.link import SlipDecoder, Telemetry
+
+    harness = tmp_path / "r9_sensor_fresh.cpp"
+    harness.write_text(
+        r"""
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include "dog1_params.h"
+#include "link.h"
+#include "sensing.h"
+
+#define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); return 1; } } while (0)
+
+int main() {
+  using namespace dog1;
+  using namespace dog1::link;
+
+  ObstacleStop obs;
+  CHECK(!obs.fresh(100u), "unseen ToF must not be fresh");
+  CHECK(telemetryRangeMm(obs, 965.0f, 100u) == 0u, "unseen ToF must report 0 mm");
+
+  obs.onReading(100u, true, 965.0f, 0.0f);
+  CHECK(obs.fresh(100u), "ToF must be fresh at reading time");
+  CHECK(obs.fresh(100u + param::TOF_STALE_MS - 1u), "ToF must stay fresh before TOF_STALE_MS");
+  CHECK(telemetryRangeMm(obs, 965.0f, 100u + param::TOF_STALE_MS - 1u) == 965u, "fresh ToF must report 965 mm");
+  CHECK(!obs.fresh(100u + param::TOF_STALE_MS), "ToF must be stale at TOF_STALE_MS");
+  CHECK(telemetryRangeMm(obs, 965.0f, 100u + param::TOF_STALE_MS) == 0u, "stale ToF must drop to 0 mm");
+  CHECK(telemetryRangeMm(obs, NAN, 100u) == 0u && telemetryRangeMm(obs, -5.0f, 100u) == 0u, "invalid range -> 0");
+
+  // uint32 wraparound across 0xFFFFFFFF -> 0x00000000
+  const uint32_t t0 = 0xFFFFFF60u;
+  obs.onReading(t0, true, 820.0f, 0.0f);
+  CHECK(obs.fresh(t0 + param::TOF_STALE_MS - 1u), "ToF wraparound fresh check failed");
+  CHECK(telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS - 1u) == 820u, "wraparound fresh range failed");
+  CHECK(!obs.fresh(t0 + param::TOF_STALE_MS), "ToF wraparound stale check failed");
+  CHECK(telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS) == 0u, "wraparound stale range must drop to 0");
+
+  // IMU freshness gating via toMradIfFresh()
+  CHECK(toMradIfFresh(true, 0.25f) == 250, "fresh attitude should encode");
+  CHECK(toMradIfFresh(false, 0.25f) == kNoReadingMrad, "stale attitude must encode to kNoReadingMrad");
+
+  Telemetry t{};
+  t.seq = 7;
+  t.status = kStatusObstacleStop | kStatusImuStale;
+  t.roll_mrad = toMradIfFresh(false, 0.25f);
+  t.pitch_mrad = toMradIfFresh(false, -0.15f);
+  t.range_mm = telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS);
+  uint8_t buf[128];
+  const size_t n = encodeTelemetry(t, buf, sizeof(buf));
+  CHECK(n > 0, "encodeTelemetry failed");
+  for (size_t i = 0; i < n; ++i) std::printf("%02x", buf[i]);
+  std::printf("\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "r9_sensor_fresh"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(ROOT / "firmware" / "src" / "sensing.cpp"),
+            str(ROOT / "firmware" / "src" / "link.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0, (res.stdout, res.stderr)
+    packets = SlipDecoder().feed(bytes.fromhex(res.stdout.strip()))
+    assert len(packets) == 1
+    js = Telemetry.decode(packets[0]).to_json()
+    assert js["roll"] is None and js["pitch"] is None and js["range_mm"] == 0, js
+
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    send_tel = main_src.split("void sendTelemetry", 1)[1].split("\n}\n", 1)[0]
+    assert "lk::toMradIfFresh(imu_ok, gRoll)" in send_tel, send_tel
+    assert "lk::toMradIfFresh(imu_ok, gPitchUp)" in send_tel, send_tel
+    assert "dog1::telemetryRangeMm(gObstacle, gRangeMm, now_ms)" in send_tel, send_tel
+
+
+
 
 
 

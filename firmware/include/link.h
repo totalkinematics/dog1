@@ -51,6 +51,8 @@ constexpr int16_t kMradMax = 32767;
 
 // Encode radians to telemetry int16 mrad: NaN/inf -> kNoReadingMrad (-32768); finite -> [-32767, 32767].
 int16_t toMrad(float rad);
+// Encode radians only when the sensor reading is fresh; otherwise return kNoReadingMrad (NEON-R9-1).
+int16_t toMradIfFresh(bool fresh, float rad);
 
 enum class GaitMode : uint8_t { Stand = 0, Trot = 1, Joint = 2 };
 

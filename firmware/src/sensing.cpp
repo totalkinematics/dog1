@@ -56,10 +56,18 @@ void ObstacleStop::onReading(uint32_t now_ms, bool valid, float range_mm, float 
   }
 }
 
+bool ObstacleStop::fresh(uint32_t now_ms) const {
+  return reading_seen_ && (now_ms - last_reading_ms_) < param::TOF_STALE_MS;
+}
+
 bool ObstacleStop::blocked(uint32_t now_ms) const {
-  if (!reading_seen_) return true;
-  if ((now_ms - last_reading_ms_) >= param::TOF_STALE_MS) return true;
+  if (!fresh(now_ms)) return true;
   return obstacle_seen_ && (now_ms - last_obstacle_ms_) < param::OBSTACLE_CLEAR_MS;
+}
+
+uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_ms) {
+  if (!obs.fresh(now_ms) || !(range_mm > 0.0f) || !(range_mm - range_mm == 0.0f)) return 0u;
+  return static_cast<uint16_t>(lroundf(fminf(range_mm, 65535.0f)));
 }
 
 float jointTorqueFromIq(float iq_a) {

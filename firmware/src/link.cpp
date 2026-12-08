@@ -57,6 +57,8 @@ int16_t toMrad(float rad) {
   return static_cast<int16_t>(rounded);
 }
 
+int16_t toMradIfFresh(bool fresh, float rad) { return fresh ? toMrad(rad) : kNoReadingMrad; }
+
 uint16_t crc16(const uint8_t* p, size_t n) {
   uint16_t crc = 0xFFFFu;
   for (size_t i = 0; i < n; ++i) {
