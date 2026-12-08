@@ -72,8 +72,11 @@ def small_drum(hub_ext: float = 0.0) -> cq.Workplane:
         P.SMALL_DRUM_B_SLEEVE_BORE_D / 2, total + 1.0,
         cq.Vector(0, 0, -0.5), cq.Vector(0, 0, 1),
     )
+    # Cut printed PET-CF outer hub wall (r = 4.0..6.0 mm) to 3.2 mm close M3 clearance (SMALL_DRUM_SET_SCREW_CLEAR_D)
+    # so both the M3 alignment screw & M3 x 4 DIN 916 set screw pass freely into the pre-tapped M3 x 0.5 304 SS sleeve (NEON-R7-1):
     set_screw = cq.Solid.makeCylinder(
-        P.M3_TAP_D / 2, P.SMALL_DRUM_HUB_D, cq.Vector(0, 0, P.SMALL_DRUM_SET_SCREW_Z), cq.Vector(1, 0, 0)
+        P.SMALL_DRUM_SET_SCREW_CLEAR_D / 2, P.SMALL_DRUM_HUB_D,
+        cq.Vector(0, 0, P.SMALL_DRUM_SET_SCREW_Z), cq.Vector(1, 0, 0),
     )
     rope_anchor = cq.Solid.makeCylinder(
         P.ROPE_HOLE_D / 2, P.SMALL_DRUM_FLANGE_D,
@@ -140,7 +143,7 @@ def small_drum_sleeve_fit_metrics(
     inside PET-CF small drums (17.5 mm on Drum A, 35.5 mm on Drum B; OPUS-R5-4 / NEON-R6-3). Proves an 8.00 mm
     H7-reamed bonded slip/light-transition fit (max residual interference <= 0.015 mm, 0.0 mm nominal) eliminates
     the 55 MPa / 165 MPa notched hoop splitting stress of a 7.90 mm press fit while retaining >= 6.8x (Drum A) /
-    >= 14.2x (Drum B) bond torque margin at governing 345/0 N D50 slack-out landing (2.50 N*m)."""
+    >= 14.0x (Drum B) bond torque margin at governing 345/0 N D50 slack-out landing (2.50 N*m)."""
     ri = P.SMALL_DRUM_B_SLEEVE_OD / 2.0
     dr = max(0.0, diametral_interf_mm) / 2.0
 
@@ -152,8 +155,12 @@ def small_drum_sleeve_fit_metrics(
     p_hub, hoop_hub = _lame(P.SMALL_DRUM_HUB_D / 2.0)
     p_core, hoop_core = _lame(P.SMALL_DRUM_CORE_D / 2.0)
     total_l = P.small_drum_length(hub_ext)
-    # Subtract the 1.4 mm rope cross hole (2 sides) and M3 set-screw tap hole (1 side) from bond surface area.
-    a_bond = math.pi * P.SMALL_DRUM_B_SLEEVE_OD * total_l - 2.0 * (math.pi * (P.ROPE_HOLE_D / 2.0) ** 2) - (math.pi * (P.SMALL_DRUM_SET_SCREW / 2.0) ** 2)
+    # Subtract the 1.4 mm rope cross hole (2 sides) and 3.2 mm outer M3 clearance bore (1 side) from bond surface area.
+    a_bond = (
+        math.pi * P.SMALL_DRUM_B_SLEEVE_OD * total_l
+        - 2.0 * (math.pi * (P.ROPE_HOLE_D / 2.0) ** 2)
+        - (math.pi * (P.SMALL_DRUM_SET_SCREW_CLEAR_D / 2.0) ** 2)
+    )
     # Governing D50 slack-out landing torque (345/0 N -> 2,501.25 N*mm; CARBON-R6-2).
     t_land_nmm = 345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)
     tau_bond_mpa = t_land_nmm / (ri * a_bond)
@@ -892,7 +899,11 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
     bore_stack_ok = (
         P.SMALL_DRUM_B_SLEEVE_ID == P.SMALL_DRUM_BORE_D
         and abs(engage - P.SMALL_DRUM_SHAFT_ENGAGE) < 1e-9
-        and engage >= P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2
+        and engage >= P.SMALL_DRUM_SET_SCREW_Z + P.SMALL_DRUM_SET_SCREW / 2
+    )
+    m3_clear_ok = P.SMALL_DRUM_SET_SCREW_CLEAR_D >= P.SMALL_DRUM_SET_SCREW + 0.2 - 1e-9
+    pin_m3 = cq.Solid.makeCylinder(
+        3.05 / 2.0, 2.45, cq.Vector(4.05, 0.0, P.SMALL_DRUM_SET_SCREW_Z), cq.Vector(1, 0, 0)
     )
     for h_ext in (0.0, ext_b):
         tot_h = P.small_drum_length(h_ext)
@@ -912,12 +923,19 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
             and anchor_h + P.ROPE_HOLE_D / 2 + 0.5 <= dowel0_h
         )
         bore_stack_ok = bore_stack_ok and brep_len_ok and bore_open_ok and stack_clear_ok
+        m3_clear_ok = (
+            m3_clear_ok
+            and sd_val.intersect(pin_m3).Volume() < 1e-6
+            and sd_val.isInside(cq.Vector(5.0, 0.0, 0.2))
+            and sd_val.isInside(cq.Vector(5.0, 0.0, P.SMALL_DRUM_HUB_LEN - 0.2))
+        )
     checks = {
         "drum A core on rope plane A": abs(rope_a - P.ROPE_PLANE_A_Y) < 1e-6,
         "drum B core on rope plane B": abs(rope_b - P.ROPE_PLANE_B_Y) < 1e-6,
         "full-length 8x5 sleeve bore matches drum B-Rep and shaft clears cross hole & dowel bushing": bore_stack_ok,
-        "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= engage
-        and P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_HUB_LEN,
+        "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.SMALL_DRUM_SET_SCREW / 2 <= engage
+        and P.SMALL_DRUM_SET_SCREW_Z + P.SMALL_DRUM_SET_SCREW_CLEAR_D / 2 <= P.SMALL_DRUM_HUB_LEN,
+        "PET-CF outer hub wall has 3.2 mm M3 clearance bore into tapped steel sleeve": m3_clear_ok,
         "dowel passes through the 693": P.SMALL_DRUM_DOWEL_PROTRUSION >= P.BEARING_693[2] + P.OUTBOARD_BEARING_GAP,
     }
     for side, tag in ((1, "left"), (-1, "right")):
@@ -972,11 +990,13 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
         for za in grooves:
             all_b.append(small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=0.0, z0_clamp=True, k_brg=1e12, e_petcf=5000.0, gap_mm=0.05, z_anchor=za))
             all_b.append(small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=0.0, z0_clamp=False, k_brg=1e12, e_petcf=3500.0, gap_mm=0.05, z_anchor=za))
+            all_b.append(small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=0.0, z0_clamp=False, k_brg=1e12, e_petcf=5000.0, gap_mm=0.05, z_anchor=za))
             r_tight = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.0, z_anchor=za)
             r_1sp = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, one_sided_sign=+1.0, z_anchor=za)
             r_1sm = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, one_sided_sign=-1.0, z_anchor=za)
             r_pn = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=False, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, z_anchor=za)
-            all_b.extend([r_tight, r_1sp, r_1sm, r_pn])
+            r_pn5k = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=False, k_brg=k_brg_b, e_petcf=5000.0, gap_mm=0.05, z_anchor=za)
+            all_b.extend([r_tight, r_1sp, r_1sm, r_pn, r_pn5k])
             clamped_rigid.extend([r_tight, r_1sp, r_1sm])
     checks["drum B coupled beam converges and satisfies FE nodal force & moment equilibrium"] = all(
         r["converged"] == 1.0 and r["force_eq_residual_n"] < 1e-4 and r["equilibrium_residual_nmm"] < 1e-3 for r in all_b

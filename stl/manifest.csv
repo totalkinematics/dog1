@@ -17,7 +17,7 @@ leg_distal_front,4,PETG,23.87,196.0 x 16.0 x 8.0,True,z-up rot 0 deg,"flat on a 
 leg_distal_rear_left,2,PETG,34.79,228.1 x 32.0 x 14.0,True,z-up rot 26 deg,"flat on a link face, layers along the link"
 leg_distal_rear_right,2,PETG,34.79,228.1 x 32.0 x 14.0,True,z-up rot 26 deg,"flat on a link face, layers along the link"
 leg_foot_cup,4,TPU 95A,2.87,32.0 x 32.0 x 4.0,True,x-up rot 0 deg,any that fits
-capstan_small_drum_a,8,PET-CF (100% infill),2.14,20.5 x 20.5 x 17.5,True,z-up rot 0 deg,axis vertical
+capstan_small_drum_a,8,PET-CF (100% infill),2.13,20.5 x 20.5 x 17.5,True,z-up rot 0 deg,axis vertical
 capstan_small_drum_b,4,PET-CF (100% infill),4.76,20.5 x 20.5 x 35.5,True,z-up rot 0 deg,axis vertical
 capstan_drum_fl_a,1,PETG,59.79,107.1 x 139.4 x 9.0,True,z-up rot 0 deg,flat on a face
 capstan_drum_fl_b,1,PETG,59.7,137.7 x 127.9 x 9.0,True,z-up rot 0 deg,flat on a face

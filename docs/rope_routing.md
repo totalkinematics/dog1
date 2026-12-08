@@ -100,7 +100,7 @@ For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`, and note all
 eight `capstan_small_drum_a` drums now use the same bonded `8 x 5 mm` 304 SS
 sleeve at `17.5 mm` length + `6.5 mm` `5 x 3 mm` dowel bushing + `12 mm` boss,
 cutting Drum A's D50 PET-CF notched `sigma_zz` from `13.95-23.90 MPa` un-sleeved
-down to `<= 4.01 MPa <= 12 MPa`, `SF = 6.87` bond shear, D59): Drum B's hub
+down to `<= 4.01 MPa <= 12 MPa`, `SF = 6.86` bond shear, D59): Drum B's hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
 above, with a 12 mm outboard boss and a full-length 8.00 mm H7-reamed bonded
 slip/light-transition bore carrying a continuous **35.5 mm seamless 8 mm OD x
@@ -122,7 +122,9 @@ inter-layer bending at the cross hole (`13.95-23.90 MPa` on un-sleeved Drum A),
 whereas the full-length 8 x 5 mm 304 SS sleeve carries ~85-92% of the bending
 moment in the sleeved core and boss sections (0% at the hub mouth `z = 0^-`,
 where the bare 5 mm shaft carries 100%) and cuts notched PET-CF `sigma_zz` to
-**0.69 to 6.63 MPa** on Drum B (**0.83 to 4.01 MPa** on Drum A) across all
+**0.69 to 6.63 MPa** on Drum B (rising to `6.78 MPa` D56-pinned / `7.09 MPa`
+in-situ pinned at `E_petcf = 5000 MPa`, still `<= 12 MPa`) (**0.83 to 4.01 MPa**
+on Drum A; `<= 5.39 MPa` at `E_petcf = 5000 MPa`) across all
 clamped/pinned D56 and in-situ bounds (304 SS sleeve nominal net-section peak
 `9.9 to 75.7 MPa` at the rope cross hole and `2.5 to 185.1 MPa` bending /
 `<= 194.5 MPa` combined bending + torsion VM across the `z = 2.0 mm` M3 tap
@@ -150,8 +152,9 @@ overload and sub-`1.5` working fatigue per D36/D59, decisively favoring D36
 path (b)). Support the sleeved drum across its **real in-situ
 bearing span** (`z = 0` to `z = 38.0 mm`, **never** clamping the hub out to
 `z = 22 mm`, which would shorten the bending lever arm to 5.25 mm and test only
-22% of the real bending moment): press a 3 x 12 mm dowel 6.5 mm into the 5 x 3 mm
-steel bushing and seat it in a spare 693 bearing held in a rigid wood/metal
+22% of the real bending moment): check/ream the commercial 5 x 3 mm steel
+bushing's 3 mm ID and seat a 3 x 12 mm dowel 6.5 mm deep (bonding with 2-part
+epoxy or Loctite 638 if slip-fit) in a spare 693 bearing held in a rigid wood/metal
 support block at `z = 38.0 mm`, insert a **5 mm h6 hardened & ground 52100/GCr15
 linear shaft** (58-62 HRC; or pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 —
 never annealed drill rod) into the 5 mm sleeve bore to the standard **7.0 mm**
@@ -217,7 +220,12 @@ turn freely; tape the large drum in place so it stays there.
    length (all 12 small drums' 304 stainless sleeve edges are already
    countersunk, reamed and polished with abrasive cord before bonding per
    `docs/assembly.md` section 2; lightly break only the outer PET-CF mouth). Wind 2.5 turns of each half, in opposite directions, outward from
-   the hole, wraps lying side by side between the flanges. The 6.5 mm core
+   the hole, wraps lying side by side between the flanges. On pitch Joint A,
+   prefer winding the `A+` (`+v_a`) strand toward the **outboard** groove
+   (`y = 115.6 mm`) and the `A-` strand inboard (`y = 110.4 mm`) so even the
+   conservative static-pinned carrier FBD stays `<= 0.769 mm <= 0.800 mm` under
+   simultaneous A+B D50 landings (coupled motor-shaft BCs stay `<= 0.75 mm` for
+   all four winding handednesses; D59). The 6.5 mm core
    holds exactly 5 wraps at 1.3 mm pitch; no wrap may ride on another. It has
    no room for the joint's travel, so wraps ride beyond about 28 deg of joint
    angle until the core is lengthened (D47).

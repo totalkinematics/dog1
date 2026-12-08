@@ -1038,7 +1038,8 @@ def hip_block_fea_metrics(
         max_f_res = max(max_f_res, abs(fx), abs(fy), abs(fz))
         if include_boss_reaction:
             # For radial pull along e1 (passing through both small & large drum centres), net torque M_x == 0;
-            # for tangential pull along e2, net M_x equals capstan torque (1 N * R_cap = 80.95 N*mm), while M_y, M_z == 0
+            # for tangential pull along e2 = -v (with motor-stator torque M_x = -r_small / cos(theta)), net M_x about
+            # the ab/ad axis equals -R_L / cos(theta) = -90.36 N*mm (= -(C + r_small / cos(theta))), while M_y, M_z == 0
             # up to minor voxel-centroid discretization of the motor-plate / bearing nodes.
             my = float(np.sum(node_xyz[:, 2] * f_all[0::3, col] - node_xyz[:, 0] * f_all[2::3, col]))
             mz = float(np.sum(node_xyz[:, 0] * f_all[1::3, col] - node_xyz[:, 1] * f_all[0::3, col]))

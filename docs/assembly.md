@@ -155,7 +155,7 @@ drums and four carriers are all different.
      rope hole through both walls at `z = 9.25 mm` (Drum A) or `z = 27.25 mm`
      (Drum B, using cutting oil), then drill a **2.5 mm** (`M3_TAP_D`) tap-drill
      hole through **one wall** at `z = 2.0 mm` (clocked 90 deg from the rope
-     hole to match the PET-CF hub pilot) **before** tapping **M3 x 0.5** through
+     hole to match the `3.2 mm` PET-CF outer clearance bore) **before** tapping **M3 x 0.5** through
      that steel wall (never tap undrilled 304 stainless).
   3. Chamfer and deburr all outer steel edges of the 1.4 mm and M3 holes with a
      countersink or deburring tool/needle file (never attempt to pass a 2 mm
@@ -171,16 +171,21 @@ drums and four carriers are all different.
      Degrease the sleeve OD, apply a thin even coat of **2-part epoxy or
      Loctite 638 retaining compound**, slide the finished 17.5 / 35.5 mm 304 SS
      sleeve flush into the PET-CF bore using a 1.4 mm alignment pin through the
-     rope hole and an M3 screw/2.5 mm pin in the `z = 2.0 mm` set-screw hole,
-     wipe squeeze-out, let cure fully, and lightly break the outer PET-CF
-     rope-hole mouth.
+     rope hole and an M3 screw passing cleanly through the **3.2 mm**
+     (`SMALL_DRUM_SET_SCREW_CLEAR_D`) PET-CF outer clearance bore into the
+     pre-tapped `M3 x 0.5` 304 SS sleeve, wipe any adhesive squeeze-out from
+     the threads before curing, let cure fully, and lightly break the outer
+     PET-CF rope-hole mouth.
   5. **Last**, lap/polish 12x 6.5 mm lengths of 5 mm OD x 3 mm ID 304 stainless
      bushing OD to a **0.01-0.03 mm diametral slip fit** inside the reamed
      5.0 mm sleeve bore (zero steel-in-steel press interference that would yield
      the 304 SS wall), bond each flush into the outboard end (`z = 11.0..17.5 mm`
      on Drum A, `z = 29.0..35.5 mm` on Drum B) with 2-part epoxy or retaining
-     compound, and press the 3 x 12 mm hardened dowel 6.5 mm into the 3 mm
-     bushing (except where section 5 says to fit it later; D59).
+     compound, and check/ream the commercial 5 x 3 mm seamless tube's 3 mm ID
+     (typically +/-0.05..0.10 mm, not an H7 press-fit bore) before seating the
+     3 x 12 mm hardened dowel 6.5 mm deep — bonding the dowel with 2-part epoxy
+     or Loctite 638 retaining compound whenever slip-fit (except where section 5
+     says to fit it later; D59).
   *(If D36 path (a) is chosen after testing the two sample motors, replace the
   internal motor shafts ONLY with 5 mm h6 hardened & ground 52100/GCr15 linear
   shafting at 58-62 HRC [Sy >= 1200 MPa, abrasive cut-off & ground D-flat] or

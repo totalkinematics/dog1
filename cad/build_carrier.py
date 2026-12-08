@@ -1201,7 +1201,12 @@ def joint_b_strut_metrics(
       flange-to-rim overlap station (135.5 mm), and explicit 0.75x printed PETG E_eff = 1575 MPa."""
     import scipy.sparse.linalg as spla
 
-    from cad.build_capstan import small_drum_b_beam_analysis, small_drum_core_mid
+    from cad.build_capstan import (
+        motor_bearing_series_kr_n_per_mm,
+        small_drum_a_beam_analysis,
+        small_drum_b_beam_analysis,
+        small_drum_core_mid,
+    )
 
     printed_e_factor = 0.75
     ctx = _carrier_fea_setup(wp, voxel_mm, side)
@@ -1274,8 +1279,9 @@ def joint_b_strut_metrics(
                 - (node_xyz[all_n, 0] - XH) * f_boss[3 * all_n + 2, col]
             ))
             m_eq_res = max(m_eq_res, abs(m_y_o - (-r_large / c_th)))
+    lu_boss = spla.splu(kmat[fr_boss][:, fr_boss].tocsc(), permc_spec="MMD_AT_PLUS_A")
     u_boss = np.zeros((3 * nn, 4))
-    u_boss[fr_boss] = spla.splu(kmat[fr_boss][:, fr_boss].tocsc(), permc_spec="MMD_AT_PLUS_A").solve(f_boss[fr_boss])
+    u_boss[fr_boss] = lu_boss.solve(f_boss[fr_boss])
 
     # Small Drum B rigid-support beam flex evaluated at the EXACT same axial stations as the FEA rim-overlap
     # term under governing 345/0 N load across BOTH inboard [22.75, 24.00] and outboard [30.50, 31.75] flange
@@ -1364,6 +1370,128 @@ def joint_b_strut_metrics(
     in_tot_cl = max(tot_cl[z_in_lo], tot_cl[z_in_hi])
     in_tot_pn = max(tot_pn[z_in_lo], tot_pn[z_in_hi])
 
+    # NEON-R7-2: Exact 5-turn outer strand groove offset (+/-2.0 * ROPE_GROOVE_PITCH = +/-2.6 mm) across all 4
+    # physical winding handednesses (hb, ha) in {+1, -1}^2 and all 64 B x A load combinations, comparing:
+    # (1) conservative static-pinned shaft split vs (2) coupled clamped / elastic (k_r=20k) / series (k_r=10,560)
+    # motor-shaft transfers (R_693 + V_root + M_root on pad_b/pad_a; reuses lu_boss with zero extra factorization).
+    dy_out = 2.0 * P.ROPE_GROOVE_PITCH
+    f_basis = np.zeros((3 * nn, 14))
+    idx_map: dict[tuple[str, ...], int] = {}
+    ci = 0
+    for j_name, l_n, p_n, c_j, e1, e2 in (("B", load_b, pad_b, c_b, e1b, e2b), ("A", load_a, pad_a, c_a, e1a, e2a)):
+        rx = node_xyz[p_n, 0] - c_j[0]
+        rz = node_xyz[p_n, 2] - c_j[1]
+        rx_c, rz_c = rx - rx.mean(), rz - rz.mean()
+        for d_name, e in (("1", e1), ("2", e2)):
+            f_basis[3 * l_n, ci] = e[0] / len(l_n)
+            f_basis[3 * l_n + 2, ci] = e[1] / len(l_n)
+            idx_map[(j_name, d_name, "L")] = ci
+            ci += 1
+            f_basis[3 * p_n, ci] = e[0] / len(p_n)
+            f_basis[3 * p_n + 2, ci] = e[1] / len(p_n)
+            idx_map[(j_name, d_name, "P")] = ci
+            ci += 1
+            re = rx * e[0] + rz * e[1]
+            re_c = re - re.mean()
+            f_basis[3 * p_n + 1, ci] = -re_c / float((re_c ** 2).sum())
+            idx_map[(j_name, d_name, "M")] = ci
+            ci += 1
+        if include_stator_torque:
+            r2_sum = float((rx_c ** 2 + rz_c ** 2).sum())
+            my_unit = -r_small / c_th
+            f_basis[3 * p_n, ci] = my_unit * rz_c / r2_sum
+            f_basis[3 * p_n + 2, ci] = -my_unit * rx_c / r2_sum
+        idx_map[(j_name, "T")] = ci
+        ci += 1
+    u_basis = np.zeros((3 * nn, 14))
+    u_basis[fr_boss] = lu_boss.solve(f_basis[fr_boss])
+
+    k_r_ser = motor_bearing_series_kr_n_per_mm()
+    z_mid_a = small_drum_core_mid(0.0)
+    z_out_b_gr = z_mid_b + dy_out
+    y_pad_b = float(node_xyz[pad_b, 1].mean())
+    y_pad_a = float(node_xyz[pad_a, 1].mean())
+    k_brg_b_live = max(out["stiffness_printed_dir_min_n_per_mm"], P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM)
+    k_brg_a_eff = P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
+
+    # Verify exact 3D moment equilibrium of the coupled shaft transfer (R_693 + V_root + M_root) on Joint B:
+    res_eq_b = small_drum_b_beam_analysis(
+        f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True, k_brg=k_brg_b_live,
+        gap_mm=0.0, z_anchor=z_out_b_gr, k_r_motor_n_per_mm=k_r_ser,
+    )
+    rb_eq = res_eq_b["r_brg_n"] / 345.0
+    y_s_eq = st_b["y_sd0"] + z_out_b_gr
+    y_l_eq = float(node_xyz[load_b, 1].mean())
+    mp_eq = (y_s_eq - y_pad_b) - rb_eq * (y_l_eq - y_pad_b)
+    f_eq_vec = (
+        rb_eq * f_basis[:, idx_map[("B", "1", "L")]]
+        + (1.0 - rb_eq) * f_basis[:, idx_map[("B", "1", "P")]]
+        + mp_eq * f_basis[:, idx_map[("B", "1", "M")]]
+    )
+    m_applied = np.cross(node_xyz - np.array([c_b[0], y_pad_b, c_b[1]]), f_eq_vec.reshape(-1, 3)).sum(axis=0)
+    m_exact = np.cross(np.array([0.0, y_s_eq - y_pad_b, 0.0]), np.array([e1b[0], 0.0, e1b[1]]))
+    og_moment_eq_res = float(np.linalg.norm(m_applied - m_exact))
+
+    og_results: dict[str, tuple[float, float, float]] = {}
+    for bc_key, z0_cl, kr_val, gap_flx in (
+        ("static_pinned", False, None, 0.05),
+        ("coupled_clamped", True, None, 0.0),
+        ("coupled_elast20k", True, 20000.0, 0.0),
+        ("coupled_series", True, k_r_ser, 0.0),
+    ):
+        tr: dict[tuple[str, int], tuple[float, float, float]] = {}
+        for j_name, fn, zm, y_pad, y_brg, y_sd0, kb in (
+            ("B", small_drum_b_beam_analysis, z_mid_b, y_pad_b, y_brg_b, st_b["y_sd0"], k_brg_b_live),
+            ("A", small_drum_a_beam_analysis, z_mid_a, y_pad_a, y_brg_a, st_a["y_sd0"], k_brg_a_eff),
+        ):
+            for sg in (-1, +1):
+                z_s = zm + sg * dy_out
+                y_s = y_sd0 + z_s
+                if bc_key == "static_pinned":
+                    rb = (y_s - y_mot) / (y_brg - y_mot)
+                    mp = 0.0
+                else:
+                    res_tr = fn(
+                        f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True, k_brg=kb,
+                        gap_mm=0.0, z_anchor=z_s, k_r_motor_n_per_mm=kr_val,
+                    )
+                    rb = res_tr["r_brg_n"] / 345.0
+                    mp = (y_s - y_pad) - rb * (y_brg - y_pad)
+                tr[(j_name, sg)] = (rb, 1.0 - rb, mp)
+
+        flex_og = small_drum_b_beam_analysis(
+            f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=z0_cl, k_brg=1e12,
+            gap_mm=gap_flx, z_anchor=z_out_b_gr, k_r_motor_n_per_mm=kr_val, z_eval_deflection_mm=z_out_hi,
+        )["w_eval_mm"]
+
+        worst_all4 = 0.0
+        worst_apos = 0.0
+        for hb in (+1, -1):
+            for ha in (+1, -1):
+                c_max = 0.0
+                for w in ab_full_vecs:
+                    b1, b2, a1, a2 = w
+                    t1b, t2b = 0.5 * (b1 / s_th + b2 / c_th), 0.5 * (b1 / s_th - b2 / c_th)
+                    t1a, t2a = 0.5 * (a1 / s_th + a2 / c_th), 0.5 * (a1 / s_th - a2 / c_th)
+                    coef = np.zeros(14)
+                    for j_name, t1, t2, hj in (("B", t1b, t2b, hb), ("A", t1a, t2a, ha)):
+                        rb1, vp1, mp1 = tr[(j_name, +hj)]
+                        rb2, vp2, mp2 = tr[(j_name, -hj)]
+                        coef[idx_map[(j_name, "1", "L")]] = t1 * s_th * rb1 + t2 * s_th * rb2
+                        coef[idx_map[(j_name, "1", "P")]] = t1 * s_th * vp1 + t2 * s_th * vp2
+                        coef[idx_map[(j_name, "1", "M")]] = t1 * s_th * mp1 + t2 * s_th * mp2
+                        coef[idx_map[(j_name, "2", "L")]] = t1 * c_th * rb1 - t2 * c_th * rb2
+                        coef[idx_map[(j_name, "2", "P")]] = t1 * c_th * vp1 - t2 * c_th * vp2
+                        coef[idx_map[(j_name, "2", "M")]] = t1 * c_th * mp1 - t2 * c_th * mp2
+                        coef[idx_map[(j_name, "T")]] = (t1 - t2) * c_th
+                    gl = _gap_loss_b(u_basis @ coef, fb_flange) / printed_e_factor
+                    if gl > c_max:
+                        c_max = gl
+                worst_all4 = max(worst_all4, c_max)
+                if ha == +1:
+                    worst_apos = max(worst_apos, c_max)
+        og_results[bc_key] = (worst_all4, worst_all4 + flex_og, worst_apos + flex_og)
+
     de_boss = np.hypot(el_xyz[:, 0] - XH, el_xyz[:, 2] - ZA)
     de_b = np.hypot(el_xyz[:, 0] - c_b[0], el_xyz[:, 2] - c_b[1])
     de_a = np.hypot(el_xyz[:, 0] - c_a[0], el_xyz[:, 2] - c_a[1])
@@ -1401,6 +1529,17 @@ def joint_b_strut_metrics(
         "boss_combined_ab_inboard_flange_total_pinned_mm": in_tot_pn,
         "boss_combined_ab_both_flanges_total_clamped_mm": max(out_tot_cl, in_tot_cl),
         "boss_combined_ab_both_flanges_total_pinned_mm": max(out_tot_pn, in_tot_pn),
+        "outer_groove_offset_mm": dy_out,
+        "outer_groove_coupled_moment_eq_res_nmm": og_moment_eq_res,
+        "boss_combined_ab_outer_groove_static_pinned_carrier_mm": og_results["static_pinned"][0],
+        "boss_combined_ab_outer_groove_static_pinned_total_mm": og_results["static_pinned"][1],
+        "boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm": og_results["static_pinned"][2],
+        "boss_combined_ab_outer_groove_coupled_clamped_carrier_mm": og_results["coupled_clamped"][0],
+        "boss_combined_ab_outer_groove_coupled_clamped_total_mm": og_results["coupled_clamped"][1],
+        "boss_combined_ab_outer_groove_coupled_elast20k_carrier_mm": og_results["coupled_elast20k"][0],
+        "boss_combined_ab_outer_groove_coupled_elast20k_total_mm": og_results["coupled_elast20k"][1],
+        "boss_combined_ab_outer_groove_coupled_series_carrier_mm": og_results["coupled_series"][0],
+        "boss_combined_ab_outer_groove_coupled_series_total_mm": og_results["coupled_series"][1],
         "stator_torque_included": float(include_stator_torque),
         "moment_equilibrium_residual_nmm": m_eq_res,
         "boss_joint_a_flange_preload_mm": collapse_a_flange_pre,

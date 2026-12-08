@@ -140,7 +140,8 @@ SMALL_DRUM_FLANGE_T = 2.0
 SMALL_DRUM_HUB_D = 12.0           # set-screw hub
 SMALL_DRUM_HUB_LEN = 4.0
 SMALL_DRUM_BORE_D = 5.0           # motor shaft (5 mm on 50xx pancakes)
-SMALL_DRUM_SET_SCREW = 3.0        # M3 grub screw onto the shaft flat
+SMALL_DRUM_SET_SCREW = 3.0        # M3 grub screw onto the shaft flat (tapped M3 x 0.5 in 304 SS sleeve)
+SMALL_DRUM_SET_SCREW_CLEAR_D = 3.2  # ISO 273 close M3 clearance through printed PET-CF outer hub wall (z = 0.4..3.6 mm; NEON-R7-1)
 
 LARGE_DRUM_RIM_THICK = 9.0        # rim face width (rope runs in its groove)
 LARGE_DRUM_WEB_THICK = 5.0        # spoke web thickness
@@ -571,7 +572,7 @@ MASS_SBC_PACKAGE = 0.086
 MASS_PI_ZERO_PACKAGE = 0.016      # the spec's SBC that the Pi 4 replaced (D2)
 MASS_HIP_BLOCK = 0.54             # 470.1 cm^3 PETG @ 75% (448 g) + 4x 6801 + 2x 693 + 2x small drum A + 12x M4 bolts (D59)
 MASS_EBOX_ELECTRONICS = 0.42      # 12 XDrives, Teensy, bucks, CAN board, wiring
-MASS_CARRIER_STRUCTURE = 0.71     # 308.5 cm^3 carrier (294 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + 102/112 mm ab/ad & 80 mm pitch shafts/collar/bearings (282 g) (D59)
+MASS_CARRIER_STRUCTURE = 0.71     # 308.5 cm^3 carrier (294 g) + 2 pitch drums (114 g) + small drums/sleeves (25 g) + 102/112 mm ab/ad & 80 mm pitch shafts/collar/bearings (279 g) (D59)
 MASS_LEG_LINK = 0.035             # each crank and distal link
 MASS_FOOT = 0.045                 # squash ball, TPU cup, bolts
 

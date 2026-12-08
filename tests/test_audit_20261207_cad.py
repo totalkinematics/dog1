@@ -750,6 +750,17 @@ def test_carrier_small_drums_have_coaxial_set_screw_hex_key_access():
             )
 
 
+_CARRIER_B_METRICS_CACHE: dict[int, dict[str, float]] = {}
+
+
+def _carrier_b_metrics(side: int) -> dict[str, float]:
+    from cad import build_carrier as K
+
+    if side not in _CARRIER_B_METRICS_CACHE:
+        _CARRIER_B_METRICS_CACHE[side] = K.joint_b_strut_metrics(K.carrier_front(side), voxel_mm=2.0, side=side)
+    return _CARRIER_B_METRICS_CACHE[side]
+
+
 def test_carrier_joint_a_and_combined_boss_fea_with_doc_parity():
     """Council R3 NEON-R3-2, NEON-R3-4, CARBON-R3-1, CARBON-R3-3:
     1. Carrier Pitch Joint A's 693 support must pass exact-volume 3D Q6 FEA (k_printed_dir_min >= 300 N/mm,
@@ -784,8 +795,8 @@ def test_carrier_joint_a_and_combined_boss_fea_with_doc_parity():
     assert len(ab_labeled) == 64
     assert "(B32+, A0-)" in ab_names and "(B0+, A32+)" in ab_names and "(B32+, A32-)" in ab_names
 
-    m_bl = K.joint_b_strut_metrics(front_l, voxel_mm=2.0)
-    m_br = K.joint_b_strut_metrics(front_r, voxel_mm=2.0, side=-1)
+    m_bl = _carrier_b_metrics(1)
+    m_br = _carrier_b_metrics(-1)
     for tag, m in (("FL", m_bl), ("FR", m_br)):
         assert m["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, (tag, m)
         assert m["stator_torque_included"] == 1.0, (tag, m)
@@ -1422,7 +1433,7 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     strict=True,
     reason="owner's decision (D36/D59, OPUS-R5-2, Deep Formal M3/m11, CARBON-R6-2, NEON-R6-4; held for D36 path (b) redraw): "
            "by static equilibrium (M_root + 43*R_693 = 10,981 N*mm), cantilevered D36 path (a) small drums "
-           "statically overload EITHER the motor internal 685ZZ/695ZZ front bearing (547-808 N Drum B, 630-692 N "
+           "statically overload EITHER the motor internal 685ZZ/695ZZ front bearing (547-808 N Drum B, 630-706 N "
            "Drum A > 281/430 N C0) OR elastic-motor-bearing / series-shaft / pinned / symmetric-gap 693ZZ "
            "(151.7-177.7 N clamped elastic/series, 194-280 N pinned/symmetric > 150 N C0) under D50 landing "
            "(including 345/0 N slack-out), load the M3 set-screw pin to 1.0-3.3 kN (> 0.6-1.0 kN holding power), "
@@ -1980,5 +1991,152 @@ def test_contralateral_leg_clearance_gait_workspace_and_joint_mode_disclosure():
     assert "per-leg" in safety_txt.lower() and "contralateral" in safety_txt.lower() and "-23" in safety_txt
     assert "contralateral" in d17.lower() and "joint" in d17.lower()
     assert "per-leg" in d19.lower() and "contralateral" in d19.lower()
+
+
+def test_small_drum_set_screw_outer_petcf_clearance_bore():
+    """NEON-R7-1: Printed PET-CF outer hub wall (r = 4.0..6.0 mm) on ALL 12/12 small drums must be cut to
+    3.2 mm close M3 clearance (SMALL_DRUM_SET_SCREW_CLEAR_D), NOT 2.5 mm M3_TAP_D, so both the M3 alignment
+    screw during bonding and the M3 x 4 DIN 916 set screw (3.0 mm OD) pass freely into the pre-tapped
+    M3 x 0.5 304 SS sleeve while keeping >= 0.4 mm PET-CF rim and >= 6.8x / >= 14.0x bond torque margin."""
+    from pathlib import Path
+
+    from cad import build_capstan as C
+
+    assert hasattr(P, "SMALL_DRUM_SET_SCREW_CLEAR_D"), "NEON-R7-1: missing SMALL_DRUM_SET_SCREW_CLEAR_D"
+    assert P.SMALL_DRUM_SET_SCREW_CLEAR_D == pytest.approx(3.2)
+    assert P.SMALL_DRUM_SET_SCREW_Z - P.SMALL_DRUM_SET_SCREW_CLEAR_D / 2 >= 0.35
+    assert P.SMALL_DRUM_SET_SCREW_Z + P.SMALL_DRUM_SET_SCREW_CLEAR_D / 2 <= P.SMALL_DRUM_HUB_LEN - 0.35
+
+    # Exact B-Rep check on both capstan_small_drum_a (hub_ext=0) and capstan_small_drum_b (hub_ext=18):
+    # A 3.05 mm (and 3.15 mm) pin along +X at z = 2.0 mm across the full PET-CF outer hub skin (r in [4.05, 6.5])
+    # must have zero intersection volume, while the PET-CF rims at z = 0.2 / 3.8 mm and -X hub wall remain solid.
+    pin_305 = cq.Solid.makeCylinder(3.05 / 2.0, 2.45, cq.Vector(4.05, 0.0, P.SMALL_DRUM_SET_SCREW_Z), cq.Vector(1, 0, 0))
+    pin_315 = cq.Solid.makeCylinder(3.15 / 2.0, 2.45, cq.Vector(4.05, 0.0, P.SMALL_DRUM_SET_SCREW_Z), cq.Vector(1, 0, 0))
+    for label, h_ext in (("small_drum_a", 0.0), ("small_drum_b", P.SMALL_DRUM_B_HUB_EXT)):
+        sd = C.small_drum(h_ext).val()
+        assert sd.isValid() and len(sd.Solids()) == 1 and len(sd.Shells()) == 1, label
+        assert sd.intersect(pin_305).Volume() < 1e-6, f"{label}: 3.05 mm M3 pin blocked by PET-CF outer hub wall"
+        assert sd.intersect(pin_315).Volume() < 1e-6, f"{label}: 3.15 mm M3 clearance pin blocked by PET-CF hub wall"
+        assert sd.isInside(cq.Vector(5.0, 0.0, 0.2)), f"{label}: missing z=0.2 mm lower PET-CF hub rim"
+        assert sd.isInside(cq.Vector(5.0, 0.0, 3.8)), f"{label}: missing z=3.8 mm upper PET-CF hub rim"
+        assert sd.isInside(cq.Vector(-5.0, 0.0, P.SMALL_DRUM_SET_SCREW_Z)), f"{label}: -X hub wall cut through"
+
+    fit_a = C.small_drum_sleeve_fit_metrics(hub_ext=0.0)
+    fit_b = C.small_drum_b_sleeve_fit_metrics()
+    exp_ab_a = (
+        math.pi * P.SMALL_DRUM_B_SLEEVE_OD * P.small_drum_length(0.0)
+        - 2.0 * math.pi * (P.ROPE_HOLE_D / 2.0) ** 2
+        - math.pi * (P.SMALL_DRUM_SET_SCREW_CLEAR_D / 2.0) ** 2
+    )
+    assert fit_a["bond_area_mm2"] == pytest.approx(exp_ab_a, abs=1e-6), fit_a
+    assert fit_a["max_hoop_mpa"] <= 10.0 and fit_a["bond_sf_at_10mpa_adhesive"] >= 6.8, fit_a
+    assert fit_b["max_hoop_mpa"] <= 10.0 and fit_b["bond_sf_at_10mpa_adhesive"] >= 14.0, fit_b
+
+    checks = C.small_drum_checks()
+    assert all(checks.values()), [k for k, ok in checks.items() if not ok]
+    assert any("3.2 mm" in k or "clearance" in k.lower() for k in checks), list(checks)
+
+    root = Path(__file__).resolve().parent.parent
+    asm_txt = " ".join((root / "docs" / "assembly.md").read_text().split())
+    assert "3.2 mm" in asm_txt and "clearance bore" in asm_txt.lower()
+    assert "M3 screw/2.5 mm pin" not in asm_txt
+
+
+def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
+    """NEON-R7-2: Account for the physical 5-turn outer strand groove offset (+/-2.6 mm) across all 4 winding
+    handednesses in cad/build_carrier.py:joint_b_strut_metrics() for BOTH FL and FR:
+    - Coupled rigid-clamp, elastic motor-bearing (k_r=20k), and series (k_r_series=10,560) shaft transfers
+      (R_693 + V_root + M_root on pad_b/pad_a) satisfy 3D moment equilibrium and stay <= 0.800 mm across ALL 4
+      winding handednesses (0.70-0.75 mm including Small Drum B flex at z = 31.75 mm).
+    - Conservative static-pinned outer-groove FBD honestly reveals the ~0.858 mm exceedance when A- is outboard
+      while passing <= 0.800 mm (~0.769 mm) when A+ is wound outboard, synced with docs/decisions.md and
+      docs/rope_routing.md."""
+    from pathlib import Path
+
+    from cad import build_carrier as K
+
+    for tag, side in (("FL", 1), ("FR", -1)):
+        m = _carrier_b_metrics(side)
+        assert m["outer_groove_offset_mm"] == pytest.approx(2.0 * P.ROPE_GROOVE_PITCH), (tag, m)
+        assert m["outer_groove_coupled_moment_eq_res_nmm"] < 1.0, (tag, m)
+        assert m["boss_combined_ab_outer_groove_static_pinned_total_mm"] > 0.80, (tag, m)
+        assert m["boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        assert m["boss_combined_ab_outer_groove_coupled_clamped_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        assert m["boss_combined_ab_outer_groove_coupled_elast20k_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        assert m["boss_combined_ab_outer_groove_coupled_series_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        assert (
+            m["boss_combined_ab_outer_groove_coupled_clamped_total_mm"]
+            < m["boss_combined_ab_outer_groove_coupled_elast20k_total_mm"]
+            < m["boss_combined_ab_outer_groove_coupled_series_total_mm"]
+            < m["boss_combined_ab_outer_groove_static_pinned_total_mm"]
+        ), (tag, m)
+
+    m_fl = _carrier_b_metrics(1)
+    root = Path(__file__).resolve().parent.parent
+    dec_txt = (root / "docs" / "decisions.md").read_text()
+    d59 = dec_txt[dec_txt.index("## D59."):]
+    carrier_sec = d59[d59.index("- **Carrier Joint A"):d59.index("- **Large-drum jackscrew")]
+    rr_txt = " ".join((root / "docs" / "rope_routing.md").read_text().split())
+    assert "2.6 mm" in carrier_sec
+    assert f"{m_fl['boss_combined_ab_outer_groove_coupled_clamped_total_mm']:.3f} mm" in carrier_sec
+    assert f"{m_fl['boss_combined_ab_outer_groove_coupled_elast20k_total_mm']:.3f} mm" in carrier_sec
+    assert f"{m_fl['boss_combined_ab_outer_groove_coupled_series_total_mm']:.3f} mm" in carrier_sec
+    assert f"{m_fl['boss_combined_ab_outer_groove_static_pinned_total_mm']:.3f} mm" in carrier_sec
+    assert f"{m_fl['boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm']:.3f} mm" in carrier_sec
+    assert "A+" in carrier_sec and "outboard" in rr_txt.lower()
+
+
+def test_neon_r7_3_live_bounds_dowel_fit_and_inline_comments():
+    """NEON-R7-3: Sync remaining live-solver upper bounds (Drum A motor front bearing 705.4-705.7 N -> 706 N,
+    Drum B PET-CF notched sigma_zz at E=5000 MPa 6.78 MPa D56-pinned / 7.09 MPa in-situ pinned), add commercial
+    5x3 mm seamless tube ID ream-or-bond guidance for the 3 x 12 mm dowel, and refresh the two stale inline
+    comments in cad/build_hip.py and cad/parameters.py."""
+    from pathlib import Path
+
+    from cad import build_capstan as C
+
+    # 1. Live Drum A motor front bearing peak under 345/0 N outer groove (z = 11.85 mm, k = 450 N/mm): 705.4-705.7 N.
+    z_out_a = C.small_drum_core_mid(0.0) + 2.0 * P.ROPE_GROOVE_PITCH
+    t_345_0 = 345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)
+    ra_3500 = C.small_drum_a_beam_analysis(345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True, k_brg=450.0, e_petcf=3500.0, gap_mm=0.0, z_anchor=z_out_a)
+    ra_5000 = C.small_drum_a_beam_analysis(345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True, k_brg=450.0, e_petcf=5000.0, gap_mm=0.0, z_anchor=z_out_a)
+    assert ra_3500["motor_brg_front_n"] == pytest.approx(705.42, abs=0.2), ra_3500
+    assert ra_5000["motor_brg_front_n"] == pytest.approx(705.71, abs=0.2), ra_5000
+
+    # 2. Live Drum B PET-CF notched sigma_zz at E = 5000 MPa on pinned BCs: 6.78 MPa (D56) / 7.09 MPa (in-situ) <= 12 MPa.
+    z_mid_b = C.small_drum_core_mid(P.SMALL_DRUM_B_HUB_EXT)
+    rb_d56_pn_5k = C.small_drum_b_beam_analysis(345.0, torque_nmm=t_345_0, z0=0.0, z0_clamp=False, k_brg=1e12, e_petcf=5000.0, gap_mm=0.05, z_anchor=z_mid_b)
+    rb_ins_pn_5k = C.small_drum_b_beam_analysis(345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=False, k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, e_petcf=5000.0, gap_mm=0.05, z_anchor=z_mid_b)
+    assert rb_d56_pn_5k["petcf_notched_mpa"] == pytest.approx(6.78, abs=0.05), rb_d56_pn_5k
+    assert rb_ins_pn_5k["petcf_notched_mpa"] == pytest.approx(7.09, abs=0.05), rb_ins_pn_5k
+    assert rb_ins_pn_5k["petcf_notched_mpa"] <= 12.0
+
+    root = Path(__file__).resolve().parent.parent
+    dec_txt = (root / "docs" / "decisions.md").read_text()
+    rr_txt = (root / "docs" / "rope_routing.md").read_text()
+    asm_txt = " ".join((root / "docs" / "assembly.md").read_text().split())
+    bom_txt = (root / "bom" / "bom.csv").read_text()
+    hip_src = (root / "cad" / "build_hip.py").read_text()
+    par_src = (root / "cad" / "parameters.py").read_text()
+    test_src = Path(__file__).read_text()
+
+    # Drum A front bearing bound synced to 706 N (no stale 692 N upper bound anywhere):
+    stale_692 = "630-" + "692 N"
+    assert stale_692 not in dec_txt and stale_692 not in test_src
+    assert "706 N" in dec_txt and "706 N" in test_src
+
+    # Drum B E=5000 pinned upper bounds documented alongside nominal 0.69-6.63 MPa:
+    assert "6.78" in dec_txt and "7.09 MPa" in dec_txt
+    assert "6.78" in rr_txt and "7.09 MPa" in rr_txt
+
+    # Commercial 5x3 mm tube ID ream-or-bond guidance for 3 x 12 mm dowel:
+    assert "ream" in asm_txt.lower() and "slip-fit" in asm_txt.lower()
+    bom_bushing_row = next(line for line in bom_txt.splitlines() if "5 mm OD x 3 mm ID" in line)
+    assert "ream" in bom_bushing_row.lower() and "slip-fit" in bom_bushing_row.lower()
+
+    # Stale inline comments refreshed:
+    assert "1 N * R_cap = 80.95 N*mm" not in hip_src and "-90.36 N*mm" in hip_src
+    assert "small drums/sleeves (19 g)" not in par_src and "small drums/sleeves (25 g)" in par_src
+
 
 
