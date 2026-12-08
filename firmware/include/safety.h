@@ -101,7 +101,8 @@ class Supervisor {
   bool arm_request_ = false;
   bool resume_ = true;  // starts high and re-latches on command timeout so a lone resume bit never leaves Holding
   bool resume_request_ = false;
-  bool command_timed_out_ = false;  // latched when >= COMMAND_TIMEOUT_MS elapses in Active before update() (NEON-R26-2)
+  bool disarm_requested_ = false;  // latched on !enable while Active/Holding until update() visits Idle (CARBON-R27-4)
+  bool command_timed_out_ = false;  // latched when >= COMMAND_TIMEOUT_MS elapses in Active before update() (NEON-R26-2, NEON-R27-4)
   bool pose_ok_ = true;
   float tilt_max_rad_ = 0.0f;
   uint32_t tilt_hold_ms_ = 0;

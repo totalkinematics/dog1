@@ -23,25 +23,34 @@ void Supervisor::onCommand(uint32_t now_ms, bool enable, bool resume) {
     resume_request_ = false;
     enable_ = true;
     resume_ = true;
-    // If >= COMMAND_TIMEOUT_MS elapsed while Active before update() ran, latch the timeout so a
-    // returning enable=true command still transitions Active -> Holding (requiring a fresh resume
-    // edge) rather than silently refreshing the watchdog (NEON-R26-2). Explicit !enable still goes Idle.
-    if (mode_ == Mode::Active && enable) {
+    // If >= COMMAND_TIMEOUT_MS elapsed while Active before update() ran, latch the timeout
+    // regardless of enable so a same-pass [enable=false, enable=true] burst cannot wipe the
+    // watchdog latch before update() processes the transition (NEON-R26-2, NEON-R27-4).
+    if (mode_ == Mode::Active) {
       command_timed_out_ = true;
     }
   }
-  if (!enable || mode_ != Mode::Active) {
+  if (mode_ != Mode::Active) {
     command_timed_out_ = false;
   }
-  if (enable && !enable_) arm_request_ = true;  // rising edge arms from Idle
+  // Any explicit !enable while armed (Active or Holding) latches disarm_requested_ until update()
+  // visits Idle for at least one tick, so a same-pass [enable=false, enable=true] burst never
+  // swallows Disarm, skips Idle/D44 armPoseAllowed, or jumps Holding -> Active (CARBON-R27-4).
   if (!enable) {
     arm_request_ = false;
     resume_request_ = false;
+    if (mode_ == Mode::Active || mode_ == Mode::Holding) {
+      disarm_requested_ = true;
+    }
+  } else if (mode_ == Mode::Idle && !enable_) {
+    arm_request_ = true;  // rising edge arms strictly from Idle (D22, CARBON-R27-4)
   }
   // Rising edge on resume while enabled in Holding leaves Holding directly without dropping to
   // limp Idle (NEON-R5-1). Keep latched across a trailing {enable: true, resume: false} in the
   // same UART/TCP burst until update() consumes it (CARBON-R6-3); !enable above still cancels.
-  if (mode_ == Mode::Holding && enable && resume && !resume_) resume_request_ = true;
+  if (mode_ == Mode::Holding && !disarm_requested_ && enable && resume && !resume_) {
+    resume_request_ = true;
+  }
   enable_ = enable;
   resume_ = resume;
 }
@@ -192,6 +201,7 @@ void Supervisor::enterFault(FaultCode code, uint8_t node) {
   fault_node_ = node;
   arm_request_ = false;
   resume_request_ = false;
+  disarm_requested_ = false;
   command_timed_out_ = false;
   clear_requested_ = false;
   awaiting_clear_ = false;
@@ -207,6 +217,7 @@ Mode Supervisor::update(uint32_t now_ms) {
   switch (mode_) {
     case Mode::Idle:
       resume_request_ = false;  // resume only leaves Holding; Idle strictly requires enable rising edge
+      disarm_requested_ = false;
       command_timed_out_ = false;
       if (!fresh) {
         enable_ = true;
@@ -238,6 +249,7 @@ Mode Supervisor::update(uint32_t now_ms) {
       }
       break;
     case Mode::Active:
+      arm_request_ = false;
       resume_request_ = false;
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
@@ -247,19 +259,28 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(tipped_ ? FaultCode::Tilt : FaultCode::ImuStale, 0);  // tipped at any reading: Tilt
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
-      } else if (!enable_ && fresh) {
+      } else if (disarm_requested_ || (!enable_ && fresh)) {
+        disarm_requested_ = false;
         command_timed_out_ = false;
         arm_request_ = false;
+        resume_request_ = false;
+        if (!fresh) {
+          enable_ = true;
+          resume_ = true;
+        }
         mode_ = Mode::Idle;
       } else if (!fresh || command_timed_out_) {
+        disarm_requested_ = false;
         command_timed_out_ = false;
         enable_ = true;
         resume_ = true;
         arm_request_ = false;
+        resume_request_ = false;
         mode_ = Mode::Holding;
       }
       break;
     case Mode::Holding:
+      arm_request_ = false;
       command_timed_out_ = false;
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
@@ -269,16 +290,21 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(tipped_ ? FaultCode::Tilt : FaultCode::ImuStale, 0);  // tipped at any reading: Tilt
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
+      } else if (disarm_requested_ || (!enable_ && fresh)) {
+        disarm_requested_ = false;
+        arm_request_ = false;
+        resume_request_ = false;
+        if (!fresh) {
+          enable_ = true;
+          resume_ = true;
+        }
+        mode_ = Mode::Idle;
       } else if (!fresh) {
         enable_ = true;
         resume_ = true;
         arm_request_ = false;
         resume_request_ = false;
-      } else if (!enable_) {
-        arm_request_ = false;
-        resume_request_ = false;
-        mode_ = Mode::Idle;
-      } else if (arm_request_ || resume_request_) {
+      } else if (resume_request_) {
         arm_request_ = false;
         resume_request_ = false;
         mode_ = Mode::Active;
@@ -286,6 +312,7 @@ Mode Supervisor::update(uint32_t now_ms) {
       break;
     case Mode::Fault:
       resume_request_ = false;
+      disarm_requested_ = false;
       command_timed_out_ = false;
       if (!fresh) {
         enable_ = true;

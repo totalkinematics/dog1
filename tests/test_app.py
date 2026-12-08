@@ -83,7 +83,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 49" in r.stdout, tail(r)
+    assert "# pass 50" in r.stdout, tail(r)
 
 
 class CDP:
@@ -302,6 +302,7 @@ def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(sim_url,
         _key_event(cdp, "keyDown", " ", "Space", 32, " ")
         _key_event(cdp, "keyUp", " ", "Space", 32)  # Space presses a focused button too (Neon re-check 2026-12-02, dog1-code-4 F4)
         assert cdp.eval(state) == "off", "Space on Disarm did not disarm"
+        cdp.until("!document.getElementById('arm').disabled", 3, "causal post-disarm Idle unlocked Arm")
         focus("arm")
         _key(cdp, "Enter", 13, "\r")
         assert cdp.eval(state) != "off", "Enter on Arm did not arm"
@@ -1021,8 +1022,8 @@ def test_r26_cdp_stale_holding_resume_and_arming_prelude_race_on_real_sim(sim_ur
                           5, "initial active")
                 assert cdp.eval("window.dog1.state.allowDisarmSend") is True
                 cdp.eval("(() => { const g = document.getElementById('gait'); g.value = 'trot'; g.dispatchEvent(new Event('change')); })()")
-                # Hold uplink > COMMAND_TIMEOUT_MS (300 ms) so real SimServer enters Holding.
-                proxy.hold_uplink(0.45)
+                # Hold uplink > COMMAND_TIMEOUT_MS + SimRobot MAX_LAG_S (0.30 + 0.25 = 0.55 s) so real SimServer enters Holding cleanly even under CPU load.
+                proxy.hold_uplink(0.75)
                 cdp.until("window.dog1.state.telemetry.mode === 'holding'", 5, "real SimServer entered Holding")
                 assert cdp.eval("window.dog1.state.allowDisarmSend") is True
                 first_active_1 = mode_transitions.index("active")
@@ -1168,7 +1169,7 @@ def test_r27_cdp_normal_age_holding_resume_outage_and_high_rtt_arm_never_drop_or
                     cdp.until("window.dog1.state.telemetry.mode === 'active' && window.dog1.arm.state === 'on'",
                               5, "initial active p1")
                     cdp.eval("(() => { const g = document.getElementById('gait'); g.value = 'trot'; g.dispatchEvent(new Event('change')); })()")
-                    proxy.hold_uplink(0.45)
+                    proxy.hold_uplink(0.75)
                     cdp.until("window.dog1.state.telemetry.mode === 'holding'", 5, "SimServer entered Holding p1")
                     first_active_1 = mode_transitions.index("active")
 
@@ -1261,6 +1262,208 @@ def test_r27_cdp_normal_age_holding_resume_outage_and_high_rtt_arm_never_drop_or
                 finally:
                     cdp.eval("document.getElementById('disarm').click()")
                     cdp.until("window.dog1.state.telemetry.mode === 'idle'", 8, "idle cleanup p2")
+    finally:
+        stop_watch.set()
+        if watcher is not None:
+            watcher.join(timeout=5.0)
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_r28_cdp_active_resume_outage_and_disarm_rearm_over_700ms_rtt_on_real_sim(sim_url, app_url, tmp_path):
+    """Council R28 (NEON-R27-1 + CARBON-R27-2 + OPUS-R27-1 + CARBON-R27-1 + NEON-R27-2) on real
+    Chromium + real SimServer:
+    (1) NEON-R27-1 / CARBON-R27-2: Resuming via arm.arm('active') from paused Active telemetry
+        (reconnecting/late-stall banner while mode === 'active', arm.state === 'off') arms
+        state.armConfirm(pendingMode='holding') and pauses cleanly on downlink outage with KeyW
+        held (ZERO blind enable:true + vx streaming past outage!).
+    (2) OPUS-R27-1 / CARBON-R27-1 / NEON-R27-2: Over a real 700 ms RTT (350 ms one-way) proxy,
+        clicking Disarm while lagging Idle telemetry is still on screen (during armConfirm/awaitingSync)
+        latches localDisarmPending + localDisarmSeq, keeps #arm disabled across lagging pre-Disarm
+        Idle/Active frames, keeps #drive-readout 'disarmed', unlocks #arm only on causal post-Disarm
+        Idle, and cleanly re-arms with ZERO uncommanded limp drops!"""
+    from websockets.sync.client import connect as ws_connect
+
+    parsed = urlparse(sim_url)
+    stop_watch = threading.Event()
+    mode_transitions: list[str] = []
+    watch_ready = threading.Event()
+    watch_err: list[BaseException] = []
+
+    def _watch_sim():
+        try:
+            with ws_connect(f"{sim_url}/control", max_size=None) as ws:
+                hello = json.loads(ws.recv(timeout=5))
+                assert hello["type"] == "hello" and hello["driver"] is False, hello
+                watch_ready.set()
+                while not stop_watch.is_set():
+                    try:
+                        msg = json.loads(ws.recv(timeout=0.1))
+                    except TimeoutError:
+                        continue
+                    if msg.get("type") == "telemetry":
+                        m = msg["mode"]
+                        if not mode_transitions or mode_transitions[-1] != m:
+                            mode_transitions.append(m)
+        except BaseException as exc:
+            watch_err.append(exc)
+            watch_ready.set()
+
+    watcher = None
+    try:
+        # --- Part 1 (NEON-R27-1 / CARBON-R27-2): arm.arm('active') + KeyW + downlink stall -> 0 blind drive ---
+        with _TcpLatencyProxy(parsed.hostname or "127.0.0.1", parsed.port, one_way_s=0.005) as proxy:
+            proxy_url = f"ws://127.0.0.1:{proxy.port}"
+            with _chrome_page(tmp_path / "r28_p1") as cdp:
+                cdp.call("Page.navigate", url=f"{app_url}/?robot={proxy_url}")
+                cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start r28 p1")
+                cdp.until(
+                    "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+                    " && window.dog1.state.telemetryCount >= 3 && window.dog1.state.telemetry.mode === 'idle'",
+                    20,
+                    "connected as driver r28 p1",
+                )
+                cdp.call("Page.bringToFront")
+                cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
+                watcher = threading.Thread(target=_watch_sim, daemon=True)
+                watcher.start()
+                assert watch_ready.wait(timeout=5.0), "ground-truth viewer did not connect"
+                assert not watch_err, watch_err
+                try:
+                    # Trigger a brief downlink hold on Arm (620 ms: > 500 ms stale pause, < 500+300 ms Holding watchdog)
+                    # and click Arm synchronously on the first delayed Active frame (arm.arm("active")) while holding W!
+                    cdp.eval("""(() => {
+                      window.__r28ActiveResume = { triggered: false, modeAtClick: null, armStateAfterClick: null };
+                      window.dog1.state.link.addEventListener('telemetry', (e) => {
+                        const r = window.__r28ActiveResume;
+                        if (!r.triggered && e.detail.mode === 'active' && window.dog1.arm.state === 'off' && !document.getElementById('arm').disabled) {
+                          r.triggered = true;
+                          r.modeAtClick = e.detail.mode;
+                          const g = document.getElementById('gait');
+                          g.value = 'trot';
+                          g.dispatchEvent(new Event('change'));
+                          document.getElementById('arm').click();
+                          r.armStateAfterClick = window.dog1.arm.state;
+                        }
+                      });
+                    })()""")
+                    proxy.hold_downlink(0.62)
+                    cdp.eval("document.getElementById('arm').click()")
+                    cdp.until("window.__r28ActiveResume.triggered === true", 4.0,
+                              "late-stall paused Active triggered arm.arm('active')")
+                    # Kill downlink right as arm.arm('active') runs while holding W!
+                    proxy.hold_downlink(1.35)
+                    _key_event(cdp, "keyDown", "w", "KeyW", 87, "w")
+                    ar = cdp.eval("window.__r28ActiveResume")
+                    assert ar["modeAtClick"] == "active" and ar["armStateAfterClick"] == "resuming", ar
+                    first_active_1 = mode_transitions.index("active")
+
+                    cdp.until(
+                        "window.dog1.arm.state === 'off' && window.dog1.state.awaitingSync !== null",
+                        2.5,
+                        "NEON-R27-1: arm.arm('active') paused cleanly on downlink stall",
+                    )
+                    snap = cdp.eval("""({
+                      arm: window.dog1.arm.state,
+                      allowDisarmSend: window.dog1.state.allowDisarmSend,
+                      sent: window.dog1.state.link.sent,
+                      syncSent: window.dog1.state.link.syncSent,
+                      armDisabled: document.getElementById('arm').disabled,
+                    })""")
+                    assert snap["arm"] == "off" and snap["allowDisarmSend"] is False, snap
+                    assert snap["armDisabled"] is True and snap["syncSent"] >= 1, snap
+                    time.sleep(0.35)
+                    assert cdp.eval("window.dog1.state.link.sent") == snap["sent"], (
+                        "NEON-R27-1 / CARBON-R27-2: Chrome kept streaming blind enable:true+vx after arm.arm('active') stall!"
+                    )
+                    _key_event(cdp, "keyUp", "w", "KeyW", 87)
+                    cdp.until(
+                        "performance.now() - window.dog1.state.telemetryAt < 200 && window.dog1.state.telemetry.mode === 'holding'",
+                        4.0,
+                        "SimServer settled cleanly in Holding",
+                    )
+                    assert "idle" not in mode_transitions[first_active_1:], (
+                        f"NEON-R27-1: active-resume stall dropped SimServer limp to Idle: {mode_transitions}"
+                    )
+                finally:
+                    cdp.eval("document.getElementById('disarm').click()")
+                    cdp.until("window.dog1.state.telemetry.mode === 'idle' && !window.dog1.state.localDisarmPending",
+                              5, "idle cleanup r28 p1")
+
+        # --- Part 2 (OPUS-R27-1 / CARBON-R27-1 / NEON-R27-2): Disarm during lagging Idle -> re-Arm over 700 ms RTT ---
+        mode_transitions.clear()
+        with _TcpLatencyProxy(parsed.hostname or "127.0.0.1", parsed.port, one_way_s=0.35) as slow_proxy:
+            slow_url = f"ws://127.0.0.1:{slow_proxy.port}"
+            with _chrome_page(tmp_path / "r28_p2") as cdp:
+                cdp.call("Page.navigate", url=f"{app_url}/?robot={slow_url}")
+                cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start r28 p2")
+                cdp.until(
+                    "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+                    " && window.dog1.state.telemetryCount >= 3 && window.dog1.state.telemetry.mode === 'idle'",
+                    20,
+                    "connected over 700 ms RTT r28 p2",
+                )
+                try:
+                    cdp.eval("""(() => {
+                      window.__r28 = { sawActiveWhileDisarmPending: false, armEnabledEarly: false, readoutWrong: false };
+                      window.dog1.state.link.addEventListener('telemetry', (e) => {
+                        const s = window.__r28;
+                        if (window.dog1.state.localDisarmPending) {
+                          if (!document.getElementById('arm').disabled) s.armEnabledEarly = true;
+                          if (e.detail.mode === 'active' || e.detail.mode === 'holding') {
+                            s.sawActiveWhileDisarmPending = true;
+                            if (!document.getElementById('drive-readout').textContent.startsWith('disarmed')) {
+                              s.readoutWrong = true;
+                            }
+                          }
+                        }
+                      });
+                    })()""")
+                    # Arm #1, wait 450 ms (robot has armed or is arming, browser STILL sees lagging Idle!), click Disarm!
+                    cdp.eval("document.getElementById('arm').click()")
+                    time.sleep(0.55)
+                    disarm_snap = cdp.eval("""(() => {
+                      const beforeMode = window.dog1.state.telemetry.mode;
+                      document.getElementById('disarm').click();
+                      return {
+                        beforeMode,
+                        localDisarmPending: window.dog1.state.localDisarmPending,
+                        localDisarmSeq: window.dog1.state.localDisarmSeq,
+                        armDisabled: document.getElementById('arm').disabled,
+                      };
+                    })()""")
+                    assert disarm_snap["beforeMode"] == "idle", disarm_snap
+                    assert disarm_snap["localDisarmPending"] is True, disarm_snap
+                    assert isinstance(disarm_snap["localDisarmSeq"], int) and disarm_snap["localDisarmSeq"] > 0, disarm_snap
+                    assert disarm_snap["armDisabled"] is True, disarm_snap
+
+                    # Wait until causal post-disarm Idle unlocks #arm cleanly.
+                    cdp.until(
+                        "!window.dog1.state.localDisarmPending && !document.getElementById('arm').disabled",
+                        6.0,
+                        "causal post-disarm Idle unlocked #arm over 700 ms RTT",
+                    )
+                    # Clear mode_transitions and re-Arm #2 immediately -> ZERO uncommanded limp drops!
+                    mode_transitions.clear()
+                    cdp.eval("document.getElementById('arm').click()")
+                    cdp.until(
+                        "window.dog1.state.telemetry && (window.dog1.state.telemetry.mode === 'active' || window.dog1.state.telemetry.mode === 'holding')",
+                        6.0,
+                        "re-Arm #2 confirmed over 700 ms RTT",
+                    )
+                    time.sleep(0.9)
+                    res = cdp.eval("window.__r28")
+                    assert not watch_err, watch_err
+                    assert res["armEnabledEarly"] is False, res
+                    assert res["readoutWrong"] is False, res
+                    assert "active" in mode_transitions, f"re-Arm #2 never reached Active: {mode_transitions}"
+                    first_active_2 = mode_transitions.index("active")
+                    assert "idle" not in mode_transitions[first_active_2:], (
+                        f"OPUS-R27-1 REGRESSION over real 700 ms RTT: re-Arm #2 dropped limp to Idle! {mode_transitions}"
+                    )
+                finally:
+                    cdp.eval("document.getElementById('disarm').click()")
+                    cdp.until("window.dog1.state.telemetry.mode === 'idle' && !window.dog1.state.localDisarmPending",
+                              8, "idle cleanup r28 p2")
     finally:
         stop_watch.set()
         if watcher is not None:

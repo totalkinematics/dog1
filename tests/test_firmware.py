@@ -2567,3 +2567,105 @@ def test_r27_supervisor_active_command_timeout_before_update_and_arm_pending():
     assert "gSupervisor" not in sync_branch and "gCmd" not in sync_branch, sync_branch
     ctrl_block = main_src.split("if (nowUs - lastCtrl >= kCtrlPeriodUs)", 1)[1].split("if (nowMs - lastTof", 1)[0]
     assert ctrl_block.index("gSupervisor.update(nowMs);") < ctrl_block.index("syncMode(nowMs);") < ctrl_block.index("if (!gSupervisor.armPending())"), ctrl_block
+
+
+def test_r28_supervisor_disarm_latch_and_same_pass_bursts():
+    """Council R28 (NEON-R27-4 + CARBON-R27-4):
+    (1) Active + >= COMMAND_TIMEOUT_MS silence + same-pass [enable=False, enable=True] OR
+        [enable=True, enable=False, enable=True] before update() -> Mode::Idle (0), NOT Active (1),
+        and stays Idle on a trailing enable=True (requires a fresh false -> true edge in Idle).
+    (2) Fresh Active (dt < COMMAND_TIMEOUT_MS) + same-pass [enable=False, enable=True] before update()
+        -> Mode::Idle (0) for at least one tick (never swallows Disarm or skips D44 armPoseAllowed).
+    (3) Mode::Holding with pose_ok=False + same-pass [enable=False, enable=True] (resume=False) ->
+        Mode::Idle (0), NEVER Mode::Active (1) (Holding never honors arm_request_ or bypasses D44).
+    (4) Mode::Holding + same-pass [enable=False, enable=True, resume=True] -> Mode::Idle (0)
+        (explicit Disarm dominates trailing resume in the same pass)."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, state=fw.AXIS_CLOSED_LOOP):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0, state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    def arm_active(base_t=100):
+        s = fw.Supervisor(timeout, feedback)
+        healthy(s, base_t, fw.AXIS_IDLE)
+        s.command(base_t, False, False)
+        assert s.update(base_t) == 0
+        t1 = (base_t + 20) & 0xFFFFFFFF
+        healthy(s, t1, fw.AXIS_IDLE)
+        s.command(t1, True, False)
+        assert s.update(t1) == 1
+        healthy(s, t1, fw.AXIS_CLOSED_LOOP)
+        assert s.update(t1) == 1
+        return s, t1
+
+    # (1) NEON-R27-4 / CARBON-R27-4: >= COMMAND_TIMEOUT_MS silence in Active + same-pass bursts -> Idle (0)
+    for base_t in (100, (0xFFFFFFFF - 150)):
+        for dt in (timeout, 1000):
+            # Case A: [enable=False, enable=True]
+            s_a, t_last = arm_active(base_t)
+            t_ret = (t_last + dt) & 0xFFFFFFFF
+            healthy(s_a, t_ret, fw.AXIS_CLOSED_LOOP)
+            s_a.command(t_ret, False, False)
+            s_a.command(t_ret, True, False)
+            assert s_a.update(t_ret) == 0, f"NEON-R27-4 Case A bypassed Idle at base={base_t}, dt={dt}"
+            # Trailing enable=True on next tick must stay Idle (enable_ is still true, no rising edge)
+            t_next = (t_ret + 10) & 0xFFFFFFFF
+            healthy(s_a, t_next, fw.AXIS_IDLE)
+            s_a.command(t_next, True, False)
+            assert s_a.update(t_next) == 0, "trailing enable=True after same-pass disarm must stay Idle"
+
+            # Case B: [enable=True, enable=False, enable=True]
+            s_b, t_last_b = arm_active(base_t)
+            t_ret_b = (t_last_b + dt) & 0xFFFFFFFF
+            healthy(s_b, t_ret_b, fw.AXIS_CLOSED_LOOP)
+            s_b.command(t_ret_b, True, False)
+            s_b.command(t_ret_b, False, False)
+            s_b.command(t_ret_b, True, False)
+            assert s_b.update(t_ret_b) == 0, f"NEON-R27-4 Case B bypassed Idle at base={base_t}, dt={dt}"
+
+    # (2) CARBON-R27-4: fresh Active + same-pass [enable=False, enable=True] -> Idle (0)
+    s_fresh, t_last = arm_active(100)
+    t_b = t_last + 20
+    healthy(s_fresh, t_b, fw.AXIS_CLOSED_LOOP)
+    s_fresh.command(t_b, False, False)
+    s_fresh.command(t_b, True, False)
+    assert s_fresh.update(t_b) == 0, "CARBON-R27-4: fresh Active [false, true] burst must visit Idle"
+    # Even with pose_ok=False, subsequent enable=True stays Idle (no rising edge), and fresh false->true faults Pose (D44)!
+    s_fresh.arm_pose(False, 1)
+    healthy(s_fresh, t_b + 10, fw.AXIS_IDLE)
+    s_fresh.command(t_b + 10, True, False)
+    assert s_fresh.update(t_b + 10) == 0
+    healthy(s_fresh, t_b + 20, fw.AXIS_IDLE)
+    s_fresh.command(t_b + 20, False, False)
+    assert s_fresh.update(t_b + 20) == 0
+    healthy(s_fresh, t_b + 30, fw.AXIS_IDLE)
+    s_fresh.command(t_b + 30, True, False)
+    assert s_fresh.update(t_b + 30) == 3 and s_fresh.fault() == 3  # Fault::Pose (D44 enforced!)
+
+    # (3) CARBON-R27-4: Holding with pose_ok=False + same-pass [enable=False, enable=True] (resume=False) -> Idle (0)
+    s_h, t_h = arm_active(100)
+    t_hold = t_h + timeout + 10
+    healthy(s_h, t_hold, fw.AXIS_CLOSED_LOOP)
+    assert s_h.update(t_hold) == 2  # Mode::Holding
+    s_h.arm_pose(False, 1)
+    t_hb = t_hold + 10
+    healthy(s_h, t_hb, fw.AXIS_CLOSED_LOOP)
+    s_h.command(t_hb, False, False)
+    s_h.command(t_hb, True, False)
+    assert s_h.update(t_hb) == 0, "CARBON-R27-4: Holding [false, true] burst must go Idle, never bypass resume/D44"
+
+    # (4) Holding + same-pass [enable=False, enable=True, resume=True] -> Idle (0)
+    s_h2, t_h2 = arm_active(100)
+    t_hold2 = t_h2 + timeout + 10
+    healthy(s_h2, t_hold2, fw.AXIS_CLOSED_LOOP)
+    assert s_h2.update(t_hold2) == 2
+    t_hb2 = t_hold2 + 10
+    healthy(s_h2, t_hb2, fw.AXIS_CLOSED_LOOP)
+    s_h2.command(t_hb2, True, False)
+    s_h2.command(t_hb2, False, False)
+    s_h2.command(t_hb2, True, True)
+    assert s_h2.update(t_hb2) == 0, "explicit Disarm in Holding must dominate trailing resume in same pass"

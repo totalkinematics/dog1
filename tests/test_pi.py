@@ -1754,3 +1754,221 @@ def test_r27_pi_bridge_cmd_ack_sync_ack_roundtrip_and_isolation():
                 os.close(f)
 
     asyncio.run(body())
+
+
+def test_r28_pi_bridge_honest_ack_tracking_across_fd_loss_reopen_tx_evict_restart_and_wrap():
+    """Council R28 (NEON-R27-3 + CARBON-R27-3 + OPUS-R27-2):
+    (1) NEON-R27-3: Commands and sync probes sent while serial fd is None increment write_errors
+        without advancing seq/sync_seq or polluting _cmd_inflight/_sync_inflight, and _try_reopen()
+        resets acks so first post-reopen telemetry from a non-rebooted Teensy never fabricates acks.
+    (2) CARBON-R27-3 (TX_MAX & collapse eviction): Dropped/collapsed queued frames are evicted from
+        _cmd_inflight so never-transmitted uart_seqs can never falsely match telemetry acks.
+    (3) CARBON-R27-3 (dog1-pi restart): Pre-existing Teensy cmd_ack/sync_ack bytes received while
+        inflight queues are empty latch as stale baselines and are skipped by the UART seq allocator
+        so lagging pre-arm telemetry never fabricates causal ack/sync_ack.
+    (4) OPUS-R27-2 (post-driver-change 8-bit wrap): Sending 300 unapplied commands and 300 unapplied
+        sync probes after a driver change while Teensy keeps reporting its pre-reset ack bytes MUST
+        keep client ack/sync_ack strictly None until a genuinely new command/sync is applied."""
+    import socket
+
+    from dog1_pi.link import ACK_CMD_VALID, ACK_SYNC_VALID, FLAG_ENABLE
+    from dog1_pi.server import TX_MAX
+    from websockets.asyncio.client import connect
+
+    def drain(fd):
+        out = b""
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except (BlockingIOError, OSError):
+                return out
+            if not chunk:
+                return out
+            out += chunk
+
+    async def body():
+        loop = asyncio.get_running_loop()
+
+        # --- (1) NEON-R27-3: fd is None during serial outage -> _try_reopen() -> ZERO false acks ---
+        a1, b1 = socket.socketpair()
+        a2, b2 = socket.socketpair()
+        for s in (a1, b1, a2, b2):
+            s.setblocking(False)
+        reopen_fd = os.dup(a2.fileno())
+        a2.close()
+        br1 = Bridge(LatestFrame(loop), os.dup(a1.fileno()), {"robot": "dog1", "source": "sock"},
+                     reopen=lambda: reopen_fd)
+        a1.close()
+        br1.reconnect_s = 60.0  # invoke _try_reopen deterministically
+        srv1 = await start_server(br1, "127.0.0.1", 0)
+        port1 = srv1.sockets[0].getsockname()[1]
+        try:
+            async with connect(f"ws://127.0.0.1:{port1}/control") as ws:
+                assert json.loads(await ws.recv())["driver"] is True
+                # Apply cmd 1 -> Teensy acks uart_seq=0, then drop serial link.
+                await ws.send(json.dumps({"type": "command", "seq": 1, "enable": False}))
+                await asyncio.sleep(0.03)
+                assert len(SlipDecoder().feed(drain(b1.fileno()))) == 1
+                b1.send(Telemetry(1, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                  ACK_CMD_VALID | ACK_SYNC_VALID, 0, 0).encode())
+                m0 = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                assert m0["ack"] == 1
+                b1.close()  # EOF -> triggers _lost() -> fd = None
+                await asyncio.sleep(0.05)
+                assert br1.fd is None
+                seq_at_loss, sync_at_loss = br1.seq, br1.sync_seq
+                we_before = br1.stats["write_errors"]
+
+                # Send 260 commands + 10 sync probes while fd is None!
+                for k in range(2, 262):
+                    await ws.send(json.dumps({"type": "command", "seq": k, "enable": False}))
+                for s in range(1, 11):
+                    await ws.send(json.dumps({"type": "sync", "seq": s}))
+                await asyncio.sleep(0.08)
+                assert br1.stats["write_errors"] == we_before + 270
+                assert br1.seq == seq_at_loss and br1.sync_seq == sync_at_loss
+                assert len(br1._cmd_inflight) == 0 and len(br1._sync_inflight) == 0
+
+                # Reopen link: non-rebooted Teensy immediately echoes pre-outage cmd_ack=0, sync_ack=0.
+                if br1._retry is not None:
+                    br1._retry.cancel()
+                    br1._retry = None
+                br1._try_reopen(0.5)
+                assert br1.fd is not None
+                assert drain(b2.fileno()) == b""  # zero commands were written across reopen
+                b2.send(Telemetry(2, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                  ACK_CMD_VALID | ACK_SYNC_VALID, 0, 0).encode())
+                m_re = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                assert m_re["ack"] is None and m_re["sync_ack"] is None, (
+                    f"NEON-R27-3: fabricated ack on serial reopen: {m_re}"
+                )
+        finally:
+            srv1.close()
+            await srv1.wait_closed()
+            br1.detach(loop)
+            for s in (b1, b2):
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+        # --- (2) CARBON-R27-3: TX_MAX overflow & same-flag collapse evict unsent uart_seqs ---
+        br2 = Bridge(LatestFrame(loop), 999, {"robot": "dog1"}, owns_fd=False)
+        br2._flush = lambda: None  # keep every frame queued in br2.tx without touching fd
+        # Push TX_MAX + 5 alternating-flag commands -> first 5 evicted by TX_MAX!
+        for k in range(1, TX_MAX + 6):
+            u = br2._next_uart_seq(br2.seq, br2._stale_cmd_ack, br2._last_uart_cmd_ack)
+            br2.seq = (u + 1) & 0xFF
+            br2._record_inflight(br2._cmd_inflight, u, k)
+            br2._tx_pending_seq = u
+            br2._write(b"frame", FLAG_ENABLE if (k % 2) else 0)
+        assert len(br2.tx) == TX_MAX and len(br2._tx_seqs) == TX_MAX
+        inflight_seqs = {u for u, _ in br2._cmd_inflight}
+        for evicted_u in range(5):
+            assert evicted_u not in inflight_seqs, f"CARBON-R27-3: TX_MAX-evicted uart_seq {evicted_u} stayed in _cmd_inflight"
+        # Collapse onto tail (same flags as last queued frame) -> replaced tail's uart_seq evicted!
+        tail_flags = br2.tx[-1][0]
+        replaced_u = br2._tx_seqs[-1]
+        u_new = br2._next_uart_seq(br2.seq, br2._stale_cmd_ack, br2._last_uart_cmd_ack)
+        br2.seq = (u_new + 1) & 0xFF
+        br2._record_inflight(br2._cmd_inflight, u_new, 999)
+        br2._tx_pending_seq = u_new
+        br2._write(b"newer", tail_flags)
+        assert replaced_u not in {u for u, _ in br2._cmd_inflight}, "collapsed uart_seq stayed in _cmd_inflight"
+        assert u_new in {u for u, _ in br2._cmd_inflight}
+
+        # --- (3) CARBON-R27-3 (dog1-pi restart) & (4) OPUS-R27-2 (300 unapplied cmds/syncs wrap) ---
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        fd3 = open_serial(os.ttyname(slave), P.LINK_BAUD)
+        br3 = Bridge(LatestFrame(loop), fd3, {"robot": "dog1", "source": "pty"})
+        srv3 = await start_server(br3, "127.0.0.1", 0)
+        port3 = srv3.sockets[0].getsockname()[1]
+        url3 = f"ws://127.0.0.1:{port3}/control"
+        try:
+            async with connect(url3) as c1:
+                assert json.loads(await c1.recv())["driver"] is True
+                # Teensy stayed powered across dog1-pi restart with pre-existing cmd_ack=2, sync_ack=0.
+                os.write(master, Telemetry(1, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                           ACK_CMD_VALID | ACK_SYNC_VALID, 2, 0).encode())
+                m = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                assert m["ack"] is None and m["sync_ack"] is None
+
+                # Driver sends Arm prelude + enable (client seq=1,2,3) and sync(seq=1).
+                # Allocator MUST skip pre-existing cmd_ack=2 and sync_ack=0!
+                for cseq, en in ((1, False), (2, False), (3, True)):
+                    await c1.send(json.dumps({"type": "command", "seq": cseq, "enable": en}))
+                await c1.send(json.dumps({"type": "sync", "seq": 1}))
+                await asyncio.sleep(0.05)
+                pkts = SlipDecoder().feed(drain(master))
+                cmd_seqs = [Command.decode(p).seq for p in pkts if Command.decode(p) is not None]
+                from dog1_pi.link import Sync
+                sync_seqs = [Sync.decode(p).seq for p in pkts if Sync.decode(p) is not None]
+                assert 2 not in cmd_seqs, f"CARBON-R27-3: allocated colliding pre-existing cmd_ack=2: {cmd_seqs}"
+                assert 0 not in sync_seqs, f"CARBON-R27-3: allocated colliding pre-existing sync_ack=0: {sync_seqs}"
+
+                # Lagging pre-arm Idle telemetry carrying old cmd_ack=2, sync_ack=0 MUST still yield None!
+                os.write(master, Telemetry(2, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                           ACK_CMD_VALID | ACK_SYNC_VALID, 2, 0).encode())
+                m_lag = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                assert m_lag["ack"] is None and m_lag["sync_ack"] is None, (
+                    f"CARBON-R27-3: pre-arm stale telemetry fabricated acks: {m_lag}"
+                )
+
+                # Apply cmd 3 and sync 1 cleanly -> establish known Teensy acks before driver change.
+                applied_cmd_u = cmd_seqs[-1]
+                applied_sync_u = sync_seqs[-1]
+                os.write(master, Telemetry(3, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                           ACK_CMD_VALID | ACK_SYNC_VALID, applied_cmd_u, applied_sync_u).encode())
+                m_ok = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                assert m_ok["ack"] == 3 and m_ok["sync_ack"] == 1
+
+            # Driver 1 disconnected -> _reset_acks() preserves stale applied_cmd_u & applied_sync_u!
+            await asyncio.sleep(0.03)
+            # Driver 2 connects and sends 300 unapplied commands + 300 unapplied syncs while Teensy stays
+            # stuck reporting pre-reset (applied_cmd_u, applied_sync_u) (OPUS-R27-2)!
+            async with connect(url3) as c2:
+                assert json.loads(await c2.recv())["driver"] is True
+                last_sent_cmd_u = None
+                last_sent_sync_u = None
+                dec = SlipDecoder()
+                for k in range(1, 301):
+                    await c2.send(json.dumps({"type": "command", "seq": k, "enable": (k % 2 == 0)}))
+                    await c2.send(json.dumps({"type": "sync", "seq": k}))
+                    if k % 10 == 0 or k == 300:
+                        await asyncio.sleep(0.015)
+                        for _ in range(20):
+                            for p in dec.feed(drain(master)):
+                                dc = Command.decode(p)
+                                if dc is not None:
+                                    assert dc.seq != applied_cmd_u, f"OPUS-R27-2: reallocated stale cmd_ack {applied_cmd_u}"
+                                    last_sent_cmd_u = dc.seq
+                                ds = Sync.decode(p)
+                                if ds is not None:
+                                    assert ds.seq != applied_sync_u, f"OPUS-R27-2: reallocated stale sync_ack {applied_sync_u}"
+                                    last_sent_sync_u = ds.seq
+                            if not br3.tx and not br3.tx_buf and br3.stats["commands"] >= k:
+                                break
+                            await asyncio.sleep(0.005)
+                        if k % 25 == 0 or k == 300:
+                            os.write(master, Telemetry(k & 0xFF, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                                       ACK_CMD_VALID | ACK_SYNC_VALID, applied_cmd_u, applied_sync_u).encode())
+                            m2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                            assert m2["ack"] is None and m2["sync_ack"] is None, (
+                                f"OPUS-R27-2: stale pre-reset ack aliased at k={k}: {m2}"
+                            )
+                # Finally apply command 300 and sync 300 -> resolves accurately to 300 / 300!
+                assert last_sent_cmd_u is not None and last_sent_sync_u is not None
+                os.write(master, Telemetry(250, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                           ACK_CMD_VALID | ACK_SYNC_VALID, last_sent_cmd_u, last_sent_sync_u).encode())
+                m_final = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert m_final["ack"] == 300 and m_final["sync_ack"] == 300, m_final
+        finally:
+            srv3.close()
+            await srv3.wait_closed()
+            br3.detach(loop)
+            for f in (master, slave):
+                os.close(f)
+
+    asyncio.run(body())

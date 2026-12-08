@@ -169,6 +169,10 @@ function connectAsDriver() {
   return ws;
 }
 
+function lastSentSeq() {
+  return window.dog1?.state?.lastCommand?.seq ?? null;
+}
+
 function sendTelemetry(ws, mode, extra = {}) {
   ws.dispatchEvent(new MessageEvent("message", {
     data: JSON.stringify({
@@ -685,7 +689,7 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   assert.equal(window.dog1.state.legEdited[0], true);
   assert.equal(window.dog1.state.blocked[1], true);
   el("disarm").click();
-  sendTelemetry(ws2, "idle", { joints: allZero });
+  sendTelemetry(ws2, "idle", { joints: allZero, ack: lastSentSeq() });
   assert.deepEqual(window.dog1.state.legEdited, [false, false, false, false]);
   assert.deepEqual(window.dog1.state.blocked, [false, false, false, false]);
   assert.equal(el("leg-FR-warn").textContent, "");
@@ -735,7 +739,7 @@ test("R16 (NEON-R15-1 / CARBON-R15-1 / OPUS-R15-6 f3): local Disarm resyncs imme
   assert.equal(window.dog1.arm.state, "on");
 
   for (const armedMode of ["active", "holding"]) {
-    sendTelemetry(ws, armedMode, { joints: allZero });
+    sendTelemetry(ws, armedMode, { joints: allZero, ack: lastSentSeq() });
     el("j1").value = "45";
     el("j1").dispatchEvent(new Event("input"));
     el("j4").value = "-40";
@@ -768,7 +772,7 @@ test("R16 (NEON-R15-1 / CARBON-R15-1 / OPUS-R15-6 f3): local Disarm resyncs imme
     assert.ok(window.dog1.state.sentJoints[1] > 0.25);
 
     // Delayed idle telemetry arrives -> MUST NOT clobber the post-Disarm edit!
-    sendTelemetry(ws, "idle", { joints: allZero });
+    sendTelemetry(ws, "idle", { joints: allZero, ack: lastSentSeq() });
     assert.equal(window.dog1.state.legEdited[0], true, `${armedMode}: delayed idle clobbered post-Disarm edit`);
     assert.ok(window.dog1.state.sentJoints[1] > 0.25, `${armedMode}: delayed idle overwrote post-Disarm sentJoints[1]`);
     assert.equal(el("j1-value").textContent, "15.0°");
@@ -791,7 +795,7 @@ test("R16 (MAJOR-3 / OPUS-R15-6 f1): unexpected active|holding -> idle disarms a
     el("arm").click();
     tickCommands(4);
     assert.equal(window.dog1.arm.state, "on");
-    sendTelemetry(ws, armedMode, { joints: allZero });
+    sendTelemetry(ws, armedMode, { joints: allZero, ack: lastSentSeq() });
 
     el("j1").value = "40";
     el("j1").dispatchEvent(new Event("input"));
@@ -1193,7 +1197,7 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   );
 
   // Active telemetry arrives -> stays armed, Arm stays disabled while active.
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
   assert.equal(window.dog1.arm.state, "on");
   assert.equal(el("arm").disabled, true, "Arm button must remain disabled while active and armed");
 
@@ -1210,11 +1214,11 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   dispatchBodyEnter();
   assert.equal(window.dog1.arm.state, "off", "Arm before idle telemetry must not enter stale resuming");
 
-  // Once "idle" telemetry arrives, Arm re-enables and emits a fresh rising edge.
+  // Once causal "idle" telemetry arrives, Arm re-enables and emits a fresh rising edge.
   // Idle frames arriving during the 2-tick enable:false prelude (including after tick 2 flips
   // arm.state to "on" before tick 3 emits enable:true) must NOT prematurely trip armConfirm.
   sentControl.length = 0;
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
   assert.equal(window.dog1.state.localDisarmPending, false);
   assert.equal(el("arm").disabled, false);
   el("arm").click();
@@ -1326,7 +1330,7 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   // keeps allowDisarmSend === false, shows persistent late-stall notice, emits ZERO enable:false,
   // and re-enables Arm so operator can resume cleanly without dropping enable.
   sentControl.length = 0;
-  sendTelemetry(ws, "holding");
+  sendTelemetry(ws, "holding", { ack: lastSentSeq() });
   assert.equal(window.dog1.state.awaitingSync, null);
   assert.equal(window.dog1.state.allowDisarmSend, false,
     "OPUS-R24-1 / CARBON-R24-1: Holding after unconfirmed Arm must keep allowDisarmSend false");
@@ -1522,7 +1526,7 @@ test("OPUS-R21-4 / NEON-R22-1 / OPUS-R22-1: gamepad button held across connect, 
 
     // 5. Disarm cleanly, then verify a second pad appearing ahead with A already held does not arm.
     el("disarm").click();
-    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });
     currentPads = [mkPad(1, [false, false, false, false], "pad-b")];
     pollPad();
     currentPads = [mkPad(0, [true, false, false, false], "pad-a"), mkPad(1, [false, false, false, false], "pad-b")];
@@ -1555,7 +1559,7 @@ test("OPUS-R21-4 / NEON-R22-1 / OPUS-R22-1: gamepad button held across connect, 
     // then require release-before-press when focus returns with A held!
     el("arm").click();
     tickCommands(3);
-    sendTelemetry(ws, "active");
+    sendTelemetry(ws, "active", { ack: lastSentSeq() });
     el("gait").value = "trot";
     el("gait").dispatchEvent(new Event("change"));
     const mkStickPad = (axes, pressedBtns, id = "pad-a") => ({
@@ -1590,7 +1594,7 @@ test("OPUS-R21-4 / NEON-R22-1 / OPUS-R22-1: gamepad button held across connect, 
 
     // Disarm while blurred, release stick, press A while still blurred -> must NOT arm!
     el("disarm").click();
-    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });
     currentPads = [mkStickPad([0, 0, 0, 0], [true, false, false, false])];
     for (let i = 0; i < 4; i += 1) {
       pollPad();
@@ -1613,7 +1617,7 @@ test("OPUS-R21-4 / NEON-R22-1 / OPUS-R22-1: gamepad button held across connect, 
     pollPad();
     assert.equal(window.dog1.arm.state, "arming", "fresh A press after focus release must arm");
     el("disarm").click();
-    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });
     el("gait").value = "stand";
     el("gait").dispatchEvent(new Event("change"));
 
@@ -1672,7 +1676,7 @@ test("NEON-R23-1 / OPUS-R23-1: armConfirm survives 200 ms 50 Hz Idle lag and ~25
     assert.equal(window.dog1.state.armNotice, "");
   }
   nowMs = t0 + 220;
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
   assert.equal(window.dog1.arm.state, "on");
   assert.equal(window.dog1.state.armNotice, "");
   assert.equal(window.dog1.state.armConfirm, null);
@@ -1706,7 +1710,7 @@ test("NEON-R23-1 / OPUS-R23-1: armConfirm survives 200 ms 50 Hz Idle lag and ~25
     assert.equal(window.dog1.state.armNotice, "");
   }
   nowMs = tClear + 280;
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
   assert.equal(window.dog1.arm.state, "on");
   assert.equal(window.dog1.state.armNotice, "");
   assert.ok(sentControl.length > 0 && sentControl.every((c) => c.enable === true),
@@ -1755,7 +1759,7 @@ test("NEON-R23-3: gamepaddisconnected and gamepadconnected zero drive and latch 
 
     // 3. Disarm and verify gamepaddisconnected ALONE (no gamepadconnected) also latches sub-rAF reconnect.
     el("disarm").click();
-    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });
     currentPads = [mkPad([0, 0, 0, 0], [false, false, false, false])];
     pollPad();
     assert.equal(window.dog1.state.padKey, "0:pad-a");
@@ -1843,9 +1847,9 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   assert.equal(window.dog1.state.armUnconfirmed, false);
   assert.equal(window.dog1.state.awaitingSync, null);
 
-  // Once fresh idle telemetry returns, Arm re-enables and produces a fresh rising edge.
+  // Once fresh causal idle telemetry returns, Arm re-enables and produces a fresh rising edge.
   nowMs += 50;
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
   assert.equal(el("arm").disabled, false);
   sentControl.length = 0;
   el("arm").click();
@@ -1879,7 +1883,7 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   tickCommands(3);
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
   el("disarm").click();
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
 
   // (c1) Telemetry goes stale during the 2-tick "arming" prelude (clicked at age 450 ms -> stale at 500 ms):
   // aborts cleanly BEFORE ever sending enable:true!
@@ -1923,8 +1927,8 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   sendTelemetry(wsHold1, "idle");
   el("arm").click();
   tickCommands(3);
-  sendTelemetry(wsHold1, "active");
-  sendTelemetry(wsHold1, "holding");
+  sendTelemetry(wsHold1, "active", { ack: lastSentSeq() });
+  sendTelemetry(wsHold1, "holding", { ack: lastSentSeq() });
   assert.equal(window.dog1.state.allowDisarmSend, true);
   nowMs = 49450;
   sentControl.length = 0;
@@ -1981,7 +1985,7 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   sendTelemetry(ws, "idle");
   sendTelemetry(ws, "idle");
   assert.equal(window.dog1.arm.state, "on");
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
   tickCommands(2);
   assert.equal(window.dog1.arm.state, "on", "active frame in burst must confirm Arm cleanly");
   assert.equal(window.dog1.state.armNotice, "");
@@ -1992,7 +1996,7 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   // pauses safely on pre-arm idle (ZERO enable:false, #arm disabled) and confirms late Holding cleanly!
   el("disarm").click();
   nowMs += 20;
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
   el("arm").click();
   tickCommands(3);
   const tEnable2 = nowMs;
@@ -2004,7 +2008,7 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   assert.equal(window.dog1.arm.state, "off");
   assert.equal(window.dog1.state.allowDisarmSend, false);
   assert.equal(el("arm").disabled, true, "OPUS-R26-1: #arm must stay disabled across pre-arm idle burst");
-  sendTelemetry(ws, "holding");
+  sendTelemetry(ws, "holding", { ack: lastSentSeq() });
   tickCommands(2);
   assert.equal(sentControl.length, 0,
     `CARBON-R24-1: [idle, holding] burst emitted enable:false: ${JSON.stringify(sentControl)}`);
@@ -2016,7 +2020,7 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   // Arm resumes cleanly without enable:false, and explicit Disarm still sends enable:false!
   el("disarm").click();
   nowMs += 20;
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
   el("arm").click();
   tickCommands(3);
   const tEnable3 = nowMs;
@@ -2038,7 +2042,7 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   sendTelemetry(ws, "idle");
   tickCommands(1);
   assert.equal(sentControl.length, 0, "must not send enable:false between burst frames");
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
   tickCommands(2);
   assert.equal(sentControl.length, 0,
     `OPUS-R24-1 / CARBON-R24-1: late active after silent expiry sent enable:false: ${JSON.stringify(sentControl)}`);
@@ -2047,7 +2051,7 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
 
   // At +900 ms Teensy watchdog enters closed-loop Holding: notice persists and commands stay silent.
   nowMs = tEnable3 + 900;
-  sendTelemetry(ws, "holding");
+  sendTelemetry(ws, "holding", { ack: lastSentSeq() });
   tickCommands(2);
   assert.equal(sentControl.length, 0,
     `OPUS-R24-1 / CARBON-R24-1: late holding after silent expiry sent enable:false: ${JSON.stringify(sentControl)}`);
@@ -2063,14 +2067,14 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   assert.ok(sentControl.length === 5 && sentControl.every((c) => c.enable === true),
     `resume after late-stall Holding emitted enable:false: ${JSON.stringify(sentControl)}`);
   assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true, false]);
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
 
   // Explicit Disarm still sends enable:false immediately.
   sentControl.length = 0;
   el("disarm").click();
   assert.equal(sentControl.length, 1);
   assert.equal(sentControl[0].enable, false);
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
 });
 
 test("OPUS-R24-2 / CARBON-R24-2: unfocused window (!document.hasFocus()) gates gamepad drive and Arm from initial load until focus + release", () => {
@@ -2233,7 +2237,7 @@ test("CARBON-R24-3: armIfNeutral() ignores frozen pre-blur gamepad snapshot whil
     pollPad();
     el("arm").click();
     tickCommands(3);
-    sendTelemetry(ws, "active");
+    sendTelemetry(ws, "active", { ack: lastSentSeq() });
     frozenPad.axes = [0, -1, 0, 0];
     pollPad();
     tickCommands(1);
@@ -2246,7 +2250,7 @@ test("CARBON-R24-3: armIfNeutral() ignores frozen pre-blur gamepad snapshot whil
     assert.equal(window.dog1.state.pad.active, false);
     assert.equal(window.dog1.state.pad.vx, 0);
     el("disarm").click();
-    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });
 
     // 3. Clicking #arm while blurred must NOT call readPad() or corrupt state.pad / #drive-readout!
     el("arm").click();
@@ -2263,7 +2267,7 @@ test("CARBON-R24-3: armIfNeutral() ignores frozen pre-blur gamepad snapshot whil
 
     // 4. Same check via !document.hasFocus() with windowBlurred === false.
     el("disarm").click();
-    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });
     globalThis.window.dispatchEvent(new Event("focus"));
     fakeDoc.hasFocus = () => false;
     el("arm").click();
@@ -2275,7 +2279,7 @@ test("CARBON-R24-3: armIfNeutral() ignores frozen pre-blur gamepad snapshot whil
     fakeDoc.hasFocus = () => true;
     globalThis.window.dispatchEvent(new Event("focus"));
     el("disarm").click();
-    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });
     globalThis.navigator.getGamepads = () => [];
     pollPad();
   }
@@ -2364,14 +2368,14 @@ test("NEON-R25-2: stale-telemetry abort mid-Holding-resume (after tick-3 resume:
   sendTelemetry(ws, "idle");
   el("arm").click();
   tickCommands(3);
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
   el("gait").value = "trot";
   el("gait").dispatchEvent(new Event("change"));
   assert.equal(window.dog1.state.allowDisarmSend, true);
 
   // Robot enters Holding; last fresh telemetry is at nowMs = 110200.
   nowMs = 110200;
-  sendTelemetry(ws, "holding");
+  sendTelemetry(ws, "holding", { ack: lastSentSeq() });
 
   // At telemetry age 340 ms (< 500 ms fresh), operator clicks Arm to resume, then holds W.
   nowMs = 110540;
@@ -2412,7 +2416,7 @@ test("NEON-R25-2: stale-telemetry abort mid-Holding-resume (after tick-3 resume:
   // Telemetry recovers showing active (tick-3 resume took effect before watchdog) -> paused notice, 0 commands.
   globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
   nowMs += 50;
-  sendTelemetry(ws, "active");
+  sendTelemetry(ws, "active", { ack: lastSentSeq() });
   tickCommands(2);
   assert.equal(sentControl.length, 0, "late active recovery must keep commands paused (zero enable:false)");
   assert.match(el("drive-readout").textContent, /^active.*Arm confirmed late \(link stall\): commands paused/);
@@ -2420,7 +2424,7 @@ test("NEON-R25-2: stale-telemetry abort mid-Holding-resume (after tick-3 resume:
 
   // Teensy 300 ms watchdog enters Holding -> notice updates, Arm resumes cleanly without enable:false.
   nowMs += 300;
-  sendTelemetry(ws, "holding");
+  sendTelemetry(ws, "holding", { ack: lastSentSeq() });
   tickCommands(2);
   assert.equal(sentControl.length, 0);
   assert.match(el("drive-readout").textContent, /^holding.*Arm confirmed late \(link stall\): robot Holding/);
@@ -2429,7 +2433,7 @@ test("NEON-R25-2: stale-telemetry abort mid-Holding-resume (after tick-3 resume:
   assert.ok(sentControl.length === 5 && sentControl.every((c) => c.enable === true));
   assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true, false]);
   el("disarm").click();
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
 });
 
 test("CARBON-R25-2: active or holding telemetry arriving during arming prelude never drops standing robot limp or emits uncommanded re-arm", () => {
@@ -2559,9 +2563,9 @@ test("CARBON-R25-2: active or holding telemetry arriving during arming prelude n
 });
 
 
-test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3000, U=300 D=300, re-press +50/+150/+300 ms, reboot, uplink drop): 0 limp drops, 0 false enable:false, 0 blind drive", () => {
-  // Faithful 1 kHz JS port of firmware/src/safety.cpp (including NEON-R26-2 command_timed_out_
-  // and D23 cmd_ack / sync_ack promoted after update() + !armPending()).
+test("OPUS-R26-1 / OPUS-R27-1: closed-loop Supervisor co-simulation (G1-G8 including 120-cell warm-start Arm->Disarm->Arm matrix): 0 limp drops, 0 false enable:false, 0 blind drive", () => {
+  // Faithful 1 kHz JS port of firmware/src/safety.cpp (including NEON-R26-2/NEON-R27-4
+  // command_timed_out_, CARBON-R27-4 disarm_requested_, and D23 cmd_ack/sync_ack).
   class SimSupervisor {
     constructor(commandTimeoutMs = LIMITS.command_timeout_ms) {
       this.timeoutMs = commandTimeoutMs;
@@ -2572,6 +2576,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       this.armRequest = false;
       this.resume = true;
       this.resumeRequest = false;
+      this.disarmRequested = false;
       this.commandTimedOut = false;
       this.rxCmdSeq = null;
       this.appliedCmdSeq = null;
@@ -2580,6 +2585,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       this.transitions = [];
       this.limpDrops = 0;
       this.falseIntoArmed = 0;
+      this.enableFalseEvents = [];
       this.lastCmdEnableFalseAt = null;
       this.activeDrivingTicksAfter = 0;
     }
@@ -2591,6 +2597,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       this.armRequest = false;
       this.resume = true;
       this.resumeRequest = false;
+      this.disarmRequested = false;
       this.commandTimedOut = false;
       this.rxCmdSeq = null;
       this.appliedCmdSeq = null;
@@ -2600,12 +2607,13 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
     commandsFresh(t) {
       return this.commandSeen && (t - this.lastCommandMs) < this.timeoutMs;
     }
-    onCommand(t, cmd) {
+    onCommand(t, cmd, sentAt = t) {
       const enable = Boolean(cmd.enable);
       const resume = Boolean(cmd.resume);
       if ((this.mode === "active" || this.mode === "holding") && !enable) {
         this.falseIntoArmed += 1;
         this.lastCmdEnableFalseAt = t;
+        this.enableFalseEvents.push({ t, sentAt, seq: cmd.seq, mode: this.mode });
       }
       if (Number.isSafeInteger(cmd.seq) && cmd.seq > 0) this.rxCmdSeq = cmd.seq;
       const wasFresh = this.commandsFresh(t);
@@ -2616,15 +2624,19 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
         this.resumeRequest = false;
         this.enable = true;
         this.resume = true;
-        if (this.mode === "active" && enable) this.commandTimedOut = true;
+        if (this.mode === "active") this.commandTimedOut = true;
       }
-      if (!enable || this.mode !== "active") this.commandTimedOut = false;
-      if (enable && !this.enable) this.armRequest = true;
+      if (this.mode !== "active") this.commandTimedOut = false;
       if (!enable) {
         this.armRequest = false;
         this.resumeRequest = false;
+        if (this.mode === "active" || this.mode === "holding") this.disarmRequested = true;
+      } else if (this.mode === "idle" && !this.enable) {
+        this.armRequest = true;
       }
-      if (this.mode === "holding" && enable && resume && !this.resume) this.resumeRequest = true;
+      if (this.mode === "holding" && !this.disarmRequested && enable && resume && !this.resume) {
+        this.resumeRequest = true;
+      }
       this.enable = enable;
       this.resume = resume;
     }
@@ -2637,6 +2649,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       const fresh = this.commandsFresh(t);
       if (this.mode === "idle") {
         this.resumeRequest = false;
+        this.disarmRequested = false;
         this.commandTimedOut = false;
         if (!fresh) {
           this.enable = true;
@@ -2647,37 +2660,55 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
           this.mode = "active";
         }
       } else if (this.mode === "active") {
+        this.armRequest = false;
         this.resumeRequest = false;
-        if (!this.enable && fresh) {
+        if (this.disarmRequested || (!this.enable && fresh)) {
+          this.disarmRequested = false;
           this.commandTimedOut = false;
           this.armRequest = false;
+          this.resumeRequest = false;
+          if (!fresh) {
+            this.enable = true;
+            this.resume = true;
+          }
           this.mode = "idle";
         } else if (!fresh || this.commandTimedOut) {
+          this.disarmRequested = false;
           this.commandTimedOut = false;
           this.enable = true;
           this.resume = true;
           this.armRequest = false;
+          this.resumeRequest = false;
           this.mode = "holding";
         }
       } else if (this.mode === "holding") {
+        this.armRequest = false;
         this.commandTimedOut = false;
-        if (!fresh) {
+        if (this.disarmRequested || (!this.enable && fresh)) {
+          this.disarmRequested = false;
+          this.armRequest = false;
+          this.resumeRequest = false;
+          if (!fresh) {
+            this.enable = true;
+            this.resume = true;
+          }
+          this.mode = "idle";
+        } else if (!fresh) {
           this.enable = true;
           this.resume = true;
           this.armRequest = false;
           this.resumeRequest = false;
-        } else if (!this.enable) {
-          this.armRequest = false;
-          this.resumeRequest = false;
-          this.mode = "idle";
-        } else if (this.armRequest || this.resumeRequest) {
+        } else if (this.resumeRequest) {
           this.armRequest = false;
           this.resumeRequest = false;
           this.mode = "active";
         }
       }
       if (this.mode !== prev) {
-        this.transitions.push({ t, from: prev, to: this.mode });
+        const cause = this.enableFalseEvents.length > 0
+          ? this.enableFalseEvents[this.enableFalseEvents.length - 1]
+          : null;
+        this.transitions.push({ t, from: prev, to: this.mode, cause });
         if ((prev === "active" || prev === "holding") && this.mode === "idle") this.limpDrops += 1;
       }
       if (this.rxCmdSeq !== null) this.appliedCmdSeq = this.rxCmdSeq;
@@ -2687,16 +2718,16 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
 
   let simBaseMs = 200000;
   function runScenario(cfg) {
-    simBaseMs += 20000;
+    simBaseMs += 40000;
     const base = simBaseMs;
-    nowMs = base;
-    const ws = connectAsDriver();
-    const sup = new SimSupervisor();
     const U = cfg.U ?? 10;
     const D = cfg.D ?? 10;
     const telPeriod = cfg.telPeriod ?? 20;
     const batchMs = cfg.batchMs ?? 0;
     const totalMs = cfg.totalMs ?? 4500;
+    nowMs = cfg.warmup ? base - (D + 1000) : base;
+    const ws = connectAsDriver();
+    const sup = new SimSupervisor();
     const upQueue = [];
     const downQueue = [];
     let lastCmdLen = 0;
@@ -2706,12 +2737,33 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
     const repressOffsets = new Set(cfg.repressAfterNoticeMs ?? []);
     const repressFired = new Set();
     let armedClickDone = false;
+    let disarmClickDone = false;
+    let rearmClickDone = false;
+    let rearmOnUnlockDone = false;
+    let lastArmClickAt = null;
+    let rearmAtBtnDisabled = null;
     let holdingEnteredAt = null;
     let holdingResumeClicked = false;
     let blindDriveTicks = 0;
 
-    // Seed initial fresh Idle telemetry so the app is ready to arm at t = 100.
-    sendTelemetry(ws, "idle", { ack: null, sync_ack: null });
+    if (cfg.warmup) {
+      // Steady-lag warm-up (OPUS-R27-1): fill the downlink pipe continuously from t = -(D + 1000)..-1.
+      const warmStart = -(D + 1000);
+      for (let t = warmStart; t < 0; t += 1) {
+        nowMs = base + t;
+        if (t % telPeriod === 0) {
+          downQueue.push({ mode: sup.mode, ack: sup.appliedCmdSeq, sync_ack: sup.appliedSyncSeq, readyAt: t + D });
+        }
+        while (downQueue.length > 0 && downQueue[0].readyAt <= t) {
+          const frame = downQueue.shift();
+          sendTelemetry(ws, frame.mode, { ack: frame.ack, sync_ack: frame.sync_ack });
+        }
+      }
+      nowMs = base;
+    } else {
+      // Seed initial fresh Idle telemetry so the app is ready to arm at t = 100.
+      sendTelemetry(ws, "idle", { ack: null, sync_ack: null });
+    }
 
     const inWindow = (t, win) => win && t >= win[0] && t < win[1];
     const inAnyWindow = (t, wins) => (wins ?? []).some((w) => inWindow(t, w));
@@ -2722,6 +2774,24 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       // 1. Trigger initial Arm at t = 100.
       if (!armedClickDone && t === 100) {
         armedClickDone = true;
+        lastArmClickAt = t;
+        el("arm").click();
+      }
+
+      // 1b. Optional explicit Disarm & re-Arm schedule (G8: OPUS-R27-1 / CARBON-R27-1 / NEON-R27-2).
+      if (cfg.disarmAt !== undefined && !disarmClickDone && t === cfg.disarmAt) {
+        disarmClickDone = true;
+        el("disarm").click();
+      }
+      if (cfg.rearmAt !== undefined && !rearmClickDone && t === cfg.rearmAt) {
+        rearmClickDone = true;
+        rearmAtBtnDisabled = el("arm").disabled;
+        if (!el("arm").disabled) lastArmClickAt = t;
+        el("arm").click();
+      }
+      if (cfg.rearmOnceUnlocked && disarmClickDone && !rearmOnUnlockDone && t > cfg.disarmAt && !el("arm").disabled) {
+        rearmOnUnlockDone = true;
+        lastArmClickAt = t;
         el("arm").click();
       }
 
@@ -2735,14 +2805,17 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
         for (const off of repressOffsets) {
           if (!repressFired.has(off) && t >= firstPauseNoticeAt + off) {
             repressFired.add(off);
+            if (!el("arm").disabled) lastArmClickAt = t;
             el("arm").click();
           }
         }
         if (cfg.spamRepressEvery10 && t % 10 === 0 && !el("arm").disabled) {
+          lastArmClickAt = t;
           el("arm").click();
         }
       }
       if (cfg.repressAtAbs !== undefined && firstEnableTrueAt !== null && t === firstEnableTrueAt + cfg.repressAtAbs) {
+        if (!el("arm").disabled) lastArmClickAt = t;
         el("arm").click();
       }
 
@@ -2751,6 +2824,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
         const resumeAt = holdingEnteredAt + cfg.holdingResume.clickAfterMs;
         if (t === resumeAt) {
           holdingResumeClicked = true;
+          lastArmClickAt = t;
           el("arm").click();
           if (cfg.holdingResume.holdW) dispatchKey("w", "KeyW");
         }
@@ -2765,12 +2839,12 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
         const c = sentControl[lastCmdLen++];
         if (firstEnableTrueAt === null && c.enable === true) firstEnableTrueAt = t;
         const drop = cfg.dropUplink?.(t, c) ?? false;
-        if (!drop) upQueue.push({ kind: "cmd", payload: c, readyAt: t + U });
+        if (!drop) upQueue.push({ kind: "cmd", payload: c, sentAt: t, readyAt: t + U });
       }
       while (lastSyncLen < sentSync.length) {
         const s = sentSync[lastSyncLen++];
         const drop = cfg.dropSync?.(t, s) ?? false;
-        if (!drop) upQueue.push({ kind: "sync", payload: s, readyAt: t + U });
+        if (!drop) upQueue.push({ kind: "sync", payload: s, sentAt: t, readyAt: t + U });
       }
 
       if (firstPauseNoticeAt === null && window.dog1.state.armNotice.startsWith("Arm not confirmed")) {
@@ -2783,7 +2857,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       if (!upStalled) {
         while (upQueue.length > 0 && upQueue[0].readyAt <= t) {
           const item = upQueue.shift();
-          if (item.kind === "cmd") sup.onCommand(t, item.payload);
+          if (item.kind === "cmd") sup.onCommand(t, item.payload, item.sentAt);
           else sup.onSync(item.payload);
         }
       }
@@ -2826,6 +2900,23 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
 
     // Release KeyW if held.
     globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+    const uncommandedDrops = sup.transitions.filter(
+      (tr) =>
+        (tr.from === "active" || tr.from === "holding") &&
+        tr.to === "idle" &&
+        tr.cause !== null &&
+        (
+          !disarmClickDone ||
+          tr.cause.sentAt < cfg.disarmAt ||
+          (lastArmClickAt !== null && lastArmClickAt > cfg.disarmAt && tr.cause.sentAt >= lastArmClickAt)
+        ),
+    );
+    const uncommandedFalseIntoArmed = sup.enableFalseEvents.filter(
+      (ev) =>
+        !disarmClickDone ||
+        ev.sentAt < cfg.disarmAt ||
+        (lastArmClickAt !== null && lastArmClickAt > cfg.disarmAt && ev.sentAt >= lastArmClickAt),
+    );
     return {
       sup,
       finalRobotMode: sup.mode,
@@ -2834,6 +2925,11 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       armDisabled: el("arm").disabled,
       awaitingSync: window.dog1.state.awaitingSync,
       blindDriveTicks,
+      rearmAtBtnDisabled,
+      rearmOnUnlockDone,
+      lastArmClickAt,
+      uncommandedDrops,
+      uncommandedFalseIntoArmed,
     };
   }
 
@@ -2874,8 +2970,8 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
     assert.equal(r.sup.falseIntoArmed, 0, `G3/G4 stall emitted enable:false into armed robot`);
   }
 
-  // G5 (OPUS-R26-1 KILLER MATRIX): U=10 D=700/1000/3000 and U=300 D=300 WITH operator re-press attempts
-  // at +50/+150/+300 ms and every 10 ms AND absolute S+695/S+705: ZERO limp drops, ZERO false enable:false!
+  // G5 (OPUS-R26-1 KILLER MATRIX with steady-lag warm-up per OPUS-R27-1 P3):
+  // U=10 D=700/1000/3000 and U=300 D=300 WITH operator re-press attempts: ZERO limp drops, ZERO false enable:false!
   for (const [U, D, repressAfterNoticeMs, totalMs] of [
     [10, 700, [], 3500],
     [10, 700, [50], 3500],
@@ -2886,7 +2982,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
     [300, 300, [50], 3500],
     [300, 300, [50, 150, 300], 3500],
   ]) {
-    const r = runScenario({ U, D, repressAfterNoticeMs, spamRepressEvery10: true, totalMs });
+    const r = runScenario({ U, D, warmup: true, repressAfterNoticeMs, spamRepressEvery10: true, totalMs });
     assert.equal(r.sup.limpDrops, 0,
       `OPUS-R26-1 REGRESSION (U=${U}, D=${D}, repress=${repressAfterNoticeMs}): limp=${r.sup.limpDrops}`);
     assert.equal(r.sup.falseIntoArmed, 0,
@@ -2895,7 +2991,7 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
       `OPUS-R26-1 (U=${U}, D=${D}): unexpected final mode ${r.finalRobotMode}`);
   }
   for (const repressAtAbs of [695, 705]) {
-    const r = runScenario({ U: 10, D: 700, repressAtAbs, totalMs: 3500 });
+    const r = runScenario({ U: 10, D: 700, warmup: true, repressAtAbs, totalMs: 3500 });
     assert.equal(r.sup.limpDrops, 0, `G7 repress@${repressAtAbs} caused limp drop`);
     assert.equal(r.sup.falseIntoArmed, 0, `G7 repress@${repressAtAbs} sent enable:false into armed`);
   }
@@ -2943,6 +3039,178 @@ test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3
     assert.equal(rReboot.finalRobotMode, "idle");
     assert.equal(rReboot.awaitingSync, null, "Teensy reboot must resolve via sync_ack");
     assert.equal(rReboot.armDisabled, false, "Arm must unlock cleanly after Teensy reboot");
+  }
+
+  // G8 (OPUS-R27-1 + CARBON-R27-1 + NEON-R27-2): Full 120-cell warm-start Arm -> Disarm -> re-Arm co-sim matrix!
+  // U in {10, 300}, D in {300, 500, 700, 1000, 3000}, Disarm @350/@400/@600, re-Arm +50/+100/+200/+400:
+  // ZERO uncommanded limp drops (0/120!), ZERO uncommanded enable:false into armed robot, 100% reliable explicit Disarm!
+  {
+    const ctrl = runScenario({ U: 10, D: 700, warmup: true, disarmAt: 400, totalMs: 3000 });
+    assert.equal(ctrl.sup.limpDrops, 1, "G8 control: operator's own Disarm drops Active -> Idle once");
+    assert.equal(ctrl.uncommandedDrops.length, 0);
+    assert.equal(ctrl.finalRobotMode, "idle");
+    assert.equal(ctrl.finalArmState, "off");
+
+    let cellsRun = 0;
+    for (const U of [10, 300]) {
+      for (const D of [300, 500, 700, 1000, 3000]) {
+        for (const disarmAt of [350, 400, 600]) {
+          for (const rearmOff of [50, 100, 200, 400]) {
+            cellsRun += 1;
+            const totalMs = Math.max(4500, D * 2 + 2200);
+            const r = runScenario({
+              U,
+              D,
+              warmup: true,
+              disarmAt,
+              rearmAt: disarmAt + rearmOff,
+              rearmOnceUnlocked: true,
+              totalMs,
+            });
+            assert.equal(r.uncommandedDrops.length, 0,
+              `OPUS-R27-1 G8 (U=${U} D=${D} disarm@${disarmAt} rearm+${rearmOff}): uncommanded limp drop ${JSON.stringify(r.uncommandedDrops)} transitions=${JSON.stringify(r.sup.transitions)}`);
+            assert.equal(r.uncommandedFalseIntoArmed.length, 0,
+              `OPUS-R27-1 G8 (U=${U} D=${D} disarm@${disarmAt} rearm+${rearmOff}): uncommanded enable:false into armed ${JSON.stringify(r.uncommandedFalseIntoArmed)}`);
+            assert.equal(r.rearmOnUnlockDone, true,
+              `G8 (U=${U} D=${D} disarm@${disarmAt} rearm+${rearmOff}): #arm never unlocked after causal Idle`);
+            assert.ok(r.finalRobotMode === "active" || r.finalRobotMode === "holding",
+              `G8 (U=${U} D=${D} disarm@${disarmAt} rearm+${rearmOff}): re-arm did not leave robot standing (${r.finalRobotMode})`);
+          }
+        }
+      }
+    }
+    assert.equal(cellsRun, 120, "G8 must execute all 120 Arm->Disarm->re-Arm cells");
+
+    // G8 VARIANT (OPUS-R27-1): Dropped 2nd Arm enable:true after causal Disarm unlock must NEVER
+    // falsely confirm "on" -> silent "off"; it must report "Arm not confirmed: robot still Idle"!
+    const rDrop2 = runScenario({
+      U: 10,
+      D: 700,
+      warmup: true,
+      disarmAt: 400,
+      rearmOnceUnlocked: true,
+      dropUplink: (t, c) => t > 400 && c.enable === true,
+      totalMs: 4500,
+    });
+    assert.equal(rDrop2.uncommandedDrops.length, 0);
+    assert.equal(rDrop2.finalRobotMode, "idle");
+    assert.equal(rDrop2.finalArmState, "off");
+    assert.match(rDrop2.finalNotice, /robot still Idle/, `G8 dropped-rearm notice=${rDrop2.finalNotice}`);
+
+    // G8b (NEON-R27-2 M4-1 / CARBON-R27-1 PROBE_B): Explicit Disarm during awaitingSync (lagging Idle on screen)
+    // with 1st disarm frame DROPPED 5 ms before lagging Active arrives: retries MUST continue and disarm robot to Idle!
+    let droppedDisarmFrames = 0;
+    const rDropDisarm = runScenario({
+      U: 10,
+      D: 700,
+      warmup: true,
+      disarmAt: 850,  // during awaitingSync while lagging Idle is still on screen (Active arrives ~910)
+      dropUplink: (t, c) => {
+        if (t >= 850 && c.enable === false && droppedDisarmFrames === 0) {
+          droppedDisarmFrames += 1;
+          return true;
+        }
+        return false;
+      },
+      totalMs: 3500,
+    });
+    assert.equal(droppedDisarmFrames, 1, "must have dropped the initial disarm frame");
+    assert.equal(rDropDisarm.finalRobotMode, "idle",
+      `NEON-R27-2 M4-1: dropped 1st disarm frame left robot energized (${rDropDisarm.finalRobotMode}), transitions=${JSON.stringify(rDropDisarm.sup.transitions)}`);
+    assert.equal(rDropDisarm.finalArmState, "off");
+    assert.equal(rDropDisarm.armDisabled, false, "Arm must unlock once causal post-disarm Idle confirms");
+  }
+
+  // G9 (NEON-R27-1 + CARBON-R27-2 closed-loop 700 ms & 3000 ms latency):
+  // Arm -> link stall pauses into awaitingSync -> delayed Active confirms late ("commands paused;
+  // press Arm to resume") -> operator switches to trot, clicks Arm (arm.arm("active")), holds W,
+  // while resume:true is dropped on uplink -> MUST expire cleanly to "robot still Holding" with
+  // arm.state === "off", ZERO blind drive commands past pause, and ZERO limp drops!
+  for (const D of [700, 3000]) {
+    simBaseMs += 40000;
+    const base = simBaseMs;
+    const U = 10;
+    const telPeriod = 20;
+    nowMs = base - (D + 1000);
+    const ws = connectAsDriver();
+    const sup = new SimSupervisor();
+    const upQueue = [];
+    const downQueue = [];
+    let lastCmdLen = 0;
+    let lastSyncLen = 0;
+    for (let t = -(D + 1000); t < 0; t += 1) {
+      nowMs = base + t;
+      if (t % telPeriod === 0) downQueue.push({ mode: sup.mode, ack: sup.appliedCmdSeq, sync_ack: sup.appliedSyncSeq, readyAt: t + D });
+      while (downQueue.length > 0 && downQueue[0].readyAt <= t) {
+        const f = downQueue.shift();
+        sendTelemetry(ws, f.mode, { ack: f.ack, sync_ack: f.sync_ack });
+      }
+    }
+    let clickedResume = false;
+    let resumeSeq = null;
+    let blindDriveAfterCausalHolding = 0;
+    const totalMs = D * 3 + 3000;
+    for (let t = 0; t <= totalMs; t += 1) {
+      nowMs = base + t;
+      if (t === 100) el("arm").click();
+      if (
+        !clickedResume &&
+        window.dog1.state.telemetry?.mode === "active" &&
+        window.dog1.arm.state === "off" &&
+        !el("arm").disabled
+      ) {
+        clickedResume = true;
+        el("gait").value = "trot";
+        el("gait").dispatchEvent(new Event("change"));
+        el("arm").click();
+        dispatchKey("w", "KeyW");
+      }
+      if (t > 0 && t % 50 === 0) tickCommands(1);
+      if (t > 0 && t % 100 === 0) tickUi();
+      while (lastCmdLen < sentControl.length) {
+        const c = sentControl[lastCmdLen++];
+        if (clickedResume && c.resume === true) {
+          if (resumeSeq === null) resumeSeq = c.seq;
+          continue;  // drop resume:true on uplink!
+        }
+        if (
+          resumeSeq !== null &&
+          window.dog1.state.telemetry?.mode === "holding" &&
+          (window.dog1.state.telemetry?.ack ?? 0) >= resumeSeq &&
+          c.enable === true &&
+          c.vx > 0
+        ) {
+          blindDriveAfterCausalHolding += 1;
+        }
+        upQueue.push({ kind: "cmd", payload: c, readyAt: t + U });
+      }
+      while (lastSyncLen < sentSync.length) {
+        upQueue.push({ kind: "sync", payload: sentSync[lastSyncLen++], readyAt: t + U });
+      }
+      while (upQueue.length > 0 && upQueue[0].readyAt <= t) {
+        const item = upQueue.shift();
+        if (item.kind === "cmd") sup.onCommand(t, item.payload);
+        else sup.onSync(item.payload);
+      }
+      sup.update(t);
+      if (t % telPeriod === 0) {
+        downQueue.push({ mode: sup.mode, ack: sup.appliedCmdSeq, sync_ack: sup.appliedSyncSeq, readyAt: t + D });
+      }
+      while (downQueue.length > 0 && downQueue[0].readyAt <= t) {
+        const f = downQueue.shift();
+        sendTelemetry(ws, f.mode, { ack: f.ack, sync_ack: f.sync_ack });
+      }
+    }
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+    assert.equal(clickedResume, true, `G9 D=${D}: never reached late-Active resume state`);
+    assert.ok(resumeSeq !== null, `G9 D=${D}: never emitted resume:true`);
+    assert.equal(sup.limpDrops, 0, `G9 D=${D}: limp drop`);
+    assert.equal(sup.falseIntoArmed, 0, `G9 D=${D}: false enable:false into armed`);
+    assert.equal(blindDriveAfterCausalHolding, 0, `G9 D=${D}: streamed blind drive into Holding`);
+    assert.equal(sup.mode, "holding", `G9 D=${D}: robot mode=${sup.mode}`);
+    assert.equal(window.dog1.arm.state, "off", `G9 D=${D}: arm.state stuck ${window.dog1.arm.state}`);
+    assert.match(window.dog1.state.armNotice, /robot still Holding/, `G9 D=${D}: notice=${window.dog1.state.armNotice}`);
+    assert.equal(el("arm").disabled, false, `G9 D=${D}: #arm failed to unlock after causal Holding`);
   }
 });
 
@@ -3067,7 +3335,7 @@ test("CARBON-R26-2 / NEON-R26-1: idlePrelude stale abort latches armUnconfirmed 
     nowMs += 450;  // still fresh (< 500 ms) at click time? Re-run exact sequence:
     el("disarm").click();
     nowMs += 50;
-    sendTelemetry(ws, "idle");  // telemetryAt = t0
+    sendTelemetry(ws, "idle", { ack: lastSentSeq() });  // telemetryAt = t0
     nowMs += 460;  // age 460 ms < 500 ms -> Arm #2 enters unstarted "arming"
     sentControl.length = 0;
     sentSync.length = 0;
@@ -3123,5 +3391,191 @@ test("CARBON-R26-2 / NEON-R26-1: idlePrelude stale abort latches armUnconfirmed 
     el("disarm").click();
     assert.equal(sentControl.length, 1);
     assert.equal(sentControl[0].enable, false);
+  }
+});
+
+test("OPUS-R27-1 / CARBON-R27-1 / NEON-R27-2: deterministic causal Disarm barrier, stale pre-Arm Active/Idle rejection, and NEON-R27-1 / CARBON-R27-2 arm.arm('active') causal armConfirm", () => {
+  // (1) OPUS-R27-1 deterministic unit test:
+  //     Arm -> Disarm while view is lagging Idle (#arm stays disabled across lagging pre-Disarm Idle/Active)
+  //     -> causal Idle unlocks #arm -> re-Arm (seq N2) -> stale Active(ack < N2) then stale Idle(ack < N2)
+  //     MUST NOT falsely confirm armConfirm, trigger leftArmed, or emit enable:false!
+  {
+    nowMs = 990000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const arm1Seq = sentControl[sentControl.length - 1].seq;
+    assert.equal(window.dog1.arm.state, "on");
+
+    // Disarm while view is still lagging Idle (during armConfirm)!
+    sentControl.length = 0;
+    el("disarm").click();
+    const disarmSeq = sentControl[0].seq;
+    assert.equal(sentControl[0].enable, false);
+    assert.equal(window.dog1.state.localDisarmPending, true, "disarmNow during lagging Idle must set localDisarmPending");
+    assert.equal(window.dog1.state.localDisarmSeq, disarmSeq);
+    assert.equal(el("arm").disabled, true, "#arm must stay disabled until causal post-disarm Idle");
+
+    // Lagging pre-Disarm Idle(ack: null), Idle(ack < disarmSeq), and Active(ack: arm1Seq < disarmSeq)
+    // MUST NOT clear localDisarmPending, unlock #arm, flip readout to 'active', or stop enable:false retries!
+    sendTelemetry(ws, "idle", { ack: null });
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(el("arm").disabled, true);
+    sendTelemetry(ws, "idle", { ack: disarmSeq - 1 });
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(el("arm").disabled, true);
+    sendTelemetry(ws, "active", { ack: arm1Seq });
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(window.dog1.state.allowDisarmSend, true);
+    assert.equal(el("arm").disabled, true);
+    assert.match(el("drive-readout").textContent, /^disarmed/);
+    sentControl.length = 0;
+    tickCommands(2);
+    assert.equal(sentControl.length, 2, "must continue 20 Hz enable:false retries across lagging Active");
+    assert.ok(sentControl.every((c) => c.enable === false));
+
+    // Causal post-disarm Idle (ack >= disarmSeq) unlocks #arm cleanly!
+    sendTelemetry(ws, "idle", { ack: disarmSeq });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(window.dog1.state.localDisarmSeq, null);
+    assert.equal(el("arm").disabled, false);
+
+    // Re-Arm (seq N2), then inject stale Active(ack < N2) followed by stale Idle(ack < N2):
+    sentControl.length = 0;
+    el("arm").click();
+    tickCommands(3);
+    const arm2Seq = sentControl[sentControl.length - 1].seq;
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, arm2Seq);
+
+    sentControl.length = 0;
+    sendTelemetry(ws, "active", { ack: arm1Seq });
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, arm2Seq,
+      "OPUS-R27-1: stale Active(ack < N2) must NOT falsely confirm armConfirm");
+    sendTelemetry(ws, "idle", { ack: disarmSeq });
+    assert.equal(window.dog1.arm.state, "on",
+      "OPUS-R27-1: stale Idle(ack < N2) after stale Active must NOT trigger leftArmed");
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, arm2Seq);
+    tickCommands(2);
+    assert.ok(sentControl.length === 2 && sentControl.every((c) => c.enable === true),
+      `OPUS-R27-1: stale frames caused uncommanded enable:false: ${JSON.stringify(sentControl)}`);
+
+    // Genuine causal Active(ack >= N2) confirms cleanly!
+    sendTelemetry(ws, "active", { ack: arm2Seq });
+    assert.equal(window.dog1.state.armConfirm, null);
+    assert.equal(window.dog1.state.armConfirmedAck, true);
+  }
+
+  // (2) NEON-R27-1 / CARBON-R27-2 (M1a/b/c, PROBE_C_EXACT, PROBE_D_EXACT):
+  //     Resuming via arm.arm("active") from late-stall paused Active MUST arm state.armConfirm(pendingMode: "holding"),
+  //     reject stale pre-resume Active/Holding frames, expire cleanly on causal Holding(ack >= cmdSeq),
+  //     and pause cleanly on downlink outage with ZERO blind {enable: true, vx: 360} streaming!
+  {
+    nowMs = 1010000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const arm1Seq = sentControl[sentControl.length - 1].seq;
+    // Pause via link stall (awaitingSync) -> delayed Active confirms late with commands paused!
+    nowMs += LIMITS.arm_confirm_ms + 50;
+    tickCommands(1);
+    assert.ok(window.dog1.state.awaitingSync !== null);
+    sendTelemetry(ws, "active", { ack: arm1Seq });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.match(window.dog1.state.armNotice, /Arm confirmed late \(link stall\): commands paused/);
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+
+    // Operator follows UI prompt and clicks Arm while telemetry.mode === "active", holding W!
+    sentControl.length = 0;
+    sentSync.length = 0;
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming");
+    dispatchKey("w", "KeyW");
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const resumeSeq = sentControl[2].seq;
+    assert.equal(sentControl[2].resume, true);
+    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.state.armConfirm?.pendingMode, "holding",
+      "NEON-R27-1 / CARBON-R27-2: arm.arm('active') MUST arm state.armConfirm");
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, resumeSeq);
+    assert.equal(el("arm").disabled, true);
+
+    // Pre-resume lagging Active(ack < resumeSeq) and Holding(ack < resumeSeq) MUST NOT clear armConfirm or unlock #arm!
+    nowMs += 20;
+    sendTelemetry(ws, "active", { ack: arm1Seq });
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, resumeSeq,
+      "stale pre-resume Active(ack < resumeSeq) must not prematurely clear armConfirm");
+    sendTelemetry(ws, "holding", { ack: arm1Seq });
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, resumeSeq);
+    assert.equal(el("arm").disabled, true, "delayed pre-resume Holding must not unlock #arm mid-flight");
+
+    // PROBE_D / M1(b): causal Holding(ack >= resumeSeq) (dropped resume:true) expires immediately!
+    sentControl.length = 0;
+    sendTelemetry(ws, "holding", { ack: resumeSeq });
+    assert.equal(window.dog1.arm.state, "off", "NEON-R27-1: causal Holding ack must disarm arm.arm('active')");
+    assert.equal(window.dog1.state.armConfirm, null);
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.equal(el("arm").disabled, false);
+    assert.match(el("drive-readout").textContent, /^holding.*Arm not confirmed: robot still Holding/);
+    tickCommands(4);
+    assert.equal(sentControl.length, 0, `streamed blind commands into Holding: ${JSON.stringify(sentControl)}`);
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+  }
+
+  // (3) PROBE_C / M1(c) + buffered pre-resume Active during awaitingSync (D = 700..3000 ms):
+  //     arm.arm("active") + KeyW + downlink outage -> pauses cleanly with ZERO blind drive commands,
+  //     and buffered pre-resume Active(ack < resumeSeq) during awaitingSync NEVER unlocks #arm prematurely!
+  {
+    nowMs = 1030000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "active");  // reconnect to already-Active robot (arm.state === "off")
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    sentControl.length = 0;
+    sentSync.length = 0;
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming");
+    dispatchKey("w", "KeyW");
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const resumeSeq = sentControl[2].seq;
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, resumeSeq);
+
+    // Downlink dies past 500 ms stale -> MUST pause cleanly into awaitingSync with ZERO blind drive commands!
+    nowMs += LIMITS.arm_confirm_ms + 100;
+    sentControl.length = 0;
+    for (let i = 0; i < 10; i += 1) {
+      tickCommands(1);
+      nowMs += 50;
+    }
+    assert.equal(window.dog1.arm.state, "off", "CARBON-R27-2 PROBE_C: must pause instead of streaming blind drive");
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.ok(window.dog1.state.awaitingSync !== null);
+    assert.equal(el("arm").disabled, true);
+    assert.equal(sentControl.length, 0, `CARBON-R27-2 PROBE_C: streamed blind commands: ${JSON.stringify(sentControl)}`);
+    assert.ok(sentSync.length >= 1);
+
+    // Buffered pre-resume Active(ack: null) and Active(ack: resumeSeq - 1) MUST NOT clear awaitingSync!
+    sendTelemetry(ws, "active", { ack: null });
+    assert.ok(window.dog1.state.awaitingSync !== null, "pre-resume Active(ack:null) cleared awaitingSync");
+    assert.equal(el("arm").disabled, true);
+    sendTelemetry(ws, "active", { ack: resumeSeq - 1 });
+    assert.ok(window.dog1.state.awaitingSync !== null, "pre-resume Active(ack<resumeSeq) cleared awaitingSync");
+    assert.equal(el("arm").disabled, true);
+
+    // Causal Holding(ack >= resumeSeq) resolves awaitingSync cleanly to "robot still Holding"!
+    sendTelemetry(ws, "holding", { ack: resumeSeq });
+    assert.equal(window.dog1.state.awaitingSync, null);
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.equal(el("arm").disabled, false);
+    assert.match(el("drive-readout").textContent, /^holding.*Arm not confirmed: robot still Holding/);
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
   }
 });

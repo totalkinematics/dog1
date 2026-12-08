@@ -45,8 +45,11 @@ const state = {
   cmdSeq: 0,  // monotonically increasing positive integer attached to outgoing driver commands (OPUS-R26-1)
   syncSeq: 0,  // monotonically increasing positive integer for side-effect-free causal sync probes (OPUS-R26-1)
   allowDisarmSend: false,  // stays false on connect until telemetry shows idle/fault or operator Disarms (NEON-R5-1)
-  localDisarmPending: false,  // disarmNow() already reset armed edits while awaiting idle telemetry (CARBON-R15-1)
-  armConfirm: null,  // { pendingMode: "idle" | "holding", cmdSeq, sinceAt } causal ack-gated confirmation (OPUS-R26-1, CARBON-R26-1)
+  localDisarmPending: false,  // explicit disarmNow() awaiting causal post-disarm Idle confirmation (CARBON-R15-1, NEON-R27-2, OPUS-R27-1)
+  localDisarmSeq: null,  // client cmdSeq of explicit enable:false disarm that must be acked before unlocking #arm
+  armStartSeq: null,  // client cmdSeq of the active Arm/Resume rising edge; gates pre-arm stale frames (OPUS-R27-1, CARBON-R27-1)
+  armConfirmedAck: false,  // true once telemetry with ack >= armStartSeq confirmed the current Arm/Resume (keeps MAJOR-3 reboot handling)
+  armConfirm: null,  // { pendingMode: "idle" | "holding", cmdSeq, sinceAt } causal ack-gated confirmation (OPUS-R26-1, CARBON-R26-1, NEON-R27-1)
   awaitingSync: null,  // { pendingMode, cmdSeq, syncSeq, sentAt } causal barrier while paused; disables #arm until resolved
   armUnconfirmed: false,  // latched on unconfirmed Arm/Resume pause; blocks uncommanded enable:false (OPUS-R24-1, CARBON-R24-1, NEON-R26-1)
   armNotice: "",
@@ -179,11 +182,18 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   const wasResume = Boolean(state.lastCommand?.resume);
   const { enable, resume } = arm.step();
   const seq = driver ? ++state.cmdSeq : undefined;
+  if (!enable && state.localDisarmPending && state.localDisarmSeq === null && seq !== undefined) {
+    state.localDisarmSeq = seq;
+  }
   if (enable && !wasEnable && !state.armConfirm && arm.state === "on" && state.telemetry?.mode === "idle") {
     state.armConfirm = { pendingMode: "idle", cmdSeq: seq, sinceAt: now };
+    state.armStartSeq = seq ?? null;
+    state.armConfirmedAck = false;
     state.armNotice = "";
-  } else if (resume && !wasResume && !state.armConfirm && state.telemetry?.mode === "holding") {
+  } else if (resume && !wasResume && !state.armConfirm) {
     state.armConfirm = { pendingMode: "holding", cmdSeq: seq, sinceAt: now };
+    state.armStartSeq = seq ?? null;
+    state.armConfirmedAck = false;
     state.armNotice = "";
   }
   const cmd = buildCommand(state.limits, {
@@ -212,6 +222,9 @@ function connect() {
   state.syncSeq = 0;
   state.allowDisarmSend = false;
   state.localDisarmPending = false;
+  state.localDisarmSeq = null;
+  state.armStartSeq = null;
+  state.armConfirmedAck = false;
   state.armConfirm = null;
   state.awaitingSync = null;
   state.armUnconfirmed = false;
@@ -254,8 +267,14 @@ function connect() {
       state.armConfirm = null;
       state.awaitingSync = null;
       state.armUnconfirmed = false;
+      state.localDisarmPending = false;
+      state.localDisarmSeq = null;
+      state.armStartSeq = null;
+      state.armConfirmedAck = false;
       state.armNotice = "";
       state.clearFault = 0;
+    } else if (state.localDisarmPending && state.localDisarmSeq === null) {
+      link.sendNow();
     }
     if (e.detail.video === false && !state.frames) {
       $("video-status").textContent = "no video (camera unavailable)";
@@ -274,7 +293,32 @@ function connect() {
     state.telemetryAt = now;
     state.telemetryCount += 1;
 
-    const leftArmed = Boolean(prevMode && !DISARMED_MODES.has(prevMode) && DISARMED_MODES.has(mode));
+    const disarmConfirmed =
+      state.localDisarmPending &&
+      (mode === "fault" ||
+        (mode === "idle" &&
+          state.localDisarmSeq !== null &&
+          ack !== null &&
+          ack >= state.localDisarmSeq));
+    if (disarmConfirmed) {
+      state.localDisarmPending = false;
+      state.localDisarmSeq = null;
+      state.armStartSeq = null;
+      state.armConfirmedAck = false;
+    }
+
+    const isPreArmFrame =
+      state.armStartSeq !== null &&
+      mode !== "fault" &&
+      (ack !== null ? ack < state.armStartSeq : !state.armConfirmedAck);
+
+    const leftArmed = Boolean(
+      prevMode &&
+      !DISARMED_MODES.has(prevMode) &&
+      DISARMED_MODES.has(mode) &&
+      !isPreArmFrame &&
+      !state.localDisarmPending,
+    );
     if (mode === "fault" || leftArmed) {
       state.armUnconfirmed = false;
       state.awaitingSync = null;
@@ -285,6 +329,12 @@ function connect() {
     if (mode === "fault") {
       arm.disarm();
       state.armConfirm = null;
+      state.awaitingSync = null;
+      state.armUnconfirmed = false;
+      state.armStartSeq = null;
+      state.armConfirmedAck = false;
+      state.localDisarmPending = false;
+      state.localDisarmSeq = null;
       state.armNotice = "";
     } else {
       state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
@@ -292,57 +342,78 @@ function connect() {
 
     const hadArmConfirm = Boolean(state.armConfirm);
 
-    // 1. Causal ack-gated resolution of in-flight Arm / Holding-resume confirmation (OPUS-R26-1, CARBON-R26-1).
+    // 1. Causal ack-gated resolution of in-flight Arm / Resume confirmation (OPUS-R26-1, CARBON-R26-1, OPUS-R27-1, NEON-R27-1).
     if (state.armConfirm) {
       const { pendingMode, cmdSeq } = state.armConfirm;
-      if (mode !== pendingMode) {
-        state.armConfirm = null;
-        state.armUnconfirmed = false;
-        if (mode === "active" || mode === "holding") state.armNotice = "";
-      } else if (ack !== null && ack >= cmdSeq) {
-        arm.disarm();
-        state.armConfirm = null;
-        state.awaitingSync = null;
-        state.armUnconfirmed = false;
-        state.allowDisarmSend = mode === "idle";
-        state.armNotice = mode === "holding"
-          ? "Arm not confirmed: robot still Holding"
-          : "Arm not confirmed: robot still Idle";
-      }
-    }
-
-    // 2. Causal barrier resolution while paused after timeout or stale prelude abort (OPUS-R26-1, NEON-R26-1).
-    if (state.awaitingSync) {
-      const { pendingMode, cmdSeq, syncSeq } = state.awaitingSync;
-      if (mode !== pendingMode && (mode === "active" || mode === "holding")) {
-        state.awaitingSync = null;
-        state.armUnconfirmed = true;
-        state.allowDisarmSend = false;
-        state.armNotice = mode === "holding"
-          ? "Arm confirmed late (link stall): robot Holding; press Arm to resume or Disarm"
-          : "Arm confirmed late (link stall): commands paused; press Arm to resume or Disarm";
-      } else if (mode === pendingMode) {
-        const causallyProven =
-          (cmdSeq !== null && ack !== null && ack >= cmdSeq) ||
-          (syncAck !== null && syncAck >= syncSeq);
-        if (causallyProven) {
+      if (ack !== null && ack >= cmdSeq) {
+        const confirmed =
+          pendingMode === "idle"
+            ? (mode === "active" || mode === "holding")
+            : mode === "active";
+        if (confirmed) {
+          state.armConfirm = null;
+          state.armUnconfirmed = false;
+          state.armConfirmedAck = true;
+          state.armNotice = "";
+        } else if (mode === "idle" || mode === "holding") {
+          arm.disarm();
+          state.armConfirm = null;
           state.awaitingSync = null;
           state.armUnconfirmed = false;
+          state.armStartSeq = null;
+          state.armConfirmedAck = false;
           state.allowDisarmSend = mode === "idle";
           state.armNotice = mode === "holding"
             ? "Arm not confirmed: robot still Holding"
             : "Arm not confirmed: robot still Idle";
-        } else {
-          state.allowDisarmSend = false;
-          state.armNotice = "Arm not confirmed: waiting for robot state";
         }
       }
     }
 
-    // 3. Only enable automatic disarmed keepalives once telemetry confirms Idle/Fault and no causal barrier is active.
-    if (DISARMED_MODES.has(mode)) {
-      if (!state.armUnconfirmed && !state.awaitingSync) state.allowDisarmSend = true;
-      state.localDisarmPending = false;
+    // 2. Causal barrier resolution while paused after timeout or stale prelude abort (OPUS-R26-1, NEON-R26-1, CARBON-R27-2).
+    if (state.awaitingSync) {
+      const { pendingMode, cmdSeq, syncSeq } = state.awaitingSync;
+      const syncProven = syncAck !== null && syncAck >= syncSeq;
+      const cmdProven = cmdSeq !== null && ack !== null && ack >= cmdSeq;
+      const causallyProven = cmdProven || syncProven;
+      const confirmedArmed =
+        pendingMode === "idle"
+          ? (mode === "active" || mode === "holding")
+          : mode === "active";
+      if (confirmedArmed && ((pendingMode === "idle" && cmdSeq === null) || causallyProven)) {
+        state.awaitingSync = null;
+        state.armUnconfirmed = true;
+        if (causallyProven) state.armConfirmedAck = true;
+        state.allowDisarmSend = false;
+        state.armNotice = mode === "holding"
+          ? "Arm confirmed late (link stall): robot Holding; press Arm to resume or Disarm"
+          : "Arm confirmed late (link stall): commands paused; press Arm to resume or Disarm";
+      } else if (causallyProven && (mode === "idle" || mode === "holding")) {
+        state.awaitingSync = null;
+        state.armUnconfirmed = false;
+        state.armStartSeq = null;
+        state.armConfirmedAck = false;
+        state.allowDisarmSend = mode === "idle";
+        state.armNotice = mode === "holding"
+          ? "Arm not confirmed: robot still Holding"
+          : "Arm not confirmed: robot still Idle";
+      } else {
+        state.allowDisarmSend = false;
+        state.armNotice = "Arm not confirmed: waiting for robot state";
+      }
+    }
+
+    // 3. Only enable automatic disarmed keepalives once telemetry causally confirms Idle/Fault
+    //    and no causal Arm/Disarm barrier is active (OPUS-R27-1, CARBON-R27-1, NEON-R27-2).
+    if (
+      DISARMED_MODES.has(mode) &&
+      !isPreArmFrame &&
+      !state.localDisarmPending &&
+      !state.armUnconfirmed &&
+      !state.awaitingSync &&
+      !state.armConfirm
+    ) {
+      state.allowDisarmSend = true;
     }
 
     // 4. Armed robot modes (Active / Holding): handle prelude races and preserve paused state (CARBON-R25-2, CARBON-R26-2).
@@ -353,6 +424,8 @@ function connect() {
         state.armConfirm = null;
         state.awaitingSync = null;
         state.armUnconfirmed = false;
+        state.armStartSeq = null;
+        state.armConfirmedAck = false;
         state.allowDisarmSend = mode === "active";
         state.armNotice = "";
       } else if (
@@ -363,6 +436,8 @@ function connect() {
         state.armConfirm = null;
         state.awaitingSync = null;
         state.armUnconfirmed = true;
+        state.armStartSeq = null;
+        state.armConfirmedAck = false;
         state.allowDisarmSend = false;
         state.armNotice = mode === "holding"
           ? "Arm confirmed late (link stall): robot Holding; press Arm to resume or Disarm"
@@ -388,6 +463,9 @@ function connect() {
       arm.disarm();
       state.armConfirm = null;
       state.awaitingSync = null;
+      state.armUnconfirmed = false;
+      state.armStartSeq = null;
+      state.armConfirmedAck = false;
       state.armNotice = "";
       if (!wasLocalDisarmPending) resetArmedJointEdits();
     }
@@ -404,6 +482,10 @@ function connect() {
       state.armConfirm = null;
       state.awaitingSync = null;
       state.armUnconfirmed = false;
+      state.localDisarmPending = false;
+      state.localDisarmSeq = null;
+      state.armStartSeq = null;
+      state.armConfirmedAck = false;
       state.armNotice = "";
       state.clearFault = 0;
     }
@@ -727,17 +809,32 @@ function typingIn(target) {
 
 // Every stop: disarm, drop held drive inputs and any stale fault-clear request, resync armed sliders, and send enable off now.
 function disarmNow() {
+  const wasArmedView = Boolean(state.telemetry && !DISARMED_MODES.has(state.telemetry.mode));
+  const wasPending = state.localDisarmPending;
+  const prevDisarmSeq = state.localDisarmSeq;
+  const needsCausalDisarm = Boolean(
+    wasArmedView ||
+    wasPending ||
+    arm.state !== "off" ||
+    state.armConfirm !== null ||
+    state.awaitingSync !== null ||
+    state.armUnconfirmed ||
+    state.armStartSeq !== null,
+  );
   state.allowDisarmSend = true;
   state.armUnconfirmed = false;
   arm.disarm();
   state.armConfirm = null;
   state.awaitingSync = null;
+  state.armStartSeq = null;
+  state.armConfirmedAck = false;
   state.armNotice = "";
   state.clearFault = 0;
   dropDrive();
-  if (state.telemetry && !DISARMED_MODES.has(state.telemetry.mode)) {
+  if (needsCausalDisarm && state.link?.connected) {
     state.localDisarmPending = true;
-    resetArmedJointEdits(true);
+    state.localDisarmSeq = wasPending ? prevDisarmSeq : null;
+    if (wasArmedView) resetArmedJointEdits(true);
   }
   state.link?.sendNow();
   updateActionButtons();

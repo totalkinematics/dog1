@@ -2995,7 +2995,7 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
     import numpy as np
 
     from cad import parameters as P
-    from dog1_pi.link import FLAG_ENABLE, Command, GaitMode, i16
+    from dog1_pi.link import FLAG_ENABLE, FLAG_RESUME, Command, GaitMode, i16
     from sim import firmware_lib as fw
     from sim import model as M
     from sim.sim_server import MODE_ACTIVE, MODE_FAULT, MODE_HOLDING, SimRobot
@@ -3158,10 +3158,10 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
         assert robot.mode == MODE_HOLDING, f"expected MODE_HOLDING after timeout, got {robot.mode}"
         assert robot.ctl.gait.moving and robot.ctl.gait.phase > 0.1
 
-        # Queue disable + enable back-to-back so Supervisor transitions directly Holding -> Active.
+        # Queue rising resume edge while enabled so Supervisor transitions directly Holding -> Active (D22, NEON-R5-1, CARBON-R27-4).
         a.send(
-            Command(seq=seq & 0xFF, flags=0, gait=GaitMode.TROT, vx_mm_s=400).encode()
-            + Command(seq=(seq + 1) & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.TROT, vx_mm_s=400).encode()
+            Command(seq=seq & 0xFF, flags=FLAG_ENABLE, gait=GaitMode.TROT, vx_mm_s=400).encode()
+            + Command(seq=(seq + 1) & 0xFF, flags=FLAG_ENABLE | FLAG_RESUME, gait=GaitMode.TROT, vx_mm_s=400).encode()
         )
         seq += 2
         prev_hold = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
@@ -3649,7 +3649,7 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
     import time
 
     from conftest import PY, free_port, stop, wait_port
-    from tests.test_app import CHROME, NODE, _chrome_page
+    from test_app import CHROME, NODE, _chrome_page
 
     if NODE is None or CHROME is None:
         pytest.skip("Node 22+ and Chrome required")
@@ -3759,6 +3759,7 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             assert cdp.eval("window.dog1.arm.state") == "on", "CARBON-R5-4: Enter key-repeat reset ArmSequencer to arming!"
             cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true, bubbles: true, cancelable: true}))")
             assert cdp.eval("window.dog1.arm.state") == "off", "Meta+Escape failed to disarm"
+            cdp.until("!document.getElementById('arm').disabled", 3, "causal post-disarm Idle unlocked Arm")
 
             # NEON-5 & NEON-R6-2: receiving telemetry with mode === 'fault' must disarm arm state so #drive-readout
             # never shows 'on' or keeps sending enable: true through Fault / Clear fault, and Clear fault is enabled
@@ -3982,7 +3983,7 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
     from sim import firmware_lib as fw
     from sim import model as M
     from sim.sim_server import MODE_ACTIVE, MODE_HOLDING, MODE_IDLE, SimRobot
-    from tests.test_app import CHROME, NODE, _chrome_page
+    from test_app import CHROME, NODE, _chrome_page
 
     # (1) C++ Supervisor at 50 ms cadence
     assert hasattr(pi_link, "FLAG_RESUME") and pi_link.FLAG_RESUME == 0x04

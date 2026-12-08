@@ -44,7 +44,7 @@ log = logging.getLogger("dog1_pi")
 
 TX_MAX = 32          # queued commands; only alternating flags can fill it, and the newest is always kept
 _SYNC_TX_KEY = -1    # distinct from Command flags (0..7) so Sync never collapses with Command
-_ACK_WINDOW_MAX = 255  # < 256 so every in-flight 8-bit UART seq in a tracking deque is unique
+_ACK_WINDOW_MAX = 253  # <= 253 so in-flight 8-bit UART seqs are unique and never collide with stale/last Teensy acks
 RECONNECT_MAX_S = 5.0
 DEMOTED_GRACE_S = 0.5  # ten command periods: a demoted app stops sending once its hello arrives
 # Below websockets' 32 KiB write_limit so telemetry never triggers pause_writing() and keepalive pings
@@ -129,9 +129,11 @@ class Bridge:
         self.sync_seq = 0
         self._cmd_inflight: deque[tuple[int, int | None]] = deque()
         self._last_uart_cmd_ack: int | None = None
+        self._stale_cmd_ack: int | None = None
         self._cmd_acked: int | None = None
         self._sync_inflight: deque[tuple[int, int | None]] = deque()
         self._last_uart_sync_ack: int | None = None
+        self._stale_sync_ack: int | None = None
         self._sync_acked: int | None = None
         self.stats = {"commands": 0, "rejected": 0, "telemetry": 0, "write_errors": 0, "collapsed": 0,
                       "link_lost": 0}
@@ -139,6 +141,8 @@ class Bridge:
         self.reconnect_s = 0.5
         self.loop: asyncio.AbstractEventLoop | None = None
         self.tx: deque[tuple[int, bytes]] = deque()  # (flags, frame) not yet started
+        self._tx_seqs: deque[int | None] = deque()   # parallel UART seq for each queued frame in self.tx
+        self._tx_pending_seq: int | None = None
         self.tx_buf = bytearray()                    # the rest of the frame being written
         self._reader = False
         self._writer = False
@@ -169,11 +173,19 @@ class Bridge:
                 except OSError:
                     pass
         self.tx.clear()
+        self._tx_seqs.clear()
         self.tx_buf.clear()
         self._reset_acks()
         self.loop = None
 
     def _reset_acks(self) -> None:
+        # Preserve the last observed raw Teensy ack byte as stale across driver changes,
+        # disconnects, and serial loss/reopen so unapplied commands never wrap onto and alias it
+        # (OPUS-R27-2, CARBON-R27-3, NEON-R27-3).
+        if self._last_uart_cmd_ack is not None:
+            self._stale_cmd_ack = self._last_uart_cmd_ack
+        if self._last_uart_sync_ack is not None:
+            self._stale_sync_ack = self._last_uart_sync_ack
         self._cmd_inflight.clear()
         self._last_uart_cmd_ack = None
         self._cmd_acked = None
@@ -182,10 +194,25 @@ class Bridge:
         self._sync_acked = None
 
     @staticmethod
+    def _next_uart_seq(cur: int, *avoid: int | None) -> int:
+        seq = cur & 0xFF
+        while seq in avoid:
+            seq = (seq + 1) & 0xFF
+        return seq
+
+    @staticmethod
     def _record_inflight(queue: deque[tuple[int, int | None]], uart_seq: int, client_seq: int | None) -> None:
         while len(queue) >= _ACK_WINDOW_MAX:
             queue.popleft()
         queue.append((uart_seq & 0xFF, client_seq))
+
+    @staticmethod
+    def _evict_inflight(queue: deque[tuple[int, int | None]], uart_seq: int) -> None:
+        target = uart_seq & 0xFF
+        for i, (u_seq, _) in enumerate(queue):
+            if u_seq == target:
+                del queue[i]
+                return
 
     @staticmethod
     def _resolve_ack(
@@ -194,24 +221,29 @@ class Bridge:
         queue: deque[tuple[int, int | None]],
         last_uart: int | None,
         acked: int | None,
-    ) -> tuple[int | None, int | None]:
+        stale_uart: int | None,
+    ) -> tuple[int | None, int | None, int | None]:
         if not valid:
-            return None, None
+            return None, None, None
         if last_uart is not None and uart_ack == last_uart:
-            return last_uart, acked
+            return last_uart, acked, stale_uart
+        if stale_uart is not None and uart_ack == stale_uart:
+            return uart_ack, acked, stale_uart
         match_idx: int | None = None
         for i, (u_seq, _) in enumerate(queue):
             if u_seq == uart_ack:
                 match_idx = i
                 break
         if match_idx is None:
-            return last_uart, acked
+            # Unmatched valid Teensy ack (e.g. pre-restart / pre-takeover frame): latch it as the
+            # stale baseline so new commands/syncs skip it and never alias it (CARBON-R27-3, OPUS-R27-2).
+            return uart_ack, acked, uart_ack
         new_acked = acked
         for _ in range(match_idx + 1):
             _, c_seq = queue.popleft()
             if c_seq is not None:
                 new_acked = c_seq
-        return uart_ack, new_acked
+        return uart_ack, new_acked, None
 
     def _on_serial(self) -> None:
         try:
@@ -229,13 +261,13 @@ class Bridge:
             if t is None:
                 continue
             self.stats["telemetry"] += 1
-            self._last_uart_cmd_ack, self._cmd_acked = self._resolve_ack(
+            self._last_uart_cmd_ack, self._cmd_acked, self._stale_cmd_ack = self._resolve_ack(
                 bool(t.ack_flags & ACK_CMD_VALID), t.cmd_ack,
-                self._cmd_inflight, self._last_uart_cmd_ack, self._cmd_acked,
+                self._cmd_inflight, self._last_uart_cmd_ack, self._cmd_acked, self._stale_cmd_ack,
             )
-            self._last_uart_sync_ack, self._sync_acked = self._resolve_ack(
+            self._last_uart_sync_ack, self._sync_acked, self._stale_sync_ack = self._resolve_ack(
                 bool(t.ack_flags & ACK_SYNC_VALID), t.sync_ack,
-                self._sync_inflight, self._last_uart_sync_ack, self._sync_acked,
+                self._sync_inflight, self._last_uart_sync_ack, self._sync_acked, self._stale_sync_ack,
             )
             broadcast(self._readers(), json.dumps(t.to_json(ack=self._cmd_acked, sync_ack=self._sync_acked)))
 
@@ -270,6 +302,7 @@ class Bridge:
         self._reader = False
         self._writer = False
         self.tx.clear()
+        self._tx_seqs.clear()
         self.tx_buf.clear()
         self._reset_acks()
         self.decoder = SlipDecoder()
@@ -287,6 +320,7 @@ class Bridge:
             log.warning("serial link still down (%s); again in %.1f s", e, delay)
             self._retry = self.loop.call_later(delay, self._try_reopen, delay)
             return
+        self._reset_acks()
         self.fd = fd
         self.owns_fd = True
         self.loop.add_reader(fd, self._on_serial)
@@ -294,16 +328,34 @@ class Bridge:
         log.info("serial link back")
 
     def _write(self, data: bytes, flags: int) -> None:
+        uart_seq = self._tx_pending_seq
+        self._tx_pending_seq = None
         if self.fd is None:
             self.stats["write_errors"] += 1
             return
         if self.tx and self.tx[-1][0] == flags:
+            old_flags = self.tx[-1][0]
+            old_seq = self._tx_seqs[-1] if self._tx_seqs else None
+            if old_seq is not None:
+                self._evict_inflight(
+                    self._sync_inflight if old_flags == _SYNC_TX_KEY else self._cmd_inflight,
+                    old_seq,
+                )
             self.tx[-1] = (flags, data)  # same bits: only the newest command matters
+            if self._tx_seqs:
+                self._tx_seqs[-1] = uart_seq
             self.stats["collapsed"] += 1
         else:
             self.tx.append((flags, data))
+            self._tx_seqs.append(uart_seq)
             while len(self.tx) > TX_MAX:
-                self.tx.popleft()
+                dropped_flags, _ = self.tx.popleft()
+                dropped_seq = self._tx_seqs.popleft() if self._tx_seqs else None
+                if dropped_seq is not None:
+                    self._evict_inflight(
+                        self._sync_inflight if dropped_flags == _SYNC_TX_KEY else self._cmd_inflight,
+                        dropped_seq,
+                    )
         self._flush()
 
     def _flush(self) -> None:
@@ -316,6 +368,8 @@ class Bridge:
                     if not self.tx:
                         break
                     self.tx_buf += self.tx.popleft()[1]
+                    if self._tx_seqs:
+                        self._tx_seqs.popleft()
                 n = os.write(self.fd, self.tx_buf)
                 if n <= 0:
                     break
@@ -500,13 +554,19 @@ class Bridge:
                         continue
                     if self.driver is not ws:
                         continue  # viewers cannot send sync probes or take over via sync
-                    uart_sync_seq = self.sync_seq
-                    self.sync_seq = (self.sync_seq + 1) & 0xFF
+                    if self.fd is None:
+                        self.stats["write_errors"] += 1
+                        continue
+                    uart_sync_seq = self._next_uart_seq(self.sync_seq, self._stale_sync_ack, self._last_uart_sync_ack)
+                    self.sync_seq = (uart_sync_seq + 1) & 0xFF
                     self._record_inflight(self._sync_inflight, uart_sync_seq, client_sync_seq)
+                    self._tx_pending_seq = uart_sync_seq
                     self._write(Sync(uart_sync_seq).encode(), _SYNC_TX_KEY)
+                    self._tx_pending_seq = None
                     continue
+                uart_seq = self._next_uart_seq(self.seq, self._stale_cmd_ack, self._last_uart_cmd_ack)
                 try:
-                    cmd = command_from_json(obj, self.seq)
+                    cmd = command_from_json(obj, uart_seq)
                     client_cmd_seq = command_seq_from_json(obj)
                 except (ValueError, TypeError, OverflowError, RecursionError):
                     self.stats["rejected"] += 1
@@ -521,16 +581,20 @@ class Bridge:
                 taking_over = viewer and not self._just_demoted(ws)
                 # Any client can stop. The stop reaches the tty before anything awaits, so a driver that stopped
                 # reading cannot hold it up (Neon re-check 2026-12-02, dog1-code-4 F2).
-                self.seq = (self.seq + 1) & 0xFF
                 if taking_over:
                     self._reset_acks()
-                    self._record_inflight(self._cmd_inflight, cmd.seq, client_cmd_seq)
-                elif not viewer:
-                    self._record_inflight(self._cmd_inflight, cmd.seq, client_cmd_seq)
+                if self.fd is not None:
+                    self.seq = (uart_seq + 1) & 0xFF
+                    if taking_over or not viewer:
+                        self._record_inflight(self._cmd_inflight, cmd.seq, client_cmd_seq)
+                    else:
+                        # Demoted old driver's in-flight stop reaches Teensy but must not advance current driver's ack.
+                        self._record_inflight(self._cmd_inflight, cmd.seq, None)
+                    self._tx_pending_seq = cmd.seq
                 else:
-                    # Demoted old driver's in-flight stop reaches Teensy but must not advance current driver's ack.
-                    self._record_inflight(self._cmd_inflight, cmd.seq, None)
+                    self._tx_pending_seq = None
                 self._write(cmd.encode(), cmd.flags)
+                self._tx_pending_seq = None
                 self.stats["commands"] += 1
                 if taking_over:
                     # The stop makes it the driver, so the old driver's next enable cannot re-arm on the edge the
