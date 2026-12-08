@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <SPI.h>
+#include <cmath>
 #include <math.h>
 #include <sh2.h>
 #include <sh2_SensorValue.h>
@@ -30,6 +31,14 @@ constexpr uint32_t kReenableGraceUs = 100000u;   // wait for trailing boot packe
 constexpr uint32_t kConfirmTimeoutUs = 50000u;   // wait for GetFeatureResp / GRV after SetFeature
 constexpr uint32_t kRstPulseUs = 10000u;         // BNO086 hardware RST low hold time
 constexpr uint32_t kRstBootTimeoutUs = 250000u;  // max wait for BNO086 INT LOW after RST release
+// Post-confirmation silent-hang watchdog (OPUS-R18-3): well above IMU_STALE_MS (50 ms) and the
+// 200 ms confirmed-idle window. If a confirmed stream stops delivering valid GRV packets (INT stuck
+// HIGH, INT wedged LOW with invalid/non-GRV frames, or zero-norm packets), pulse RST and re-enable
+// GRV without blocking while poll() stays false (stale/faulted) until valid GRV packets resume.
+// Consecutive unconfirmed RST pulses back off after kMaxFastResetAttempts to bound RST/bus traffic.
+constexpr uint32_t kHangTimeoutUs = 500000u;
+constexpr uint8_t kMaxFastResetAttempts = 3u;
+constexpr uint32_t kSlowRetryTimeoutUs = 2000000u;
 
 enum class ResetState : uint8_t { Idle, PulseLow, WaitBoot };
 
@@ -42,6 +51,8 @@ bool gNeedReenable = false;
 bool gReenableSent = false;
 bool gWaitFreshReset = false;
 uint32_t gReenableWaitStartUs = 0;
+uint32_t gLastConfirmedUs = 0;
+uint8_t gRecoveryAttempts = 0;
 ResetState gResetState = ResetState::Idle;
 uint32_t gResetStateStartUs = 0;
 bool gHaveSample = false;
@@ -148,9 +159,13 @@ void onEvent(void*, sh2_AsyncEvent_t* pEvent) {
   } else if (pEvent->eventId == SH2_GET_FEATURE_RESP &&
              pEvent->sh2SensorConfigResp.sensorId == SH2_GAME_ROTATION_VECTOR &&
              pEvent->sh2SensorConfigResp.sensorConfig.reportInterval_us > 0u) {
+    if (gNeedReenable) {
+      gLastConfirmedUs = micros();
+    }
     gNeedReenable = false;
     gReenableSent = false;
     gWaitFreshReset = false;
+    gRecoveryAttempts = 0;
     gResetState = ResetState::Idle;
   }
 }
@@ -159,11 +174,18 @@ void onSensor(void*, sh2_SensorEvent_t* pEvent) {
   if (!pEvent) return;
   sh2_SensorValue_t val{};
   if (sh2_decodeSensorEvent(&val, pEvent) == SH2_OK && val.sensorId == SH2_GAME_ROTATION_VECTOR) {
+    const float qw = val.un.gameRotationVector.real;
+    const float qx = val.un.gameRotationVector.i;
+    const float qy = val.un.gameRotationVector.j;
+    const float qz = val.un.gameRotationVector.k;
+    const float norm2 = qw * qw + qx * qx + qy * qy + qz * qz;
+    if (!(norm2 > 1e-12f) || !std::isfinite(norm2)) return;
     gSample = val;
     gHaveSample = true;
     gNeedReenable = false;
     gReenableSent = false;
     gWaitFreshReset = false;
+    gRecoveryAttempts = 0;
     gResetState = ResetState::Idle;
   }
 }
@@ -182,6 +204,7 @@ void closeIfOpen() {
 }
 
 uint32_t reenableTimeoutUs() {
+  if (gRecoveryAttempts >= kMaxFastResetAttempts) return kSlowRetryTimeoutUs;
   // After an async hardware RST pulse, allow up to kRstBootTimeoutUs (250 ms, covering
   // CEVA sh2.c ADVERT_TIMEOUT_US = 200 ms) for Advert -> ResetComplete spacing (NEON-R2-1).
   if (gWaitFreshReset) return kRstBootTimeoutUs;
@@ -195,6 +218,12 @@ void startRstPulse(uint32_t now_us) {
   gReenableWaitStartUs = now_us;
   gReenableSent = false;
   gWaitFreshReset = true;
+  if (gRecoveryAttempts < 255u) ++gRecoveryAttempts;
+}
+
+void startHangRecovery(uint32_t now_us) {
+  gNeedReenable = true;
+  startRstPulse(now_us);
 }
 
 }  // namespace
@@ -222,6 +251,8 @@ bool begin(uint16_t interval_ms) {
     gNeedReenable = false;
     gReenableSent = false;
     gWaitFreshReset = false;
+    gLastConfirmedUs = 0;
+    gRecoveryAttempts = 0;
     gResetState = ResetState::Idle;
     gHaveSample = false;
     gReadCount = 0;
@@ -257,6 +288,7 @@ bool begin(uint16_t interval_ms) {
       gReenableSent = true;
       gWaitFreshReset = false;
       gReenableWaitStartUs = micros();
+      gLastConfirmedUs = gReenableWaitStartUs;
       return true;
     }
     // Boot packets drained before SetFeature succeeded (e.g. ResetComplete preceded Advert and left
@@ -297,8 +329,12 @@ bool poll(float& roll_rad, float& pitch_rad) {
   }
 
   if (digitalRead(pins::kImuInt) != LOW) {
-    if (gNeedReenable && (now_us - gReenableWaitStartUs) >= reenableTimeoutUs()) {
-      startRstPulse(now_us);
+    if (gNeedReenable) {
+      if ((now_us - gReenableWaitStartUs) >= reenableTimeoutUs()) {
+        startRstPulse(now_us);
+      }
+    } else if ((now_us - gLastConfirmedUs) >= kHangTimeoutUs) {
+      startHangRecovery(now_us);
     }
     return false;
   }
@@ -329,13 +365,15 @@ bool poll(float& roll_rad, float& pitch_rad) {
     if (gReadCount == before) break;  // INT stuck low with invalid SPI frame: avoid spinning
   }
   if (!gHaveSample) {
-    // Also enforce confirmation/boot timeout when INT stays wedged LOW (e.g. SPI framing desync
-    // returning 0xFFFF or non-GRV traffic after unconfirmed SetFeature; NEON-R2-1).
+    // Also enforce confirmation/boot timeout and post-confirmation hang recovery when INT stays
+    // wedged LOW (e.g. SPI framing desync returning 0xFFFF or non-GRV traffic; NEON-R2-1, OPUS-R18-3).
+    const uint32_t post_us = micros();
     if (gNeedReenable) {
-      const uint32_t post_us = micros();
       if ((post_us - gReenableWaitStartUs) >= reenableTimeoutUs()) {
         startRstPulse(post_us);
       }
+    } else if ((post_us - gLastConfirmedUs) >= kHangTimeoutUs) {
+      startHangRecovery(post_us);
     }
     return false;
   }
@@ -356,6 +394,7 @@ bool poll(float& roll_rad, float& pitch_rad) {
   if (s > 1.0f) s = 1.0f;
   if (s < -1.0f) s = -1.0f;
   pitch_rad = asinf(s);
+  gLastConfirmedUs = now_us;
   return true;
 }
 

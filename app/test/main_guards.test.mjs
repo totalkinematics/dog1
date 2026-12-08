@@ -837,3 +837,141 @@ test("R16 M3: D44 boundary telemetry within +-0.5 mrad warns 'may fault' instead
   assert.match(el("leg-BL-warn").textContent, /outside the joint limits.*nearest allowed pose/);
   assert.equal(el("leg-BR-warn").textContent, "");
 });
+
+test("OPUS-R18-1 (J1): demoted driver stops sending plain stops, clears timer, and cannot re-arm as viewer", () => {
+  nowMs = 20000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");  // sets allowDisarmSend = true so currentCommand(false) would emit a plain stop
+  assert.equal(window.dog1.state.allowDisarmSend, true);
+
+  el("arm").click();
+  tickCommands(3);
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(sentControl.length, 3);
+  const timerId = window.dog1.state.link.timer;
+  assert.notEqual(timerId, null);
+  const cmdInterval = intervals.get(timerId);
+  assert.ok(cmdInterval, "expected active command interval for driver");
+
+  // Another client takes the driver seat -> hello{driver:false}.
+  sentControl.length = 0;
+  ws.dispatchEvent(new MessageEvent("message", {
+    data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+  }));
+  assert.equal(window.dog1.state.link.driver, false);
+  assert.equal(window.dog1.state.link.timer, null, "OPUS-R18-1: demoted driver must clear link.timer");
+  assert.equal(intervals.has(timerId), false, "OPUS-R18-1: demoted driver interval must be removed");
+  assert.equal(window.dog1.arm.state, "off");
+  assert.equal(window.dog1.state.clearFault, 0);
+
+  // Advance 20 command periods: zero control frames may be sent (otherwise plain stops disarm
+  // the new driver and reclaim the seat after the 0.5 s grace window).
+  tickCommands(20);
+  assert.equal(sentControl.length, 0, `OPUS-R18-1: demoted page kept sending stops: ${JSON.stringify(sentControl)}`);
+
+  // Even invoking the captured interval callback directly must send 0 frames while driver === false.
+  cmdInterval.fn();
+  assert.equal(sentControl.length, 0, "OPUS-R18-1: interval callback emitted a stop after demotion");
+
+  // Fresh idle telemetry as non-driver viewer keeps Arm disabled and blocked.
+  sendTelemetry(ws, "idle");
+  tickUi();
+  assert.equal(el("arm").disabled, true, "Arm must stay disabled for non-driver viewer");
+  el("arm").dispatchEvent(new Event("click"));
+  dispatchBodyEnter();
+  assert.equal(window.dog1.arm.state, "off", "non-driver viewer must not arm");
+});
+
+test("OPUS-R18-1 (J2): idle -> fault (refused Arm) disarms local arm, updates readout, and never streams enable:true", () => {
+  nowMs = 22000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+
+  // Case A: Operator clicks Arm while idle -> ArmSequencer reaches 'on', firmware refuses directly
+  // with idle -> fault (prevMode === 'idle', so leftArmed is false; main.js:141 is the sole guard).
+  el("arm").click();
+  tickCommands(3);
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(sentControl[sentControl.length - 1].enable, true);
+
+  sentControl.length = 0;
+  sendTelemetry(ws, "fault", { fault: "pose", fault_node: 1 });
+  assert.equal(window.dog1.arm.state, "off", "OPUS-R18-1: idle -> fault must disarm local ArmSequencer");
+  tickUi();
+  assert.ok(el("drive-readout").textContent.startsWith("disarmed"),
+    `OPUS-R18-1: #drive-readout claimed armed in fault: ${el("drive-readout").textContent}`);
+  assert.equal(el("drive-readout").textContent.startsWith("on"), false);
+
+  tickCommands(5);
+  assert.equal(sentControl.length, 5);
+  assert.ok(sentControl.every((c) => c.enable === false),
+    `OPUS-R18-1: kept sending enable:true during fault: ${JSON.stringify(sentControl)}`);
+
+  // Clicking Clear fault sends clear_fault:true with enable:false, and Disarm clears pending clearFault.
+  sentControl.length = 0;
+  el("clear-fault").click();
+  assert.ok(window.dog1.state.clearFault > 0);
+  tickCommands(2);
+  assert.ok(sentControl.length === 2 && sentControl.every((c) => c.enable === false && c.clear_fault === true),
+    `Clear fault commands invalid: ${JSON.stringify(sentControl)}`);
+  el("disarm").click();
+  assert.equal(window.dog1.state.clearFault, 0, "disarmNow() must clear pending clearFault");
+  assert.equal(sentControl[sentControl.length - 1].clear_fault, false);
+  assert.equal(sentControl[sentControl.length - 1].enable, false);
+
+  // Returning to idle after Clear fault must stay disarmed (never re-stream enable:true).
+  sentControl.length = 0;
+  sendTelemetry(ws, "idle");
+  tickCommands(3);
+  assert.ok(sentControl.length === 3 && sentControl.every((c) => c.enable === false && c.clear_fault === false),
+    `Post-fault idle streamed enable:true: ${JSON.stringify(sentControl)}`);
+
+  // Case B: Firmware faults while ArmSequencer is still in 'arming' (0 ticks elapsed after Arm click).
+  el("arm").click();
+  assert.equal(window.dog1.arm.state, "arming");
+  sentControl.length = 0;
+  sendTelemetry(ws, "fault", { fault: "tilt" });
+  assert.equal(window.dog1.arm.state, "off", "OPUS-R18-1: idle -> fault during 'arming' must disarm");
+  tickCommands(4);
+  assert.ok(sentControl.length === 4 && sentControl.every((c) => c.enable === false),
+    `OPUS-R18-1: 'arming' -> fault kept arming into enable:true: ${JSON.stringify(sentControl)}`);
+});
+
+test("OPUS-R18-1 (J3): window blur drops held drive keys while document remains visible", () => {
+  nowMs = 24000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  el("arm").click();
+  tickCommands(3);
+  sendTelemetry(ws, "active");
+  assert.equal(globalThis.document.hidden, false);
+
+  const keyDownW = new Event("keydown", { cancelable: true });
+  Object.defineProperties(keyDownW, {
+    key: { value: "w" },
+    code: { value: "KeyW" },
+    repeat: { value: false },
+    target: { value: globalThis.document.body },
+  });
+  globalThis.window.dispatchEvent(keyDownW);
+  assert.equal(window.dog1.state.keys.has("w"), true);
+  assert.ok(window.dog1.drive().vx > 0, "holding 'w' must produce positive forward velocity");
+  sentControl.length = 0;
+  tickCommands(1);
+  assert.ok(sentControl.length === 1 && sentControl[0].vx > 0);
+
+  // Window loses focus (alt-tab / click another window) while document.hidden stays false.
+  globalThis.window.dispatchEvent(new Event("blur"));
+  assert.equal(globalThis.document.hidden, false);
+  assert.equal(window.dog1.state.keys.size, 0, "OPUS-R18-1: window blur must clear held drive keys");
+  assert.deepEqual(
+    { vx: window.dog1.drive().vx, vy: window.dog1.drive().vy, wz: window.dog1.drive().wz },
+    { vx: 0, vy: 0, wz: 0 },
+    "OPUS-R18-1: window blur must zero currentDrive()",
+  );
+  sentControl.length = 0;
+  tickCommands(2);
+  assert.equal(sentControl.length, 2);
+  assert.ok(sentControl.every((c) => c.vx === 0 && c.vy === 0 && c.wz === 0),
+    `OPUS-R18-1: commands after window blur kept nonzero velocity: ${JSON.stringify(sentControl)}`);
+});

@@ -122,6 +122,9 @@ IMU_HOST_HARNESS = r"""
 #include "Arduino.h"
 #include "SPI.h"
 #include "board_pins.h"
+#include "dog1_params.h"
+#include "safety.h"
+#include "sensing.h"
 #include "sensors_hw.h"
 extern "C" {
 #include "shtp.h"
@@ -308,6 +311,22 @@ std::vector<uint8_t> makeGameRv(uint8_t seq, float qi, float qj, float qk, float
     payload[5 + 2 * n] = static_cast<uint8_t>((vals[n] >> 8) & 0xFF);
   }
   return makeShtp(3, seq, payload);
+}
+
+// Build a ZYX intrinsic Euler (yaw around Z, pitch around Y, roll around X) GRV packet.
+std::vector<uint8_t> makeGameRvZyx(uint8_t seq, float yaw_deg, float pitch_deg, float roll_deg) {
+  constexpr float kDegToRad = 0.017453292519943295f;
+  const float cy = std::cos(0.5f * yaw_deg * kDegToRad);
+  const float sy = std::sin(0.5f * yaw_deg * kDegToRad);
+  const float cp = std::cos(0.5f * pitch_deg * kDegToRad);
+  const float sp = std::sin(0.5f * pitch_deg * kDegToRad);
+  const float cr = std::cos(0.5f * roll_deg * kDegToRad);
+  const float sr = std::sin(0.5f * roll_deg * kDegToRad);
+  const float qw = cr * cp * cy + sr * sp * sy;
+  const float qx = sr * cp * cy - cr * sp * sy;
+  const float qy = cr * sp * cy + sr * cp * sy;
+  const float qz = cr * cp * sy - sr * sp * cy;
+  return makeGameRv(seq, qx, qy, qz, qw);
 }
 
 size_t countSetFeature(uint8_t reportId) {
@@ -509,6 +528,42 @@ int main() {
   CHECK(dog1::imuhw::poll(roll, pitch), "poll must return true on Game RV packet");
   CHECK(fake::gDelayCalls == 0, "poll read must never call delay()");
   CHECK(std::fabs(roll - wantRoll) < 1e-3f && std::fabs(pitch) < 1e-3f, "roll/pitch mismatch");
+
+  // 4b. OPUS-R18-2: Nonzero-yaw + dual-axis roll/pitch ZYX quaternion fixtures.
+  // Swapping ANY variable in either cross-term of imu_hw.cpp:354-358 (e.g. dqy*dqz -> dqx*dqz or
+  // dqz*dqx -> dqz*dqy) under-reports a 47.85 deg 3D tilt as ~35-40 deg (< 45 deg TILT_FAULT_DEG).
+  {
+    constexpr float kDegToRad = 0.017453292519943295f;
+    struct ZyxCase {
+      float yaw_deg;
+      float pitch_deg;
+      float roll_deg;
+      bool want_tilt_fault;
+    };
+    const ZyxCase cases[] = {
+        {60.0f, 35.0f, 35.0f, true},    // true 3D tilt = 47.855 deg (> 45 deg fault)
+        {90.0f, 35.0f, 35.0f, true},    // true 3D tilt = 47.855 deg (> 45 deg fault)
+        {60.0f, 30.0f, 30.0f, false},   // true 3D tilt = 41.410 deg
+        {-120.0f, -25.0f, 35.0f, false},// asymmetric signs on yaw/pitch/roll; true 3D tilt = 42.064 deg
+        {45.0f, 20.0f, 0.0f, false},    // single-axis tilt with nonzero yaw; true 3D tilt = 20.000 deg
+    };
+    uint8_t zyxSeq = 40u;
+    for (const auto& tc : cases) {
+      fake::gDelayCalls = 0;
+      fake::pushPacket(fake::makeGameRvZyx(zyxSeq++, tc.yaw_deg, tc.pitch_deg, tc.roll_deg));
+      CHECK(dog1::imuhw::poll(roll, pitch), "OPUS-R18-2: poll must return true on nonzero-yaw GRV packet");
+      CHECK(fake::gDelayCalls == 0, "OPUS-R18-2: poll must never call delay()");
+      const float expRoll = tc.roll_deg * kDegToRad;
+      const float expPitch = tc.pitch_deg * kDegToRad;
+      const float expTilt = std::acos(std::cos(expRoll) * std::cos(expPitch));
+      const float gotTilt = dog1::bodyTiltRad(true, roll, pitch);
+      CHECK(std::fabs(roll - expRoll) < 1e-3f, "OPUS-R18-2: nonzero-yaw roll mismatch");
+      CHECK(std::fabs(pitch - expPitch) < 1e-3f, "OPUS-R18-2: nonzero-yaw pitch mismatch");
+      CHECK(std::fabs(gotTilt - expTilt) < 1e-3f, "OPUS-R18-2: nonzero-yaw 3D bodyTiltRad mismatch");
+      const bool gotFault = gotTilt > (dog1::param::TILT_FAULT_DEG * kDegToRad);
+      CHECK(gotFault == tc.want_tilt_fault, "OPUS-R18-2: 3D tilt fault classification mismatch");
+    }
+  }
 
   // 5. NEON-2 & OPUS-1 (CRITICAL): Realistic single-tick mid-run reset burst [Advert, ResetComplete, UnsolicitedInit].
   // Must send SetFeature(0x08) immediately during the same poll() tick (while INT is still LOW) with 0 delay() calls,
@@ -736,6 +791,42 @@ int main() {
   CHECK(dog1::imuhw::poll(roll, pitch), "GRV after wedged INT LOW recovery must decode");
   CHECK(std::fabs(pitch - wantPitch) < 1e-3f && std::fabs(roll) < 1e-3f, "wedged recovery pitch/roll mismatch");
 
+  // 7c. OPUS-R18-2 (I4): GET_FEATURE_RESP for sensor 0x08 with reportInterval_us == 0 (disabled)
+  // must NOT clear gNeedReenable; confirmation timeout (50 ms, well under the 500 ms hang watchdog)
+  // must still pulse kImuRst and recover GRV cleanly.
+  fake::gTxLog.clear();
+  fake::gRxQueue.clear();
+  fake::gScheduledRx.clear();
+  fake::gDelayCalls = 0;
+  fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;
+  fake::gOnHardwareReset = []() {
+    fake::schedulePacket(90000u, fake::makeAdvert(26));
+    fake::schedulePacket(100000u, fake::makeResetComplete(26));
+    fake::schedulePacket(100000u, fake::makeUnsolicitedInit(26));
+  };
+  fake::pushPacket(fake::makeAdvert(25));
+  fake::pushPacket(fake::makeResetComplete(25));
+  fake::pushPacket(fake::makeUnsolicitedInit(25));
+  (void)dog1::imuhw::poll(roll, pitch);
+  CHECK(fake::countSetFeature(0x08) == 1u, "I4: initial SetFeature(0x08) must be sent");
+  fake::pushPacket(fake::makeGetFeatureResp(25, 0x08, 0u));
+  CHECK(!dog1::imuhw::poll(roll, pitch), "I4: GetFeatureResp(0) is not a GRV sample");
+  // Must pulse RST via kConfirmTimeoutUs (50 ms) within 80 ms (strictly before 500 ms hang watchdog).
+  for (int t = 0; t < 80 && fake::gRstLowPulses == 0u; ++t) {
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::gRstLowPulses == 1u, "OPUS-R18-2 (I4): GetFeatureResp with reportInterval_us == 0 must NOT confirm re-enable");
+  for (int t = 0; t < 200 && fake::countSetFeature(0x08) < 2u; ++t) {
+    fake::advanceTick(1000u);
+    (void)dog1::imuhw::poll(roll, pitch);
+  }
+  CHECK(fake::countSetFeature(0x08) >= 2u, "OPUS-R18-2 (I4): must re-send SetFeature(0x08) after RST");
+  CHECK(fake::gDelayCalls == 0u, "OPUS-R18-2 (I4): recovery must never call delay()");
+  fake::pushPacket(fake::makeGameRv(27, std::sin(wantRoll / 2.0f), 0.0f, 0.0f, std::cos(wantRoll / 2.0f)));
+  CHECK(dog1::imuhw::poll(roll, pitch), "OPUS-R18-2 (I4): GRV after recovery must decode");
+
   // 8. Mid-run reset followed by permanent disconnect (INT stays HIGH, RST gets no response): 0 delays, no hang.
   fake::gOnHardwareReset = nullptr;
   fake::gTxLog.clear();
@@ -882,6 +973,234 @@ int main() {
   fake::gOnTxPacket = nullptr;
   fake::gOnHardwareReset = nullptr;
 
+  // 12. OPUS-R18-3: Post-confirmation BNO086 hang recovery (INT HIGH, INT wedged LOW with 0xFFFF,
+  // and zero-norm GRV spam): verifies (a) safe ImuStale faulting throughout the hang and recovery
+  // until fresh confirmed GRV resumes, (b) bounded RST recovery cadence with backoff on prolonged
+  // outage and 0 delay() calls, and (c) clean recovery + Supervisor re-arm without Teensy reboot!
+  {
+    constexpr float kDegToRad = 0.017453292519943295f;
+    static uint8_t hangSeq = 150u;
+    static bool hangAnswerRst = false;
+    static bool hangEmitGrvOnSf = false;
+    hangSeq = 150u;
+    hangAnswerRst = false;
+    hangEmitGrvOnSf = false;
+
+    fake::gStuckLowJunk = false;
+    fake::gRxQueue.clear();
+    fake::gScheduledRx.clear();
+    fake::gTxLog.clear();
+    fake::gOnTxPacket = [](const std::vector<uint8_t>& tx) {
+      if (tx.size() >= 6 && tx[2] == 2 && tx[4] == 0xFD && tx[5] == 0x08) {
+        if (hangEmitGrvOnSf) {
+          // Confirm GetFeatureResp first (must keep IMU stale), then deliver valid GRV 5 ms later.
+          fake::schedulePacket(2000u, fake::makeGetFeatureResp(hangSeq++, 0x08, 2000u));
+          fake::schedulePacket(7000u, fake::makeGameRvZyx(hangSeq++, 60.0f, 10.0f, -8.0f));
+        }
+      }
+    };
+
+    // Start from a healthy confirmed boot stream.
+    hangAnswerRst = true;
+    hangEmitGrvOnSf = false;
+    // Initial begin() expects immediate boot packets on spihalOpen's RST release.
+    fake::gOnHardwareReset = []() {
+      const uint8_t s = hangSeq++;
+      fake::pushPacket(fake::makeAdvert(s));
+      fake::pushPacket(fake::makeResetComplete(s));
+      fake::pushPacket(fake::makeUnsolicitedInit(s));
+    };
+    CHECK(dog1::imuhw::begin(2u), "OPUS-R18-3: begin() should succeed");
+    // Switch hardware reset handler to post-boot async behavior.
+    fake::gOnHardwareReset = []() {
+      if (!hangAnswerRst) return;
+      fake::gStuckLowJunk = false;
+      const uint8_t s = hangSeq++;
+      fake::schedulePacket(50000u, fake::makeAdvert(s));
+      fake::schedulePacket(55000u, fake::makeResetComplete(s));
+      fake::schedulePacket(60000u, fake::makeUnsolicitedInit(s));
+    };
+
+    dog1::Supervisor sup(dog1::param::COMMAND_TIMEOUT_MS, dog1::param::DRIVER_FEEDBACK_TIMEOUT_MS);
+    sup.setMotionLimits(dog1::param::TILT_FAULT_DEG * kDegToRad, dog1::param::TILT_FAULT_MS,
+                        dog1::param::FOLLOW_ERROR_MAX_RAD, dog1::param::FOLLOW_ERROR_MS,
+                        dog1::param::FOLLOW_ERROR_WINDOW_MS);
+    dog1::ImuFreshness imuTrack;
+    float signedRoll = NAN, signedPitch = NAN;
+    auto feedDriversAndTick = [&](bool enableCmd, bool clearFault) -> bool {
+      const uint32_t ms = fake::gMillis;
+      for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+        sup.onHeartbeat(n, ms, 0u, dog1::kAxisClosedLoop);
+        sup.onEncoder(n, ms);
+      }
+      sup.setArmPose(true, 0u);
+      sup.onCommand(ms, enableCmd, false);
+      if (clearFault) sup.requestClearFault(ms);
+      float rawR = 0.0f, rawP = 0.0f;
+      const bool ok = dog1::imuhw::poll(rawR, rawP);
+      imuTrack.onPoll(ok, ms, rawR, rawP, 1.0f, 1.0f, signedRoll, signedPitch);
+      const float tilt = dog1::bodyTiltRad(imuTrack.fresh(true, ms), signedRoll, signedPitch);
+      sup.onMotion(ms, tilt, 0.0f, 0u);
+      (void)sup.update(ms);
+      return ok;
+    };
+
+    // Confirm stream with level GRV and arm Supervisor into Mode::Active.
+    fake::pushPacket(fake::makeGameRvZyx(hangSeq++, 30.0f, 0.0f, 0.0f));
+    CHECK(feedDriversAndTick(false, false), "OPUS-R18-3: initial confirmed GRV must decode");
+    CHECK(imuTrack.fresh(true, fake::gMillis), "OPUS-R18-3: IMU must be fresh after initial GRV");
+    fake::advanceTick(1000u);
+    fake::pushPacket(fake::makeGameRvZyx(hangSeq++, 30.0f, 0.0f, 0.0f));
+    CHECK(feedDriversAndTick(true, false), "OPUS-R18-3: arming tick GRV must decode");
+    CHECK(sup.mode() == dog1::Mode::Active, "OPUS-R18-3: Supervisor must enter Active with healthy IMU");
+
+    // 12a. Confirmed stream hangs silently with INT stuck HIGH.
+    hangAnswerRst = false;
+    hangEmitGrvOnSf = false;
+    fake::gDelayCalls = 0;
+    fake::gRstLowPulses = 0;
+    fake::gRstDr = HIGH;
+    fake::gTxLog.clear();
+
+    // First 180 ticks (~198 ms < 500 ms hang threshold): 0 RST pulses, but IMU goes stale >= 50 ms.
+    for (int t = 0; t < 180; ++t) {
+      fake::advanceTick(1000u);
+      CHECK(!feedDriversAndTick(true, false), "OPUS-R18-3(a): silent hang must return false");
+    }
+    CHECK(fake::gRstLowPulses == 0u, "OPUS-R18-3(a): no spurious RST pulse within 200 ms confirmed silence");
+    CHECK(!imuTrack.fresh(true, fake::gMillis), "OPUS-R18-3(a): IMU must be marked stale after IMU_STALE_MS");
+
+    // Continue hanging up to 1000 ms: Supervisor must fault ImuStale AND hang watchdog must pulse RST.
+    for (int t = 0; t < 820; ++t) {
+      fake::advanceTick(1000u);
+      CHECK(!feedDriversAndTick(true, false), "OPUS-R18-3(a): hung IMU must stay false");
+    }
+    CHECK(sup.mode() == dog1::Mode::Fault && sup.fault() == dog1::FaultCode::ImuStale,
+          "OPUS-R18-3(a): Supervisor must safely fault ImuStale during post-confirmation hang");
+    CHECK(fake::gRstLowPulses >= 1u, "OPUS-R18-3(a): post-confirmation INT-HIGH hang must pulse kImuRst");
+
+    // Prolonged 3.5 s dead outage: RST cadence must stay bounded via backoff (<= 5 pulses total, 0 delays).
+    for (int t = 0; t < 3200; ++t) {
+      fake::advanceTick(1000u);
+      CHECK(!feedDriversAndTick(true, false), "OPUS-R18-3(a): dead IMU must stay false");
+    }
+    CHECK(fake::gRstLowPulses >= 2u && fake::gRstLowPulses <= 5u,
+          "OPUS-R18-3(a): prolonged INT-HIGH hang must back off RST cadence (bounded retries)");
+    CHECK(fake::gDelayCalls == 0u, "OPUS-R18-3(a): hang recovery must never call delay()");
+    CHECK(sup.mode() == dog1::Mode::Fault && sup.fault() == dog1::FaultCode::ImuStale,
+          "OPUS-R18-3(a): must remain safely faulted while sensor stays dead");
+
+    // Now the BNO086 answers the next backed-off RST pulse without any Teensy reboot (no begin()!).
+    const size_t sfBeforeRecoverA = fake::countSetFeature(0x08);
+    hangAnswerRst = true;
+    hangEmitGrvOnSf = true;
+    bool recoveredA = false;
+    bool sawStaleAfterSfA = false;
+    for (int t = 0; t < 2600 && !recoveredA; ++t) {
+      fake::advanceTick(1000u);
+      const bool ok = feedDriversAndTick(false, false);
+      if (!ok && fake::countSetFeature(0x08) > sfBeforeRecoverA) {
+        CHECK(!imuTrack.fresh(true, fake::gMillis),
+              "OPUS-R18-3(a): IMU must stay stale after SetFeature/GetFeatureResp until fresh GRV arrives");
+        sawStaleAfterSfA = true;
+      }
+      if (ok) recoveredA = true;
+    }
+    CHECK(recoveredA, "OPUS-R18-3(a): must recover valid GRV without Teensy reboot once sensor answers RST");
+    CHECK(sawStaleAfterSfA, "OPUS-R18-3(a): must stay stale between SetFeature and first fresh GRV");
+    CHECK(fake::countSetFeature(0x08) > sfBeforeRecoverA, "OPUS-R18-3(a): must re-send SetFeature(0x08)");
+    CHECK(fake::gDelayCalls == 0u, "OPUS-R18-3(a): recovery must never call delay()");
+    CHECK(std::fabs(signedRoll - (-8.0f * kDegToRad)) < 1e-3f && std::fabs(signedPitch - (10.0f * kDegToRad)) < 1e-3f,
+          "OPUS-R18-3(a): recovered nonzero-yaw roll/pitch mismatch");
+    CHECK(imuTrack.fresh(true, fake::gMillis), "OPUS-R18-3(a): IMU must become fresh on recovered GRV");
+
+    // Operator clears Fault -> Idle -> post-clear beats -> re-arms Active cleanly without Teensy reboot!
+    CHECK(sup.mode() == dog1::Mode::Fault, "OPUS-R18-3(a): Fault stays latched until explicit Clear fault");
+    fake::advanceTick(1000u);
+    fake::pushPacket(fake::makeGameRvZyx(hangSeq++, 60.0f, 0.0f, 0.0f));
+    CHECK(feedDriversAndTick(false, true), "OPUS-R18-3(a): level GRV during clear");
+    CHECK(sup.mode() == dog1::Mode::Idle, "OPUS-R18-3(a): Clear fault must transition Fault -> Idle");
+    for (int t = 0; t < 20; ++t) {
+      fake::advanceTick(1000u);
+      fake::pushPacket(fake::makeGameRvZyx(hangSeq++, 60.0f, 0.0f, 0.0f));
+      CHECK(feedDriversAndTick(false, false), "OPUS-R18-3(a): steady GRV while waiting post-clear beats");
+    }
+    fake::advanceTick(1000u);
+    fake::pushPacket(fake::makeGameRvZyx(hangSeq++, 60.0f, 0.0f, 0.0f));
+    CHECK(feedDriversAndTick(true, false), "OPUS-R18-3(a): GRV on re-arm tick");
+    CHECK(sup.mode() == dog1::Mode::Active && sup.fault() == dog1::FaultCode::None,
+          "OPUS-R18-3(a): Supervisor must re-arm Active after IMU hang recovery without Teensy reboot");
+
+    // 12b. Confirmed stream hangs with INT wedged LOW returning 0xFFFF junk frames.
+    hangAnswerRst = false;
+    hangEmitGrvOnSf = false;
+    fake::gDelayCalls = 0;
+    fake::gRstLowPulses = 0;
+    fake::gRstDr = HIGH;
+    fake::gStuckLowJunk = true;
+    for (int t = 0; t < 3200; ++t) {
+      fake::advanceTick(1000u);
+      fake::gSpiTxCount = 0;
+      CHECK(!feedDriversAndTick(true, false), "OPUS-R18-3(b): wedged INT-LOW 0xFFFF must return false");
+      CHECK(fake::gSpiTxCount <= 4u, "OPUS-R18-3(b): SPI work per tick must stay strictly bounded");
+    }
+    CHECK(sup.mode() == dog1::Mode::Fault && sup.fault() == dog1::FaultCode::ImuStale,
+          "OPUS-R18-3(b): Supervisor must fault ImuStale during wedged INT-LOW hang");
+    CHECK(fake::gRstLowPulses >= 1u && fake::gRstLowPulses <= 5u,
+          "OPUS-R18-3(b): wedged INT-LOW hang must trigger bounded RST recovery with backoff");
+    CHECK(fake::gDelayCalls == 0u, "OPUS-R18-3(b): wedged INT-LOW hang must never call delay()");
+
+    // Sensor answers the next backed-off RST pulse and un-wedges INT LOW cleanly.
+    const size_t sfBeforeRecoverB = fake::countSetFeature(0x08);
+    hangAnswerRst = true;
+    hangEmitGrvOnSf = true;
+    bool recoveredB = false;
+    for (int t = 0; t < 2600 && !recoveredB; ++t) {
+      fake::advanceTick(1000u);
+      if (feedDriversAndTick(false, false)) recoveredB = true;
+    }
+    fake::gStuckLowJunk = false;
+    CHECK(recoveredB, "OPUS-R18-3(b): must recover valid GRV after wedged INT-LOW hang");
+    CHECK(fake::countSetFeature(0x08) > sfBeforeRecoverB, "OPUS-R18-3(b): must re-send SetFeature(0x08)");
+    CHECK(fake::gDelayCalls == 0u, "OPUS-R18-3(b): wedged INT-LOW recovery must never call delay()");
+    CHECK(imuTrack.fresh(true, fake::gMillis), "OPUS-R18-3(b): IMU must become fresh on recovered GRV");
+
+    // 12c. Corrupt zero-norm GRV packets after confirmation must NOT mask hang or refresh freshness.
+    hangAnswerRst = false;
+    hangEmitGrvOnSf = false;
+    fake::gDelayCalls = 0;
+    fake::gRstLowPulses = 0;
+    fake::gRstDr = HIGH;
+    for (int t = 0; t < 650; ++t) {
+      fake::advanceTick(1000u);
+      fake::pushPacket(fake::makeGameRv(hangSeq++, 0.0f, 0.0f, 0.0f, 0.0f));
+      CHECK(!feedDriversAndTick(false, false), "OPUS-R18-3(c): zero-norm GRV must be rejected");
+    }
+    CHECK(!imuTrack.fresh(true, fake::gMillis), "OPUS-R18-3(c): zero-norm GRV must not keep IMU fresh");
+    CHECK(fake::gRstLowPulses >= 1u, "OPUS-R18-3(c): zero-norm GRV spam must still trigger hang RST recovery");
+    CHECK(fake::gDelayCalls == 0u, "OPUS-R18-3(c): zero-norm hang recovery must never call delay()");
+
+    // Verify clean recovery after zero-norm spam too.
+    hangAnswerRst = true;
+    hangEmitGrvOnSf = true;
+    bool recoveredC = false;
+    for (int t = 0; t < 600 && !recoveredC; ++t) {
+      fake::advanceTick(1000u);
+      if (feedDriversAndTick(false, false)) recoveredC = true;
+    }
+    CHECK(recoveredC, "OPUS-R18-3(c): must recover cleanly after zero-norm hang");
+    CHECK(fake::gRstPushPullViolations == 0u,
+          "OPUS-R18-3: hang recovery must never drive kImuRst push-pull");
+#if defined(TEENSYDUINO)
+    CHECK(fake::gRstOpenDrainHighEntryGlitches == 0u,
+          "OPUS-R18-3: hang recovery must pre-clear GPIO_DR before pinMode(OUTPUT_OPENDRAIN)");
+#endif
+    CHECK(fake::gRstMode == INPUT_PULLUP,
+          "OPUS-R18-3: idle kImuRst must stay released in INPUT_PULLUP after hang recovery");
+    fake::gOnTxPacket = nullptr;
+    fake::gOnHardwareReset = nullptr;
+  }
+
   std::printf("OK\n");
   return 0;
 }
@@ -931,16 +1250,20 @@ extern SPIClass SPI;
 
 
 def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path, sh2_src_dir):
-    """Compile the actual firmware/lib/sensors_hw/src/imu_hw.cpp against the real CEVA SH-2 C driver
-    and a fake SPI/Arduino harness; verify 3 MHz SPI, 0 blocking delays in poll(), safe unplug,
-    safe mid-run reset + disconnect (no shtp.c infinite loop), and bounded junk-INT handling."""
+    """Compile the actual firmware/lib/sensors_hw/src/imu_hw.cpp against the real CEVA SH-2 C driver,
+    sensing.cpp, safety.cpp, and a fake SPI/Arduino harness; verify 3 MHz SPI, nonzero-yaw ZYX
+    quaternion math (OPUS-R18-2), 0 blocking delays in poll(), safe unplug, safe mid-run reset +
+    disconnect, bounded junk-INT handling, and bounded post-confirmation hang recovery (OPUS-R18-3)."""
+    from cad import parameters as P
+
+    gp = _load_module("dog1_gen_params_imu_host", ROOT / "firmware" / "gen_params.py")
     inc = tmp_path / "fake_inc"
     inc.mkdir()
     (inc / "Arduino.h").write_text(FAKE_ARDUINO_H)
     (inc / "SPI.h").write_text(FAKE_SPI_H)
+    (inc / "dog1_params.h").write_text(gp.render(P))
     harness = tmp_path / "harness.cpp"
     harness.write_text(IMU_HOST_HARNESS)
-    exe = tmp_path / "imu_test"
 
     c_files = [sh2_src_dir / n for n in SH2_REQUIRED_FILES]
     objs = []
@@ -952,6 +1275,8 @@ def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path, sh2_src_dir
         objs.append(obj)
 
     imu_cpp = ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "imu_hw.cpp"
+    sensing_cpp = ROOT / "firmware" / "src" / "sensing.cpp"
+    safety_cpp = ROOT / "firmware" / "src" / "safety.cpp"
     for label, extra_flags in (("generic", []), ("teensy", ["-DTEENSYDUINO"])):
         exe_i = tmp_path / f"imu_test_{label}"
         subprocess.run(
@@ -962,7 +1287,8 @@ def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path, sh2_src_dir
                 f"-I{sh2_src_dir}",
                 f"-I{ROOT / 'firmware' / 'include'}",
                 f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
-                str(imu_cpp), str(harness), *map(str, objs), "-o", str(exe_i),
+                str(imu_cpp), str(sensing_cpp), str(safety_cpp), str(harness),
+                *map(str, objs), "-o", str(exe_i),
             ],
             check=True,
         )

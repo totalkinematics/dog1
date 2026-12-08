@@ -397,3 +397,72 @@ test("R16 (CARBON-R15-2): RobotLink.sendNow blocks viewer clear_fault/enable/res
     globalThis.WebSocket = saved;
   }
 });
+
+test("OPUS-R18-1 (J1): RobotLink demotion stops command timer and interval guard blocks non-driver sends", () => {
+  const sent = [];
+  const sourceCalls = [];
+  const timers = new Map();
+  let nextId = 1;
+  class FakeWS extends EventTarget {
+    static OPEN = 1;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 1;
+      FakeWS.all.push(this);
+    }
+    close() { this.readyState = 3; }
+    send(data) { sent.push(JSON.parse(data)); }
+  }
+  FakeWS.all = [];
+  const savedWS = globalThis.WebSocket;
+  const savedSetInterval = globalThis.setInterval;
+  const savedClearInterval = globalThis.clearInterval;
+  globalThis.WebSocket = FakeWS;
+  globalThis.setInterval = (fn, ms) => {
+    const id = nextId++;
+    timers.set(id, { fn, ms, cleared: false });
+    return id;
+  };
+  globalThis.clearInterval = (id) => {
+    const entry = timers.get(id);
+    if (entry) entry.cleared = true;
+  };
+  const link = new RobotLink("ws://robot", (driver) => {
+    sourceCalls.push(driver);
+    return buildCommand(L, { enable: false, gait: "stand" });
+  }, 50);
+  try {
+    link.connect();
+    const ctrl = FakeWS.all[0];
+    ctrl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true }) }));
+    assert.equal(link.driver, true);
+    assert.notEqual(link.timer, null);
+    const activeTimer = timers.get(link.timer);
+    assert.ok(activeTimer, "driver hello must schedule command interval");
+
+    // While driver, the interval tick calls commandSource(true) and sends a control frame.
+    activeTimer.fn();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sourceCalls, [true]);
+
+    // Another client takes over -> hello{driver:false} must clear the timer immediately (robot.js:68).
+    sent.length = 0;
+    sourceCalls.length = 0;
+    ctrl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: false }) }));
+    assert.equal(link.driver, false);
+    assert.equal(link.timer, null, "OPUS-R18-1: demotion must clear link.timer");
+    assert.equal(activeTimer.cleared, true, "OPUS-R18-1: demotion must call clearInterval");
+
+    // Even if a stale interval callback runs while driver === false, the robot.js:112 guard
+    // must never invoke commandSource or transmit a plain stop.
+    for (let i = 0; i < 20; i += 1) activeTimer.fn();
+    assert.equal(sourceCalls.length, 0, "OPUS-R18-1: interval callback must not call commandSource while non-driver");
+    assert.equal(sent.length, 0, `OPUS-R18-1: demoted interval callback sent commands: ${JSON.stringify(sent)}`);
+  } finally {
+    link.close();
+    globalThis.WebSocket = savedWS;
+    globalThis.setInterval = savedSetInterval;
+    globalThis.clearInterval = savedClearInterval;
+  }
+});
