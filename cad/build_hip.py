@@ -524,10 +524,14 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
         P.ABAD_BOSS_TOTAL_L - P.BEARING_6801[2] >= 50.0
     )
     b6801 = abad_6801_bearing_loads()
-    checks["front 6801 bearing within branded SKF C0 for D50 rope-only (s0>=1.3), working+160N@330, and D50+160N@230 (x=330 held per D54/D59)"] = (
+    all_front_loads = [v for k, v in b6801.items() if k.startswith("front_") and k.endswith("_n")]
+    checks["front 6801 within SKF C0 for D50 rope-only (s0>=1.3), working+160N@330 & self-consistent 160N@330; self-consistent 259.6 N landings at x=230 (1058 N) & governing x=330 (1461 N) exceed SKF/NSK/6801-MAX C0 (held per D54/D59)"] = (
         b6801["front_d50_0_right_n"] <= P.BEARING_6801_C0_BRANDED_N / 1.3
         and b6801["front_working_foot160_x330_n"] <= P.BEARING_6801_C0_BRANDED_N
-        and b6801["front_d50_0_foot160_x230_n"] <= P.BEARING_6801_C0_BRANDED_N
+        and b6801["front_self_consistent_160n_x330_n"] <= P.BEARING_6801_C0_BRANDED_N
+        and b6801["front_self_consistent_260n_x230_n"] > P.BEARING_6801_C0_NSK_N
+        and b6801["front_governing_n"] >= max(all_front_loads) - 1e-9
+        and b6801["front_governing_n"] > P.BEARING_6801_C0_LLU_MAX_N
     )
     checks["12 mm ab/ad shaft bending SF >= 2.0 on hardened/pre-hardened steel (4140 HT / 52100 / CF53, Sy >= 650 MPa)"] = (
         b6801["shaft_sf_d50_0_foot160_x330"] >= 2.5
@@ -539,13 +543,15 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
 def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
     """Static radial reactions (N) on the front 6801-2RS1 ab/ad bearing across the full D54/D59 load matrix:
     rope states {preload 100/100, working 167.7/32.3, D50 landing 345/32.3, D50 slack-out 345/0} combined via
-    EXACT 2D (Y, Z) vector addition (NEVER math.hypot) with upward foot loads {75 N stance, 160 N landing} at
-    x in {190 zero, 230 gait-neutral, 330 full stride} across the aft-extended 57.0 mm bearing span
-    (CARBON-R6-1 / OPUS-R6-1).
+    EXACT 2D (Y, Z) vector addition (NEVER math.hypot) with upward foot loads {75 N stance, 160 N landing, and
+    self-consistent roll-equilibrium 259.6 N at 345/0 N} at x in {190 zero, 230 gait-neutral, 330 full stride}
+    across the aft-extended 57.0 mm bearing span (CARBON-R6-1 / OPUS-R6-1 / OPUS-R7-1).
 
     Resisting outward roll from an upward +Z foot reaction tightens the lower ab/ad capstan strand
     (sgn = +1 on left, -1 on right), whose unit pull vector u_yz = (-/+0.840, +0.543) lies 57.1 deg from +Z
-    (not 90 deg), so its +Z component adds directly to the upward foot lever reaction."""
+    (not 90 deg), so its +Z component adds directly to the upward foot lever reaction. The governing load
+    `front_governing_n` (1,461.2 N at self-consistent 259.6 N @ x = 330 mm; 1,057.7 N at gait-neutral x = 230 mm)
+    is the same roll-equilibrium case that sizes the 12 mm ab/ad shaft."""
     w6801 = P.BEARING_6801[2]
     x_rear = P.ABAD_BOSS_X0 + w6801 / 2.0
     x_front = X0 + P.ABAD_BOSS_L - w6801 / 2.0
@@ -627,6 +633,8 @@ def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
     t_eq_160 = 160.0 * P.FOOT_ABAD_OFFSET / rl
     f_eq_345 = 345.0 * rl / P.FOOT_ABAD_OFFSET
     sc_160_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, t_eq_160, 0.0, 160.0, 330.0, sense="resist")
+    sc_260_l_230 = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 0.0, f_eq_345, 230.0, sense="resist")
+    sc_260_l_330 = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 0.0, f_eq_345, 330.0, sense="resist")
     sc_260_230 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, f_eq_345, 230.0, sense="resist")
     sc_260_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, f_eq_345, 330.0, sense="resist")
 
@@ -645,14 +653,7 @@ def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
     m_260_330_nm = _shaft_moment_nm(345.0, 0.0, f_eq_345, 330.0)
     sig_260_330_mpa = (m_260_330_nm * 1000.0) / s_shaft12
 
-    return {
-        "span_mm": span,
-        "lever_left": lev_l,
-        "lever_right": lev_r,
-        "strand_to_foot_angle_deg": strand_to_foot_deg,
-        "foot_lever_x190": (190.0 - x_rear) / span,
-        "foot_lever_x230": (230.0 - x_rear) / span,
-        "foot_lever_x330": (330.0 - x_rear) / span,
+    front_loads = {
         "front_preload_left_n": r_pre_l,
         "front_preload_right_n": r_pre_r,
         "front_working_left_n": r_wrk_l,
@@ -674,8 +675,24 @@ def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
         "front_d50_0_foot160_x330_n": d50_0_f160_330,
         "front_d50_0_right_foot160_x330_opposite_sense_n": d50_0_f160_330_opp,
         "front_self_consistent_160n_x330_n": sc_160_330,
+        "front_self_consistent_260n_left_x230_n": sc_260_l_230,
+        "front_self_consistent_260n_left_x330_n": sc_260_l_330,
         "front_self_consistent_260n_x230_n": sc_260_230,
         "front_self_consistent_260n_x330_n": sc_260_330,
+    }
+    front_governing_n = max(front_loads.values())
+    front_x230_gov_n = max(d50_0_f160_230, sc_260_l_230, sc_260_230)
+
+    return {
+        "span_mm": span,
+        "lever_left": lev_l,
+        "lever_right": lev_r,
+        "strand_to_foot_angle_deg": strand_to_foot_deg,
+        "foot_lever_x190": (190.0 - x_rear) / span,
+        "foot_lever_x230": (230.0 - x_rear) / span,
+        "foot_lever_x330": (330.0 - x_rear) / span,
+        **front_loads,
+        "front_governing_n": front_governing_n,
         "shaft_m_d50_0_foot160_x330_nm": m_160_330_nm,
         "shaft_sigma_b_d50_0_foot160_x330_mpa": sig_160_330_mpa,
         "shaft_m_self_consistent_260n_x330_nm": m_260_330_nm,
@@ -684,10 +701,11 @@ def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
         "shaft_sf_self_consistent_260n_x330": P.ABAD_SHAFT_SY_MIN_MPA / sig_260_330_mpa,
         "generic_c0_exceeded_at_landing": float(r_d50_32_r > P.BEARING_6801_C0_GENERIC_N),
         "branded_c0_s0_rope_only": P.BEARING_6801_C0_BRANDED_N / r_d50_0_r,
-        "branded_c0_s0_gait_neutral_x230": P.BEARING_6801_C0_BRANDED_N / d50_0_f160_230,
-        "branded_c0_s0_worst_combined": P.BEARING_6801_C0_BRANDED_N / d50_0_f160_330,
-        "nsk_c0_s0_gait_neutral_x230": P.BEARING_6801_C0_NSK_N / d50_0_f160_230,
-        "nsk_c0_s0_worst_combined": P.BEARING_6801_C0_NSK_N / d50_0_f160_330,
+        "branded_c0_s0_gait_neutral_x230": P.BEARING_6801_C0_BRANDED_N / front_x230_gov_n,
+        "branded_c0_s0_worst_combined": P.BEARING_6801_C0_BRANDED_N / front_governing_n,
+        "nsk_c0_s0_gait_neutral_x230": P.BEARING_6801_C0_NSK_N / front_x230_gov_n,
+        "nsk_c0_s0_worst_combined": P.BEARING_6801_C0_NSK_N / front_governing_n,
+        "llu_max_c0_s0_worst_combined": P.BEARING_6801_C0_LLU_MAX_N / front_governing_n,
     }
 
 

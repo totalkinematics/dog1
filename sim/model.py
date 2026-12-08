@@ -9,7 +9,11 @@ two coaxial crank hinges (joints A and B) on the pitch axis; a passive hinge at
 each crank tip for the distal links; a connect equality that closes the knee.
 Position actuators limited to JOINT_TORQUE_MAX stand in for the XDrive position
 loops. Only the feet and the torso hull collide (with the floor and with
-obstacles); clashes between parts are checked on the CAD (cad/build_*.py).
+obstacles; leg-to-leg contact is disabled: links use contype=0/conaffinity=0
+and feet use contype=2/conaffinity=1). Per-leg part clashes, same-side FL/BL
+leg clearance, and Stand/Trot contralateral L/R clearance are checked on the CAD
+(cad/build_*.py); simultaneous inward contralateral adduction in Joint slider
+mode is unguarded (docs/safety.md section 3).
 """
 
 from __future__ import annotations

@@ -1194,7 +1194,8 @@ def joint_b_strut_metrics(
       D52 torque limit (167.7/32.3 N +/-), and D50 hard landings (345/32.3 N +/- and 345/0 N +/-), PLUS physical
       motor-stator reaction torque M_y = -(f_tan / cos(theta)) * r_small on pad_a & pad_b (verified against exact
       global pitch-axis moment equilibrium M_y(O) == -R_L / cos(theta)) and Small Drum B rigid-support mid-span
-      beam deflection at the outboard flange (z = 32.5 mm, clamped & pinned).
+      beam deflection at the consistent FEA flange-to-rim overlap stations (outboard z = [30.50, 31.75] mm and
+      inboard z = [22.75, 24.00] mm under governing 345/0 N, clamped & pinned; OPUS-R7-3).
     - Physical pitch-boss-anchored FBD evaluates BOTH Joint B alone AND simultaneous Joint A + Joint B loads,
       exact geometric radial gap loss R - hypot(R - du, dv) at BOTH ROPE_PLANE_B_Y (131.0 mm) AND the outboard
       flange-to-rim overlap station (135.5 mm), and explicit 0.75x printed PETG E_eff = 1575 MPa."""
@@ -1276,17 +1277,30 @@ def joint_b_strut_metrics(
     u_boss = np.zeros((3 * nn, 4))
     u_boss[fr_boss] = spla.splu(kmat[fr_boss][:, fr_boss].tocsc(), permc_spec="MMD_AT_PLUS_A").solve(f_boss[fr_boss])
 
-    # Small Drum B rigid-support mid-span chord flex at outboard flange z = 32.5 mm under D50 landing (NEON-R6-5):
+    # Small Drum B rigid-support beam flex evaluated at the EXACT same axial stations as the FEA rim-overlap
+    # term under governing 345/0 N load across BOTH inboard [22.75, 24.00] and outboard [30.50, 31.75] flange
+    # overlaps (NEON-R6-5 / OPUS-R7-3; z_out_hi = 31.75 mm matches y_flange_b = 135.5 mm identically):
+    z_total_b = P.small_drum_length(P.SMALL_DRUM_B_HUB_EXT)
     z_mid_b = small_drum_core_mid(P.SMALL_DRUM_B_HUB_EXT)
-    z_flange_b_local = P.small_drum_length(P.SMALL_DRUM_B_HUB_EXT) - P.SMALL_DRUM_BOSS_L  # 32.5 mm
-    sdb_flex_cl = small_drum_b_beam_analysis(
-        f_landing_n=340.5, z0=-5.0, z0_clamp=True, k_brg=1e12, gap_mm=0.0,
-        z_anchor=z_mid_b, z_eval_deflection_mm=z_flange_b_local,
-    )["w_eval_mm"]
-    sdb_flex_pn = small_drum_b_beam_analysis(
-        f_landing_n=340.5, z0=-5.0, z0_clamp=False, k_brg=1e12, gap_mm=0.05,
-        z_anchor=z_mid_b, z_eval_deflection_mm=z_flange_b_local,
-    )["w_eval_mm"]
+    core_half_b = 0.5 * P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH
+    z_out_lo = z_mid_b + core_half_b
+    z_out_hi = min(z_total_b - P.SMALL_DRUM_BOSS_L, z_mid_b + 0.5 * P.LARGE_DRUM_RIM_THICK)  # 31.75 mm
+    z_in_lo = max(z_mid_b - core_half_b - P.SMALL_DRUM_FLANGE_T, z_mid_b - 0.5 * P.LARGE_DRUM_RIM_THICK)  # 22.75 mm
+    z_in_hi = z_mid_b - core_half_b  # 24.00 mm
+    t_345_0 = 345.0 * r_small
+    flex_cl: dict[float, float] = {}
+    flex_pn: dict[float, float] = {}
+    for z_ev in (z_in_lo, z_in_hi, z_out_lo, z_out_hi):
+        flex_cl[z_ev] = small_drum_b_beam_analysis(
+            f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=True, k_brg=1e12, gap_mm=0.0,
+            z_anchor=z_mid_b, z_eval_deflection_mm=z_ev,
+        )["w_eval_mm"]
+        flex_pn[z_ev] = small_drum_b_beam_analysis(
+            f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=False, k_brg=1e12, gap_mm=0.05,
+            z_anchor=z_mid_b, z_eval_deflection_mm=z_ev,
+        )["w_eval_mm"]
+    sdb_flex_cl = flex_cl[z_out_hi]
+    sdb_flex_pn = flex_pn[z_out_hi]
 
     def _gap_loss_joint(u: np.ndarray, p_n, l_n, e1, e2, frac: float) -> float:
         dm1 = float(u[3 * p_n].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
@@ -1337,6 +1351,19 @@ def joint_b_strut_metrics(
     collapse_a_flange_land = max(_gap_loss_a(u_boss @ w, fa_flange) for w in ab_full_vecs)
     pad_tilt_land = max(_pad_tilt_deg(u_boss @ w) for w in ab_full_vecs)
 
+    # Consistent FEA(z) + flex(z) superposition across BOTH flange-to-rim overlaps (OPUS-R7-3):
+    tot_cl: dict[float, float] = {}
+    tot_pn: dict[float, float] = {}
+    for z_ev in (z_in_lo, z_in_hi, z_out_lo, z_out_hi):
+        frac_ev = (st_b["y_sd0"] + z_ev - y_mot) / (y_brg_b - y_mot)
+        fea_ev = max(_gap_loss_b(u_boss @ w, frac_ev) for w in ab_full_vecs) / printed_e_factor
+        tot_cl[z_ev] = fea_ev + flex_cl[z_ev]
+        tot_pn[z_ev] = fea_ev + flex_pn[z_ev]
+    out_tot_cl = max(tot_cl[z_out_lo], tot_cl[z_out_hi])
+    out_tot_pn = max(tot_pn[z_out_lo], tot_pn[z_out_hi])
+    in_tot_cl = max(tot_cl[z_in_lo], tot_cl[z_in_hi])
+    in_tot_pn = max(tot_pn[z_in_lo], tot_pn[z_in_hi])
+
     de_boss = np.hypot(el_xyz[:, 0] - XH, el_xyz[:, 2] - ZA)
     de_b = np.hypot(el_xyz[:, 0] - c_b[0], el_xyz[:, 2] - c_b[1])
     de_a = np.hypot(el_xyz[:, 0] - c_a[0], el_xyz[:, 2] - c_a[1])
@@ -1365,10 +1392,15 @@ def joint_b_strut_metrics(
         "boss_flange_collapse_printed_landing_mm": collapse_flange_land / printed_e_factor,
         "boss_combined_ab_flange_landing_mm": collapse_ab_flange_land,
         "boss_combined_ab_flange_printed_landing_mm": collapse_ab_flange_land / printed_e_factor,
+        "small_drum_b_flex_z_eval_mm": z_out_hi,
         "small_drum_b_flex_clamped_mm": sdb_flex_cl,
         "small_drum_b_flex_pinned_mm": sdb_flex_pn,
-        "boss_combined_ab_flange_total_clamped_mm": collapse_ab_flange_land / printed_e_factor + sdb_flex_cl,
-        "boss_combined_ab_flange_total_pinned_mm": collapse_ab_flange_land / printed_e_factor + sdb_flex_pn,
+        "boss_combined_ab_flange_total_clamped_mm": out_tot_cl,
+        "boss_combined_ab_flange_total_pinned_mm": out_tot_pn,
+        "boss_combined_ab_inboard_flange_total_clamped_mm": in_tot_cl,
+        "boss_combined_ab_inboard_flange_total_pinned_mm": in_tot_pn,
+        "boss_combined_ab_both_flanges_total_clamped_mm": max(out_tot_cl, in_tot_cl),
+        "boss_combined_ab_both_flanges_total_pinned_mm": max(out_tot_pn, in_tot_pn),
         "stator_torque_included": float(include_stator_torque),
         "moment_equilibrium_residual_nmm": m_eq_res,
         "boss_joint_a_flange_preload_mm": collapse_a_flange_pre,
@@ -1635,6 +1667,8 @@ if __name__ == "__main__":
             and m_b["boss_combined_ab_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
             and m_b["boss_combined_ab_flange_total_clamped_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
             and m_b["boss_combined_ab_flange_total_pinned_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+            and m_b["boss_combined_ab_both_flanges_total_clamped_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+            and m_b["boss_combined_ab_both_flanges_total_pinned_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
             and m_b["boss_joint_a_flange_printed_preload_mm"] <= 0.45
             and m_b["boss_joint_a_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
             and m_b["boss_stress_preload_gp_mpa"] <= 15.0

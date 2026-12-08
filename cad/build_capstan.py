@@ -641,7 +641,7 @@ def small_drum_a_interlayer_metrics(
     """Explicit PET-CF notched interlayer tension audit of capstan_small_drum_a across working (164.8 N) and D50
     landing (345/32.3 N & 345/0 N slack-out) loads across Joint A (k=450), Ab/Ad (k=580.8), elastic motor bearings
     (k_r = 20,000 & series internal-shaft compliance), and D56 clamped/pinned bounds (NEON-R6-3).
-    Evaluates BOTH the un-sleeved PET-CF baseline (which fails at 13.95-24.22 MPa > 12 MPa!) AND the live bonded
+    Evaluates BOTH the un-sleeved PET-CF baseline (which fails at 13.95-23.90 MPa > 12 MPa!) AND the live bonded
     8x5 mm 304 SS sleeved capstan_small_drum_a (<= 4.01 MPa <= 12 MPa)."""
     z_mid = small_drum_core_mid(0.0)
     grooves = (z_mid - 2.0 * P.ROPE_GROOVE_PITCH, z_mid, z_mid + 2.0 * P.ROPE_GROOVE_PITCH)
@@ -884,13 +884,39 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
     ext_b = P.SMALL_DRUM_B_HUB_EXT
     rope_a = P.PITCH_MOTOR_PLATE_Y1 + gap + small_drum_core_mid(0.0)
     rope_b = P.PITCH_MOTOR_PLATE_Y1 + gap + small_drum_core_mid(ext_b)
+    engage = P.MOTOR_SHAFT_LEN - t - gap
+    sleeve_bore = P.SMALL_DRUM_B_SLEEVE_BORE_D
+    # OPUS-R7-4: Non-tautological B-Rep & stack-clearance check (replaces dead SMALL_DRUM_BORE_DEPTH identity):
+    # checks real B-Rep length & through-bore on both variants AND verifies live MOTOR_SHAFT_LEN engagement
+    # seats the M3 set screw while clearing both the rope cross-hole (>= 0.5 mm) and 5x3 dowel bushing (>= 2.0 mm).
+    bore_stack_ok = (
+        P.SMALL_DRUM_B_SLEEVE_ID == P.SMALL_DRUM_BORE_D
+        and abs(engage - P.SMALL_DRUM_SHAFT_ENGAGE) < 1e-9
+        and engage >= P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2
+    )
+    for h_ext in (0.0, ext_b):
+        tot_h = P.small_drum_length(h_ext)
+        dowel0_h = tot_h - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
+        anchor_h = small_drum_core_mid(h_ext)
+        sd_val = small_drum(h_ext).val()
+        bb = sd_val.BoundingBox()
+        brep_len_ok = abs(bb.zmin) < 1e-6 and abs(bb.zmax - tot_h) < 1e-6
+        bore_open_ok = all(
+            (not sd_val.isInside(cq.Vector(-(sleeve_bore / 2 - 0.05), 0.0, zp)))
+            and sd_val.isInside(cq.Vector(-(sleeve_bore / 2 + 0.5), 0.0, zp))
+            for zp in (1.0, anchor_h, tot_h - 1.0)
+        )
+        stack_clear_ok = (
+            engage + 2.0 <= dowel0_h
+            and engage + 0.5 <= anchor_h - P.ROPE_HOLE_D / 2
+            and anchor_h + P.ROPE_HOLE_D / 2 + 0.5 <= dowel0_h
+        )
+        bore_stack_ok = bore_stack_ok and brep_len_ok and bore_open_ok and stack_clear_ok
     checks = {
         "drum A core on rope plane A": abs(rope_a - P.ROPE_PLANE_A_Y) < 1e-6,
         "drum B core on rope plane B": abs(rope_b - P.ROPE_PLANE_B_Y) < 1e-6,
-        "bore takes the full shaft engagement": P.SMALL_DRUM_BORE_DEPTH >= P.SMALL_DRUM_SHAFT_ENGAGE
-        and P.SMALL_DRUM_B_SLEEVE_ID == P.SMALL_DRUM_BORE_D
-        and P.SMALL_DRUM_SHAFT_ENGAGE == P.MOTOR_SHAFT_LEN - t - gap,
-        "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_SHAFT_ENGAGE
+        "full-length 8x5 sleeve bore matches drum B-Rep and shaft clears cross hole & dowel bushing": bore_stack_ok,
+        "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= engage
         and P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_HUB_LEN,
         "dowel passes through the 693": P.SMALL_DRUM_DOWEL_PROTRUSION >= P.BEARING_693[2] + P.OUTBOARD_BEARING_GAP,
     }
@@ -901,10 +927,9 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
     total_a = P.small_drum_length(0.0)
     dowel0_a = total_a - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
     anchor_a = small_drum_core_mid(0.0)
-    sleeve_bore = P.SMALL_DRUM_B_SLEEVE_BORE_D
     checks["drum A: shaft engagement clear of dowel bushing >= 2 mm and cross hole >= 0.5 mm"] = (
-        dowel0_a - P.SMALL_DRUM_SHAFT_ENGAGE >= 2.0
-        and anchor_a - P.ROPE_HOLE_D / 2 - P.SMALL_DRUM_SHAFT_ENGAGE >= 0.5
+        dowel0_a - engage >= 2.0
+        and anchor_a - P.ROPE_HOLE_D / 2 - engage >= 0.5
         and dowel0_a - (anchor_a + P.ROPE_HOLE_D / 2) >= 0.5
     )
     checks["drum A: PET-CF wall around 8x5 steel sleeve >= 2 mm at hub, core and boss"] = (

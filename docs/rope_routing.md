@@ -99,7 +99,7 @@ its shaft with 2.3 Nm and pushes it sideways with 345 N.
 For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`, and note all
 eight `capstan_small_drum_a` drums now use the same bonded `8 x 5 mm` 304 SS
 sleeve at `17.5 mm` length + `6.5 mm` `5 x 3 mm` dowel bushing + `12 mm` boss,
-cutting Drum A's D50 PET-CF notched `sigma_zz` from `13.95-24.22 MPa` un-sleeved
+cutting Drum A's D50 PET-CF notched `sigma_zz` from `13.95-23.90 MPa` un-sleeved
 down to `<= 4.01 MPa <= 12 MPa`, `SF = 6.87` bond shear, D59): Drum B's hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
 above, with a 12 mm outboard boss and a full-length 8.00 mm H7-reamed bonded
@@ -116,26 +116,28 @@ contact beam solver (`E_sleeve = 193 GPa` 304 SS, `E_shaft = 210 GPa` hardened
 linear steel, zero rotational weld at `z = 0`, coupled to the carrier's
 guaranteed `k_693 = 400.0 N/mm` floor and live `423.6 N/mm`, swept across all
 rope grooves `z = 24.65..29.85 mm` and set-screw-seated one-sided/tight contact)
-shows an un-sleeved PET-CF drum reaches 29.4 MPa notched rotating inter-layer
-bending at the cross hole (13.95-24.22 MPa on un-sleeved Drum A), whereas the
-full-length 8 x 5 mm 304 SS sleeve carries ~85-92% of the bending moment in the
-sleeved core and boss sections (0% at the hub mouth `z = 0^-`, where the bare
-5 mm shaft carries 100%) and cuts notched PET-CF `sigma_zz` to **0.7 to 7.0 MPa**
-on Drum B (**0.8 to 4.0 MPa** on Drum A) across all clamped/pinned D56 and
-in-situ bounds (304 SS sleeve nominal net-section peak `53 to 75 MPa` at the
-rope cross hole and `103 to 185 MPa` bending / `<= 194.4 MPa` combined bending +
-torsion VM across the `z = 2.0 mm` M3 tap hole, with physical one-sided slip-fit
-+ working sleeve torsion `tau = 11.52 MPa` DE-Goodman working-load fatigue
-`SF = 1.21` [bending-only `1.24`, peak `0.96`; `1.52` only at zero diametral
-clearance] at `Kt = 2.2`, `Kt_t = 2.0`; bare 5 mm shaft D-flat at `z = 0^-` sees
-**`531.9 MPa` bending / `563.5 MPa` von Mises** at `z = 27.25 mm, k = 423.6 N/mm`
-and up to **`594.1 MPa` bending / `622.6 MPa` von Mises** [`582.2 MPa` root VM]
-at `345/32.3 N` — rising to **`636.0 MPa` von Mises** [`594.0 MPa` root VM] at
-`345/0 N` slack-out — at the outer groove `z = 29.85 mm` and `k = 400.0 N/mm`
-carrier floor, plus `220-288 MPa` fully-reversed working-load bending amplitude
-and `46.6-58.5 MPa` mean torsion — confirming D36 path (a) MUST use a **5 mm h6
+shows an un-sleeved PET-CF drum reaches 29.4 MPa (D56 rigid-clamp `340.5 N`
+mid-groove; up to `31.9 MPa` in-situ pinned at `345/0 N`) notched rotating
+inter-layer bending at the cross hole (`13.95-23.90 MPa` on un-sleeved Drum A),
+whereas the full-length 8 x 5 mm 304 SS sleeve carries ~85-92% of the bending
+moment in the sleeved core and boss sections (0% at the hub mouth `z = 0^-`,
+where the bare 5 mm shaft carries 100%) and cuts notched PET-CF `sigma_zz` to
+**0.69 to 6.63 MPa** on Drum B (**0.83 to 4.01 MPa** on Drum A) across all
+clamped/pinned D56 and in-situ bounds (304 SS sleeve nominal net-section peak
+`9.9 to 75.7 MPa` at the rope cross hole and `2.5 to 185.1 MPa` bending /
+`<= 194.5 MPa` combined bending + torsion VM across the `z = 2.0 mm` M3 tap
+hole, with physical one-sided slip-fit + working sleeve torsion `tau = 11.52 MPa`
+DE-Goodman working-load fatigue `SF = 1.21` [bending-only `1.24`, peak `0.96`;
+`1.52` only at zero diametral clearance] at `Kt = 2.2`, `Kt_t = 2.0`; bare 5 mm
+shaft D-flat at `z = 0^-` sees **`531.9 MPa` bending / `563.5 MPa` von Mises**
+at `z = 27.25 mm, k = 423.6 N/mm` and up to **`594.1 MPa` bending /
+`622.6 MPa` von Mises** [`582.2 MPa` root VM] at `345/32.3 N` — rising to
+**`636.0 MPa` von Mises** [`594.0 MPa` root VM] at `345/0 N` slack-out — at the
+outer groove `z = 29.85 mm` and `k = 400.0 N/mm` carrier floor, plus
+`220-288 MPa` fully-reversed working-load bending amplitude and
+`46.6-58.5 MPa` mean torsion — confirming D36 path (a) MUST use a **5 mm h6
 hardened & ground 52100/GCr15 linear shaft [58-62 HRC, `Sy >= 1200 MPa`, static
-`SF >= 1.89`, DE-Goodman elastic-bearing fatigue `SF = 1.49` with working mean
+`SF >= 1.88` (`1.89` rounded), DE-Goodman elastic-bearing fatigue `SF = 1.49` with working mean
 torsion (`1.16` rigid clamp; `1.78` series shaft+bearing; `1.64` pure bending
 only)]** or verified **pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 [`Sy >=
 800-1000 MPa`, `SF >= 1.26-1.57`]** and NEVER as-supplied annealed
@@ -308,26 +310,34 @@ D54's original 0.66-0.78 kN down to 231-253 N and torque-limit load to
 `x = 230 mm`, 504 N at `x = 330 mm`, and 782 N with 160 N foot at `x = 330 mm`).
 Under a D50 hard landing, resisting outward roll tightens the lower ab/ad
 strand (`u_yz = (-/+0.840, +0.543)`, `57.1 deg` from `+Z`, not orthogonal), so
-its `+Z` pull adds directly to an upward `+160 N` foot reaction: rope pull alone
-reaches **615-684 N** (`345/32.3 N` to `345/0 N` slack-out), gait-neutral
-`x = 230 mm` combined reaches **813-898 N** (`<= 98.1%` SKF `915 N` C0 /
-`<= 86.3%` NSK `1,040 N` C0), self-consistent `160 N` (`212.6/0 N` rope) at
-`x = 330 mm` reaches **900.6 N** (`98.4%` SKF / `86.6%` NSK C0), and full
-forward stride `x = 330 mm` combined reaches **1,039-1,074 N** (left) and
-**1,090-1,128 N** (right; `1,461 N` under self-consistent `259.6 N` vertical
-landing) — exceeding generic 670 N C0 (`168%`) AND **both** branded SKF
-61801-2RS1 (`C0 = 915 N`, **123% of C0**, `s0 = 0.81`) and NSK 6801DDU
-(`C0 = 1,040 N`, **108% of C0**, `s0 = 0.92`) static C0 ratings! Meanwhile the
+its `+Z` pull adds directly to an upward foot reaction: rope pull alone
+reaches **615-684 N** (`345/32.3 N` to `345/0 N` slack-out, `<= 75%` SKF C0),
+and a self-consistent `160 N` landing (`212.6/0 N` roll-equilibrium rope) at
+`x = 330 mm` reaches **900.6 N** (`98.4%` SKF / `86.6%` NSK C0). However,
+under the **governing D50 self-consistent roll-equilibrium landing**
+(`345/0 N -> F_z = 259.6 N`, the same load case that sizes the 12 mm shaft;
+`OPUS-R7-1`), the front 6801 reaches **1,057.7 N** at gait-neutral `x = 230 mm`
+(**115.6%** SKF `915 N`, `s0 = 0.865`; **101.7%** NSK `1,040 N`, `s0 = 0.983`;
+non-self-consistent `160 N` is `813-898 N`) and **1,461.2 N** at full forward
+stride `x = 330 mm` (non-self-consistent `160 N` is `1,039-1,128 N`, `123%` SKF /
+`108%` NSK), exceeding generic `670 N` (`218%`), branded SKF 61801-2RS1
+(`C0 = 915 N`, **159.7% of C0**, `s0 = 0.626`), branded NSK 6801DDU
+(`C0 = 1,040 N`, **140.5% of C0**, `s0 = 0.712`), AND drop-in full-complement
+Enduro `6801 LLU MAX` (`C0 = 1,272 N`, **114.9% of C0**, `s0 = 0.871`) — while
+even `6901-2RS` (`12x24x6`, `C0 = 1,460-1,470 N`) sits at `99.4-100.1%`
+(`s0 ~ 1.00`, zero shock margin)! Meanwhile the
 12 mm ab/ad shaft experiences **`39.06 N*m` (`230.2 MPa`)** at `x_front` under
 `345/0 + 160 N @ x = 330 mm` and **`53.63 N*m` (`316.1 MPa`)** under
 self-consistent `259.6 N`, so `bom/bom.csv` mandates **pre-hardened 4140 HT
 (28-32 HRC, `Sy >= 655 MPa`) or hardened 52100/SUJ2/CF53 (`Sy >= 700-1200 MPa`,
 `SF >= 2.06` at `316.1 MPa` and `SF >= 2.82` at `230.2 MPa`)** — never generic
 mild steel. Therefore 6801 bearings remain HELD with the
-hip blocks and carriers under D54/D59 pending owner choice of a drop-in
-full-complement `12x21x5` bearing (e.g., Enduro `6801 LLU MAX`, `C0 ~ 1,272 N`,
-pending `da` abutment check) or a CAD upgrade to `6901-2RS` (`12x24x6`,
-`C0 = 1,460-1,470 N`) / wider span / third bearing. After
+hip blocks and carriers under D54/D59 pending owner choice of a **third outboard
+bearing** or **wider bearing span**, a higher-C0 bearing upgrade in the redraw
+(e.g., `6001-2RSH` `12x28x8`, SKF `C0 = 2,360 N` -> `61.9%`, `s0 = 1.62`; twin
+paired front bearings; or `HK1212` drawn-cup needle `C0 = 7,350 N` on a hardened
+shaft + separate axial thrust bearing), or an explicit owner landing/torque cap
+(`160 N` -> `212.6 N` rope -> `900.6 N <= 915 N` SKF). After
 roping an ab/ad drive, before every session, and after any hard landing, turn
 the joint through +/-30 deg by hand: it must turn evenly, with no notch or
 rough spot. Then rock the carrier on its shaft up and down and side to side: no

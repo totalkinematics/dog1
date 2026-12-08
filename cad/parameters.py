@@ -482,6 +482,7 @@ BEARING_6801_INNER_LAND_D = 13.8    # SKF 61801-2RS1 max shaft abutment da_max =
 BEARING_6801_C0_GENERIC_N = 670.0   # unbranded/FBJ 6801-2RS static rating C0 (fails D50 landing; M4)
 BEARING_6801_C0_BRANDED_N = 915.0   # branded SKF 61801-2RS1 static rating C0 (M4 / OPUS-R5-3 / CARBON-R6-1)
 BEARING_6801_C0_NSK_N = 1040.0      # branded NSK 6801DDU / NTN 6801LLU static rating C0 (CARBON-R6-1 / OPUS-R6-1)
+BEARING_6801_C0_LLU_MAX_N = 1272.0  # Enduro 6801 LLU MAX full-complement 12x21x5 C0 (still 114.9% overloaded at governing 1,461.2 N; OPUS-R7-1)
 BEARING_6704 = (20.0, 27.0, 4.0)    # hip pitch coaxial drums
 BEARING_6705 = (25.0, 32.0, 4.0)    # hip pitch shaft in leg core
 
@@ -652,7 +653,6 @@ SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 6
 # Small drum shaft fit and outboard support (decisions D14). Built from the
 # motor end: hub (+ SMALL_DRUM_B_HUB_EXT on joint B), flange, core, flange, boss.
 SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
-SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # historical blind 5 mm bore depth (all 12 drums now carry full-length 8.00 mm H7-reamed bonded 8x5 mm 304 SS sleeves; NEON-R6-3)
 SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # max open 5 mm ID depth inside 8x5 steel sleeve (1.05 mm inboard of cross hole); standard D36 path (a) 12 mm shaft engages SMALL_DRUM_SHAFT_ENGAGE = 7.0 mm (OPUS-R4-3)
 SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # bonded 8 mm OD x 5 mm ID seamless 304 SS reinforcement sleeve (17.5 mm on Drum A, 35.5 mm on Drum B; NEON-R4-4/CARBON-R4-2/NEON-R6-3)
 SMALL_DRUM_B_SLEEVE_ID = 5.0

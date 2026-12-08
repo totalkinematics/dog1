@@ -118,7 +118,9 @@ drums and four carriers are all different.
   each crank elbow and front distal knee, D46), 8x **branded SKF 61801-2RS1 or
   NSK 6801DDU** (`C0 = 915-1040 N`, two per hip boss — never unbranded 670 N C0
   bearings; HELD from ordering with hip blocks/carriers until D54/D59 settles
-  the full-stride `x = 330 mm` `1,128 N` landing C0 margin), 12x 693 (small drum
+  the governing D50 self-consistent `259.6 N` landing C0 margin: `1,058 N` at
+  `x = 230 mm` and `1,461 N` at full-stride `x = 330 mm`, `159.7%` SKF /
+  `140.5%` NSK / `114.9%` `6801 LLU MAX`), 12x 693 (small drum
   outboard supports). Press them square
   with a vice and a socket on the outer ring only.
 - **Shafts and pitch-shaft spacers:** cut four 20 mm pitch shafts to

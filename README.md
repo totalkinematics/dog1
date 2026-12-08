@@ -130,10 +130,18 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
 - **Check 6 steps.** `--steps 5000` at the 1 ms timestep is 5 s, and 5 m in
   5 s needs 1.0 m/s, above the gait limit. The run uses 15000 steps; every
   criterion is unchanged (D28).
-- **Check 7 range.** The clash sweeps cover the poses the firmware allows: the
-  per-joint +/-30/60/60 deg ranges cut down by the coupled 5-bar limits (D12)
-  and the toward-centre limit (D19). The full independent +/-60 deg square
-  contains crossed and inverted leg poses that no build could clear.
+- **Check 7 range.** The clash sweeps and the firmware's `jointPoseAllowed`
+  guard are **per-leg**: they cover the per-joint +/-30/60/60 deg ranges cut
+  down by the coupled 5-bar limits (D12) and the toward-centre limit (D19),
+  clearing the torso, battery cradle, and same-side front/rear (`FL`/`BL`)
+  legs across every allowed pose, and clearing contralateral left/right
+  (`FL`/`FR`, `BL`/`BR`) legs by >= 68 mm across the full **Stand**/**Trot**
+  gait + CoM-shift workspace (`cad/build_battery.py`). Simultaneous inward
+  adduction of both left and right legs past ~-23 deg ab/ad (-28.9 deg at zero
+  pitch) in **Joint** slider mode is not blocked by `jointPoseAllowed` and can
+  collide across the sagittal midline (`docs/safety.md` section 3). The full
+  independent +/-60 deg square contains crossed and inverted leg poses that no
+  build could clear.
 - **Check 5/8 video.** JPEG frames over WebSocket, not H.264 over WebRTC (D25).
 
 ### What cannot be checked on this Mac

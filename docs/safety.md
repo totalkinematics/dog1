@@ -66,10 +66,13 @@ switch within reach during every test.
 
 **It limits:**
 
-- **Joint poses.** Every target, from the gait or from the joint sliders,
-  passes the joint guard: the per-joint ranges, the coupled 5-bar limits (D12)
-  and the toward-centre limit (D19). A pose outside them is rejected and the
-  leg holds its last allowed target.
+- **Joint poses (per-leg).** Every target, from the gait or from the joint
+  sliders, passes the per-leg joint guard (`jointPoseAllowed`): the per-joint
+  ranges, the coupled 5-bar limits (D12) and the toward-centre limit (D19). A
+  pose outside them is rejected and the leg holds its last allowed target. This
+  clears the torso, battery cradle, and same-side front/rear legs in every
+  allowed pose, and keeps contralateral left/right legs >= 68 mm apart across
+  the full **Stand** and **Trot** gait workspace (`cad/build_battery.py`).
 - **Joint speed.** Targets move at no more than **15 rad/s** at the joint.
 - **Arming.** The legs start from where they are and move to their first
   target at no more than **1 rad/s**; the gait waits until every leg is
@@ -104,6 +107,16 @@ switch within reach during every test.
   (about +/-6.75 deg, D24). It does not see sideways, backward, low
   objects close to the feet, glass, or thin legs of furniture, and backing and
   turning are never blocked. It is a convenience, not a safety system.
+- **Prevent contralateral left-right leg collisions in Joint mode.** The joint
+  guard (`jointPoseAllowed`) checks each leg independently. In **Joint** slider
+  mode, commanding both left and right legs (`FL` + `FR` or `BL` + `BR`) inward
+  past **-23 deg** ab/ad at extended pitch (**-28.9 deg** even at zero pitch)
+  drives their contralateral front distal links, 6 x 30 mm knee dowel pins (and
+  feet at extended pitch) across the sagittal midline (`y = 0`) into each other.
+  `Stand` and `Trot` IK keep >= 68 mm contralateral clearance across the full
+  gait + CoM-shift workspace, so keep at least one side outward of -23 deg when
+  using Joint sliders. Note also that `sim/model.py` disables leg-to-leg contact,
+  so the simulator lets contralateral legs pass through each other silently.
 - **Detect people.** Nothing on the robot detects a hand in a leg.
 - **Survive bad calibration.** The limits are only as good as the joint zeros,
   and the zeros only hold if the power-up pose was kept (section 5). An

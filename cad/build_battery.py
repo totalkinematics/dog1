@@ -226,6 +226,172 @@ def same_side_leg_gap() -> float:
     return (P.BODY_LENGTH / 2 + f_min) - (-P.BODY_LENGTH / 2 + r_max)
 
 
+def _planar_pose(qa: float, qb: float):
+    """Planar 5-bar forward kinematics (matching firmware/src/kinematics.cpp & sim/model.py)."""
+    c, d, m = P.LEG_UPPER_LINK_C, P.LEG_LOWER_LINK_D, P.FOOT_BALL_OFFSET_M
+    h = math.radians(P.zero_pose_crank_half_angle_deg())
+    ea = np.array([c * math.sin(h + qa), -c * math.cos(h + qa)])
+    eb = np.array([c * math.sin(-h + qb), -c * math.cos(-h + qb)])
+    span = eb - ea
+    dist = float(np.linalg.norm(span))
+    hh = math.sqrt(max(0.0, d * d - 0.25 * dist * dist))
+    mid = 0.5 * (ea + eb)
+    n = np.array([-span[1], span[0]]) / dist
+    k1, k2 = mid + hh * n, mid - hh * n
+    k = k1 if float(np.linalg.norm(k1)) > float(np.linalg.norm(k2)) else k2
+    el = (k - eb) / d
+    en = np.array([-el[1], el[0]])
+    phi = math.radians(P.FOOT_ANGLE_PHI)
+    f = k + m * math.cos(phi) * el + m * math.sin(phi) * en
+    return ea, eb, k, f
+
+
+def _ik_front_left(fx: float, fy: float, fz: float):
+    """Exact inverse kinematics for FL (matching firmware/src/kinematics.cpp)."""
+    c, d, m = P.LEG_UPPER_LINK_C, P.LEG_LOWER_LINK_D, P.FOOT_BALL_OFFSET_M
+    zh = math.radians(P.zero_pose_crank_half_angle_deg())
+    phi = math.radians(P.FOOT_ANGLE_PHI)
+    foot_alpha = math.atan2(m * math.sin(phi), d + m * math.cos(phi))
+    foot_reach = math.sqrt(d * d + m * m + 2.0 * d * m * math.cos(phi))
+
+    def _wrap(a: float) -> float:
+        return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+    def _crank(u: float, w: float, reach: float, branch: float):
+        r = math.hypot(u, w)
+        if r <= 1e-3:
+            return None
+        cg = (c * c + r * r - reach * reach) / (2.0 * c * r)
+        if not (-1.0 <= cg <= 1.0):
+            return None
+        return math.atan2(u, -w) + branch * math.acos(cg)
+
+    dx = fx - 0.5 * P.BODY_LENGTH
+    dy = fy - P.ABAD_AXIS_Y
+    dz = fz - P.ABAD_AXIS_Z
+    lat = P.FOOT_ABAD_OFFSET
+    r2 = dy * dy + dz * dz - lat * lat
+    if r2 <= 1.0:
+        return None
+    w = -math.sqrt(r2)
+    abad = _wrap(math.atan2(dz, dy) - math.atan2(w, lat))
+    tb = _crank(dx, w, foot_reach, -1.0)
+    if tb is None:
+        return None
+    ebu, ebw = c * math.sin(tb), -c * math.cos(tb)
+    tu, tw = dx - ebu, w - ebw
+    tl = math.hypot(tu, tw)
+    ca, sa = math.cos(-foot_alpha), math.sin(-foot_alpha)
+    elu, elw = (ca * tu - sa * tw) / tl, (sa * tu + ca * tw) / tl
+    ku, kw = ebu + elu * d, ebw + elw * d
+    ta = _crank(ku, kw, d, 1.0)
+    if ta is None:
+        return None
+    return abad, _wrap(ta - zh), _wrap(tb + zh)
+
+
+def contralateral_gait_leg_gap() -> tuple[float, str]:
+    """Minimum bilateral Y gap (mm) between contralateral left/right legs (FL-FR, identically BL-BR by mirror
+    symmetry) across the entire Stand/Trot gait + CoM-shift cylinder (hypot(ox, oy) <= GAIT_STEP_HALF_MAX = 100 mm,
+    dz in [0, GAIT_STEP_HEIGHT = 40] mm; CARBON-R7-1). Uses 2 * min_inboard_y of the left leg (oriented link cross-
+    section + 40 mm foot ball), which is exact for opposing-phase sideways trot and conservative for shared CoM shift."""
+    nx = 0.5 * P.BODY_LENGTH + P.GAIT_FOOT_NEUTRAL_OFFSET_X
+    ny = P.ABAD_AXIS_Y + P.FOOT_ABAD_OFFSET
+    nz = -P.STANDING_HEIGHT_NOM + P.FOOT_BALL_DIAMETER / 2.0
+    lt, hw = P.LINK_THICK, P.LINK_WIDTH / 2.0
+    ya = P.ABAD_AXIS_Y
+    t_seg = np.linspace(0.0, 1.0, 9)
+    min_y, who = 1e9, "none"
+    for r_frac in np.linspace(0.0, 1.0, 11):
+        r_xy = float(r_frac) * P.GAIT_STEP_HALF_MAX
+        n_ang = 1 if r_frac == 0.0 else 36
+        for th in np.linspace(0.0, 2.0 * math.pi, n_ang, endpoint=False):
+            ox, oy = r_xy * math.cos(float(th)), r_xy * math.sin(float(th))
+            for dz in np.linspace(0.0, P.GAIT_STEP_HEIGHT, 9):
+                res = _ik_front_left(nx + ox, ny + oy, nz + float(dz))
+                if res is None:
+                    continue
+                abad, qa, qb = res
+                if (abs(math.degrees(abad)) > P.ABAD_RANGE_DEG
+                        or not P.joint_pose_allowed(math.degrees(qa), math.degrees(qb), "front")):
+                    continue
+                ea, eb, k, f = _planar_pose(qa, qb)
+                ca, sa = math.cos(abad), math.sin(abad)
+                y_ext = (lt / 2.0) * abs(ca) + hw * abs(sa)
+                for name, p0, p1, yc in (
+                    ("crank A", np.zeros(2), ea, P.CRANK_A_Y0 + lt / 2.0),
+                    ("front distal link", ea, k, P.DISTAL_FRONT_Y0 + lt / 2.0),
+                    ("crank B", np.zeros(2), eb, P.CRANK_B_Y0 + lt / 2.0),
+                    ("rear distal link", eb, k, P.DISTAL_REAR_Y0 + lt / 2.0),
+                    ("foot arm", k, f, P.DISTAL_REAR_Y0 + lt / 2.0),
+                ):
+                    ws = p0[1] + t_seg * (p1[1] - p0[1])
+                    y_in = float((ya + (yc - ya) * ca - ws * sa - y_ext).min())
+                    if y_in < min_y:
+                        min_y = y_in
+                        who = f"{name} @ abad {math.degrees(abad):+.1f} deg (ox={ox:+.0f}, oy={oy:+.0f}, dz={dz:.0f})"
+                y_foot = ya + (P.FOOT_CENTRE_Y - ya) * ca - float(f[1]) * sa - P.FOOT_BALL_DIAMETER / 2.0
+                if y_foot < min_y:
+                    min_y = y_foot
+                    who = f"foot ball @ abad {math.degrees(abad):+.1f} deg (ox={ox:+.0f}, oy={oy:+.0f}, dz={dz:.0f})"
+    return 2.0 * min_y, who
+
+
+def contralateral_joint_mode_midline_clearance() -> dict[str, float]:
+    """Quantify single-leg sagittal midline (y = 0) clearance across all per-leg firmware-allowed Joint-mode poses
+    (D12 + D19 x ab/ad in [-30, 0] deg; CARBON-R7-1). Negative min_y means simultaneous contralateral inward adduction
+    (FL+FR or BL+BR in Joint slider mode) collides across y = 0."""
+    lt, hw = P.LINK_THICK, P.LINK_WIDTH / 2.0
+    ya = P.ABAD_AXIS_Y
+    groups = _leg_groups("front")
+    ea0, eb0, k0, f0 = _planar_pose(0.0, 0.0)
+    t_seg = np.linspace(0.0, 1.0, 9)
+    zero_segs = (
+        ("crank A", np.zeros(2), ea0, P.CRANK_A_Y0 + lt / 2.0),
+        ("front distal link", ea0, k0, P.DISTAL_FRONT_Y0 + lt / 2.0),
+        ("crank B", np.zeros(2), eb0, P.CRANK_B_Y0 + lt / 2.0),
+        ("rear distal link", eb0, k0, P.DISTAL_REAR_Y0 + lt / 2.0),
+        ("foot arm", k0, f0, P.DISTAL_REAR_Y0 + lt / 2.0),
+    )
+
+    def _min_y_zero(abad_deg: float) -> float:
+        a = math.radians(abad_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        y_ext = (lt / 2.0) * abs(ca) + hw * abs(sa)
+        best = ya + (P.FOOT_CENTRE_Y - ya) * ca - float(f0[1]) * sa - P.FOOT_BALL_DIAMETER / 2.0
+        for _n, p0, p1, yc in zero_segs:
+            ws = p0[1] + t_seg * (p1[1] - p0[1])
+            best = min(best, float((ya + (yc - ya) * ca - ws * sa - y_ext).min()))
+        return best
+
+    def _min_y_all(abad_deg: float) -> float:
+        a = math.radians(abad_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        y_ext_link = (lt / 2.0) * abs(ca) + hw * abs(sa)
+        best = 1e9
+        for name, uw, yc, r in groups:
+            y_ext = r if name == "foot ball" else y_ext_link
+            best = min(best, float((ya + (yc - ya) * ca - uw[:, 1] * sa - y_ext).min()))
+        return best
+
+    def _bisect_zero_crossing(fn) -> float:
+        lo, hi = -P.ABAD_RANGE_DEG, 0.0
+        for _ in range(30):
+            mid = 0.5 * (lo + hi)
+            if fn(mid) < 0.0:
+                lo = mid
+            else:
+                hi = mid
+        return hi
+
+    return {
+        "zero_pitch_abad_neg30_min_y_mm": _min_y_zero(-P.ABAD_RANGE_DEG),
+        "all_allowed_abad_neg30_min_y_mm": _min_y_all(-P.ABAD_RANGE_DEG),
+        "max_safe_inward_abad_zero_pitch_deg": _bisect_zero_crossing(_min_y_zero),
+        "max_safe_inward_abad_all_allowed_deg": _bisect_zero_crossing(_min_y_all),
+    }
+
+
 def standing_stride() -> dict[str, tuple[float, float, bool]]:
     """Foot x range (relative to the hip) at the nominal standing depth per end,
     and whether +/-GAIT_STEP_HALF_MAX about the gait neutral point fits (D19)."""
@@ -300,6 +466,10 @@ def design_checks(cradle: cq.Workplane) -> dict[str, bool]:
     checks[f"same-side front and rear legs clear by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm in x"] = (
         same_side_leg_gap() >= P.CRADLE_LEG_CLEARANCE_MIN
     )
+    contra_gap, _contra_who = contralateral_gait_leg_gap()
+    checks[f"contralateral left/right legs clear by >= {P.CRADLE_LEG_CLEARANCE_MIN} mm across Stand/Trot gait workspace"] = (
+        contra_gap >= P.CRADLE_LEG_CLEARANCE_MIN
+    )
     for end, (_lo, _hi, fits) in standing_stride().items():
         checks[f"{end} legs reach +/-{P.GAIT_STEP_HALF_MAX:.0f} mm about the gait neutral point"] = fits
     return checks
@@ -319,6 +489,11 @@ if __name__ == "__main__":
     print(f"lowest torso part at nominal height: {P.STANDING_HEIGHT_NOM + torso_lowest_z():.1f} mm "
           f"(min {P.TORSO_GROUND_CLEARANCE_MIN:.0f}); leg workspace clearance to the cradle: {clear:+.1f} mm ({who})")
     print(f"same-side front/rear leg x gap: {same_side_leg_gap():+.1f} mm")
+    contra_gap, contra_who = contralateral_gait_leg_gap()
+    mid_clr = contralateral_joint_mode_midline_clearance()
+    print(f"contralateral left/right leg y gap across Stand/Trot gait workspace: {contra_gap:+.1f} mm ({contra_who}); "
+          f"Joint-mode midline crossing past abad {mid_clr['max_safe_inward_abad_all_allowed_deg']:+.1f} deg "
+          f"({mid_clr['max_safe_inward_abad_zero_pitch_deg']:+.1f} deg at zero pitch)")
     for end, (lo, hi, _fits) in standing_stride().items():
         c = (1 if end == "front" else -1) * P.GAIT_FOOT_NEUTRAL_OFFSET_X
         print(f"{end} foot x at standing depth: {lo:+.0f}..{hi:+.0f} mm; gait needs "
