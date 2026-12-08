@@ -4,6 +4,7 @@
 // from the Pi 4 and trot gait (D23), IMU centre of mass shift, range sensor
 // obstacle stop and foot contact (D24).
 #include <Arduino.h>
+#include <cmath>
 #include <math.h>
 
 #include "board_pins.h"
@@ -60,6 +61,10 @@ constexpr uint16_t kCanReadsPerPass = 64;
 constexpr uint16_t kLinkBytesPerPass = 256;
 constexpr uint32_t kTofPollMs = 4u;
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
+// Teensy 4.1 Serial1 defaults to 64 B RX/TX rings, smaller than worst-case 74 B SLIP command
+// or 80 B SLIP telemetry frames (w4-dog1-fw-main M8). Expand both >= 256 B before begin().
+uint8_t gLinkRxBuf[256];
+uint8_t gLinkTxBuf[256];
 
 dog1::Supervisor gSupervisor(pr::COMMAND_TIMEOUT_MS, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
 dog1::DriverJoint gJoint[dog1::kNodeCount];  // reads and commands, one conversion each way (D43)
@@ -266,11 +271,17 @@ bool imuFresh(uint32_t now_ms) { return gImuTrack.fresh(gImuReady, now_ms); }
 // Every control tick, before the supervisor: body tilt and the largest joint
 // following error, which it turns into a fault (D45).
 void checkMotion(uint32_t now_ms) {
-  // Stale or missing IMU: the tilt is unknown, not level (Neon review 2026-12-02, C31).
-  // fmaxf hands back the other operand when one is NaN: an axis that is not a number makes the tilt unknown
-  // (Neon re-check 2026-12-02, dog1-code-2 F3).
-  const bool readable = imuFresh(now_ms) && gRoll == gRoll && gPitchUp == gPitchUp;
-  const float tilt = readable ? fmaxf(fabsf(gRoll), fabsf(gPitchUp)) : NAN;
+  // Stale, missing, or non-finite IMU: tilt is unknown, not level (C31, R16).
+  // Use true 3D inclination acosf(cosf(roll) * cosf(pitch)) so diagonal tilts (e.g. 33/33 deg = 45.3 deg)
+  // cannot slip past TILT_FAULT_DEG (45 deg) as L_inf max(|roll|, |pitch|) allowed (w4-dog1-fw-main M3).
+  const bool readable = imuFresh(now_ms) && std::isfinite(gRoll) && std::isfinite(gPitchUp);
+  float cosTilt = 1.0f;
+  if (readable) {
+    cosTilt = cosf(gRoll) * cosf(gPitchUp);
+    if (cosTilt > 1.0f) cosTilt = 1.0f;
+    if (cosTilt < -1.0f) cosTilt = -1.0f;
+  }
+  const float tilt = readable ? acosf(cosTilt) : NAN;
   float worst = 0.0f;
   uint8_t worst_node = 0;
   if (gMode == Mode::Active || gMode == Mode::Holding) {
@@ -410,12 +421,24 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
       gLastIdleMs = now_ms;
       break;
     case Mode::Fault:
-      gOutCount = 0;  // what still waits (a clear, Idle, targets) is superseded: nothing may follow the e-stops
+      // Abort pending CAN TX frames and drop queued outbox frames so stale Clear_Errors / ClosedLoop
+      // cannot trail or overtake estopAll() (w4-dog1-fw-main M1, R16).
+      dog1::canhw::abortTx();
+      gOutCount = 0;
+      gPacer.aborted(now_us);
       estopAll();
       gLastEstopMs = now_ms;
       break;
     case Mode::Holding:
       break;
+  }
+}
+
+void syncMode(uint32_t now_ms) {
+  const Mode m = gSupervisor.mode();
+  if (m != gMode) {
+    onModeChange(gMode, m, now_ms);
+    gMode = m;
   }
 }
 
@@ -489,7 +512,10 @@ bool gaitSelfTest() {
 }  // namespace
 
 void setup() {
-  Serial.begin(115200);
+  // Teensy 4.1 initializes USB CDC early at startup; omit USB CDC begin so boot never blocks
+  // 750-2000 ms waiting for a PC host before CAN/Idle setup runs (R16).
+  Serial1.addMemoryForRead(gLinkRxBuf, sizeof(gLinkRxBuf));
+  Serial1.addMemoryForWrite(gLinkTxBuf, sizeof(gLinkTxBuf));
   Serial1.begin(pr::LINK_BAUD);
   for (uint8_t i = 0; i < dog1::kNodeCount; ++i) {
     gIqMeasured[i] = 0.0f;
@@ -521,18 +547,18 @@ void loop() {
 
   od::Frame f{};
   for (uint16_t n = 0; n < kCanReadsPerPass && dog1::canhw::read(f); ++n) handleFrame(f, nowMs);
+  // Immediately sync gMode if handleFrame() tripped gSupervisor.onTurnLost() (w4-dog1-fw-main M2).
+  syncMode(nowMs);
   readLink(nowMs);
 
   if (nowUs - lastCtrl >= kCtrlPeriodUs) {
     lastCtrl = nowUs;
+    // Poll IMU before checkMotion()/update() so safety checks and senseTick() see the same fresh sample (M4).
+    pollImu(nowMs);
     checkArmPose();
     checkMotion(nowMs);
-    const Mode m = gSupervisor.update(nowMs);
-    if (m != gMode) {
-      onModeChange(gMode, m, nowMs);
-      gMode = m;
-    }
-    pollImu(nowMs);
+    (void)gSupervisor.update(nowMs);
+    syncMode(nowMs);
     senseTick(nowMs);
     if (gMode == Mode::Active) controlTick(nowMs);
   }
@@ -541,11 +567,11 @@ void loop() {
     pollTof(nowMs);
   }
   flushOutbox();
-  // Closed loop goes once every target has left the transmit path, not at a fixed delay: frames queued before the
-  // arming could hold the targets past it, and a request in a mailbox beside its node's target overtakes it (CAN
-  // arbitration: 0x07 before 0x0C; dog1-code-6 F2).
+  // Closed loop goes once every target has physically cleared the CAN TX path (gOutCount == 0,
+  // pacer drained, and canhw::txIdle()), so CLOSED_LOOP can never overtake Set_Input_Pos (dog1-code-6 F2, R16).
   if (gClosedLoopPending && (gMode == Mode::Active || gMode == Mode::Holding) &&
-      static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0 && gOutCount == 0 && gPacer.queued(micros()) <= 0.0f) {
+      static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0 && gOutCount == 0 && gPacer.queued(micros()) <= 0.0f &&
+      dog1::canhw::txIdle()) {
     gClosedLoopPending = false;
     setAllAxes(od::kClosedLoop);
   }

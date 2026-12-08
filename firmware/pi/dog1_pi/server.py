@@ -33,7 +33,7 @@ from websockets.exceptions import ConnectionClosed
 
 from . import config
 from .camera import LatestFrame
-from .link import FLAG_ENABLE, FLAG_RESUME, SlipDecoder, Telemetry
+from .link import FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME, SlipDecoder, Telemetry
 from .protocol import command_from_json
 
 log = logging.getLogger("dog1_pi")
@@ -48,10 +48,13 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 class Bridge:
     def __init__(self, frames: LatestFrame, serial_fd: int | None, info: dict, token: str | None = None,
-                 reopen=None) -> None:
+                 reopen=None, owns_fd: bool = True) -> None:
+        if token is not None and not token:
+            raise ValueError("token must be None or a non-empty string")
         self.frames = frames
         self.token = token
         self.fd = serial_fd
+        self.owns_fd = owns_fd
         self.info = dict(info)
         self.decoder = SlipDecoder()
         self.controls: set[ServerConnection] = set()
@@ -64,6 +67,7 @@ class Bridge:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.tx: deque[tuple[int, bytes]] = deque()  # (flags, frame) not yet started
         self.tx_buf = bytearray()                    # the rest of the frame being written
+        self._reader = False
         self._writer = False
         self._retry: asyncio.TimerHandle | None = None
         self._demoted: tuple[ServerConnection | None, float] = (None, 0.0)
@@ -72,16 +76,20 @@ class Bridge:
         self.loop = loop
         if self.fd is not None:
             loop.add_reader(self.fd, self._on_serial)
+            self._reader = True
 
     def detach(self, loop: asyncio.AbstractEventLoop) -> None:
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
         if self.fd is not None:
-            loop.remove_reader(self.fd)
+            if self._reader:
+                loop.remove_reader(self.fd)
+                self._reader = False
             if self._writer:
                 loop.remove_writer(self.fd)
                 self._writer = False
+        self.loop = None
 
     def _on_serial(self) -> None:
         try:
@@ -118,13 +126,16 @@ class Bridge:
         fd, self.fd = self.fd, None
         if fd is not None:
             if self.loop is not None:
-                self.loop.remove_reader(fd)
+                if self._reader:
+                    self.loop.remove_reader(fd)
                 if self._writer:
                     self.loop.remove_writer(fd)
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            if self.owns_fd:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        self._reader = False
         self._writer = False
         self.tx.clear()
         self.tx_buf.clear()
@@ -142,7 +153,9 @@ class Bridge:
             self._retry = self.loop.call_later(delay, self._try_reopen, delay)
             return
         self.fd = fd
+        self.owns_fd = True
         self.loop.add_reader(fd, self._on_serial)
+        self._reader = True
         log.info("serial link back")
 
     def _write(self, data: bytes, flags: int) -> None:
@@ -191,15 +204,31 @@ class Bridge:
         if self.token is None:
             # Loopback with no token: a web page open in the operator's browser could otherwise open /control.
             # Browsers always send Origin; refuse one that is not loopback (Neon review 2026-12-02, M25).
-            origin = request.headers.get("Origin")
-            if origin is not None:
+            # Use get_all() / catch LookupError so duplicate Origin headers return 403 instead of 500 (OPUS-R15-9).
+            try:
+                if hasattr(request.headers, "get_all"):
+                    origins = request.headers.get_all("Origin")
+                else:
+                    raw_origin = request.headers.get("Origin")
+                    origins = [] if raw_origin is None else [raw_origin]
+            except LookupError:
+                return connection.respond(HTTPStatus.FORBIDDEN, "multiple origin headers not allowed\n")
+            if len(origins) > 1:
+                return connection.respond(HTTPStatus.FORBIDDEN, "multiple origin headers not allowed\n")
+            if origins:
                 try:
-                    parts = urlsplit(origin)
+                    parts = urlsplit(origins[0])
                     host = parts.hostname
                     _ = parts.port
                 except ValueError:
+                    parts = None
                     host = None
-                if host not in LOOPBACK_HOSTS:
+                if (
+                    parts is None
+                    or parts.scheme not in ("http", "https")
+                    or host not in LOOPBACK_HOSTS
+                    or any((parts.username, parts.password, parts.path, parts.query, parts.fragment))
+                ):
                     return connection.respond(HTTPStatus.FORBIDDEN, "origin not allowed without a token\n")
             return None
         try:
@@ -207,7 +236,7 @@ class Bridge:
         except ValueError:
             query = ""
         sent = parse_qs(query).get("token", [""])[0]
-        if hmac.compare_digest(sent.encode(), self.token.encode()):
+        if sent and hmac.compare_digest(sent.encode(), self.token.encode()):
             return None
         return connection.respond(HTTPStatus.FORBIDDEN, "token required\n")
 
@@ -224,22 +253,33 @@ class Bridge:
             pass
 
     async def _video(self, ws: ServerConnection) -> None:
-        # Wait for the next frame or the client going away, whichever comes first.
-        # Waiting on frames alone leaves the handler stuck forever once frames stop,
-        # and that blocks server shutdown (found by the D30 camera test).
-        closed = asyncio.ensure_future(ws.wait_closed())
+        # Wait for the next frame or an incoming message / disconnect, whichever comes first.
+        # Keep draining ws.recv() — including while closing on a read-only violation — so a burst of
+        # >= max_queue client frames cannot leave transport.pause_reading() blocking the CLOSE reply
+        # or hanging server.wait_closed() (D30, MAJOR-5).
+        rx = asyncio.ensure_future(ws.recv())
         seq = 0
         try:
             while True:
                 nxt = asyncio.ensure_future(self.frames.next(seq))
-                done, _ = await asyncio.wait({nxt, closed}, return_when=asyncio.FIRST_COMPLETED)
-                if nxt not in done:
+                done, _ = await asyncio.wait({nxt, rx}, return_when=asyncio.FIRST_COMPLETED)
+                if rx in done:
                     nxt.cancel()
+                    if not rx.cancelled() and rx.exception() is None:
+                        closer = asyncio.ensure_future(ws.close(1008, "video is read-only"))
+                        try:
+                            async for _ in ws:
+                                pass
+                        except ConnectionClosed:
+                            pass
+                        await closer
                     return
                 seq, frame = nxt.result()
                 await ws.send(frame)
         finally:
-            closed.cancel()
+            rx.cancel()
+            if rx.done() and not rx.cancelled():
+                rx.exception()
 
     def _hello(self, driver: bool, has_driver: bool) -> str:
         return json.dumps({"type": "hello", **self.info, "driver": driver, "has_driver": has_driver})
@@ -266,8 +306,8 @@ class Bridge:
                     self.stats["rejected"] += 1
                     continue
                 viewer = self.driver is not ws
-                if viewer and cmd.flags & (FLAG_ENABLE | FLAG_RESUME):
-                    continue  # a viewer cannot drive or resume Holding
+                if viewer and cmd.flags & (FLAG_ENABLE | FLAG_RESUME | FLAG_CLEAR_FAULT):
+                    continue  # a viewer may only send a plain stop (enable/resume/clear_fault all off; CARBON-R15-2)
                 if not viewer and cmd.flags & FLAG_ENABLE:
                     # Once the new driver arms, the old one's stop must take over again, or the new driver's next
                     # enable re-arms on the supervisor's edge (Neon re-check 2026-12-02, dog1-code-7 R1).
@@ -287,6 +327,7 @@ class Bridge:
                 self._demoted = (None, 0.0)
             if self.driver is ws:
                 self.driver = None
+                self._demoted = (None, 0.0)  # allow a demoted client to reclaim cleanly once no driver remains (OPUS-R15-10)
                 # Do NOT auto-promote a passive viewer: its disarmed keepalive would send enable=False within
                 # 50 ms and drop an armed robot to limp Idle instead of D22 closed-loop Holding (NEON-4).
                 if self.controls:
@@ -311,7 +352,13 @@ class Bridge:
 
 
 async def start_server(bridge: Bridge, host: str, port: int):
-    """Attach the serial reader and start serving. Port 0 picks a free port."""
-    bridge.attach(asyncio.get_running_loop())
-    return await serve(bridge.handler, host, port, process_request=bridge.check_token,
-                       max_size=config.MAX_MESSAGE_BYTES, compression=None)
+    """Bind the WebSocket server first, then attach the serial reader (OPUS-R15-11). Port 0 picks a free port."""
+    server = await serve(bridge.handler, host, port, process_request=bridge.check_token,
+                         max_size=config.MAX_MESSAGE_BYTES, compression=None)
+    try:
+        bridge.attach(asyncio.get_running_loop())
+    except BaseException:
+        server.close()
+        await server.wait_closed()
+        raise
+    return server

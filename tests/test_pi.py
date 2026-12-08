@@ -507,3 +507,131 @@ def test_malformed_control_messages_are_dropped_and_counted_without_closing_sock
                 os.close(f)
 
     asyncio.run(body())
+
+
+def test_r16_protocol_strict_bool_flags_and_server_hardening():
+    """Council R15 / R16 (OPUS-R15-8, OPUS-R15-9, OPUS-R15-10, OPUS-R15-11, CARBON-R15-2):
+    (1) Non-bool enable/resume/clear_fault values raise ValueError instead of turning into disarm/takeover.
+    (2) Non-driver viewer clear_fault=True is dropped without writing or taking over driver.
+    (3) Bridge(..., token='') raises ValueError rather than disabling auth & Origin checks.
+    (4) Bridge._video() drains/rejects client frames without wedging max_queue or hanging wait_closed().
+    (5) Disconnecting the promoted driver clears _demoted so the original driver re-acquires immediately.
+    (6) Bridge(owns_fd=False) never closes a borrowed fd on _lost(), and start_server() binds before
+        attaching the serial reader so a failed bind leaves no reader registered."""
+    import socket
+    from dog1_pi.protocol import command_from_json
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    # (1) OPUS-R15-8: strict bool check on enable, resume, clear_fault
+    for bad in (
+        {"type": "command", "enable": 1},
+        {"type": "command", "enable": 0},
+        {"type": "command", "enable": "true"},
+        {"type": "command", "enable": None},
+        {"type": "command", "resume": 1},
+        {"type": "command", "resume": "true"},
+        {"type": "command", "clear_fault": "yes"},
+        {"type": "command", "clear_fault": 1},
+    ):
+        with pytest.raises(ValueError):
+            command_from_json(bad, 0)
+
+    # (3) MAJOR-7: empty token rejected
+    with pytest.raises(ValueError):
+        Bridge(None, None, {}, token="")
+
+    async def body():
+        loop = asyncio.get_running_loop()
+
+        # (1b) & (2): Server-level viewer {"enable": 1} and {"clear_fault": True}
+        written = []
+        br = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        br._write = lambda data, flags: written.append(flags)
+        server = await start_server(br, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with connect(f"ws://127.0.0.1:{port}/control") as c1, connect(f"ws://127.0.0.1:{port}/control") as c2:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+                orig_driver = br.driver
+                await c2.send(json.dumps({"type": "command", "enable": 1}))
+                await c2.send(json.dumps({"type": "command", "enable": False, "clear_fault": True}))
+                await asyncio.sleep(0.08)
+                assert written == [], f"invalid/viewer command forwarded: {written}"
+                assert br.driver is orig_driver, "viewer hijacked driver"
+                assert br.stats["rejected"] == 1, br.stats
+
+            # (4) MAJOR-5: /video drains/rejects client frames and shuts down cleanly without hanging
+            async with connect(f"ws://127.0.0.1:{port}/video") as v:
+                try:
+                    for _ in range(25):
+                        await v.send(b"x" * 1024)
+                    await asyncio.wait_for(v.recv(), 2.0)
+                except ConnectionClosed as exc:
+                    assert exc.rcvd is None or exc.rcvd.code == 1008
+        finally:
+            server.close()
+            await asyncio.wait_for(server.wait_closed(), 2.0)
+            br.detach(loop)
+
+        # (5) OPUS-R15-10: c1 drives -> c2 stops & takes over -> c2 disconnects inside DEMOTED_GRACE_S -> c1 stops -> c1 is driver
+        written2 = []
+        br2 = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        br2._write = lambda data, flags: written2.append(flags)
+        server2 = await start_server(br2, "127.0.0.1", 0)
+        port2 = server2.sockets[0].getsockname()[1]
+        try:
+            async with connect(f"ws://127.0.0.1:{port2}/control") as c1:
+                assert json.loads(await c1.recv())["driver"] is True
+                async with connect(f"ws://127.0.0.1:{port2}/control") as c2:
+                    assert json.loads(await c2.recv())["driver"] is False
+                    await c2.send(json.dumps({"type": "command", "enable": False}))
+                    m1 = json.loads(await asyncio.wait_for(c1.recv(), 2))
+                    m2 = json.loads(await asyncio.wait_for(c2.recv(), 2))
+                    assert m1["driver"] is False and m2["driver"] is True
+                # c2 disconnected inside DEMOTED_GRACE_S; c1 hears has_driver: False
+                m_gone = json.loads(await asyncio.wait_for(c1.recv(), 2))
+                assert m_gone["driver"] is False and m_gone["has_driver"] is False
+                await c1.send(json.dumps({"type": "command", "enable": False}))
+                m_back = json.loads(await asyncio.wait_for(c1.recv(), 2))
+                assert m_back["driver"] is True and m_back["has_driver"] is True
+        finally:
+            server2.close()
+            await asyncio.wait_for(server2.wait_closed(), 2.0)
+            br2.detach(loop)
+
+        # (6a) OPUS-R15-11: borrowed fd (owns_fd=False) is NOT closed by Bridge._lost()
+        a, b = socket.socketpair()
+        try:
+            a_fd = a.fileno()
+            br3 = Bridge(LatestFrame(loop), a_fd, {"robot": "dog1"}, owns_fd=False)
+            br3.attach(loop)
+            br3._lost("simulated eof")
+            assert br3.fd is None
+            # The borrowed fd must still be open and owned by `a` (os.fstat succeeds, no double-close).
+            os.fstat(a_fd)
+            br3.detach(loop)
+        finally:
+            a.close()
+            b.close()
+
+        # (6b) OPUS-R15-11: failed start_server() bind leaves NO serial reader registered on loop
+        a2, b2 = socket.socketpair()
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = blocker.getsockname()[1]
+            br4 = Bridge(LatestFrame(loop), a2.fileno(), {"robot": "dog1"}, owns_fd=False)
+            with pytest.raises(OSError):
+                await start_server(br4, "127.0.0.1", busy_port)
+            # No reader was registered (remove_reader returns False).
+            assert loop.remove_reader(a2.fileno()) is False
+        finally:
+            blocker.close()
+            a2.close()
+            b2.close()
+
+    asyncio.run(body())

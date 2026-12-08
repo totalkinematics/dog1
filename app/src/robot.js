@@ -85,10 +85,13 @@ export class RobotLink extends EventTarget {
 
   // A client that is not the driver still sends a stop: the bridge forwards it and makes this client the
   // driver (Neon re-check 2026-12-02, dog1-code-4 F1: a second operator's Disarm never left the page).
+  // Non-drivers may never emit enable, resume, or clear_fault (CARBON-R15-2); driver status is passed
+  // to commandSource so viewer state is not mutated before dropping.
   sendNow() {
     if (!this.connected) return;
-    const cmd = this.commandSource();
-    if (!cmd || (!this.driver && (cmd.enable || cmd.resume))) return;
+    const isDriver = this.driver;
+    const cmd = this.commandSource(isDriver);
+    if (!cmd || (!isDriver && (cmd.enable || cmd.resume || cmd.clear_fault))) return;
     this.control.send(JSON.stringify(cmd));
     this.sent += 1;
   }
@@ -105,7 +108,9 @@ export class RobotLink extends EventTarget {
 
   #startSending() {
     this.#stopSending();
-    this.timer = setInterval(() => this.sendNow(), this.periodMs);
+    this.timer = setInterval(() => {
+      if (this.driver) this.sendNow();
+    }, this.periodMs);
   }
 
   #stopSending() {

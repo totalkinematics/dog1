@@ -66,8 +66,8 @@ class Controller:
         self.next_tof_ms = 0
         self.range_mm = 0.0
         self.rejected = 0
-        self.roll = 0.0
-        self.pitch_up = 0.0
+        self.roll = float("nan")
+        self.pitch_up = float("nan")
 
     def sense(self) -> None:
         self.roll, pitch = M.roll_pitch(self.data.sensor("imu_quat").data)
@@ -79,7 +79,7 @@ class Controller:
             # Cap at TOF_RANGE_MAX_MM (ST DS12385 Table 4 100 ms / 16x16 / 88% white datasheet
             # nominal ceiling; single-ray sim does not model 33 ms / 8x8 ROI signal loss on dark
             # floors or in bright ambient — update from docs/calibration.md section 6 bench check).
-            valid = r >= 0.0 and range_mm <= P.TOF_RANGE_MAX_MM
+            valid = math.isfinite(r) and r >= 0.0 and range_mm <= P.TOF_RANGE_MAX_MM
             self.range_mm = range_mm if valid else 0.0
             self.obstacle.on_reading(self.t_ms, valid, self.range_mm, self.pitch_up)
 

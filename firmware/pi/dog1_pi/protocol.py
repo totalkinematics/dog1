@@ -30,6 +30,13 @@ def _number(value) -> float:
     return num
 
 
+def _flag(msg: dict, name: str) -> bool:
+    value = msg.get(name, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a bool: {value!r}")
+    return value
+
+
 def command_from_json(msg: object, seq: int) -> Command:
     """Convert a client message to a link Command. Raises ValueError if malformed."""
     if not isinstance(msg, dict) or msg.get("type") != "command":
@@ -41,9 +48,9 @@ def command_from_json(msg: object, seq: int) -> Command:
     if not isinstance(joints, list) or len(joints) != JOINT_COUNT:
         raise ValueError("joints must be a list of 12 numbers")
     flags = (
-        (FLAG_ENABLE if msg.get("enable") is True else 0)
-        | (FLAG_CLEAR_FAULT if msg.get("clear_fault") is True else 0)
-        | (FLAG_RESUME if msg.get("resume") is True else 0)
+        (FLAG_ENABLE if _flag(msg, "enable") else 0)
+        | (FLAG_CLEAR_FAULT if _flag(msg, "clear_fault") else 0)
+        | (FLAG_RESUME if _flag(msg, "resume") else 0)
     )
     return Command(
         seq=seq & 0xFF,

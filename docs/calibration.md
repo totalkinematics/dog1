@@ -56,8 +56,10 @@ the board, and recovering it needs an ST-Link.
    to id 63 with no heartbeat; skip those two lines only if `odrv0.axis1` does not exist (the check stage reads
    axis1 only where it exists). The script also sets position control, passthrough input, CANSimple, 11-bit ids
    and the high-current motor type: all 0.5.1 defaults, set so a board changed by earlier bench work cannot pass
-   the check. The line before the encoder CS pin prints the board's own value: if it is not 7, set that value
-   back after this stage and save. The watchdog is not in this stage: it would stop the calibration in step 3,
+   the check. The line before the encoder CS pin prints the board's own value: if it is not 7 (say `N`),
+   re-run every stage (including `--stage check` in step 4) with `--cs-pin N` so settings and check both use
+   the board's factory CS pin (or set `N` back after this stage, save, and pass `--cs-pin N` to `--stage check`).
+   The watchdog is not in this stage: it would stop the calibration in step 3,
    which nothing feeds (D38). In the watchdog stage the timeout is set before the watchdog is enabled; 0.5.1's
    default timeout is 0 s, so the other order trips the axis at once.
 3. Reboot. Run the motor and encoder calibration with the motor unloaded (before the rope goes on):
@@ -76,7 +78,8 @@ the board, and recovering it needs an ST-Link.
    uv run python firmware/xdrive_config.py NODE --commissioning --stage check
    ```
 
-   A `False` is a setting that did not stick: fix it before the board goes on the robot. From here on the axis
+   If step 2 printed a factory `abs_spi_cs_gpio_pin` other than 7 (say `N`), pass `--cs-pin N` to `--stage check`
+   as well so the check matches the board's encoder chip-select pin. A `False` is a setting that did not stick: fix it before the board goes on the robot. From here on the axis
    goes idle 0.1 s after the last frame addressed to it. Any later re-calibration needs
    `odrv0.axis0.config.enable_watchdog = False` first (save, reboot), then this step again.
 5. Check on the bus that the board answers a `Get_Iq` (0x014) and an encoder estimates (0x009) remote frame and
@@ -269,10 +272,15 @@ stands on the floor.
    low-reflectance surfaces, place the robot at nominal stance over each target
    floor material (including dark carpet, matte tile, or asphalt) in direct
    sunlight or under a bright IR/halogen source:
-   - Log VL53L1X range status, measured range (mm), and signal rate for at
-     least **10 s** (confirming stable ~733–965 mm ground slant return).
-   - Require **100% `RangeValid`** returns and **obstacle stop: no** (any
-     signal dropout > 200 ms fails closed and blocks forward walking).
+   - Watch 50 Hz telemetry `range_mm` (the app's **Range** readout) and the
+     1 Hz USB serial line (`tof errors`, `tof bus clears`,
+     `firmware/src/usb_report.cpp`) for at least **10 s**, confirming a stable
+     ~733–965 mm ground slant return with no `range_mm == 0` (`—`) dropouts
+     (the driver accepts only `RangeValid` / status 9 with `stream_count != 0`
+     and zeroes `range_mm` otherwise).
+   - Require **0 `range_mm == 0` dropouts**, **0 `tof errors`**, and
+     **obstacle stop: no** for the full 10 s (any dropout > 200 ms fails closed
+     and blocks forward walking).
    - If returns fail or drop out, increase `TOF_TIMING_BUDGET_US` (and
      `TOF_PERIOD_MS` by at least budget + 4 ms) or widen `TOF_ROI_SPADS`,
      re-check D24's flat-ground geometry, and update `TOF_RANGE_MAX_MM` in

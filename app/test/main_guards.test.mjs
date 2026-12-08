@@ -642,3 +642,182 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   el("gait").value = "stand";
   el("gait").dispatchEvent(new Event("change"));
 });
+
+test("R16 (NEON-R15-1 / CARBON-R15-1 / OPUS-R15-6 f3): local Disarm resyncs immediately before idle telemetry and preserves post-Disarm edits", () => {
+  nowMs = 12000;
+  const ws = connectAsDriver();
+  const allZero = new Array(12).fill(0);
+  sendTelemetry(ws, "idle", { joints: allZero });
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  el("arm").click();
+  tickCommands(4);
+  assert.equal(window.dog1.arm.state, "on");
+
+  for (const armedMode of ["active", "holding"]) {
+    sendTelemetry(ws, armedMode, { joints: allZero });
+    el("j1").value = "45";
+    el("j1").dispatchEvent(new Event("input"));
+    el("j4").value = "-40";
+    el("j4").dispatchEvent(new Event("input"));
+    el("j5").value = "-40";
+    el("j5").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+    assert.equal(window.dog1.state.blocked[1], true);
+    assert.match(el("leg-FR-warn").textContent, /outside the joint limits: holding the last allowed pose/);
+
+    sentControl.length = 0;
+    // Click Disarm BEFORE any idle telemetry arrives.
+    el("disarm").click();
+    assert.deepEqual(window.dog1.state.legEdited, [false, false, false, false], `${armedMode}: legEdited must clear immediately`);
+    assert.deepEqual(window.dog1.state.blocked, [false, false, false, false], `${armedMode}: blocked must clear immediately after projection`);
+    assert.equal(el("leg-FR-warn").textContent, "", `${armedMode}: FR warn must clear immediately`);
+    assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001, `${armedMode}: FL sentJoints[1] stayed stale before idle: ${window.dog1.state.sentJoints[1]}`);
+    assert.equal(el("j1-value").textContent, "0.0°", `${armedMode}: FL j1 readout stayed stale before idle`);
+    assert.equal(el("j4-value").textContent, "0.0°", `${armedMode}: FR j4 readout stayed stale before idle`);
+    assert.equal(el("j5-value").textContent, "0.0°", `${armedMode}: FR j5 readout stayed stale before idle`);
+    assert.ok(sentControl.length >= 1, `${armedMode}: disarmNow must transmit immediately`);
+    const disarmCmd = sentControl[sentControl.length - 1];
+    assert.equal(disarmCmd.enable, false);
+    assert.ok(Math.abs(disarmCmd.joints[1]) < 0.001, `${armedMode}: Disarm packet carried stale FL joint target ${disarmCmd.joints[1]}`);
+
+    // Operator edits FL slider right after clicking Disarm, BEFORE delayed idle telemetry arrives.
+    el("j1").value = "15";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+    assert.ok(window.dog1.state.sentJoints[1] > 0.25);
+
+    // Delayed idle telemetry arrives -> MUST NOT clobber the post-Disarm edit!
+    sendTelemetry(ws, "idle", { joints: allZero });
+    assert.equal(window.dog1.state.legEdited[0], true, `${armedMode}: delayed idle clobbered post-Disarm edit`);
+    assert.ok(window.dog1.state.sentJoints[1] > 0.25, `${armedMode}: delayed idle overwrote post-Disarm sentJoints[1]`);
+    assert.equal(el("j1-value").textContent, "15.0°");
+
+    // Re-arm for next iteration.
+    el("arm").click();
+    tickCommands(4);
+  }
+});
+
+test("R16 (MAJOR-3 / OPUS-R15-6 f1): unexpected active|holding -> idle disarms arm and resets armed joint edits", () => {
+  nowMs = 14000;
+  const ws = connectAsDriver();
+  const allZero = new Array(12).fill(0);
+  sendTelemetry(ws, "idle", { joints: allZero });
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+
+  for (const armedMode of ["active", "holding"]) {
+    el("arm").click();
+    tickCommands(4);
+    assert.equal(window.dog1.arm.state, "on");
+    sendTelemetry(ws, armedMode, { joints: allZero });
+
+    el("j1").value = "40";
+    el("j1").dispatchEvent(new Event("input"));
+    el("j4").value = "-40";
+    el("j4").dispatchEvent(new Event("input"));
+    el("j5").value = "-40";
+    el("j5").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+    assert.equal(window.dog1.state.blocked[1], true);
+
+    // Unexpected transition to idle (remote Disarm or Teensy brownout/reset) with NO local disarm click.
+    sentControl.length = 0;
+    sendTelemetry(ws, "idle", { joints: allZero });
+    assert.equal(window.dog1.arm.state, "off", `${armedMode} -> idle must disarm ArmSequencer`);
+    assert.ok(el("drive-readout").textContent.startsWith("disarmed"),
+      `${armedMode} -> idle left stale #drive-readout: ${el("drive-readout").textContent}`);
+    tickCommands(3);
+    assert.ok(sentControl.length === 3 && sentControl.every((c) => c.enable === false),
+      `${armedMode} -> idle kept streaming enable:true: ${JSON.stringify(sentControl)}`);
+    assert.deepEqual(window.dog1.state.legEdited, [false, false, false, false]);
+    assert.deepEqual(window.dog1.state.blocked, [false, false, false, false]);
+    assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001, `${armedMode} -> idle did not resync FL j1`);
+    assert.equal(el("j1-value").textContent, "0.0°");
+    assert.equal(el("leg-FR-warn").textContent, "");
+  }
+});
+
+test("R16 (NEON-R15-2 / OPUS-R15-6 f2): idle->fault preserves pre-arm edits and null-reading fault preserves blocked warnings", () => {
+  nowMs = 16000;
+  const ws = connectAsDriver();
+  const allZero = new Array(12).fill(0);
+  sendTelemetry(ws, "idle", { joints: allZero });
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+
+  // Part A (OPUS-R15-6 f2 / NEON-R15-2): Pre-arm slider edits in idle survive idle -> fault
+  // (including when a leg has null driver_silent readings) and preserve state.blocked + limit warning.
+  el("j1").value = "15";
+  el("j1").dispatchEvent(new Event("input"));
+  el("j4").value = "-40";
+  el("j4").dispatchEvent(new Event("input"));
+  el("j5").value = "-40";
+  el("j5").dispatchEvent(new Event("input"));
+  assert.equal(window.dog1.state.legEdited[0], true);
+  assert.equal(window.dog1.state.blocked[1], true);
+
+  const idleFaultNull = [...allZero];
+  idleFaultNull[4] = null;
+  sendTelemetry(ws, "fault", { joints: idleFaultNull, fault: "driver_silent", fault_node: 5 });
+  assert.equal(window.dog1.state.legEdited[0], true, "OPUS-R15-6: idle->fault must preserve pre-arm FL edit");
+  assert.ok(window.dog1.state.sentJoints[1] > 0.25, "OPUS-R15-6: idle->fault wiped pre-arm sentJoints[1]");
+  assert.equal(window.dog1.state.blocked[1], true, "NEON-R15-2: idle->fault with null reading must preserve blocked[1]");
+  assert.match(el("leg-FR-warn").textContent, /outside the joint limits: holding the last allowed pose/);
+
+  // Part B (CARBON-R15-1 / NEON-R15-2): Active -> Fault with driver_silent (null readings on FL & FR)
+  // clears stale armed targets (projecting finite sibling readings with 0 fallback), preserves the
+  // blocked === !jointPoseAllowed invariant, prevents stale armed targets leaking if a sibling slider
+  // is nudged before Clear fault, and lets untouched legs snap to live readings once finite again.
+  sendTelemetry(ws, "idle", { joints: allZero });
+  sendTelemetry(ws, "active", { joints: allZero });
+  el("j1").value = "45";
+  el("j1").dispatchEvent(new Event("input"));
+  el("j4").value = "-40";
+  el("j4").dispatchEvent(new Event("input"));
+  el("j5").value = "-40";
+  el("j5").dispatchEvent(new Event("input"));
+  assert.equal(window.dog1.state.blocked[1], true);
+
+  const bothSilent = [...allZero];
+  bothSilent[1] = null;  // FL joint A driver_silent / turn_lost
+  bothSilent[4] = null;  // FR joint A driver_silent / turn_lost
+  sendTelemetry(ws, "fault", { joints: bothSilent, fault: "driver_silent", fault_node: 2 });
+  assert.equal(window.dog1.state.legEdited[0], false);
+  assert.equal(window.dog1.state.legEdited[1], false);
+  assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001, "CARBON-R15-1: null FL joint must not retain stale armed 45°");
+  assert.equal(el("j1-value").textContent, "0.0°");
+  assert.equal(window.dog1.state.blocked[1], false, "projected fallback pose is legal so blocked[1] must be false");
+  assert.equal(el("j4-value").textContent, "0.0°");
+  assert.equal(el("j5-value").textContent, "0.0°");
+  assert.equal(el("leg-FR-warn").textContent, "");
+
+  // Nudge sibling slider j0 = 5° on FL during fault, then reseat node 2 & Clear fault -> idle:
+  // FL keeps the intentional 5° nudge on j0 and 0° on j1 (NEVER stale armed 45°!), while untouched FR
+  // snaps to its newly finite live telemetry (10° on j4).
+  el("j0").value = "5";
+  el("j0").dispatchEvent(new Event("input"));
+  const recovered = [...allZero];
+  recovered[4] = 10 * Math.PI / 180;
+  sendTelemetry(ws, "idle", { joints: recovered });
+  assert.equal(el("j0-value").textContent, "5.0°");
+  assert.equal(el("j1-value").textContent, "0.0°", "CARBON-R15-1: stale armed 45° must not leak across Clear fault");
+  assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001);
+  assert.equal(el("j4-value").textContent, "10.0°", "untouched FR must snap to live telemetry once finite");
+  assert.ok(Math.abs(window.dog1.state.sentJoints[4] - recovered[4]) < 0.002);
+
+  // Part C (CARBON-R15-2 / MINOR-4): Non-driver viewer calling link.sendNow() with pending clearFault
+  // or arm state must not mutate clearFault, arm.state, or lastCommand, and sends 0 frames.
+  ws.dispatchEvent(new MessageEvent("message", {
+    data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+  }));
+  window.dog1.state.clearFault = 3;
+  window.dog1.state.lastCommand = null;
+  sentControl.length = 0;
+  window.dog1.state.link.sendNow();
+  assert.equal(window.dog1.state.clearFault, 3, "viewer sendNow must not decrement clearFault");
+  assert.equal(window.dog1.state.lastCommand, null, "viewer sendNow must not overwrite lastCommand");
+  assert.equal(sentControl.length, 0, "viewer sendNow must not send clear_fault");
+  window.dog1.state.clearFault = 0;
+});

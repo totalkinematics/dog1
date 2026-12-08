@@ -32,6 +32,8 @@ class TxPacer {
   uint16_t next(uint32_t now_us, bool targets, uint16_t* out, uint16_t max);
   // Every target just went out outside the pacer (arming): none is due until a period from now.
   void targetsSent(uint32_t now_us);
+  // Pending frames in the CAN TX path were aborted (e.g. Mode::Fault): at most 1 frame remains on the wire.
+  void aborted(uint32_t now_us);
   // The model's frames still in the transmit path.
   float queued(uint32_t now_us);
   // Frames that may be written now without filling the transmit path, kTxMargin short of capacity for the model's

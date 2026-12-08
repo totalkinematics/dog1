@@ -69,6 +69,11 @@ void TxPacer::targetsSent(uint32_t now_us) {
   last_us_[static_cast<uint8_t>(TxKind::Target)] = now_us;
 }
 
+void TxPacer::aborted(uint32_t now_us) {
+  drain(now_us);
+  queued_ = 1.0f;
+}
+
 float TxPacer::queued(uint32_t now_us) {
   drain(now_us);
   return queued_;

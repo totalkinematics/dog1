@@ -9,7 +9,7 @@ work; no files from the reference designs were used.
 
 The design brief is `docs/spec.md`. Every choice the spec left open, every
 place it contradicted itself and every owner change is recorded in
-`docs/decisions.md` (D1-D36). Read that file before changing anything
+`docs/decisions.md` (D1-D58). Read that file before changing anything
 structural.
 
 ---

@@ -37,6 +37,7 @@ const state = {
   legEdited: [false, false, false, false],
   clearFault: 0,
   allowDisarmSend: false,  // stays false on connect until telemetry shows idle/fault or operator Disarms (NEON-R5-1)
+  localDisarmPending: false,  // disarmNow() already reset armed edits while awaiting idle telemetry (CARBON-R15-1)
   token: "",  // the Pi's access token, from ?token= (D41)
   lastCommand: null,
   decoding: false,
@@ -65,10 +66,13 @@ function currentDrive() {
   return state.pad.active ? state.pad : driveFromKeys(state.keys, state.limits, state.speedFrac);
 }
 
-function currentCommand() {
+function currentCommand(driver = Boolean(state.link?.driver)) {
   // Never emit an uncommanded enable=false keepalive while waiting for first telemetry or
   // newly connected to a standing robot in Holding (NEON-R5-1).
   if (arm.state === "off" && state.clearFault === 0 && !state.allowDisarmSend) return null;
+  // Check driver status before stepping arm/clearFault or overwriting state.lastCommand so
+  // a non-driver viewer can only emit a plain stop and never mutates local state (CARBON-R15-2).
+  if (!driver && (arm.state !== "off" || state.clearFault > 0)) return null;
   const drive = currentDrive();
   const { enable, resume } = arm.step();
   const cmd = buildCommand(state.limits, {
@@ -91,6 +95,7 @@ function connect() {
   if (state.link) state.link.close();
   arm.disarm();
   state.allowDisarmSend = false;
+  state.localDisarmPending = false;
   // Nothing from the last link carries over: old readings, last command, held keys, pending fault clears, or joint mode.
   state.hello = null;
   state.telemetry = null;
@@ -122,23 +127,28 @@ function connect() {
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
     const prevMode = state.telemetry?.mode;
+    const wasLocalDisarmPending = state.localDisarmPending;
     state.telemetry = e.detail;
     state.telemetryAt = performance.now();
     state.telemetryCount += 1;
     // Only enable automatic disarmed keepalives once telemetry confirms the robot is not standing in Holding (NEON-R5-1).
-    if (e.detail.mode === "idle" || e.detail.mode === "fault") state.allowDisarmSend = true;
+    if (DISARMED_MODES.has(e.detail.mode)) {
+      state.allowDisarmSend = true;
+      state.localDisarmPending = false;
+    }
     // Fault e-stops the robot: sync local arm state to disarmed (keeping clearFault intact) so
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
     if (e.detail.mode === "fault") arm.disarm();
     else state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
-    // Motors go limp on armed -> disarmed or any new fault entry: reset armed slider edits/blocks
-    // so disarmed legs follow live readings again instead of re-commanding stale targets on next Arm (CARBON-R14-1).
-    // Preserve fault -> idle so intentional pre-arm edits made while already disarmed survive Clear fault.
+    // Leaving armed control (active|holding -> idle|fault) disarms local state (covering unexpected
+    // Teensy reset/brownout, MAJOR-3) and resets armed slider edits unless disarmNow() already did so
+    // (preserving post-Disarm edits until idle arrives, CARBON-R15-1). Preserve idle -> fault and
+    // fault -> idle so intentional disarmed pre-arm edits survive per D32 (OPUS-R15-6). Never clear
+    // state.blocked blindly: syncJointsFromTelemetry() derives blocked[l] via checkLeg(l) (NEON-R15-2).
     const leftArmed = Boolean(prevMode && !DISARMED_MODES.has(prevMode) && DISARMED_MODES.has(e.detail.mode));
-    const enteredFault = prevMode !== "fault" && e.detail.mode === "fault";
-    if (leftArmed || enteredFault) {
-      state.legEdited.fill(false);
-      state.blocked.fill(false);
+    if (leftArmed) {
+      arm.disarm();
+      if (!wasLocalDisarmPending) resetArmedJointEdits();
     }
     syncJointsFromTelemetry();
     updateActionButtons();
@@ -307,9 +317,9 @@ function legTelemetry(l) {
   return raw.every(Number.isFinite) ? raw : null;
 }
 
-function legWarningText(l) {
+function legWarningText(l, forceDisarmed = false) {
   if (state.gait !== "joint") return "";
-  const disarmed = DISARMED_MODES.has(state.telemetry?.mode);
+  const disarmed = forceDisarmed || state.localDisarmPending || DISARMED_MODES.has(state.telemetry?.mode);
   const raw = disarmed ? legTelemetry(l) : null;
   // While disarmed, a physical leg outside the D44 arming band always faults pose on Arm regardless
   // of slider edits or coupled-slider blocks (CARBON-R14-2 / OPUS-R14-1).
@@ -323,8 +333,8 @@ function legWarningText(l) {
     : "reading outside the joint limits: arming moves it to the nearest allowed pose";
 }
 
-function updateLegWarning(l) {
-  $(`leg-${LEGS[l]}-warn`).textContent = legWarningText(l);
+function updateLegWarning(l, forceDisarmed = false) {
+  $(`leg-${LEGS[l]}-warn`).textContent = legWarningText(l, forceDisarmed);
 }
 
 function setJoint(i, rad) {
@@ -336,7 +346,7 @@ function setJoint(i, rad) {
 }
 
 // A leg outside the limits keeps sending its last allowed pose (D32, CARBON-R10-1).
-function checkLeg(l) {
+function checkLeg(l, forceDisarmed = false) {
   const q = state.joints.slice(3 * l, 3 * l + 3);
   const ok = jointPoseAllowed(state.limits, legEnd(l), q);
   if (ok) {
@@ -344,10 +354,10 @@ function checkLeg(l) {
     for (let k = 0; k < 3; k++) state.sentJoints[3 * l + k] = safe[k];
   }
   state.blocked[l] = !ok;
-  updateLegWarning(l);
+  updateLegWarning(l, forceDisarmed);
 }
 
-function applyProjectedLegPose(l, raw) {
+function applyProjectedLegPose(l, raw, forceDisarmed = false) {
   const safe = clampLegPoseToAllowed(state.limits, legEnd(l), raw);
   for (let k = 0; k < 3; k += 1) {
     const i = 3 * l + k;
@@ -355,20 +365,37 @@ function applyProjectedLegPose(l, raw) {
     state.sentJoints[i] = safe[k];
     showJoint(i);
   }
-  state.blocked[l] = false;
-  checkLeg(l);
+  checkLeg(l, forceDisarmed);
 }
 
-function syncJointsFromTelemetry() {
+// Clear armed slider edits on leaving active/holding control (Disarm, remote stop, Fault).
+// For legs with a missing/null reading (driver_silent / turn_lost), project any finite sibling
+// readings with 0 fallback so stale armed targets never survive into Fault or across Clear fault,
+// while leaving legEdited[l] = false so live telemetry takes over once all 3 readings return (CARBON-R15-1).
+function resetArmedJointEdits(forceDisarmed = false) {
+  state.legEdited.fill(false);
   if (state.gait !== "joint") return;
-  const disarmed = DISARMED_MODES.has(state.telemetry?.mode);
+  const joints = state.telemetry?.joints;
+  for (let l = 0; l < LEGS.length; l += 1) {
+    const raw = legTelemetry(l);
+    const fallback = [0, 1, 2].map((k) => {
+      const v = Array.isArray(joints) ? joints[3 * l + k] : null;
+      return Number.isFinite(v) ? v : 0;
+    });
+    applyProjectedLegPose(l, raw ?? fallback, forceDisarmed);
+  }
+}
+
+function syncJointsFromTelemetry(forceDisarmed = false) {
+  if (state.gait !== "joint") return;
+  const disarmed = forceDisarmed || state.localDisarmPending || DISARMED_MODES.has(state.telemetry?.mode);
   for (let l = 0; l < LEGS.length; l += 1) {
     if (disarmed && !state.legEdited[l]) {
       const raw = legTelemetry(l);
-      if (raw) applyProjectedLegPose(l, raw);
-      else updateLegWarning(l);
+      if (raw) applyProjectedLegPose(l, raw, forceDisarmed);
+      else checkLeg(l, forceDisarmed);
     } else {
-      updateLegWarning(l);
+      updateLegWarning(l, forceDisarmed);
     }
   }
 }
@@ -380,7 +407,7 @@ function loadJointsFromTelemetry() {
   for (let l = 0; l < LEGS.length; l += 1) {
     const raw = legTelemetry(l);
     if (raw) applyProjectedLegPose(l, raw);
-    else updateLegWarning(l);
+    else checkLeg(l);
   }
 }
 
@@ -429,18 +456,19 @@ function typingIn(target) {
   return (target.tagName === "INPUT" && target.type !== "range") || target.tagName === "SELECT";
 }
 
-// Every stop: disarm, drop held keys and any stale fault-clear request, and send enable off now.
+// Every stop: disarm, drop held drive inputs and any stale fault-clear request, resync armed sliders, and send enable off now.
 function disarmNow() {
   state.allowDisarmSend = true;
   arm.disarm();
   state.clearFault = 0;
-  state.keys.clear();
-  if (state.gait === "joint" && !DISARMED_MODES.has(state.telemetry?.mode)) {
-    state.legEdited.fill(false);
-    state.blocked.fill(false);
-    syncJointsFromTelemetry();
+  dropDrive();
+  if (state.telemetry && !DISARMED_MODES.has(state.telemetry.mode)) {
+    state.localDisarmPending = true;
+    resetArmedJointEdits(true);
   }
   state.link?.sendNow();
+  updateActionButtons();
+  renderDriveReadout();
 }
 
 // Enter arms only with no control focused: on a focused button it presses that button
@@ -458,7 +486,10 @@ function nothingFocused(target) {
 function armIfNeutral() {
   if (!canArm()) return;
   readPad();
-  if (state.keys.size === 0 && !state.pad.active) arm.arm(state.telemetry.mode);
+  if (state.keys.size === 0 && !state.pad.active) {
+    state.localDisarmPending = false;
+    arm.arm(state.telemetry.mode);
+  }
 }
 
 function dropDrive() {

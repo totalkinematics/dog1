@@ -83,7 +83,8 @@ switch within reach during every test.
 - **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or a
   joint **0.15 rad** from its target for **100 ms** in all within a second
   while slower than 1 rad/s or moving away from its target (a jammed rope, a
-  hard stop, a stalled motor, a runaway or slipping joint, also mid-trot), or a
+  hard stop, a stalled motor, or a runaway joint — not a slipping or broken
+  rope, since the encoder is on the motor; see below — also mid-trot), or a
   joint whose reading is not a number, enters Fault and e-stops every driver: the app shows
   fault `tilt`, or `following` with the node (D45). A stumble shorter than
   that does not. A joint stuck where the gait's target never leaves it by

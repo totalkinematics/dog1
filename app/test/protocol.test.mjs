@@ -298,3 +298,56 @@ test("repeated Arm calls during in-progress arming/resuming do not reset ArmSequ
   assert.deepEqual(a.step(), { enable: true, resume: true });
   assert.deepEqual(a.step(), { enable: true, resume: false });
 });
+
+test("R16 (CARBON-R15-2): RobotLink.sendNow blocks viewer clear_fault/enable/resume and passes driver flag", () => {
+  const sent = [];
+  class FakeWS extends EventTarget {
+    static OPEN = 1;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 1;
+      FakeWS.all.push(this);
+    }
+    close() { this.readyState = 3; }
+    send(data) { sent.push(JSON.parse(data)); }
+  }
+  FakeWS.all = [];
+  const saved = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWS;
+  let nextCmd = null;
+  let seenDriver = [];
+  const link = new RobotLink("ws://robot", (driver) => {
+    seenDriver.push(driver);
+    return nextCmd;
+  }, 50);
+  try {
+    link.connect();
+    const ctrl = FakeWS.all[0];
+    ctrl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: false }) }));
+    assert.equal(link.driver, false);
+
+    for (const cmd of [
+      buildCommand(L, { enable: true, gait: "stand" }),
+      buildCommand(L, { enable: false, resume: true, gait: "stand" }),
+      buildCommand(L, { enable: false, clearFault: true, gait: "stand" }),
+    ]) {
+      nextCmd = cmd;
+      link.sendNow();
+    }
+    assert.equal(sent.length, 0, `viewer non-stop command leaked: ${JSON.stringify(sent)}`);
+    assert.equal(link.sent, 0);
+    assert.ok(seenDriver.length > 0 && seenDriver.every((d) => d === false));
+
+    // Plain stop from a viewer IS allowed.
+    nextCmd = buildCommand(L, { enable: false, gait: "stand" });
+    link.sendNow();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].enable, false);
+    assert.equal(sent[0].clear_fault, false);
+    assert.equal(sent[0].resume, false);
+  } finally {
+    link.close();
+    globalThis.WebSocket = saved;
+  }
+});

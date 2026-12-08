@@ -1290,8 +1290,9 @@ def test_no_arming_or_walking_without_the_imu():
     main = (ROOT / "firmware/src/main.cpp").read_text()
     check = main.split("void checkMotion", 1)[1].split("\n}", 1)[0]
     assert ": NAN" in check and ": 0.0f" not in check   # an unknown tilt is unknown, not level
-    # one NaN axis is unknown too, and the simulator names an unreadable joint's node (dog1-code-6 F5)
-    assert "imuFresh(now_ms) && gRoll == gRoll && gPitchUp == gPitchUp" in main
+    # one NaN or non-finite axis is unknown too, and the simulator names an unreadable joint's node (dog1-code-6 F5, R16)
+    assert "imuFresh(now_ms) && std::isfinite(gRoll) && std::isfinite(gPitchUp)" in main
+    assert "acosf(" in check and "cosf(gRoll) * cosf(gPitchUp)" in check
     assert "node = i + 1 if np.isnan(err[i]) or err[i] > 0 else 0" in (ROOT / "sim/sim_server.py").read_text()
 
 
@@ -1637,6 +1638,156 @@ int main() {
             str(harness),
             "-o",
             str(exe),
+        ],
+        check=True,
+    )
+    subprocess.run([str(exe)], check=True)
+
+
+def test_gen_params_emits_calibrated_tof_range_max_and_enforces_mode_ceiling(tmp_path):
+    """OPUS-R15-1: firmware/gen_params.py must emit P.TOF_RANGE_MAX_MM (not hardcode
+    P.TOF_MODE_RANGE_MAX_MM[tof_mode]), enforce 0 < TOF_RANGE_MAX_MM <= mode ceiling,
+    and --check must catch a mismatch between cad/parameters.py and dog1_params.h."""
+    import importlib.util
+    import types
+
+    spec = importlib.util.spec_from_file_location("dog1_gen_params_r16", ROOT / "firmware" / "gen_params.py")
+    gp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gp)
+
+    # Clone P attributes so we can vary TOF_RANGE_MAX_MM without mutating cad.parameters.
+    p_copy = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+    p_copy.TOF_RANGE_MAX_MM = 1100.0
+    rendered_1100 = gp.render(p_copy)
+    assert "constexpr float TOF_RANGE_MAX_MM = 1100.0f;" in rendered_1100, rendered_1100
+
+    # Verify --check catches mismatch when dog1_params.h has stale 1100.0f vs P's 1350.0f.
+    fake_proj = tmp_path / "firmware"
+    (fake_proj / "include").mkdir(parents=True)
+    (fake_proj / "include" / "dog1_params.h").write_text(rendered_1100)
+    assert gp.check(fake_proj) is False, "gen_params.check() failed to detect stale TOF_RANGE_MAX_MM"
+    gp.generate(fake_proj)
+    assert gp.check(fake_proj) is True
+
+    # Out-of-ceiling, non-positive, non-finite, or bool values must raise ValueError.
+    for bad in (1400.0, 0.0, -50.0, float("nan"), float("inf"), True):
+        p_bad = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+        p_bad.TOF_RANGE_MAX_MM = bad
+        with pytest.raises(ValueError):
+            gp.render(p_bad)
+
+
+def test_r16_firmware_main_setup_loop_ordering_and_3d_tilt(tmp_path):
+    """R16 firmware safety invariants in main.cpp:
+    (1) setup() omits blocking Serial.begin(...) and expands Serial1 RX/TX rings >= 256 B before begin().
+    (2) 1 kHz control tick calls pollImu(nowMs) BEFORE checkMotion(nowMs) and gSupervisor.update(nowMs).
+    (3) CAN RX loop syncs gMode immediately (via syncMode) so onTurnLost cannot leave gMode desynced.
+    (4) Mode::Fault calls canhw::abortTx() before estopAll(), and gClosedLoopPending gates on canhw::txIdle().
+    (5) True 3D tilt acosf(cosf(roll)*cosf(pitch)) catches diagonal 33/33 deg (> 45 deg) and +/-inf -> NAN."""
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+
+    setup = main.split("void setup()", 1)[1].split("void loop()", 1)[0]
+    setup_code = re.sub(r"//.*", "", setup)
+    assert "Serial.begin(" not in setup_code, "blocking Serial.begin() must be removed from setup()"
+    assert "Serial1.addMemoryForRead(" in setup and "Serial1.addMemoryForWrite(" in setup
+    assert setup.index("Serial1.addMemoryForRead(") < setup.index("Serial1.begin(")
+    assert setup.index("Serial1.addMemoryForWrite(") < setup.index("Serial1.begin(")
+    rx_match = re.search(r"gLinkRxBuf\[(\d+)\]", main)
+    tx_match = re.search(r"gLinkTxBuf\[(\d+)\]", main)
+    assert rx_match and int(rx_match.group(1)) >= 256, "Serial1 RX buffer must be >= 256 B"
+    assert tx_match and int(tx_match.group(1)) >= 256, "Serial1 TX buffer must be >= 256 B"
+
+    loop = main.split("void loop()", 1)[1]
+    can_rx_to_link = loop.split("handleFrame(f, nowMs);", 1)[1].split("readLink(nowMs);", 1)[0]
+    assert "syncMode(nowMs);" in can_rx_to_link, "gMode must sync immediately after handleFrame() (onTurnLost)"
+
+    ctrl = loop.split("if (nowUs - lastCtrl >= kCtrlPeriodUs)", 1)[1].split("if (nowMs - lastTof", 1)[0]
+    assert ctrl.index("pollImu(nowMs);") < ctrl.index("checkMotion(nowMs);") < ctrl.index("gSupervisor.update(nowMs);"), ctrl
+
+    fault_case = main.split("case Mode::Fault:", 1)[1].split("break;", 1)[0]
+    assert "dog1::canhw::abortTx();" in fault_case
+    assert fault_case.index("dog1::canhw::abortTx();") < fault_case.index("estopAll();")
+
+    cl_block = loop.split("if (gClosedLoopPending", 1)[1].split("setAllAxes(od::kClosedLoop);", 1)[0]
+    assert "dog1::canhw::txIdle()" in cl_block, "gClosedLoopPending must gate on canhw::txIdle()"
+
+    check_motion = main.split("void checkMotion(", 1)[1].split("void pollTof(", 1)[0]
+    assert "std::isfinite(gRoll) && std::isfinite(gPitchUp)" in check_motion, check_motion
+    assert "cosf(gRoll) * cosf(gPitchUp)" in check_motion and "acosf(cosTilt)" in check_motion, check_motion
+
+    # Compile & run exact C++ 3D tilt check against Supervisor (33/33 deg diagonal -> Tilt, +/-inf -> ImuStale).
+    harness = tmp_path / "tilt_3d.cpp"
+    harness.write_text(
+        r"""#include <cmath>
+#include <cstdio>
+#include "dog1_params.h"
+#include "safety.h"
+
+static float bodyTilt(bool imu_fresh, float roll, float pitch_up) {
+  const bool readable = imu_fresh && std::isfinite(roll) && std::isfinite(pitch_up);
+  float c = 1.0f;
+  if (readable) {
+    c = cosf(roll) * cosf(pitch_up);
+    if (c > 1.0f) c = 1.0f;
+    if (c < -1.0f) c = -1.0f;
+  }
+  return readable ? acosf(c) : NAN;
+}
+
+static void feedAllHealthy(dog1::Supervisor& sup, uint32_t t, uint8_t state) {
+  for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+    sup.onHeartbeat(n, t, 0u, state);
+    sup.onEncoder(n, t);
+  }
+}
+
+int main() {
+  constexpr float kDeg = 0.017453292519943295f;
+  const float diag = bodyTilt(true, 33.0f * kDeg, 33.0f * kDeg);
+  if (!(diag > dog1::param::TILT_FAULT_DEG * kDeg)) {
+    std::fprintf(stderr, "diag too low: %f\n", static_cast<double>(diag));
+    return 1;
+  }
+  if (!std::isnan(bodyTilt(true, INFINITY, 0.0f))) return 2;
+  if (!std::isnan(bodyTilt(true, 0.0f, -INFINITY))) return 3;
+  if (!std::isnan(bodyTilt(false, 0.0f, 0.0f))) return 4;
+
+  // Arm a Supervisor and verify diagonal 33/33 deg tilt trips FaultCode::Tilt within TILT_FAULT_MS.
+  dog1::Supervisor sup(dog1::param::COMMAND_TIMEOUT_MS, dog1::param::DRIVER_FEEDBACK_TIMEOUT_MS);
+  sup.setMotionLimits(dog1::param::TILT_FAULT_DEG * kDeg, dog1::param::TILT_FAULT_MS,
+                      dog1::param::FOLLOW_ERROR_MAX_RAD, dog1::param::FOLLOW_ERROR_MS,
+                      dog1::param::FOLLOW_ERROR_WINDOW_MS);
+  sup.setArmPose(true, 0);
+  uint32_t t = 100u;
+  feedAllHealthy(sup, t, 1u);
+  sup.onCommand(t, false, false);
+  sup.onMotion(t, 0.0f, 0.0f, 0);
+  sup.update(t);
+  t += 20u;
+  feedAllHealthy(sup, t, 1u);
+  sup.onCommand(t, true, false);
+  sup.onMotion(t, 0.0f, 0.0f, 0);
+  if (sup.update(t) != dog1::Mode::Active) return 5;
+  for (uint32_t dt = 20u; dt <= dog1::param::TILT_FAULT_MS + 40u; dt += 20u) {
+    t += 20u;
+    feedAllHealthy(sup, t, 8u);
+    sup.onCommand(t, true, false);
+    sup.onMotion(t, diag, 0.0f, 0);
+    sup.update(t);
+  }
+  if (sup.mode() != dog1::Mode::Fault || sup.fault() != dog1::FaultCode::Tilt) return 6;
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "tilt_3d"
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(ROOT / "firmware" / "src" / "safety.cpp"),
+            str(harness),
+            "-o", str(exe),
         ],
         check=True,
     )

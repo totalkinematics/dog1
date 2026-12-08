@@ -54,6 +54,14 @@ OBSTACLE_SIZE_MM = (100.0, 600.0, 300.0)
 NODES = range(1, 13)
 
 
+def body_tilt_rad(roll: float, pitch_up: float) -> float:
+    """True 3D inclination from vertical, or NaN if either axis is non-finite (matches main.cpp)."""
+    if not (math.isfinite(roll) and math.isfinite(pitch_up)):
+        return float("nan")
+    c = math.cos(roll) * math.cos(pitch_up)
+    return math.acos(max(-1.0, min(1.0, c)))
+
+
 def model_xml(obstacle_mm: float | None = None) -> str:
     """The D27 model, optionally with a box whose near face is obstacle_mm ahead of the start."""
     xml = M.mjcf()
@@ -187,6 +195,7 @@ class SimRobot(threading.Thread):
                 self.sup.heartbeat(node, now, 0, state)
                 self.sup.encoder(node, now)
         self._check_arm_pose()
+        self.ctl.sense()
         self._check_motion(now)
         mode = self.sup.update(now)
         if mode != self.mode:
@@ -232,7 +241,7 @@ class SimRobot(threading.Thread):
         nan = np.isnan(err)
         i = int(np.argmax(nan)) if nan.any() else int(np.argmax(err))
         node = i + 1 if np.isnan(err[i]) or err[i] > 0 else 0  # nan > 0 is False: an unreadable joint names its node
-        self.sup.motion(now, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[i]), node)
+        self.sup.motion(now, body_tilt_rad(ctl.roll, ctl.pitch_up), float(err[i]), node)
 
     def _send_telemetry(self) -> None:
         ctl, d = self.ctl, self.data
@@ -242,9 +251,14 @@ class SimRobot(threading.Thread):
         for i, adr in enumerate(self.touch):
             if d.sensordata[adr] > 0:
                 status |= STATUS_CONTACT_FL << i
+        range_mm = (
+            int(min(65535, max(0, round(ctl.range_mm))))
+            if math.isfinite(ctl.range_mm) and ctl.range_mm > 0.0
+            else 0
+        )
         t = Telemetry(self.seq, self.mode, self.sup.fault(), self.sup.fault_node(), int(self.cmd.gait), status,
                       to_mrad(ctl.roll), to_mrad(ctl.pitch_up),
-                      int(min(65535, max(0, round(ctl.range_mm)))),
+                      range_mm,
                       tuple(to_mrad(float(d.qpos[a])) for a in self.qadr))
         self.seq = (self.seq + 1) & 0xFF
         try:
@@ -272,27 +286,33 @@ class SimServer:
         for s in (a, b):
             s.setblocking(False)
         self._socks = (a, b)
-        self.robot = SimRobot(b, frames.publish, self.fps, self.obstacle_mm)
-        self.robot.start()
-        await loop.run_in_executor(None, self.robot.ready.wait, 120)
-        if self.robot.error:
+        try:
+            self.robot = SimRobot(b, frames.publish, self.fps, self.obstacle_mm)
+            self.robot.start()
+            await loop.run_in_executor(None, self.robot.ready.wait, 120)
+            if self.robot.error:
+                raise RuntimeError(f"simulation failed to start: {self.robot.error}")
+            self.bridge = Bridge(frames, a.fileno(), {"robot": "dog1", "source": "sim"}, owns_fd=False)
+            self.server = await start_server(self.bridge, self.host, self.port)
+            self.port = self.server.sockets[0].getsockname()[1]
+            return self.port
+        except BaseException:
             await self.stop()
-            raise RuntimeError(f"simulation failed to start: {self.robot.error}")
-        self.bridge = Bridge(frames, a.fileno(), {"robot": "dog1", "source": "sim"})
-        self.server = await start_server(self.bridge, self.host, self.port)
-        self.port = self.server.sockets[0].getsockname()[1]
-        return self.port
+            raise
 
     async def stop(self) -> None:
         loop = asyncio.get_running_loop()
         if self.server is not None:
             self.server.close()
             await self.server.wait_closed()
-            self.bridge.detach(loop)
             self.server = None
+        if self.bridge is not None:
+            self.bridge.detach(loop)
+            self.bridge = None
         if self.robot is not None:
             self.robot.stop_event.set()
             await loop.run_in_executor(None, self.robot.join, 10)
+            self.robot = None
         if self._socks is not None:
             for s in self._socks:
                 s.close()

@@ -115,7 +115,8 @@ def render(node: int, commissioning: bool = False, stage: str = "settings", cs_p
                 # odrivetool's IPython shows only the last bare expression of a pasted block: print it
                 # (Neon re-check 2026-12-02, dog1-code-3 F4)
                 lines.append(f"print('factory abs_spi_cs_gpio_pin:', {name})  # before the next line sets {value}: "
-                             "if it printed another number, set that back after this stage and save")
+                             "if it printed another number N, re-run every stage with --cs-pin N (including --stage check), "
+                             "or set N back, save, and pass --cs-pin N to --stage check")
             lines.append(_line(name, value, why))
         lines.append("odrv0.save_configuration()")
     elif stage == "watchdog":

@@ -1856,19 +1856,22 @@ def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
 #define CAN3 0x401D8000u
 #define IRQ_CAN3 154
 
+#define FLEXCAN_MCR_AEN     (0x00001000u)
 #define FLEXCAN_MCR_FRZ_ACK (0x01000000u)
 #define FLEXCAN_MCR_HALT    (0x10000000u)
 #define FLEXCAN_MCR_FRZ     (0x40000000u)
 #define FLEXCAN_CTRL2_MRP   (1UL << 18)
 #define FLEXCAN_IFLAG1_BUF7I (0x00000080u)
 
-#define FLEXCAN_MB_CODE_RX_EMPTY   (4u)
-#define FLEXCAN_MB_CODE_RX_FULL    (2u)
-#define FLEXCAN_MB_CODE_RX_OVERRUN (6u)
+#define FLEXCAN_MB_CODE_RX_EMPTY    (4u)
+#define FLEXCAN_MB_CODE_RX_FULL     (2u)
+#define FLEXCAN_MB_CODE_RX_OVERRUN  (6u)
 #define FLEXCAN_MB_CODE_TX_INACTIVE (8u)
-#define FLEXCAN_MB_CS_CODE(x)      (((uint32_t)(x) & 0x0Fu) << 24)
-#define FLEXCAN_MB_CS_CODE_MASK    (0x0F000000u)
-#define FLEXCAN_get_code(cs)       (((cs) & FLEXCAN_MB_CS_CODE_MASK) >> 24)
+#define FLEXCAN_MB_CODE_TX_ABORT    (9u)
+#define FLEXCAN_MB_CODE_TX_ONCE     (0x0Cu)
+#define FLEXCAN_MB_CS_CODE(x)       (((uint32_t)(x) & 0x0Fu) << 24)
+#define FLEXCAN_MB_CS_CODE_MASK     (0x0F000000u)
+#define FLEXCAN_get_code(cs)        (((cs) & FLEXCAN_MB_CS_CODE_MASK) >> 24)
 
 namespace can_spy {
 struct FakeMcr {
@@ -1900,6 +1903,7 @@ extern FakeMcr gMcr;
 extern FakeCtrl2 gCtrl2;
 extern volatile uint32_t gEsr1;
 extern volatile uint32_t gIflag1;
+extern volatile uint32_t gImask1;
 extern volatile uint32_t gTimer;
 extern uint32_t gRximr[16];
 extern uint32_t gMbCs[16];
@@ -1912,6 +1916,19 @@ extern int gEnableCalls;
 extern bool gWriteSawIrqDisabled;
 extern bool gWriteAllSawIrqDisabled;
 extern int gOrigIsrCalls;
+extern bool gOrigIsrSawMb8Flag;
+struct FakeIflag {
+  uint32_t val = 0;
+  operator uint32_t() const { return val; }
+  FakeIflag& operator=(uint32_t w1c) {
+    // FlexCAN IFLAG1 is write-1-to-clear (W1C).
+    val &= ~w1c;
+    return *this;
+  }
+  void hwSet(uint32_t m) { val |= m; }
+  void hwReset(uint32_t m) { val = m; }
+};
+extern FakeIflag gHwIflag1;
 }  // namespace can_spy
 
 extern "C" void (*volatile _VectorsRam[200])(void);
@@ -1922,7 +1939,8 @@ extern "C" void (*volatile _VectorsRam[200])(void);
 #define FLEXCANb_MCR(b)          (can_spy::gMcr)
 #define FLEXCANb_CTRL2(b)        (can_spy::gCtrl2)
 #define FLEXCANb_ESR1(b)         (can_spy::gEsr1)
-#define FLEXCANb_IFLAG1(b)       (can_spy::gIflag1)
+#define FLEXCANb_IFLAG1(b)       (can_spy::gHwIflag1)
+#define FLEXCANb_IMASK1(b)       (can_spy::gImask1)
 #define FLEXCANb_TIMER(b)        (can_spy::gTimer)
 #define FLEXCANb_RXIMR(b, n)     (can_spy::gRximr[(n)])
 #define FLEXCANb_MBn_CS(b, n)    (can_spy::gMbCs[(n)])
@@ -2001,6 +2019,7 @@ FakeMcr gMcr{};
 FakeCtrl2 gCtrl2{};
 volatile uint32_t gEsr1 = 0;
 volatile uint32_t gIflag1 = 0;
+volatile uint32_t gImask1 = 0;
 volatile uint32_t gTimer = 0;
 uint32_t gRximr[16] = {};
 uint32_t gMbCs[16] = {};
@@ -2013,6 +2032,8 @@ int gEnableCalls = 0;
 bool gWriteSawIrqDisabled = false;
 bool gWriteAllSawIrqDisabled = true;
 int gOrigIsrCalls = 0;
+bool gOrigIsrSawMb8Flag = false;
+FakeIflag gHwIflag1{};
 bool gFifoEnabled = false;
 bool gFifoIntEnabled = false;
 uint32_t gBaud = 0;
@@ -2032,15 +2053,18 @@ FakeCtrl2& FakeCtrl2::operator&=(uint32_t m) {
 
 void fakeOrigCan3Isr() {
   ++gOrigIsrCalls;
+  if ((static_cast<uint32_t>(gHwIflag1) & (1UL << 8)) != 0u) {
+    gOrigIsrSawMb8Flag = true;
+  }
   // Mimic FlexCAN_T4::flexcan_interrupt(): clears BUF7I and converts any RX_FULL MB back to RX_EMPTY!
-  gIflag1 &= ~FLEXCAN_IFLAG1_BUF7I;
+  gHwIflag1 = FLEXCAN_IFLAG1_BUF7I;
   for (uint8_t mb = 8u; mb < 16u; ++mb) {
-    if ((gIflag1 & (1UL << mb)) == 0u) continue;
+    if ((static_cast<uint32_t>(gHwIflag1) & (1UL << mb)) == 0u) continue;
     const uint32_t code = FLEXCAN_get_code(gMbCs[mb]);
     if (code == FLEXCAN_MB_CODE_RX_FULL || code == FLEXCAN_MB_CODE_RX_OVERRUN) {
       gMbCs[mb] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_EMPTY);  // FlexCAN_T4 permanent TX MB leak!
     }
-    gIflag1 &= ~(1UL << mb);
+    gHwIflag1 = (1UL << mb);
   }
 }
 }  // namespace can_spy
@@ -2103,7 +2127,7 @@ int main() {
   // reclaim an RTR-hijacked RX_FULL TX mailbox (MB9) back to TX_INACTIVE while delivering the frame.
   CHECK(_VectorsRam[16 + IRQ_CAN3] != nullptr && _VectorsRam[16 + IRQ_CAN3] != can_spy::fakeOrigCan3Isr,
         "CAN3 ISR wrapper must be installed");
-  can_spy::gIflag1 = FLEXCAN_IFLAG1_BUF7I | (1UL << 9);
+  can_spy::gHwIflag1.hwReset(FLEXCAN_IFLAG1_BUF7I | (1UL << 9));
   can_spy::gMbCs[9] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_FULL) | (8u << 16);
   can_spy::gMbId[9] = (0x0A9u << 18);  // node 5 Get_Encoder_Estimates reply
   can_spy::gMbW0[9] = 0x11223344u;
@@ -2117,7 +2141,8 @@ int main() {
   CHECK(out.id == 0x0A9u && out.len == 8u && out.data[0] == 0x11u && out.data[7] == 0x88u,
         "reclaimed MB9 frame payload/id mismatch");
 
-  // NEON-1 / OPUS-2: Bus-Off & healthy write() must mask IRQ_CAN3 during bus.write() and re-enable on both paths.
+  // NEON-1 / OPUS-2: Bus-Off & healthy write() must mask IRQ_CAN3 and re-enable on both paths.
+  CHECK(dog1::canhw::txIdle(), "fresh CAN TX must start idle");
   dog1::odrive::Frame tx{};
   tx.id = 0x02C;
   tx.len = 8;
@@ -2125,14 +2150,69 @@ int main() {
   CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be enabled before Bus-Off write");
   CHECK(!dog1::canhw::write(tx), "write() must return false during CAN Bus-Off");
   CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be re-enabled on Bus-Off return path");
+  CHECK(dog1::canhw::txIdle(), "Bus-Off rejected write must leave txIdle() true");
 
+  // R16: Single-MB8 strict FIFO TX + txIdle() + abortTx() verification.
   can_spy::gEsr1 = 0x00u;
-  can_spy::gWriteSawIrqDisabled = false;
-  can_spy::gWriteAllSawIrqDisabled = true;
-  CHECK(dog1::canhw::write(tx), "write() must return true when bus is healthy");
-  CHECK(can_spy::gWriteSawIrqDisabled && can_spy::gWriteAllSawIrqDisabled,
-        "IRQ_CAN3 MUST be masked during FlexCAN_T4::write()");
-  CHECK(can_spy::gIrqEnabled, "IRQ_CAN3 must be re-enabled after healthy write()");
+  const int disBefore = can_spy::gDisableCalls;
+  const int enaBefore = can_spy::gEnableCalls;
+  dog1::odrive::Frame clear1{};
+  clear1.id = (1u << 5) | 0x18u;  // Clear_Errors node 1 (low priority ID)
+  clear1.len = 0;
+  dog1::odrive::Frame clear2{};
+  clear2.id = (2u << 5) | 0x18u;
+  clear2.len = 0;
+  dog1::odrive::Frame cl1{};
+  cl1.id = (1u << 5) | 0x07u;     // Set_Axis_State(CLOSED_LOOP)
+  cl1.len = 4;
+  CHECK(dog1::canhw::write(clear1), "first TX frame loads MB8");
+  CHECK(can_spy::gDisableCalls > disBefore && can_spy::gEnableCalls > enaBefore && can_spy::gIrqEnabled,
+        "write() must mask and unmask IRQ_CAN3");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[8]) == FLEXCAN_MB_CODE_TX_ONCE, "first frame must arm MB8 TX_ONCE");
+  CHECK((can_spy::gMbId[8] >> 18) == clear1.id, "MB8 ID mismatch");
+  CHECK(!dog1::canhw::txIdle(), "txIdle() must be false while MB8 is TX_ONCE");
+  CHECK(dog1::canhw::write(clear2) && dog1::canhw::write(cl1), "queued frames must enter software FIFO");
+  // MB9..15 must remain untouched TX_INACTIVE (single-MB strict FIFO prevents equal-ID/priority inversion).
+  for (int mb = 9; mb < 16; ++mb) {
+    CHECK(FLEXCAN_get_code(can_spy::gMbCs[mb]) == FLEXCAN_MB_CODE_TX_INACTIVE, "MB9..15 must remain inactive");
+  }
+
+  // Simulate abortTx() on Mode::Fault followed by estopAll(): stale queued clear2/cl1 are discarded,
+  // active MB8 gets TX_ABORT, ISR handles TX_ABORT without passing MB8 IFLAG to FlexCAN_T4, and pumps estop!
+  dog1::canhw::abortTx();
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[8]) == FLEXCAN_MB_CODE_TX_ABORT, "abortTx() must write TX_ABORT to active MB8");
+  CHECK(!dog1::canhw::txIdle(), "txIdle() must remain false while TX_ABORT is pending");
+  dog1::odrive::Frame estop1{};
+  estop1.id = (1u << 5) | 0x02u;
+  estop1.len = 0;
+  dog1::odrive::Frame estop2{};
+  estop2.id = (2u << 5) | 0x02u;
+  estop2.len = 0;
+  CHECK(dog1::canhw::write(estop1) && dog1::canhw::write(estop2), "estop frames queue cleanly behind aborting MB8");
+
+  // Hardware completes abort on MB8 (CODE stays TX_ABORT, sets IFLAG1[8]).
+  can_spy::gOrigIsrSawMb8Flag = false;
+  can_spy::gHwIflag1.hwSet(1UL << 8);
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(!can_spy::gOrigIsrSawMb8Flag, "can3IsrWrapper must consume MB8 IFLAG before chaining to FlexCAN_T4");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[8]) == FLEXCAN_MB_CODE_TX_ONCE, "ISR must pump estop1 after abort");
+  CHECK((can_spy::gMbId[8] >> 18) == estop1.id, "estop1 must be transmitted next (not stale clear2/cl1)");
+  CHECK(!dog1::canhw::txIdle(), "txIdle() false while estop1 transmitting and estop2 queued");
+
+  // Hardware completes estop1 -> ISR pumps estop2.
+  can_spy::gMbCs[8] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
+  can_spy::gHwIflag1.hwSet(1UL << 8);
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[8]) == FLEXCAN_MB_CODE_TX_ONCE && (can_spy::gMbId[8] >> 18) == estop2.id,
+        "ISR must pump estop2 in strict FIFO order");
+  CHECK(!dog1::canhw::txIdle(), "txIdle() false while estop2 transmitting");
+
+  // Hardware completes estop2 (even as RTR -> RX_EMPTY) -> ISR leaves MB8 TX_INACTIVE and txIdle() becomes true!
+  can_spy::gMbCs[8] = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_EMPTY);
+  can_spy::gHwIflag1.hwSet(1UL << 8);
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[8]) == FLEXCAN_MB_CODE_TX_INACTIVE, "ISR must restore MB8 to TX_INACTIVE");
+  CHECK(dog1::canhw::txIdle(), "txIdle() must be true once queue and MB8 are idle");
 
   std::printf("OK\n");
   return 0;
@@ -2425,6 +2505,7 @@ def test_bridge_rejects_malformed_origin_with_403_not_500():
     from http import HTTPStatus
 
     from websockets.asyncio.client import connect
+    from websockets.datastructures import Headers
     from websockets.exceptions import InvalidStatus
 
     from dog1_pi.camera import LatestFrame
@@ -2437,7 +2518,12 @@ def test_bridge_rejects_malformed_origin_with_403_not_500():
         resp = b.check_token(conn, req)
         assert resp is not None and resp[0] == HTTPStatus.FORBIDDEN, (bad_origin, resp)
 
-    # Also verify over a live WebSocket server handshake: status code must be 403, not 500.
+    # OPUS-R15-9: duplicate Origin headers raise MultipleValuesError on Headers.get(); must return 403, not 500.
+    dup_headers = Headers([("Origin", "http://127.0.0.1:8080"), ("Origin", "https://evil.example")])
+    dup_resp = b.check_token(conn, types.SimpleNamespace(headers=dup_headers, path="/control"))
+    assert dup_resp is not None and dup_resp[0] == HTTPStatus.FORBIDDEN, dup_resp
+
+    # Also verify over a live WebSocket server handshake: status code must be 403, not 500 (including duplicate Origin).
     async def body():
         loop = asyncio.get_running_loop()
         bridge = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
@@ -2448,6 +2534,24 @@ def test_bridge_rejects_malformed_origin_with_403_not_500():
                 async with connect(f"ws://127.0.0.1:{port}/control", origin="http://[::1"):
                     pass
             assert exc.value.response.status_code == 403
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                writer.write(
+                    b"GET /control HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    b"Upgrade: websocket\r\n"
+                    b"Connection: Upgrade\r\n"
+                    b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    b"Sec-WebSocket-Version: 13\r\n"
+                    b"Origin: http://127.0.0.1:8080\r\n"
+                    b"Origin: https://evil.example\r\n\r\n"
+                )
+                await writer.drain()
+                status_line = (await asyncio.wait_for(reader.readline(), 2.0)).decode("ascii", "replace")
+                assert " 403 " in status_line, f"duplicate Origin returned {status_line!r} instead of 403"
+            finally:
+                writer.close()
+                await writer.wait_closed()
         finally:
             server.close()
             await server.wait_closed()
@@ -3288,8 +3392,9 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
                 assert json.loads(await c2.recv())["driver"] is False
                 await c2.send(json.dumps({"type": "command", "enable": False, "resume": True}))
                 await c2.send(json.dumps({"type": "command", "enable": True, "resume": True}))
+                await c2.send(json.dumps({"type": "command", "enable": False, "clear_fault": True}))
                 await asyncio.sleep(0.08)
-                assert written == [], f"viewer resume was forwarded: {written}"
+                assert written == [], f"viewer resume/clear_fault was forwarded: {written}"
                 assert br.driver is not None
         finally:
             srv.close()
@@ -4623,6 +4728,21 @@ int main() {
   sim::advanceMs(55u);
   CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after FEF-only backoff");
 
+  // (19) OPUS-R15-7: raw_status == 9 with stream_count == 0 (RangeValidNoWrapCheckFail) must fail closed
+  // (valid == false, range_mm == 0); stream_count == 1 accepts 800 mm. Kills mutant dropping stream_count != 0.
+  sim::advanceMs(100u);
+  sim::gRangeStatus = 9u;
+  sim::gStreamCount = 0u;
+  sim::gRawRange = 815u;  // ~800 mm
+  valid = true;
+  range_mm = 999.0f;
+  CHECK(dog1::tofhw::poll(valid, range_mm), "stream_count==0 complete I2C read should return true");
+  CHECK(!valid && range_mm == 0.0f, "OPUS-R15-7: status==9 with stream_count==0 must fail closed with valid=false, range=0");
+  sim::advanceMs(45u);
+  sim::gStreamCount = 1u;
+  CHECK(dog1::tofhw::poll(valid, range_mm), "stream_count==1 poll should succeed");
+  CHECK(valid && std::fabs(range_mm - 800.0f) < 1.5f, "OPUS-R15-7: status==9 with stream_count==1 must accept 800 mm");
+
 #if defined(TEENSYDUINO)
   CHECK(sim::gOpenDrainHighEntryGlitches == 0u,
         "NEON-R12-1 / CARBON-R11-1: digitalWriteFast(LOW) must pre-clear GPIO_DR before OUTPUT_OPENDRAIN on SCL & SDA");
@@ -5148,6 +5268,53 @@ def test_app_joint_quantization_and_projection_match_cpp_guard_across_slider_gri
         if reached:
             settling = False
     assert total_rejected == 0 and not settling, (total_rejected, settling)
+
+
+def test_r16_docs_and_xdrive_cs_pin_contracts():
+    """OPUS-R15-2, OPUS-R15-3, OPUS-R15-4, OPUS-R15-5:
+    (1) docs/safety.md D45 bullet does not claim motor encoders catch a slipping joint/rope.
+    (2) docs/calibration.md section 1 and firmware/xdrive_config.py document --cs-pin for non-7 boards.
+    (3) docs/calibration.md section 6 step 4 aligns with real telemetry/usb_report.cpp outputs (no unprinted
+        range status or signal rate).
+    (4) docs/decisions.md (D25, D26, D27, D31, D38) has no contradictions with code, and README.md D-range
+        matches the last ## D<n> header in docs/decisions.md."""
+    safety = (ROOT / "docs" / "safety.md").read_text()
+    falls_bullet = safety.split("- **Falls and jams.**", 1)[1].split("\n- **", 1)[0]
+    assert "runaway or slipping joint" not in falls_bullet, falls_bullet
+    assert "not a slipping" in falls_bullet.lower(), falls_bullet
+
+    cal = (ROOT / "docs" / "calibration.md").read_text()
+    sec1 = cal.split("## 1. Drivers", 1)[1].split("## 2.", 1)[0]
+    assert "--cs-pin" in sec1, "calibration.md section 1 must document --cs-pin for non-7 CS pin boards"
+    xc_src = (ROOT / "firmware" / "xdrive_config.py").read_text()
+    assert "--cs-pin" in xc_src.split("factory abs_spi_cs_gpio_pin:", 1)[1].split("lines.append(_line", 1)[0]
+
+    sec6 = cal.split("## 6. Range sensor", 1)[1].split("## 7.", 1)[0]
+    step4 = sec6.split("4. **Bright-ambient", 1)[1].split("5. **Mid-run", 1)[0]
+    assert "signal rate" not in step4.lower(), f"calibration.md §6 step 4 still asks for unprinted signal rate:\n{step4}"
+    assert "log vl53l1x range status" not in step4.lower(), step4
+    usb_fmt = (ROOT / "firmware" / "src" / "usb_report.cpp").read_text()
+    for field in ("tof errors", "tof bus clears"):
+        assert field in step4 and field in usb_fmt, (field, step4)
+    assert "range_mm" in step4 and "obstacle stop: no" in step4
+
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    d25 = decisions.split("## D25.", 1)[1].split("## D26.", 1)[0]
+    assert "clear_fault" in d25, d25
+    d26 = decisions.split("## D26.", 1)[1].split("## D27.", 1)[0]
+    assert "12 Nm limit" not in d26 and "JOINT_TORQUE_MAX" in d26 and "9.4 Nm" in d26, d26
+    d27 = decisions.split("## D27.", 1)[1].split("## D28.", 1)[0]
+    assert "force limited to the spec's 12 Nm peak" not in d27 and "JOINT_TORQUE_MAX" in d27 and "9.4 Nm" in d27, d27
+    d31 = decisions.split("## D31.", 1)[1].split("## D32.", 1)[0]
+    assert "sim never faults" not in d31.lower(), d31
+    d38 = decisions.split("## D38.", 1)[1].split("## D39.", 1)[0]
+    assert "sends Clear_Errors and Set_Axis_State(IDLE) to every node at boot" not in d38, d38
+    assert "shows its last trusted reading until its heartbeat judges it" not in d38, d38
+
+    d_nums = [int(m) for m in re.findall(r"^## D(\d+)\.", decisions, re.M)]
+    assert d_nums, "no D headers found in docs/decisions.md"
+    readme = (ROOT / "README.md").read_text()
+    assert f"docs/decisions.md` (D1-D{max(d_nums)})" in readme, (max(d_nums), readme.splitlines()[:20])
 
 
 

@@ -1207,10 +1207,10 @@ commands of its own, so if the app or the Wi-Fi drops, commands stop and the
 Teensy holds within 300 ms (D22). A malformed text command, non-finite number,
 or unexpected binary `/control` frame is dropped and counted in
 `stats["rejected"]` without disconnecting the socket (OPUS-R4-5, CARBON-R5-5).
-Any client can stop: a command with enable off (and resume off) from a viewer
+Any client can stop: a command with enable, resume, and clear_fault all off from a viewer
 reaches the Teensy and makes that client the driver, so the old driver's next
 enable cannot re-arm on the rising edge the supervisor arms on; both are told
-by a new hello. A viewer's enable or resume command still does nothing.
+by a new hello. A viewer's enable, resume, or clear_fault command still does nothing.
 Telemetry is skipped for a client with 256 kB unsent, so one that stops reading
 cannot grow the bridge's memory (Neon review 2026-12-02, M25).
 
@@ -1250,8 +1250,8 @@ obstacle rule are the Teensy's code, line for line.
   the sources, the headers (including the generated `dog1_params.h`) and the
   flags, so a change to `cad/parameters.py` rebuilds it.
 - **What the simulator replaces.** CAN, the Teensy timers, the vendor sensor
-  drivers and the XDrive position loops. MuJoCo position actuators with a
-  12 Nm limit stand in for the drivers; MuJoCo sensors stand in for the IMU,
+  drivers and the XDrive position loops. MuJoCo position actuators capped at
+  `JOINT_TORQUE_MAX` (9.4 Nm since D39; originally 12 Nm) stand in for the drivers; MuJoCo sensors stand in for the IMU,
   the range sensor and the foot contacts.
 - **Needs a C++ compiler** on the host (Xcode command line tools on macOS).
 
@@ -1276,7 +1276,7 @@ only joint limits, as on the robot, while actuator `forcerange` stays capped at
 `JOINT_TORQUE_MAX`.
 
 **Actuators.** Position actuators at the joints: kp 80 Nm/rad, kv 1 Nm s/rad,
-force limited to the spec's 12 Nm peak, with 0.003 kg m^2 of armature for the
+force limited to `JOINT_TORQUE_MAX` (9.4 Nm since D39; originally the spec's 12 Nm peak), with 0.003 kg m^2 of armature for the
 rotor inertia through the 9.6:1 capstan. They stand in for the XDrive position
 loops. Timestep 1 ms, implicit-fast integration.
 
@@ -1437,7 +1437,9 @@ drives the robot.
 - **Same firmware logic.** The firmware's supervisor (D22) is added to the
   host library and runs the command watchdog, the enable-edge arming and the
   Holding state. Gait, IK, guard, CoM shift and obstacle stop run as in D28.
-  The simulated drivers always report healthy, so the sim never faults.
+  The simulated drivers always report healthy (no driver faults), while pose
+  (D44), tilt, and following-error (D45) faults run through the firmware
+  supervisor as on hardware.
 - **Real time.** Physics, firmware logic and the camera run on one thread
   paced to the wall clock. Rendering is skipped when the host is late, and if
   the host falls more than 250 ms behind, the time is dropped and counted.
@@ -1732,8 +1734,8 @@ silent Teensy or a broken bus trips it. **Non-blocking `loop()` rule (Council R4
 buffer and writes only when USB is connected (`bool(Serial)`) and `Serial.availableForWrite()` fits the entire
 line, cleanly dropping the debug line otherwise rather than spinning on Teensy's 120 ms USB CDC TX timeout.
 
-**Idle means idle.** The firmware sends Clear_Errors and Set_Axis_State(IDLE) to every node at boot and every
-100 ms while in Idle. A lost Idle frame can no longer leave a joint powered while the app says idle, and the
+**Idle means idle.** The firmware sends Set_Axis_State(IDLE) to every node at boot, and every
+100 ms while in Idle alternates Set_Axis_State(IDLE) with Clear_Errors to each idle-clearable node (D51: never an unheard driver). A lost Idle frame can no longer leave a joint powered while the app says idle, and the
 watchdog bit a Teensy reset leaves behind does not block arming. The Idle repeat clears only a driver whose last
 heartbeat holds nothing but its own watchdog bit (0x800) and the e-stop's (0x4000): a real fault such as
 over-temperature or a failed encoder stays, refuses the arm with its node, and goes only with Clear fault (Neon
@@ -1755,7 +1757,7 @@ The heartbeat's axis state is read (Neon review 2026-12-02, C28). In Active or H
 feedback timeout (200 ms) or more after arming that is not closed loop (8) faults `driver_idle` (7) with its node,
 so a lost closed-loop request on arming, or a driver that drops to idle with no error, no longer leaves one joint
 limp with no fault. Encoder, current and bus readings that are not finite numbers are refused, and a driver heard
-again after a silence shows its last trusted reading until its heartbeat judges it (D51).
+again after a silence holds back its last trusted reading internally while telemetry reports the no-reading sentinel (-32768, shown as "—" in the app, D23) until its heartbeat judges it (D51).
 
 ## D39. Joint torque is 9.4 Nm, not 12 (amends spec 2 and 3, D33; review 2026-12-01, D1M-3)
 

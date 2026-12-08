@@ -311,7 +311,7 @@ def test_sim_tof_enforces_short_mode_max_range_and_goes_stale():
     from sim import dog1_sim as S
 
     assert P.TOF_DISTANCE_MODE == "short"
-    assert P.TOF_RANGE_MAX_MM == P.TOF_MODE_RANGE_MAX_MM[P.TOF_DISTANCE_MODE] == 1350.0
+    assert 0.0 < P.TOF_RANGE_MAX_MM <= P.TOF_MODE_RANGE_MAX_MM[P.TOF_DISTANCE_MODE]
 
     model = M.load()
     data = mujoco.MjData(model)
@@ -339,3 +339,66 @@ def test_sim_tof_enforces_short_mode_max_range_and_goes_stale():
     assert float(data.sensor("tof").data[0]) > P.TOF_RANGE_MAX_MM * M.MM
     assert ctl.range_mm == 0.0, f"out-of-range reading was kept as {ctl.range_mm} mm"
     assert ctl.obstacle_blocked(), "sim ToF failed to go stale past Short-mode max range"
+
+
+def test_r16_sim_parity_tick0_tilt_and_finite_checks():
+    """R16 sim parity:
+    (1) Controller initializes roll & pitch_up to NaN (not 0.0 level).
+    (2) SimRobot calls ctl.sense() before _check_motion so a tipped robot (including diagonal
+        35 deg / 35 deg = 47.85 deg > 45 deg) rejects arming on tick 0 with FaultCode::Tilt (4).
+    (3) Tilt & telemetry range helpers use explicit math.isfinite (never max(0.0, nan) == 0.0
+        and never crashing round(nan)/round(inf))."""
+    import math
+    import socket
+
+    import mujoco
+
+    from cad import parameters as P
+    from dog1_pi.link import FLAG_ENABLE, Command, GaitMode, SlipDecoder, Telemetry
+    from sim import dog1_sim as S
+    from sim.sim_server import MODE_FAULT, SimRobot, body_tilt_rad
+
+    # (1) Controller starts with NaN roll & pitch_up
+    model = M.load()
+    data = mujoco.MjData(model)
+    M.reset_stand(model, data)
+    ctl = S.Controller(model, data)
+    assert math.isnan(ctl.roll) and math.isnan(ctl.pitch_up)
+
+    # (3) Explicit math.isfinite in body_tilt_rad
+    assert math.isnan(body_tilt_rad(0.0, float("nan")))
+    assert math.isnan(body_tilt_rad(float("nan"), 0.0))
+    assert math.isnan(body_tilt_rad(float("inf"), 0.0))
+    assert math.degrees(body_tilt_rad(math.radians(35.0), math.radians(35.0))) > P.TILT_FAULT_DEG
+
+    # (2) Tick-0 tipped arming rejected on tick 0 (both 60 deg roll and 35/35 deg diagonal!)
+    for roll_deg, pitch_deg in ((60.0, 0.0), (35.0, 35.0)):
+        a, b = socket.socketpair()
+        for s in (a, b):
+            s.setblocking(False)
+        try:
+            robot = SimRobot(b, lambda _: None, fps=0.0)
+            robot._setup()
+            # Build quaternion from roll (X) and pitch (Y)
+            cr, sr = math.cos(math.radians(roll_deg) / 2), math.sin(math.radians(roll_deg) / 2)
+            cp, sp = math.cos(math.radians(pitch_deg) / 2), math.sin(math.radians(pitch_deg) / 2)
+            # q = q_y * q_x
+            robot.data.qpos[3:7] = (cp * cr, cp * sr, sp * cr, -sp * sr)
+            mujoco.mj_forward(robot.model, robot.data)
+            # Send enable=False then enable=True before tick 0 so rising edge is evaluated AT tick 0!
+            a.send(Command(seq=1, flags=0, gait=GaitMode.STAND).encode())
+            a.send(Command(seq=2, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+            robot._tick()
+            assert robot.mode == MODE_FAULT and robot.sup.fault() == 4, (
+                roll_deg, pitch_deg, robot.mode, robot.sup.fault(),
+            )
+            # Telemetry with non-finite range_mm must emit 0 and never crash round(nan)/round(inf).
+            for bad_r in (float("nan"), float("inf"), float("-inf"), -5.0):
+                robot.ctl.range_mm = bad_r
+                robot._send_telemetry()
+            raw = a.recv(4096)
+            pkts = [Telemetry.decode(p) for p in SlipDecoder().feed(raw)]
+            assert len(pkts) >= 4 and all(p is not None and p.range_mm == 0 for p in pkts[-4:])
+        finally:
+            a.close()
+            b.close()

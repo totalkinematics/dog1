@@ -10,6 +10,7 @@ run on its own:
 The header is written only when its content changes, and it is not committed.
 """
 
+import math
 import sys
 from pathlib import Path
 
@@ -41,11 +42,25 @@ def tof_timing(budget_us: int, period_ms: int, mode: str = "short") -> tuple[int
     return budget, period
 
 
+def tof_range_max_mm(value, mode_ceiling: float, mode: str) -> float:
+    """Validate effective VL53L1X max valid range (mm) against the distance mode's datasheet ceiling (OPUS-R15-1)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"TOF_RANGE_MAX_MM must be a finite number, got {value!r}")
+    val = float(value)
+    ceiling = float(mode_ceiling)
+    if not math.isfinite(val) or val <= 0.0 or val > ceiling:
+        raise ValueError(
+            f"TOF_RANGE_MAX_MM={val!r} must be in (0, {ceiling}] mm for VL53L1X {mode} mode (D24)"
+        )
+    return val
+
+
 def entries(P):
     """(name, value, comment) for every constant the firmware reads."""
     tof_mode = P.TOF_DISTANCE_MODE
     tof_budget_us, tof_period_ms = tof_timing(P.TOF_TIMING_BUDGET_US, P.TOF_PERIOD_MS, mode=tof_mode)
     tof_mode_code = TOF_DISTANCE_MODES[tof_mode]
+    tof_range_max = tof_range_max_mm(P.TOF_RANGE_MAX_MM, P.TOF_MODE_RANGE_MAX_MM[tof_mode], tof_mode)
     return [
         ("LEG_UPPER_LINK_C", P.LEG_UPPER_LINK_C, "crank length c (mm)"),
         ("LEG_LOWER_LINK_D", P.LEG_LOWER_LINK_D, "distal link length d (mm)"),
@@ -111,7 +126,7 @@ def entries(P):
         ("TOF_DISTANCE_MODE_MEDIUM", TOF_DISTANCE_MODES["medium"], "VL53L1X::Medium mode enum code (D24)"),
         ("TOF_DISTANCE_MODE_LONG", TOF_DISTANCE_MODES["long"], "VL53L1X::Long mode enum code (D24)"),
         ("TOF_DISTANCE_MODE", tof_mode_code, f"active VL53L1X distance mode: {tof_mode} (D24, OPUS-2)"),
-        ("TOF_RANGE_MAX_MM", P.TOF_MODE_RANGE_MAX_MM[tof_mode],
+        ("TOF_RANGE_MAX_MM", tof_range_max,
          f"VL53L1X max valid range for {tof_mode} mode (mm, D24, CARBON-R5-1)"),
         ("TOF_ROI_SPADS", P.TOF_ROI_SPADS, "range sensor ROI side (SPADs, D24)"),
         ("TOF_ROI_HALF_FOV_DEG", P.TOF_ROI_HALF_FOV_DEG, "range sensor ROI half angle (deg, D24)"),
