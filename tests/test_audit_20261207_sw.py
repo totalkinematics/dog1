@@ -1768,12 +1768,17 @@ int main() {
     decisions = (ROOT / "docs" / "decisions.md").read_text()
     d23 = decisions.split("## D23.", 1)[1].split("## D24.", 1)[0]
     assert "-32768" in d23 and ("no reading" in d23.lower() or "unheard" in d23.lower()), d23
+    assert "IMU_STALE_MS" in d23 and "kStatusImuStale" in d23 and "range_mm = 0" in d23, d23
+    link_h = (ROOT / "firmware" / "include" / "link.h").read_text()
+    assert "IMU_STALE_MS" in link_h and "TOF_STALE_MS" in link_h, "OPUS-R10-2: link.h missing IMU/ToF no-reading contract"
 
     cal = (ROOT / "docs" / "calibration.md").read_text()
     sec2 = cal.split("## 2. First power on the stand", 1)[1].split("## 3.", 1)[0]
     sec3 = cal.split("## 3. Joint zeros", 1)[1].split("## 4.", 1)[0]
+    sec6 = cal.split("## 6. Range sensor", 1)[1].split("## 7.", 1)[0]
     assert "dash" in sec2.lower() and "not been heard" in sec2.lower() and "lost its turn" in sec2.lower(), sec2
     assert "dash" in sec3.lower() and "not been heard" in sec3.lower() and "lost its turn" in sec3.lower(), sec3
+    assert "**Range** shows `—`" in sec6 and "range_mm = 0" in sec6, sec6
 
 
 # ---------------------------------------------------------------------------
@@ -3864,6 +3869,8 @@ bool gNextReqTruncated = false;
 bool gNextReqBuggyFour = false;
 bool gNextReqPostFillPltf = false;
 bool gNextReqPostFillAlf = false;
+bool gNextReqNoSdfCleanMsr = false;
+bool gNextReqSdfWithAlf = false;
 bool gDataReady = true;
 uint8_t gRangeStatus = 9u;     // RANGECOMPLETE
 uint8_t gStreamCount = 1u;
@@ -4073,6 +4080,20 @@ uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
       IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_ALF);
       IMXRT_LPI2C1.MCR |= LPI2C_MCR_RTF | LPI2C_MCR_RRF;
       return 17u;  // Mirrors WireIMXRT::requestFrom returning 17 despite ALF and SDF=0!
+    }
+    if (sim::gNextReqNoSdfCleanMsr) {
+      sim::gNextReqNoSdfCleanMsr = false;
+      // OPUS-R10-3 (kills M2 alone): WireIMXRT 50 ms timeout returns 17 with SDF=0, BBF=0, MBF=0, and NO error flags!
+      IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF | LPI2C_MSR_MBF | LPI2C_MSR_SDF |
+                                  LPI2C_MSR_PLTF | LPI2C_MSR_ALF | LPI2C_MSR_NDF | LPI2C_MSR_FEF);
+      return 17u;
+    }
+    if (sim::gNextReqSdfWithAlf) {
+      sim::gNextReqSdfWithAlf = false;
+      // OPUS-R10-3 (kills M3 alone): SDF=1, BBF=0, MBF=0 with ONLY ALF set!
+      IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF | LPI2C_MSR_MBF | LPI2C_MSR_PLTF | LPI2C_MSR_NDF | LPI2C_MSR_FEF);
+      IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_ALF);
+      return 17u;
     }
     IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF);
     IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_MBF);
@@ -4494,6 +4515,37 @@ int main() {
   sim::advanceMs(55u);
   CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after ALF backoff");
 
+  // (16) OPUS-R10-3 (pins SDF=1 alone; kills M2): 17-byte requestFrom returns 17 with SDF=0,
+  // BBF=0, MBF=0, and NO error flags (WireIMXRT timeout without STOP). Must reject, increment
+  // errorCount, pulse recovery, preserve 50 ms backoff, and recover afterwards.
+  sim::advanceMs(100u);
+  const uint32_t errBeforeNoSdf = dog1::tofhw::errorCount();
+  const uint32_t rstBeforeNoSdf = IMXRT_LPI2C1.rst_pulses;
+  sim::gNextReqNoSdfCleanMsr = true;
+  CHECK(!dog1::tofhw::poll(valid, range_mm) && !valid,
+        "OPUS-R10-3: SDF=0 with clean MSR on 17B RESULT__RANGE_STATUS must fail closed");
+  CHECK(dog1::tofhw::errorCount() == errBeforeNoSdf + 1u && IMXRT_LPI2C1.rst_pulses > rstBeforeNoSdf,
+        "OPUS-R10-3: SDF=0 clean MSR must increment errorCount and recover LPI2C1");
+  sim::advanceMs(25u);  // Still inside 50 ms backoff
+  const uint32_t txMidNoSdfBackoff = sim::gEndTxCalls;
+  CHECK(!dog1::tofhw::poll(valid, range_mm) && sim::gEndTxCalls == txMidNoSdfBackoff,
+        "OPUS-R10-3: SDF=0 must keep 50 ms backoff");
+  sim::advanceMs(30u);
+  CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after SDF=0 backoff");
+
+  // (17) OPUS-R10-3 (pins ALF alone; kills M3): 17-byte requestFrom returns 17 with SDF=1,
+  // BBF=0, MBF=0, and ONLY ALF set. Must fail closed, increment errorCount, recover, and backoff.
+  sim::advanceMs(100u);
+  const uint32_t errBeforeAlfOnly = dog1::tofhw::errorCount();
+  const uint32_t rstBeforeAlfOnly = IMXRT_LPI2C1.rst_pulses;
+  sim::gNextReqSdfWithAlf = true;
+  CHECK(!dog1::tofhw::poll(valid, range_mm) && !valid,
+        "OPUS-R10-3: SDF=1 with ALF-only on 17B RESULT__RANGE_STATUS must fail closed");
+  CHECK(dog1::tofhw::errorCount() == errBeforeAlfOnly + 1u && IMXRT_LPI2C1.rst_pulses > rstBeforeAlfOnly,
+        "OPUS-R10-3: ALF-only must increment errorCount and recover LPI2C1");
+  sim::advanceMs(55u);
+  CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after ALF-only backoff");
+
   std::printf("OK\n");
   return 0;
 }
@@ -4743,15 +4795,33 @@ int main() {
   CHECK(toMradIfFresh(true, 0.25f) == 250, "fresh attitude should encode");
   CHECK(toMradIfFresh(false, 0.25f) == kNoReadingMrad, "stale attitude must encode to kNoReadingMrad");
 
+  // OPUS-R10-1: Test dog1::fillSensorTelemetry() directly with distinct roll/pitch, both fresh & stale.
+  Telemetry t_fresh{};
+  t_fresh.seq = 6;
+  uint8_t st_fresh = kStatusSelfTestOk | kStatusImuStale;  // pre-set stale bit must be cleared when fresh
+  fillSensorTelemetry(t_fresh, st_fresh, true, 0.25f, -0.15f, obs, 820.0f, t0 + param::TOF_STALE_MS - 1u);
+  CHECK((t_fresh.status & kStatusImuStale) == 0u && (st_fresh & kStatusImuStale) == 0u,
+        "OPUS-R10-1: fresh IMU must clear kStatusImuStale");
+  CHECK((t_fresh.status & kStatusSelfTestOk) != 0u, "fillSensorTelemetry must preserve other status bits");
+  CHECK(t_fresh.roll_mrad == 250 && t_fresh.pitch_mrad == -150,
+        "OPUS-R10-1: fresh roll/pitch must map distinctly without swap");
+  CHECK(t_fresh.range_mm == 820u, "OPUS-R10-1: fresh ToF must populate range_mm");
+
   Telemetry t{};
   t.seq = 7;
-  t.status = kStatusObstacleStop | kStatusImuStale;
-  t.roll_mrad = toMradIfFresh(false, 0.25f);
-  t.pitch_mrad = toMradIfFresh(false, -0.15f);
-  t.range_mm = telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS);
+  uint8_t st_stale = kStatusObstacleStop;
+  fillSensorTelemetry(t, st_stale, false, 0.25f, -0.15f, obs, 820.0f, t0 + param::TOF_STALE_MS);
+  CHECK((t.status & kStatusImuStale) != 0u && (st_stale & kStatusImuStale) != 0u,
+        "OPUS-R10-1: stale IMU must set kStatusImuStale");
+  CHECK(t.roll_mrad == kNoReadingMrad && t.pitch_mrad == kNoReadingMrad && t.range_mm == 0u,
+        "OPUS-R10-1: stale IMU/ToF must emit kNoReadingMrad and range_mm=0");
   uint8_t buf[128];
+  const size_t n1 = encodeTelemetry(t_fresh, buf, sizeof(buf));
+  CHECK(n1 > 0, "encodeTelemetry fresh failed");
+  for (size_t i = 0; i < n1; ++i) std::printf("%02x", buf[i]);
+  std::printf("\n");
   const size_t n = encodeTelemetry(t, buf, sizeof(buf));
-  CHECK(n > 0, "encodeTelemetry failed");
+  CHECK(n > 0, "encodeTelemetry stale failed");
   for (size_t i = 0; i < n; ++i) std::printf("%02x", buf[i]);
   std::printf("\n");
   return 0;
@@ -4773,16 +4843,22 @@ int main() {
     )
     res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
     assert res.returncode == 0, (res.stdout, res.stderr)
-    packets = SlipDecoder().feed(bytes.fromhex(res.stdout.strip()))
-    assert len(packets) == 1
-    js = Telemetry.decode(packets[0]).to_json()
-    assert js["roll"] is None and js["pitch"] is None and js["range_mm"] == 0, js
+    lines = res.stdout.strip().splitlines()
+    assert len(lines) == 2
+    p_fresh = SlipDecoder().feed(bytes.fromhex(lines[0]))
+    p_stale = SlipDecoder().feed(bytes.fromhex(lines[1]))
+    assert len(p_fresh) == 1 and len(p_stale) == 1
+    js_fresh = Telemetry.decode(p_fresh[0]).to_json()
+    assert js_fresh["imu_ok"] is True and js_fresh["roll"] == 0.25 and js_fresh["pitch"] == -0.15 and js_fresh["range_mm"] == 820, js_fresh
+    js = Telemetry.decode(p_stale[0]).to_json()
+    assert js["imu_ok"] is False and js["roll"] is None and js["pitch"] is None and js["range_mm"] == 0, js
 
+    # OPUS-R10-1: Pin exact single call in sendTelemetry and forbid any inline bypass (kills M5, M5b, M7, M11).
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
     send_tel = main_src.split("void sendTelemetry", 1)[1].split("\n}\n", 1)[0]
-    assert "lk::toMradIfFresh(imu_ok, gRoll)" in send_tel, send_tel
-    assert "lk::toMradIfFresh(imu_ok, gPitchUp)" in send_tel, send_tel
-    assert "dog1::telemetryRangeMm(gObstacle, gRangeMm, now_ms)" in send_tel, send_tel
+    assert "dog1::fillSensorTelemetry(t, status, imuFresh(now_ms), gRoll, gPitchUp, gObstacle, gRangeMm, now_ms);" in send_tel, send_tel
+    for forbidden in ("t.status", "t.roll_mrad", "t.pitch_mrad", "t.range_mm", "kStatusImuStale"):
+        assert forbidden not in send_tel, f"OPUS-R10-1: sendTelemetry must not bypass fillSensorTelemetry ({forbidden!r})"
 
 
 def test_app_joint_quantization_and_projection_match_cpp_guard_across_slider_grid():

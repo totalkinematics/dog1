@@ -1049,12 +1049,16 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   mode (stand, trot, joint), vx and vy in mm/s, yaw rate in mrad/s, and 12
   joint targets in mrad (joint mode only).
 - **Telemetry, Teensy to Pi, 50 Hz:** mode, fault and fault node, gait, status
-  bits (obstacle stop, four foot contacts, self-test), roll, pitch, range, and
-  12 joint positions in mrad (`int16`). `INT16_MIN` (`-32768`, `kNoReadingMrad`)
-  is reserved as **no reading** for any driver not yet heard, silent past
-  `DRIVER_FEEDBACK_TIMEOUT_MS`, or with a lost turn (and any non-finite angle);
-  real readings clamp to `[-32767, 32767]`, the Pi bridge emits `null`, and the
-  app shows `—` and refuses joint mode until all 12 drivers report (D32).
+  bits (obstacle stop, four foot contacts, self-test, battery low, IMU data
+  stale), roll, pitch, range, and 12 joint positions in mrad (`int16`).
+  `INT16_MIN` (`-32768`, `kNoReadingMrad`) is reserved as **no reading** for
+  any driver not yet heard, silent past `DRIVER_FEEDBACK_TIMEOUT_MS`, or with a
+  lost turn, and for `roll` and `pitch` while IMU data is older than
+  `IMU_STALE_MS` (status bit 7 `kStatusImuStale` set; also any non-finite
+  angle); real readings clamp to `[-32767, 32767]`, the Pi bridge emits `null`,
+  and the app shows `—` (and refuses joint mode until all 12 drivers report,
+  D32). `range_mm = 0` means no fresh, valid ToF reading (sensor unseen, stale
+  past `TOF_STALE_MS`, covered, or non-finite), and the app renders `0` as `—`.
 
 Every valid command feeds the D22 watchdog, so a dropped Wi-Fi link or a dead
 app ends in Holding within 300 ms. The app, the Pi bridge and the simulator

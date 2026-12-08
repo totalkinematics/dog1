@@ -6,6 +6,8 @@
 
 #include <stdint.h>
 
+#include "link.h"
+
 namespace dog1 {
 
 struct Shift {
@@ -54,6 +56,23 @@ class ObstacleStop {
 // Telemetry range in mm gated by ToF freshness (NEON-R9-1): returns 0 when stale/unseen/non-finite
 // so an unplugged or faulted VL53L1X never freezes the last pre-fault range beside Obstacle stop.
 uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_ms);
+
+// Populate IMU stale status bit, roll/pitch mrad, and range_mm on Telemetry (NEON-R9-1, OPUS-R10-1).
+// Inline header helper so sensing.cpp stays link-independent of link.cpp for standalone ToF tests
+// while main.cpp::sendTelemetry() routes all sensor telemetry through one host-tested call.
+inline void fillSensorTelemetry(link::Telemetry& t, uint8_t& status, bool imu_fresh,
+                                float roll_rad, float pitch_up_rad, const ObstacleStop& obs,
+                                float range_mm, uint32_t now_ms) {
+  if (!imu_fresh) {
+    status = static_cast<uint8_t>(status | link::kStatusImuStale);
+  } else {
+    status = static_cast<uint8_t>(status & static_cast<uint8_t>(~link::kStatusImuStale));
+  }
+  t.status = status;
+  t.roll_mrad = link::toMradIfFresh(imu_fresh, roll_rad);
+  t.pitch_mrad = link::toMradIfFresh(imu_fresh, pitch_up_rad);
+  t.range_mm = telemetryRangeMm(obs, range_mm, now_ms);
+}
 
 // Joint torque magnitude from a motor's measured Iq, through the capstan at
 // CAPSTAN_EFFICIENCY; 0 for NaN.

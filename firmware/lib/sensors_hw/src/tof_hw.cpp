@@ -94,9 +94,11 @@ bool busIdleForPoll() {
   return (msr & (LPI2C_MSR_BBF | LPI2C_MSR_MBF | kLpi2cErrorFlags)) == 0u;
 }
 
-// Intra-poll transfer gate: back-to-back transactions inside the same poll() run ~30 ns after a
-// completed STOP (SDF=1, BBF=0), while MBF can stay 1 for ~0.75 us during t_BUF. Reject bus-busy
-// or any LPI2C error flag here so healthy multi-register reads never spuriously abort (CARBON-R9-1).
+// Intra-poll transfer gate: back-to-back transactions inside the same poll() run right after a
+// completed STOP (SDF=1, BBF=0 expected; unmeasured on real i.MX RT1062 silicon — if BBF lags SDF
+// on hardware, reads fail safe and calibration.md sec 6 step 1 / USB tof errors catches it), while
+// MBF may briefly linger during bus-free time t_BUF. Reject bus-busy or any LPI2C error flag here
+// so healthy multi-register reads never spuriously abort (CARBON-R9-1).
 bool busReadyForTransfer() {
   const uint32_t msr = IMXRT_LPI2C1.MSR;
   return (msr & (LPI2C_MSR_BBF | kLpi2cErrorFlags)) == 0u;

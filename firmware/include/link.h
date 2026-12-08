@@ -12,9 +12,13 @@
 //   0 type 0x81 | 1 seq | 2 mode | 3 fault | 4 fault node | 5 gait | 6 status
 //   (bit0 obstacle stop, bits1-4 contact FL FR BL BR, bit5 self-test ok,
 //   bit6 battery low, bit7 IMU data stale)
-//   | 7 roll mrad i16 | 9 pitch mrad i16 | 11 range mm u16 | 13..36 12 x joint
-//   position mrad i16 (INT16_MIN = -32768 reserved as "no reading" for unheard/silent
-//   drivers or non-finite values; real readings clamp to [-32767, 32767]; OPUS-R8-2)
+//   | 7 roll mrad i16 | 9 pitch mrad i16 (INT16_MIN = -32768 while IMU data is stale
+//   past IMU_STALE_MS, status bit 7 set, or non-finite; OPUS-R10-2)
+//   | 11 range mm u16 (0 = no fresh, valid ToF reading when unseen, stale past
+//   TOF_STALE_MS, or invalid; OPUS-R10-2)
+//   | 13..36 12 x joint position mrad i16 (INT16_MIN = -32768 reserved as "no reading"
+//   for unheard/silent/lost-turn drivers or non-finite values; real readings clamp to
+//   [-32767, 32767]; OPUS-R8-2)
 #pragma once
 
 #include <stddef.h>

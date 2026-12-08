@@ -253,7 +253,9 @@ stands on the floor.
    clears about half a second after the box goes. On flat ground the trigger
    is near 630 mm of range (D24).
 3. Cover the sensor or unplug it: obstacle stop must read **yes** (fail-safe)
-   and stay **yes** for as long as it is covered. A covered sensor reports
+   and stay **yes** for as long as it is covered, and **Range** shows `—`
+   (firmware sends `range_mm = 0` once stale past `TOF_STALE_MS`, never freezing
+   the last pre-fault distance). A covered sensor reports
    invalid ranges, which the firmware does not count as data; if it clears
    after half a second while still covered, stop. (If you unplugged the sensor's
    power, reboot the Teensy after re-plugging so `setup()` re-runs
