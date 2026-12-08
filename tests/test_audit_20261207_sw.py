@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,7 +12,91 @@ import pytest
 
 from conftest import ROOT
 
-SH2_SRC_DIR = ROOT / "firmware" / ".pio" / "libdeps" / "teensy41" / "SparkFun BNO08x Cortex Based IMU" / "src"
+SH2_LIB_SUBPATH = Path("teensy41") / "SparkFun BNO08x Cortex Based IMU" / "src"
+SH2_REQUIRED_FILES = ("sh2.c", "shtp.c", "sh2_SensorValue.c", "sh2_util.c")
+SH2_SRC_DIR = ROOT / "firmware" / ".pio" / "libdeps" / SH2_LIB_SUBPATH
+
+
+def _find_pio() -> str | None:
+    found = shutil.which("pio")
+    if found:
+        return found
+    fallback = Path.home() / ".local" / "bin" / "pio"
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return None
+
+
+def _has_sh2_sources(src_dir: Path) -> bool:
+    return src_dir.is_dir() and all((src_dir / name).is_file() for name in SH2_REQUIRED_FILES)
+
+
+def _sh2_candidate_dirs(firmware_dir: Path, env: dict[str, str]) -> list[Path]:
+    candidates: list[Path] = []
+    env_libdeps = env.get("PLATFORMIO_LIBDEPS_DIR")
+    if env_libdeps:
+        candidates.append(Path(env_libdeps) / SH2_LIB_SUBPATH)
+    env_workspace = env.get("PLATFORMIO_WORKSPACE_DIR")
+    if env_workspace:
+        candidates.append(Path(env_workspace) / "libdeps" / SH2_LIB_SUBPATH)
+    candidates.append(firmware_dir / ".pio" / "libdeps" / SH2_LIB_SUBPATH)
+    return candidates
+
+
+def _ensure_sh2_src_dir(
+    firmware_dir: Path | None = None,
+    *,
+    fallback_libdeps_dir: Path | None = None,
+    find_pio=_find_pio,
+    env: dict[str, str] | None = None,
+) -> Path:
+    """Resolve the pinned SparkFun BNO08x SH-2 C source dir at test runtime (OPUS-R7-2).
+
+    On fresh clones / CI runners where firmware/.pio has not yet been populated, runs
+    `pio pkg install -d firmware -e teensy41` whenever `pio` is available instead of
+    silently skipping at import time. Skips at runtime ONLY when the sources are absent
+    and `pio` is unavailable.
+    """
+    fw_dir = firmware_dir if firmware_dir is not None else (ROOT / "firmware")
+    base_env = dict(os.environ if env is None else env)
+    for cand in _sh2_candidate_dirs(fw_dir, base_env):
+        if _has_sh2_sources(cand):
+            return cand
+
+    pio = find_pio()
+    if pio is None:
+        pytest.skip("PlatformIO SH-2 library sources not downloaded and `pio` is unavailable")
+
+    install_env = dict(base_env)
+    if (
+        "PLATFORMIO_LIBDEPS_DIR" not in install_env
+        and "PLATFORMIO_WORKSPACE_DIR" not in install_env
+        and fallback_libdeps_dir is not None
+        and not os.access(fw_dir, os.W_OK)
+    ):
+        install_env["PLATFORMIO_LIBDEPS_DIR"] = str(fallback_libdeps_dir)
+
+    res = subprocess.run(
+        [pio, "pkg", "install", "-d", str(fw_dir), "-e", "teensy41"],
+        env=install_env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert res.returncode == 0, (
+        f"pio pkg install failed (rc={res.returncode}):\n{res.stdout}\n{res.stderr}"
+    )
+    for cand in _sh2_candidate_dirs(fw_dir, install_env):
+        if _has_sh2_sources(cand):
+            return cand
+    raise AssertionError(
+        f"pio pkg install succeeded but SH-2 sources still missing in {_sh2_candidate_dirs(fw_dir, install_env)}"
+    )
+
+
+@pytest.fixture(scope="session")
+def sh2_src_dir(tmp_path_factory) -> Path:
+    return _ensure_sh2_src_dir(fallback_libdeps_dir=tmp_path_factory.mktemp("pio_libdeps"))
 
 
 # ---------------------------------------------------------------------------
@@ -785,8 +870,7 @@ extern SPIClass SPI;
 """
 
 
-@pytest.mark.skipif(not SH2_SRC_DIR.exists(), reason="PlatformIO SH-2 library sources not downloaded")
-def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path):
+def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path, sh2_src_dir):
     """Compile the actual firmware/lib/sensors_hw/src/imu_hw.cpp against the real CEVA SH-2 C driver
     and a fake SPI/Arduino harness; verify 3 MHz SPI, 0 blocking delays in poll(), safe unplug,
     safe mid-run reset + disconnect (no shtp.c infinite loop), and bounded junk-INT handling."""
@@ -798,13 +882,13 @@ def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path):
     harness.write_text(IMU_HOST_HARNESS)
     exe = tmp_path / "imu_test"
 
-    c_files = [SH2_SRC_DIR / n for n in ("sh2.c", "shtp.c", "sh2_SensorValue.c", "sh2_util.c")]
+    c_files = [sh2_src_dir / n for n in SH2_REQUIRED_FILES]
     objs = []
     cc = os.environ.get("CC", "cc")
     cxx = os.environ.get("CXX", "c++")
     for cf in c_files:
         obj = tmp_path / f"{cf.stem}.o"
-        subprocess.run([cc, "-O2", "-c", f"-I{SH2_SRC_DIR}", str(cf), "-o", str(obj)], check=True)
+        subprocess.run([cc, "-O2", "-c", f"-I{sh2_src_dir}", str(cf), "-o", str(obj)], check=True)
         objs.append(obj)
 
     imu_cpp = ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "imu_hw.cpp"
@@ -812,7 +896,7 @@ def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path):
         [
             cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
             f"-I{inc}",
-            f"-I{SH2_SRC_DIR}",
+            f"-I{sh2_src_dir}",
             f"-I{ROOT / 'firmware' / 'include'}",
             f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
             str(imu_cpp), str(harness), *map(str, objs), "-o", str(exe),
@@ -821,6 +905,35 @@ def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path):
     )
     res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
     assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+def test_sh2_sources_auto_install_on_clean_checkout(tmp_path):
+    """OPUS-R7-2: The CEVA SH-2 C++ IMU host test must NEVER carry an import-time skipif
+    that silently skips on fresh clones / CI runners where firmware/.pio does not exist yet.
+    Runtime resolution installs pinned libdeps via `pio pkg install` when `pio` is present
+    and skips at runtime ONLY when both SH-2 sources and `pio` are unavailable."""
+    marks = getattr(test_imu_hw_host_behavior_non_blocking_and_async_reset, "pytestmark", [])
+    assert not any(m.name == "skipif" for m in marks), (
+        "OPUS-R7-2: remove import-time skipif on test_imu_hw_host_behavior_non_blocking_and_async_reset"
+    )
+
+    clean_fw = tmp_path / "firmware"
+    clean_fw.mkdir()
+    (clean_fw / "platformio.ini").write_text((ROOT / "firmware" / "platformio.ini").read_text())
+
+    # Without sources and without pio: skips cleanly at runtime.
+    with pytest.raises(pytest.skip.Exception):
+        _ensure_sh2_src_dir(clean_fw, find_pio=lambda: None, env={})
+
+    # When pio is available: auto-installs pinned SH-2 sources into the clean checkout without skipping.
+    if _find_pio() is not None:
+        clean_env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("PLATFORMIO_LIBDEPS_DIR", "PLATFORMIO_WORKSPACE_DIR")
+        }
+        resolved = _ensure_sh2_src_dir(clean_fw, env=clean_env)
+        assert _has_sh2_sources(resolved), f"SH-2 sources missing after auto-install: {resolved}"
+        assert resolved.is_relative_to(clean_fw / ".pio"), resolved
 
 
 # ---------------------------------------------------------------------------
