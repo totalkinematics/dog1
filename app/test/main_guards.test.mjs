@@ -570,14 +570,62 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   sendTelemetry(ws2, "idle", { joints: flNeg36 });
   assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\)/);
 
-  // Case CARBON-R13-1(a): Moving slider #j1 while live FL is still at -36 deg in idle preserves D44 pose warning
-  // and locks FL out of further idle telemetry overwrites.
+  // Case CARBON-R13-1(a) + CARBON-R14-2 / OPUS-R14-1: Moving slider #j1 in-bounds OR dragging
+  // coupled sliders out-of-bounds (#j1=-30, #j2=-30 -> blocked[0]=true) while live FL is still
+  // at -36 deg in idle preserves the D44 pose-fault warning and locks FL out of idle overwrites.
   el("j1").value = "10";
   el("j1").dispatchEvent(new Event("input"));
   assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\)/);
+  el("j1").value = "-30";
+  el("j1").dispatchEvent(new Event("input"));
+  el("j2").value = "-30";
+  el("j2").dispatchEvent(new Event("input"));
+  assert.equal(window.dog1.state.blocked[0], true);
+  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\)/);
+  // Restore FL slider in-bounds (10, 0) and confirm live FL returning to 0 clears warn & keeps j1=10.
+  el("j1").value = "10";
+  el("j1").dispatchEvent(new Event("input"));
+  el("j2").value = "0";
+  el("j2").dispatchEvent(new Event("input"));
   sendTelemetry(ws2, "idle", { joints: flZero });
   assert.equal(el("leg-FL-warn").textContent, "");
   assert.ok(window.dog1.state.sentJoints[1] > 0.17, "edited FL j1 must survive idle hand move");
+
+  // Case CARBON-R14-1: Armed slider edits (both valid and blocked) reset when leaving armed mode
+  // (Disarm -> idle or active -> fault -> idle) so limp legs re-sync to live telemetry instead of
+  // re-commanding stale targets on next Arm, while intentional disarmed edits in fault survive Clear fault.
+  const allZero = new Array(12).fill(0);
+  sendTelemetry(ws2, "active", { joints: allZero });
+  el("j1").value = "45";
+  el("j1").dispatchEvent(new Event("input"));
+  el("j4").value = "-40";
+  el("j4").dispatchEvent(new Event("input"));
+  el("j5").value = "-40";
+  el("j5").dispatchEvent(new Event("input"));
+  assert.equal(window.dog1.state.legEdited[0], true);
+  assert.equal(window.dog1.state.blocked[1], true);
+  el("disarm").click();
+  sendTelemetry(ws2, "idle", { joints: allZero });
+  assert.deepEqual(window.dog1.state.legEdited, [false, false, false, false]);
+  assert.deepEqual(window.dog1.state.blocked, [false, false, false, false]);
+  assert.equal(el("leg-FR-warn").textContent, "");
+  assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001, `FL j1 stayed stale after Disarm: ${window.dog1.state.sentJoints[1]}`);
+  assert.equal(el("j1-value").textContent, "0.0°");
+
+  // Active -> Fault -> Idle also clears armed edits and re-syncs to live resting pose.
+  sendTelemetry(ws2, "active", { joints: allZero });
+  el("j1").value = "45";
+  el("j1").dispatchEvent(new Event("input"));
+  assert.ok(window.dog1.state.sentJoints[1] > 0.7);
+  sendTelemetry(ws2, "fault", { joints: allZero, fault: "following" });
+  assert.equal(window.dog1.state.legEdited[0], false);
+  assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001, "FL j1 must re-sync on Fault");
+  // Intentional slider edit while already disarmed in fault survives Clear fault -> idle.
+  el("j1").value = "12";
+  el("j1").dispatchEvent(new Event("input"));
+  sendTelemetry(ws2, "idle", { joints: allZero });
+  assert.equal(window.dog1.state.legEdited[0], true);
+  assert.ok(window.dog1.state.sentJoints[1] > 0.2, "intentional fault-mode pre-arm edit must survive Clear fault");
 
   // Case CARBON-R13-1(c): Entering joint mode while already active suppresses pre-arm warnings.
   el("gait").value = "stand";

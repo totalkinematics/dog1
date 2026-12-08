@@ -1497,7 +1497,8 @@ losing the link stops the commands, so the robot holds (D22).
 
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry
 joint readings and, while disarmed (`idle` or `fault`), follow live readings on
-each leg until the operator edits that leg's sliders. The app checks each leg
+each leg until the operator edits that leg's sliders (and resume following live
+readings whenever leaving armed control via Disarm or Fault). The app checks each leg
 against the same per-joint, D12 and D19 limits as the firmware. If a leg's
 measured reading while disarmed is outside the running limits, the app projects
 that leg's starting target to the nearest allowed pose (unless the operator has
@@ -1967,9 +1968,10 @@ the IMU stopped.
   while the IMU is stale per C31 below) and the largest joint following error (|target - measured|, only in Active
   and Holding) with
   its node. Tilt past `TILT_FAULT_DEG` (45) for `TILT_FAULT_MS` (200 ms) enters Fault `tilt` (4); a following
-  error past `FOLLOW_ERROR_MAX_RAD` (0.25 rad) for `FOLLOW_ERROR_MS` (500 ms) enters Fault `following` (5) with
-  the node. Fault e-stops every driver, so a fallen or jammed robot goes limp. The simulated trot at 500 mm/s
-  peaks at 0.12 rad of following error and 2.5 deg of tilt.
+  error past `FOLLOW_ERROR_MAX_RAD` (0.15 rad, lowered from 0.25 rad per R2 below) accumulating `FOLLOW_ERROR_MS`
+  (100 ms) within `FOLLOW_ERROR_WINDOW_MS` (1 s, per C5 below) enters Fault `following` (5) with
+  the node. Fault e-stops every driver, so a fallen or jammed robot goes limp. The simulated trot at 600 mm/s
+  peaks at 0.098 rad of counted following error (below 1 rad/s) and 2.5 deg of tilt.
 - The firmware requests `Get_Vbus_Voltage` (0x017) from node 1 at `VBUS_POLL_RATE_HZ` (2 Hz); every driver is
   on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) and bit 7 while
   the IMU data is older than `IMU_STALE_MS`. The app shows "Battery LOW" and "IMU stale".

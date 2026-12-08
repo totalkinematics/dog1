@@ -121,6 +121,7 @@ function connect() {
   });
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
+    const prevMode = state.telemetry?.mode;
     state.telemetry = e.detail;
     state.telemetryAt = performance.now();
     state.telemetryCount += 1;
@@ -130,6 +131,15 @@ function connect() {
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
     if (e.detail.mode === "fault") arm.disarm();
     else state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
+    // Motors go limp on armed -> disarmed or any new fault entry: reset armed slider edits/blocks
+    // so disarmed legs follow live readings again instead of re-commanding stale targets on next Arm (CARBON-R14-1).
+    // Preserve fault -> idle so intentional pre-arm edits made while already disarmed survive Clear fault.
+    const leftArmed = Boolean(prevMode && !DISARMED_MODES.has(prevMode) && DISARMED_MODES.has(e.detail.mode));
+    const enteredFault = prevMode !== "fault" && e.detail.mode === "fault";
+    if (leftArmed || enteredFault) {
+      state.legEdited.fill(false);
+      state.blocked.fill(false);
+    }
     syncJointsFromTelemetry();
     updateActionButtons();
     renderDriveReadout();
@@ -299,16 +309,18 @@ function legTelemetry(l) {
 
 function legWarningText(l) {
   if (state.gait !== "joint") return "";
-  if (state.blocked[l]) return "outside the joint limits: holding the last allowed pose";
-  if (!DISARMED_MODES.has(state.telemetry?.mode)) return "";
-  const raw = legTelemetry(l);
-  if (!raw || jointPoseAllowed(state.limits, legEnd(l), raw)) return "";
-  if (armPoseAllowed(state.limits, legEnd(l), raw)) {
-    return state.legEdited[l]
-      ? "reading outside the joint limits: arming moves it to the slider pose"
-      : "reading outside the joint limits: arming moves it to the nearest allowed pose";
+  const disarmed = DISARMED_MODES.has(state.telemetry?.mode);
+  const raw = disarmed ? legTelemetry(l) : null;
+  // While disarmed, a physical leg outside the D44 arming band always faults pose on Arm regardless
+  // of slider edits or coupled-slider blocks (CARBON-R14-2 / OPUS-R14-1).
+  if (raw && !armPoseAllowed(state.limits, legEnd(l), raw)) {
+    return "reading far outside the joint limits: arming will fault (pose); move the leg back by hand (D44)";
   }
-  return "reading far outside the joint limits: arming will fault (pose); move the leg back by hand (D44)";
+  if (state.blocked[l]) return "outside the joint limits: holding the last allowed pose";
+  if (!raw || jointPoseAllowed(state.limits, legEnd(l), raw)) return "";
+  return state.legEdited[l]
+    ? "reading outside the joint limits: arming moves it to the slider pose"
+    : "reading outside the joint limits: arming moves it to the nearest allowed pose";
 }
 
 function updateLegWarning(l) {
@@ -423,6 +435,11 @@ function disarmNow() {
   arm.disarm();
   state.clearFault = 0;
   state.keys.clear();
+  if (state.gait === "joint" && !DISARMED_MODES.has(state.telemetry?.mode)) {
+    state.legEdited.fill(false);
+    state.blocked.fill(false);
+    syncJointsFromTelemetry();
+  }
   state.link?.sendNow();
 }
 
