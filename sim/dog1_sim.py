@@ -148,6 +148,13 @@ def hull_on_floor(data: mujoco.MjData, ids, floor: int) -> bool:
     return False
 
 
+def torso_fell(roll: float, pitch: float, torso_z_m: float) -> bool:
+    """Fall predicate aligned with firmware D45: 3D inclination past TILT_FAULT_DEG (45 deg)
+    via the shared C++ bodyTiltRad helper, or torso dropped below 150 mm (OPUS-R17-1)."""
+    tilt3d_rad = fw.body_tilt_rad(True, roll, -pitch)
+    return (not math.isfinite(tilt3d_rad)) or math.degrees(tilt3d_rad) > P.TILT_FAULT_DEG or torso_z_m < 0.15
+
+
 def run(steps: int = DEFAULT_STEPS, vx: float = DEFAULT_VX, headless: bool = True) -> dict:
     model = M.load()
     data = mujoco.MjData(model)
@@ -167,21 +174,24 @@ def run(steps: int = DEFAULT_STEPS, vx: float = DEFAULT_VX, headless: bool = Tru
     x0 = data.qpos[0:2].copy()
     yaw0 = yaw_of(data.qpos[3:7])
     heading = np.array([math.cos(yaw0), math.sin(yaw0)])
-    max_tilt, min_clear, min_core, fell, done = 0.0, math.inf, math.inf, None, 0
+    max_tilt, max_tilt3d, min_clear, min_core, fell, done = 0.0, 0.0, math.inf, math.inf, None, 0
     wall0 = time.monotonic()
     for k in range(steps):
         wz = -HEADING_GAIN * wrap(yaw_of(data.qpos[3:7]) - yaw0)
         ctl.step(vx, 0.0, wz, True)
         done = k + 1
         roll, pitch = M.roll_pitch(data.qpos[3:7])
-        tilt = math.degrees(max(abs(roll), abs(pitch)))
-        max_tilt = max(max_tilt, tilt)
+        tilt_axis_deg = math.degrees(max(abs(roll), abs(pitch)))
+        tilt3d_deg = math.degrees(fw.body_tilt_rad(True, roll, -pitch))
+        max_tilt = max(max_tilt, tilt_axis_deg)
+        if math.isfinite(tilt3d_deg):
+            max_tilt3d = max(max_tilt3d, tilt3d_deg)
         if k % 10 == 0:
             min_clear = min(min_clear, hull_clearance_mm(model, data, hull))
             min_core = min(min_core, hull_clearance_mm(model, data, [model.geom("core").id]))
             if hull_on_floor(data, hull, floor):
                 fell = f"torso hull touched the floor at t = {done * ctl.dt:.2f} s"
-        if tilt > 45.0 or data.qpos[2] < 0.15:
+        if torso_fell(roll, pitch, float(data.qpos[2])):
             fell = f"torso tipped or dropped at t = {done * ctl.dt:.2f} s"
         if viewer is not None:
             if not viewer.is_running():
@@ -207,6 +217,7 @@ def run(steps: int = DEFAULT_STEPS, vx: float = DEFAULT_VX, headless: bool = Tru
         "lateral_mm": float(np.array([-heading[1], heading[0]]) @ disp) / MM,
         "speed_mm_s": dist / walk_s if walk_s > 0 else 0.0,
         "max_tilt_deg": max_tilt,
+        "max_tilt3d_deg": max_tilt3d,
         "min_clearance_mm": min_clear,
         "min_core_floor_clearance_mm": min_core,
         "final_yaw_deg": math.degrees(wrap(yaw_of(data.qpos[3:7]) - yaw0)),

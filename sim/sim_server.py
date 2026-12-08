@@ -320,9 +320,9 @@ class SimServer:
 
 async def amain(args: argparse.Namespace) -> None:
     srv = SimServer(args.host, args.port, args.fps, args.obstacle)
-    port = await srv.start()
-    log.info("simulated dog1 at ws://%s:%d/video and /control (%g fps)", args.host, port, args.fps)
     try:
+        port = await srv.start()
+        log.info("simulated dog1 at ws://%s:%d/video and /control (%g fps)", args.host, port, args.fps)
         await asyncio.Future()
     finally:
         await srv.stop()

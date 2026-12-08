@@ -45,6 +45,11 @@ DEMOTED_GRACE_S = 0.5  # ten command periods: a demoted app stops sending once i
 # Below websockets' 32 KiB write_limit so telemetry never triggers pause_writing() and keepalive pings
 # still time out on a silent/vanished Wi-Fi peer instead of parking in drain() until TCP timeout (M25, PI-MAJ-1).
 WRITE_BUFFER_MAX = 16 * 1024
+# /video queues at most one JPEG at a time (dropping newer frames while wbuf > 0) and keeps the transport
+# high-water limit at least VIDEO_WRITE_HEADROOM above that single frame so a stalled /video peer never
+# trips pause_writing() -> drain() deadlock in keepalive() or server.wait_closed() (NEON-R17-1).
+VIDEO_WRITE_BUFFER_MIN = 256 * 1024
+VIDEO_WRITE_HEADROOM = 64 * 1024
 PING_INTERVAL_S = 5.0
 PING_TIMEOUT_S = 5.0
 CLOSE_TIMEOUT_S = 2.0
@@ -272,6 +277,15 @@ class Bridge:
         # Keep draining ws.recv() — including while closing on a read-only violation — so a burst of
         # >= max_queue client frames cannot leave transport.pause_reading() blocking the CLOSE reply
         # or hanging server.wait_closed() (D30, MAJOR-5).
+        # Never block in ws.send() or trip transport.pause_writing(): drop frames whenever any bytes
+        # remain buffered in the transport, and keep the transport's high-water mark at least
+        # VIDEO_WRITE_HEADROOM above a single JPEG so keepalive() and close() never park in drain()
+        # on a stalled /video peer (NEON-R17-1).
+        t = getattr(ws, "transport", None)
+        if t is not None and hasattr(t, "get_write_buffer_limits") and hasattr(t, "set_write_buffer_limits"):
+            _, cur_high = t.get_write_buffer_limits()
+            if cur_high < VIDEO_WRITE_BUFFER_MIN:
+                t.set_write_buffer_limits(high=VIDEO_WRITE_BUFFER_MIN)
         rx = asyncio.ensure_future(ws.recv())
         seq = 0
         try:
@@ -281,6 +295,10 @@ class Bridge:
                 if rx in done:
                     nxt.cancel()
                     if not rx.cancelled() and rx.exception() is None:
+                        t = getattr(ws, "transport", None)
+                        if t is not None and getattr(ws, "paused", False):
+                            t.abort()
+                            return
                         closer = asyncio.ensure_future(ws.close(1008, "video is read-only"))
                         try:
                             async for _ in ws:
@@ -290,7 +308,19 @@ class Bridge:
                         await closer
                     return
                 seq, frame = nxt.result()
-                await ws.send(frame)
+                t = getattr(ws, "transport", None)
+                if t is not None:
+                    if getattr(ws, "paused", False):
+                        t.abort()
+                        return
+                    if t.get_write_buffer_size() > 0:
+                        continue
+                    if hasattr(t, "get_write_buffer_limits") and hasattr(t, "set_write_buffer_limits"):
+                        need_high = max(VIDEO_WRITE_BUFFER_MIN, len(frame) + VIDEO_WRITE_HEADROOM)
+                        _, cur_high = t.get_write_buffer_limits()
+                        if cur_high < need_high:
+                            t.set_write_buffer_limits(high=need_high)
+                broadcast([ws], frame)
         finally:
             rx.cancel()
             if rx.done() and not rx.cancelled():
@@ -384,8 +414,9 @@ async def start_server(
     close_timeout: float = CLOSE_TIMEOUT_S,
 ):
     """Bind the WebSocket server first, then attach the serial reader (OPUS-R15-11). Port 0 picks a free port.
-    Keepalive (5 s interval, 5 s timeout, 2 s close) frees a vanished driver's seat in <= 12 s because
-    WRITE_BUFFER_MAX (16 KiB) stays below websockets' 32 KiB write_limit (PI-MAJ-1)."""
+    Keepalive (5 s interval, 5 s timeout, 2 s close) frees a vanished peer in <= 12 s because /control
+    caps queued telemetry at WRITE_BUFFER_MAX (16 KiB < 32 KiB write_limit, PI-MAJ-1) and /video buffers
+    at most one JPEG with VIDEO_WRITE_HEADROOM below its high-water mark so drain() never deadlocks (NEON-R17-1)."""
     server = await serve(
         bridge.handler,
         host,

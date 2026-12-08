@@ -1329,10 +1329,11 @@ wz = -1.0 x yaw error, stands in for the person steering; the firmware has no
 heading controller of its own.
 
 **Measured.** Forward distance along the starting heading; average speed =
-distance / walking time; peak |pitch| and |roll|; torso clearance = the lowest
+distance / walking time; peak |pitch| and |roll| (plus peak 3D tilt); torso clearance = the lowest
 point of any torso hull box (since D29 the hip block and ab/ad motor box) above the floor, the strictest
 reading; guard rejections. A fall is a hull box touching the floor, the torso
-below 150 mm or a tilt over 45 deg. The script exits non-zero unless every
+below 150 mm or a 3D tilt over `TILT_FAULT_DEG` (45 deg, using the shared firmware
+`bodyTiltRad`, D45). The script exits non-zero unless every
 spec criterion passes.
 
 ---

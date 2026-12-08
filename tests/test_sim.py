@@ -447,35 +447,197 @@ def test_sim_server_start_raises_timeout_and_cleans_up_when_ready_wait_times_out
         return FakeRobot
 
     async def body():
-        # (1) ready.wait(120) returns False with error=None -> TimeoutError + full cleanup
+        import socket
+
+        # (1) ready.wait(120) returns False with error=None -> TimeoutError + start() self-cleanup
+        # Assert cleanup BEFORE calling srv.stop() so removing start()'s except BaseException fails immediately (OPUS-R17-2).
         created.clear()
         monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=False, error=None))
         srv = SS.SimServer(fps=0.0)
         try:
             with pytest.raises(TimeoutError):
                 await srv.start()
+            assert len(created) == 1
+            bot = created[0]
+            assert bot.started is True and bot.ready.waits == [120]
+            assert bot.stop_event.is_set() and bot.joined is True
+            assert srv.server is None and srv.bridge is None and srv.robot is None and srv._socks is None
+            with pytest.raises(OSError):
+                os.fstat(bot.link_fd)  # socketpair closed cleanly by start() itself
         finally:
             await srv.stop()
-        assert len(created) == 1
-        bot = created[0]
-        assert bot.started is True and bot.ready.waits == [120]
-        assert bot.stop_event.is_set() and bot.joined is True
-        assert srv.server is None and srv.bridge is None and srv.robot is None and srv._socks is None
-        with pytest.raises(OSError):
-            os.fstat(bot.link_fd)  # socketpair closed cleanly
 
-        # (2) self.robot.error set -> still raises RuntimeError + full cleanup
+        # (2) self.robot.error set -> still raises RuntimeError + start() self-cleanup
         created.clear()
         monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=True, error="RuntimeError: EGL boom"))
         srv2 = SS.SimServer(fps=0.0)
         try:
             with pytest.raises(RuntimeError, match="EGL boom"):
                 await srv2.start()
+            assert len(created) == 1
+            assert srv2.server is None and srv2.bridge is None and srv2.robot is None and srv2._socks is None
+            assert created[0].stop_event.is_set() and created[0].joined is True
+            with pytest.raises(OSError):
+                os.fstat(created[0].link_fd)
         finally:
             await srv2.stop()
-        assert srv2.server is None and srv2.bridge is None and srv2.robot is None and srv2._socks is None
-        assert created[0].stop_event.is_set() and created[0].joined is True
-        with pytest.raises(OSError):
-            os.fstat(created[0].link_fd)
+
+        # (3) bind failure after ready -> start() self-cleans bridge/robot/socketpair before any external stop()
+        created.clear()
+        monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=True, error=None))
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = blocker.getsockname()[1]
+            srv3 = SS.SimServer(host="127.0.0.1", port=busy_port, fps=0.0)
+            try:
+                with pytest.raises(OSError):
+                    await srv3.start()
+                assert len(created) == 1
+                assert srv3.server is None and srv3.bridge is None and srv3.robot is None and srv3._socks is None
+                assert created[0].stop_event.is_set() and created[0].joined is True
+                with pytest.raises(OSError):
+                    os.fstat(created[0].link_fd)
+            finally:
+                await srv3.stop()
+        finally:
+            blocker.close()
+
+        # (4) amain() wraps srv.start() inside try/finally so stop() runs as a second cleanup layer if start() fails
+        import argparse
+
+        stopped = []
+
+        class FailingSimServer:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def start(self):
+                raise RuntimeError("start boom")
+
+            async def stop(self):
+                stopped.append(True)
+
+        monkeypatch.setattr(SS, "SimServer", FailingSimServer)
+        with pytest.raises(RuntimeError, match="start boom"):
+            await SS.amain(argparse.Namespace(host="127.0.0.1", port=0, fps=0.0, obstacle=None))
+        assert stopped == [True]
+
+    asyncio.run(body())
+
+
+def test_dog1_sim_fall_check_uses_3d_body_tilt_rad(monkeypatch):
+    """Council R18 (OPUS-R17-1): dog1_sim.py's 45 deg fall check must use the shared compiled
+    C++ body_tilt_rad (acos(cos(roll)*cos(pitch))), so a 33 deg / 33 deg diagonal lean
+    (45.3 deg 3D tilt > TILT_FAULT_DEG) is flagged as fallen while 32 deg / 32 deg (44.0 deg) is not."""
+    import math
+
+    import mujoco
+
+    from cad import parameters as P
+    from sim import dog1_sim as S
+
+    # Unit check on the shared predicate
+    assert S.torso_fell(math.radians(33.0), math.radians(33.0), 0.30) is True
+    assert S.torso_fell(math.radians(32.0), math.radians(32.0), 0.30) is False
+    assert S.torso_fell(math.radians(45.5), 0.0, 0.30) is True
+    assert S.torso_fell(0.0, 0.0, 0.14) is True
+    assert S.torso_fell(float("nan"), 0.0, 0.30) is True
+
+    # End-to-end dog1_sim.run() check driving a 33/33 deg (fallen) and 32/32 deg (not fallen) quaternion
+    def quat_rp(roll_deg: float, pitch_deg: float):
+        cr, sr = math.cos(math.radians(roll_deg) / 2), math.sin(math.radians(roll_deg) / 2)
+        cp, sp = math.cos(math.radians(pitch_deg) / 2), math.sin(math.radians(pitch_deg) / 2)
+        return (cp * cr, cp * sr, sp * cr, -sp * sr)
+
+    monkeypatch.setattr(S, "SETTLE_S", 0.0)
+
+    for roll_deg, pitch_deg, expect_fell in ((33.0, 33.0, True), (32.0, 32.0, False)):
+        q_lean = quat_rp(roll_deg, pitch_deg)
+
+        def fake_step(self, *args, **kwargs):
+            self.data.qpos[0:3] = (0.0, 0.0, 0.30)
+            self.data.qpos[3:7] = q_lean
+            mujoco.mj_forward(self.model, self.data)
+            self.t_ms += self.dt_ms
+            return True
+
+        monkeypatch.setattr(S.Controller, "step", fake_step)
+        r = S.run(steps=1, headless=True)
+        assert r["max_tilt_deg"] == pytest.approx(roll_deg, abs=0.5)
+        if expect_fell:
+            assert r["max_tilt3d_deg"] > P.TILT_FAULT_DEG
+            assert r["fell"] is not None and "tipped" in r["fell"]
+            assert S.evaluate(r)["did not fall"] is False
+        else:
+            assert r["max_tilt3d_deg"] < P.TILT_FAULT_DEG
+            assert r["fell"] is None
+            assert S.evaluate(r)["did not fall"] is True
+
+
+def test_sim_server_stop_does_not_hang_with_stalled_video_client():
+    """Council R18 (NEON-R17-1): SimServer.stop() must complete cleanly within CLOSE_TIMEOUT_S
+    even when a /video client stops reading mid-stream under live CameraRenderer 720p frames."""
+    import asyncio
+    import base64
+    import socket
+    import time
+
+    from sim.sim_server import SimServer
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        srv = SimServer(host="127.0.0.1", port=0, fps=30.0)
+        port = await srv.start()
+        cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        cli.setblocking(False)
+        try:
+            await loop.sock_connect(cli, ("127.0.0.1", port))
+            key = base64.b64encode(b"0123456789abcdef").decode()
+            req = (
+                f"GET /video HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Upgrade: websocket\r\n"
+                f"Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+            await loop.sock_sendall(cli, req)
+            hdr = b""
+            while b"\r\n\r\n" not in hdr:
+                hdr += await asyncio.wait_for(loop.sock_recv(cli, 4096), 2.0)
+            assert b"101 " in hdr
+            for _ in range(50):
+                if srv.server.all_connections:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(srv.server.all_connections) == 1
+            ws = next(iter(srv.server.all_connections))
+            # Wait until live 30 fps CameraRenderer fills SO_SNDBUF and buffers a frame in ws.transport,
+            # then let >= 5 more frames publish while stalled so unguarded writes would trip > 32 KiB pause_writing().
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and ws.transport.get_write_buffer_size() == 0:
+                await asyncio.sleep(0.02)
+            assert ws.transport.get_write_buffer_size() > 0, "live /video stream never backed up"
+            stalled_at = srv.robot.stats["frames"]
+            more_deadline = time.monotonic() + 2.0
+            while time.monotonic() < more_deadline and srv.robot.stats["frames"] < stalled_at + 5:
+                await asyncio.sleep(0.02)
+            assert srv.robot.stats["frames"] >= stalled_at + 5
+            assert ws.paused is False, "stalled /video client tripped pause_writing()"
+            # Now stop SimServer while client is still open and not reading: must finish in ~CLOSE_TIMEOUT_S (2 s).
+            await asyncio.wait_for(srv.stop(), 6.0)
+            assert srv.server is None and srv.robot is None and srv.bridge is None
+        finally:
+            cli.close()
+            if srv.server is not None or srv.robot is not None:
+                # Abort any stalled server-side transport so teardown never hangs on test failure
+                if srv.server is not None:
+                    for c in list(srv.server.all_connections):
+                        if getattr(c, "transport", None) is not None:
+                            c.transport.abort()
+                await asyncio.wait_for(srv.stop(), 6.0)
 
     asyncio.run(body())

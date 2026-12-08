@@ -984,3 +984,131 @@ def test_bridge_detach_closes_owned_and_reopened_fds_without_closing_borrowed_fd
             sd.close()
 
     asyncio.run(body())
+
+
+def test_r18_stalled_video_client_keepalive_and_shutdown_do_not_hang():
+    """Council R18 (NEON-R17-1): a non-reading /video client receiving realistic >= 64 KiB frames
+    must never trip websockets' 32 KiB pause_writing() -> drain() deadlock. Both (a) keepalive
+    reaping under continuous streaming and (b) server.close(); server.wait_closed() while stalled
+    mid-stream must complete cleanly within their configured timeouts."""
+    import base64
+    import socket
+
+    async def open_raw_video(loop: asyncio.AbstractEventLoop, port: int) -> socket.socket:
+        cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        cli.setblocking(False)
+        await loop.sock_connect(cli, ("127.0.0.1", port))
+        key = base64.b64encode(b"0123456789abcdef").decode()
+        req = (
+            f"GET /video HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+        await loop.sock_sendall(cli, req)
+        hdr = b""
+        while b"\r\n\r\n" not in hdr:
+            hdr += await asyncio.wait_for(loop.sock_recv(cli, 4096), 2.0)
+        assert b"101 " in hdr
+        return cli
+
+    frame_64k = b"\xff\xd8" + bytes(range(256)) * 256 + b"\xff\xd9"  # 65,540 B (> 32 KiB write_limit)
+
+    async def body():
+        loop = asyncio.get_running_loop()
+
+        # (a) Keepalive reaps a vanished non-reading /video client under continuous 64 KiB streaming.
+        frames_a = LatestFrame(loop)
+        br_a = Bridge(frames_a, None, {"robot": "dog1"})
+        srv_a = await start_server(
+            br_a, "127.0.0.1", 0, ping_interval=0.25, ping_timeout=0.25, close_timeout=0.25,
+        )
+        port_a = srv_a.sockets[0].getsockname()[1]
+        cli_a = None
+        try:
+            cli_a = await open_raw_video(loop, port_a)
+            for _ in range(50):
+                if srv_a.all_connections:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(srv_a.all_connections) == 1
+            ws_a = next(iter(srv_a.all_connections))
+            saw_buffered = False
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and (srv_a.all_connections or srv_a.handler_tasks):
+                frames_a.publish(frame_64k)
+                t = getattr(ws_a, "transport", None)
+                if t is not None and t.get_write_buffer_size() > 0:
+                    saw_buffered = True
+                    assert ws_a.paused is False, "stalled /video client tripped pause_writing()"
+                await asyncio.sleep(0.005)
+            assert saw_buffered, "test did not fill SO_SNDBUF enough to buffer a /video frame"
+            assert len(srv_a.all_connections) == 0, f"leaked /video conn: {srv_a.all_connections}"
+            assert len(srv_a.handler_tasks) == 0, f"leaked /video handler: {srv_a.handler_tasks}"
+        finally:
+            if cli_a is not None:
+                cli_a.close()
+            for c in list(srv_a.all_connections):
+                if getattr(c, "transport", None) is not None:
+                    c.transport.abort()
+            srv_a.close()
+            await asyncio.wait_for(srv_a.wait_closed(), 2.0)
+            br_a.detach(loop)
+
+        # (b) server.close(); server.wait_closed() completes within close_timeout while stalled mid-stream.
+        frames_b = LatestFrame(loop)
+        br_b = Bridge(frames_b, None, {"robot": "dog1"})
+        srv_b = await start_server(
+            br_b, "127.0.0.1", 0, ping_interval=5.0, ping_timeout=5.0, close_timeout=0.25,
+        )
+        port_b = srv_b.sockets[0].getsockname()[1]
+        cli_b = None
+        try:
+            cli_b = await open_raw_video(loop, port_b)
+            for _ in range(50):
+                if srv_b.all_connections:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(srv_b.all_connections) == 1
+            ws_b = next(iter(srv_b.all_connections))
+            # Fill SO_SNDBUF until asyncio buffers a frame in ws_b.transport, then publish 5 more frames
+            # so any unguarded write would push past websockets' 32 KiB write_limit and trip pause_writing().
+            fill_end = time.monotonic() + 2.0
+            while time.monotonic() < fill_end and ws_b.transport.get_write_buffer_size() == 0:
+                frames_b.publish(frame_64k)
+                await asyncio.sleep(0.005)
+            assert ws_b.transport.get_write_buffer_size() > 0
+            for _ in range(5):
+                frames_b.publish(frame_64k)
+                await asyncio.sleep(0.005)
+            assert ws_b.paused is False, "stalled /video client tripped pause_writing() before close()"
+            # Keep streaming while closing the server: wait_closed() must honor close_timeout=0.25 s.
+            stop_pub = False
+
+            async def streamer():
+                while not stop_pub:
+                    frames_b.publish(frame_64k)
+                    await asyncio.sleep(0.005)
+
+            pub_task = asyncio.create_task(streamer())
+            try:
+                srv_b.close()
+                await asyncio.wait_for(srv_b.wait_closed(), 2.0)
+            finally:
+                stop_pub = True
+                await pub_task
+            assert len(srv_b.all_connections) == 0
+            assert len(srv_b.handler_tasks) == 0
+        finally:
+            if cli_b is not None:
+                cli_b.close()
+            for c in list(srv_b.all_connections):
+                if getattr(c, "transport", None) is not None:
+                    c.transport.abort()
+            srv_b.close()
+            await asyncio.wait_for(srv_b.wait_closed(), 2.0)
+            br_b.detach(loop)
+
+    asyncio.run(body())
