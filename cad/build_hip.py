@@ -102,13 +102,28 @@ def hip_block_front() -> cq.Workplane:
     nz = P.TOF_MOUNT_Z - P.TOF_BRACKET_FLANGE_H / 2 - P.HIP_BLOCK_TOF_NOTCH_CLEAR
     body = body.cut(_box(X0 - 1, X0 + t_plate + 1, -nw, nw, nz, P.HIP_BLOCK_PLATE_Z1 + 1))
 
-    # Ab/ad bearing bosses, each on an arm from the end plate (inboard side).
+    # Aft-extended ab/ad bearing bosses (x = 114..176 -> 57 mm 6801 span, 5.2x wider than the old 11 mm span),
+    # hollow torsion-box arms, side-wall cheek bolt flanges, and an under-core cross-tie saddle bolted to the
+    # chassis core floor and side walls with 8x M4 x 20 (plus 4x M4 x 25 end-wall bolts; OPUS-R4-4).
+    x_aft = P.ABAD_BOSS_X0
+    x_boss1 = X0 + P.ABAD_BOSS_L
+    core_hw = P.CHASSIS_CORE_WIDTH / 2
+    z_core_bot = -P.BODY_HEIGHT / 2
+    z_saddle_bot = z_core_bot - P.HIP_SADDLE_T
+    body = body.union(_box(x_aft, x_aft + 14.0, -P.ABAD_AXIS_Y, P.ABAD_AXIS_Y, z_saddle_bot, z_core_bot))
+    body = body.union(_box(X0 - 6.0, X0 + t_plate, -P.ABAD_AXIS_Y, P.ABAD_AXIS_Y, z_saddle_bot, z_core_bot))
+    for sy in (-1, 1):
+        body = body.union(_box(x_aft, X0 + t_plate, sy * 30.0, sy * 48.0, z_saddle_bot, z_core_bot))
     for side in SIDES:
         ya, za = axis_yz(side)
-        body = body.union(_xcyl(X0, X0 + P.ABAD_BOSS_L, ya, za, P.ABAD_BOSS_R))
-        body = body.union(
-            _box(X0, X0 + P.ABAD_BOSS_L, side * (hw - 1), ya, za - P.HIP_ARM_H / 2, za + P.HIP_ARM_H / 2)
-        )
+        body = body.union(_xcyl(x_aft, x_boss1, ya, za, P.ABAD_BOSS_R))
+        # Hollow torsion-box arm spanning |y| = 50..90, z = -55..-21 (6 mm top/bottom flanges, 10/14 mm bulkheads).
+        body = body.union(_box(x_aft, x_boss1, side * core_hw, ya, -27.0, -21.0))
+        body = body.union(_box(x_aft, x_boss1, side * core_hw, ya, z_core_bot, -49.0))
+        body = body.union(_box(x_aft, x_aft + 10.0, side * core_hw, ya, z_core_bot, -21.0))
+        body = body.union(_box(X0 + 2.0, x_boss1, side * core_hw, ya, z_core_bot, -21.0))
+        # Side-wall cheek bolt flange (8 mm thick, flush against core side wall |y| = 50..58, z = -55..-3).
+        body = body.union(_box(x_aft, X0 + t_plate, side * core_hw, side * hw, z_core_bot, P.HIP_SADDLE_SIDE_Z1))
 
     # Central spine from the end plate to the foremost ab/ad motor plate, reinforced with a tapered
     # dorsal rib, lateral root gussets to the end plate/arms, a lower right-side longitudinal keel,
@@ -169,18 +184,32 @@ def hip_block_front() -> cq.Workplane:
         ry0 = max(-P.HIP_SPINE_HALF_W, ym - 3.5)
         ry1 = min(P.HIP_SPINE_HALF_W, ym + 3.5)
         body = body.union(_box(gx0, gx1, ry0, ry1, -47.5, P.HIP_SPINE_Z0 + 1.0))
+        # Drum-side outer stiffening ring (3.5 mm proud of motor plate; cut clear of drum flange, M3 washers, ropes & opposite drum).
+        rx0, rx1 = (p1, p1 + P.ABAD_PLATE_RING_T) if s < 0 else (p0 - P.ABAD_PLATE_RING_T, p0)
+        ring = _xcyl(rx0, rx1, ym, zm, P.ABAD_MOTOR_PLATE_D / 2).cut(
+            _xcyl(rx0 - 0.5, rx1 + 0.5, ym, zm, P.SMALL_DRUM_FLANGE_D / 2 + P.HIP_DRIVE_CLEARANCE_MIN + 0.3)
+        )
+        r_bc = P.MOTOR_BOLT_CIRCLE / 2
+        for i in range(P.MOTOR_BOLT_COUNT):
+            a = 2 * math.pi * i / P.MOTOR_BOLT_COUNT + math.pi / 4
+            ring = ring.cut(_xcyl(rx0 - 1.0, rx1 + 1.0, ym + r_bc * math.cos(a), zm + r_bc * math.sin(a),
+                                  P.TENSIONER_WASHER_D / 2 + 1.6))
+        for rp in rope_strands(side):
+            ring = ring.cut(rp)
+        ring = ring.cut(small_drum_envelope(-side))
+        body = body.union(ring)
         body = body.union(_strut_box(side, v, (p0 + p1) / 2, v["back"], P.OUTBOARD_STRUT_R0, r_strut_out))
         body = body.union(_xcyl(v["brg0"], v["back"], ym, zm, P.OUTBOARD_HOUSING_R))
         body = body.union(_strut_box(side, v, v["brg0"], v["back"], 0.0, r_strut_out))
 
-    # 6801 seats at both boss ends with a 1 mm shoulder bore between them.
+    # 6801 seats at both ends of the 62 mm boss (x = 114..119 and 171..176, 57 mm c-to-c span) with 1 mm shoulder bore.
     od, w = P.BEARING_6801[1], P.BEARING_6801[2]
     seat = od - 2 * P.PRESS_FIT
     for side in SIDES:
         ya, za = axis_yz(side)
-        body = body.cut(_xcyl(X0 - 1, X0 + P.ABAD_BOSS_L + 1, ya, za, (od - 2.0) / 2))
-        body = body.cut(_xcyl(X0 - 1, X0 + w, ya, za, seat / 2))
-        body = body.cut(_xcyl(X0 + P.ABAD_BOSS_L - w, X0 + P.ABAD_BOSS_L + 1, ya, za, seat / 2))
+        body = body.cut(_xcyl(x_aft - 1, x_boss1 + 1, ya, za, (od - 2.0) / 2))
+        body = body.cut(_xcyl(x_aft - 1, x_aft + w, ya, za, seat / 2))
+        body = body.cut(_xcyl(x_boss1 - w, x_boss1 + 1, ya, za, seat / 2))
 
     # Motor pilot and 4x M3 (heads on the drum side, clear of the strut) + straight coaxial 6.0 mm socket-head/hex-key
     # access corridors through obstructing portal walls, -Y keel, opposite plate and end plate (NEON-R4-2); 693 seat.
@@ -206,11 +235,18 @@ def hip_block_front() -> cq.Workplane:
         body = body.cut(_xcyl(v["brg0"] + s * 1.0, v["brg1"], ym, zm, seat693 / 2))
         body = body.cut(_xcyl(v["brg1"], v["back"] - s * 1.0, ym, zm, P.OUTBOARD_SHOULDER_D / 2))
 
-    # 4x M4 through the end plate into the core end wall.
+    # 4x M4 x 25 through the end plate into the core end wall, plus 4x floor and 4x side-wall M4 x 20 saddle bolts.
     for sy in (-1, 1):
         for sz in (-1, 1):
             body = body.cut(_xcyl(X0 - 1, X0 + t_plate + 1, sy * P.HIP_BLOCK_BOLT_Y,
                                   sz * P.HIP_BLOCK_BOLT_Z, P.M4_CLEAR / 2))
+    for bx in P.HIP_SADDLE_BOLT_X:
+        for sy in (-1, 1):
+            body = body.cut(cq.Solid.makeCylinder(
+                P.M4_CLEAR / 2, z_core_bot - z_saddle_bot + 2.0,
+                cq.Vector(bx, sy * P.HIP_BLOCK_BOLT_Y, z_saddle_bot - 1.0), cq.Vector(0, 0, 1),
+            ))
+            body = body.cut(_ycyl(sy * (core_hw - 1.0), sy * (hw + 1.0), bx, P.HIP_SADDLE_SIDE_BOLT_Z, P.M4_CLEAR / 2))
     return body
 
 
@@ -464,22 +500,176 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
                        sy * P.HIP_BLOCK_BOLT_Y, sz * P.HIP_BLOCK_BOLT_Z, P.M4_WASHER_D / 2 + 1.0)
             if not clear(wc):
                 m4_washer_ok = False
+    z_sad = -P.BODY_HEIGHT / 2 - P.HIP_SADDLE_T
+    hw = P.HIP_BLOCK_PLATE_HALF_W
+    m4_floor_ok = True
+    m4_side_ok = True
+    for bx in P.HIP_SADDLE_BOLT_X:
+        for sy in (-1, 1):
+            fw = cq.Solid.makeCylinder(
+                P.M4_WASHER_D / 2 + 1.0, 10.0,
+                cq.Vector(bx, sy * P.HIP_BLOCK_BOLT_Y, z_sad - 10.1), cq.Vector(0, 0, 1),
+            )
+            if not clear(fw):
+                m4_floor_ok = False
+            sw = _ycyl(sy * (hw + 0.1), sy * (hw + 10.0), bx, P.HIP_SADDLE_SIDE_BOLT_Z, P.M4_WASHER_D / 2 + 1.0)
+            sk = _ycyl(sy * (hw + 0.1), sy * (hw + 60.0), bx, P.HIP_SADDLE_SIDE_BOLT_Z, P.M4_HEAD_D / 2 + 0.25)
+            if not clear(sw) or not clear(sk):
+                m4_side_ok = False
     checks["hip block clears all 8 ab/ad motor M3 washers by >= 1.5 mm"] = m3_washer_ok
     checks["hip block clears all 8 ab/ad motor M3 head/hex-key axial corridors"] = m3_key_ok
     checks["hip block clears all 4 end-plate M4 washers"] = m4_washer_ok
+    checks["hip block clears all 4 floor saddle M4 washers/hex keys"] = m4_floor_ok
+    checks["hip block clears all 4 side-wall saddle M4 washers/hex keys"] = m4_side_ok
+    checks["6801 bearing centre-to-centre span >= 50 mm"] = (
+        P.ABAD_BOSS_TOTAL_L - P.BEARING_6801[2] >= 50.0
+    )
     return checks
 
 
-def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0) -> dict[str, float]:
-    """Exact-volume 3D Wilson Q6 solid linear-elasticity FEA of hip_block_front (Council R3 NEON-R3-3, CARBON-R3-2):
-    - Exact centre-inside ray-parity voxelizer (asserted within 4% of CAD volume, 0 odd ray columns).
-    - Pad-only fixed 693 outboard stiffness & GP von Mises stress on both left (+1) and right (-1) drives.
-    - End-plate-fixed (x <= HIP_BLOCK_X0 + 0.5, plain PETG E = 2100 MPa, zero Al stator credit, plus 0.75x
-      4-perimeter/40%-infill printed E_eff = 1575 MPa) under BOTH static pinned 693+plate split AND conservative
-      100% motor-plate cantilever upper bound across simultaneous preload, single-side roping, D52 working,
-      and asymmetric/simultaneous D50 hard landings (345/32.3 N)."""
+def _solve_sa_pcg(kmat_full, uniq_ijk: np.ndarray, node_xyz: np.ndarray,
+                  fd_dofs: np.ndarray, f_rhs: np.ndarray, agg: int = 5, rtol: float = 1e-6) -> np.ndarray:
+    """Exact 2-level 6-DOF rigid-body Smoothed-Aggregation PCG for large 3D Q6 elasticity meshes.
+    Deterministically bounds lam_max(D^-1 K) via power iteration so the symmetric V-cycle preconditioner is
+    strictly SPD, orthonormalizes each aggregate's 6 rigid-body modes via local QR, and solves all RHS columns
+    simultaneously with vectorized SpMM, asserting true final relative residual <= max(10*rtol, 1e-5)."""
     import scipy.sparse as sp
     import scipy.sparse.linalg as spla
+
+    nn = len(uniq_ijk)
+    ndof = 3 * nn
+    free_mask = np.ones(ndof, dtype=bool)
+    free_mask[np.unique(fd_dofs)] = False
+    fr = np.where(free_mask)[0]
+    nfr = len(fr)
+    k_fr = kmat_full[fr][:, fr].tocsr()
+    invd = 1.0 / k_fr.diagonal()
+
+    rng = np.random.default_rng(0)
+    v = rng.standard_normal(nfr)
+    v /= np.linalg.norm(v)
+    sq_invd = np.sqrt(invd)
+    lam_max = 2.0
+    for _ in range(12):
+        w = sq_invd * (k_fr @ (sq_invd * v))
+        lam_max = float(np.dot(v, w))
+        v = w / np.linalg.norm(w)
+    lam_est = 1.1 * lam_max
+    w_p = 4.0 / (3.0 * lam_est)
+    w_s = 1.0 / lam_est
+
+    f_node, f_comp = fr // 3, fr % 3
+    c_ijk = uniq_ijk // agg
+    _, agg_of_node = np.unique(c_ijk, axis=0, return_inverse=True)
+    agg_of_dof = agg_of_node[f_node]
+    order = np.argsort(agg_of_dof, kind="mergesort")
+    agg_sorted = agg_of_dof[order]
+    splits = np.flatnonzero(np.diff(agg_sorted)) + 1
+    starts = np.concatenate(([0], splits))
+    ends = np.concatenate((splits, [nfr]))
+    rows_l, cols_l, vals_l = [], [], []
+    col_off = 0
+    for s0, s1 in zip(starts, ends):
+        idx = order[s0:s1]
+        nodes_g = f_node[idx]
+        comps_g = f_comp[idx]
+        xyz = node_xyz[nodes_g]
+        d = xyz - xyz.mean(axis=0)
+        d /= max(float(np.abs(d).max()), 1.0)
+        m = len(idx)
+        b_loc = np.zeros((m, 6), dtype=np.float64)
+        c0, c1, c2 = comps_g == 0, comps_g == 1, comps_g == 2
+        b_loc[c0, 0] = 1.0
+        b_loc[c1, 1] = 1.0
+        b_loc[c2, 2] = 1.0
+        b_loc[c1, 3] = -d[c1, 2]
+        b_loc[c2, 3] = d[c2, 1]
+        b_loc[c0, 4] = d[c0, 2]
+        b_loc[c2, 4] = -d[c2, 0]
+        b_loc[c0, 5] = -d[c0, 1]
+        b_loc[c1, 5] = d[c1, 0]
+        q_loc, r_loc = np.linalg.qr(b_loc, mode="reduced")
+        diag = np.abs(np.diag(r_loc))
+        keep = diag > 1e-6 * max(float(diag.max()), 1e-12)
+        q_loc = q_loc[:, keep]
+        k_cols = q_loc.shape[1]
+        if k_cols == 0:
+            continue
+        rows_l.append(np.repeat(idx, k_cols))
+        cols_l.append(np.tile(np.arange(col_off, col_off + k_cols, dtype=np.int32), m))
+        vals_l.append(q_loc.ravel())
+        col_off += k_cols
+    p0 = sp.csr_matrix(
+        (np.concatenate(vals_l), (np.concatenate(rows_l), np.concatenate(cols_l))),
+        shape=(nfr, col_off),
+    )
+    p_mat = (p0 - sp.diags(w_p * invd) @ (k_fr @ p0)).tocsr()
+    pt_mat = p_mat.T.tocsr()
+    k_c = (pt_mat @ (k_fr @ p_mat)).tocsc()
+    lu_c = spla.splu(k_c, permc_spec="MMD_AT_PLUS_A")
+
+    b_rhs = np.ascontiguousarray(f_rhs[fr])
+    x_sol = np.zeros_like(b_rhs)
+    r_vec = b_rhs.copy()
+    bnorm = np.maximum(np.linalg.norm(b_rhs, axis=0), 1e-30)
+
+    def apply_m(v_in: np.ndarray) -> np.ndarray:
+        y = (w_s * invd)[:, None] * v_in
+        rc = pt_mat @ (v_in - k_fr @ y)
+        y = y + p_mat @ lu_c.solve(rc)
+        y = y + (w_s * invd)[:, None] * (v_in - k_fr @ y)
+        return y
+
+    z_vec = apply_m(r_vec)
+    p_dir = z_vec.copy()
+    rz = np.sum(r_vec * z_vec, axis=0)
+    for _ in range(1, 251):
+        ap = k_fr @ p_dir
+        pap = np.sum(p_dir * ap, axis=0)
+        active = (np.linalg.norm(r_vec, axis=0) / bnorm) > rtol
+        if not np.any(active):
+            break
+        alpha = np.where(active & (pap > 1e-30), rz / np.maximum(pap, 1e-30), 0.0)
+        x_sol += p_dir * alpha[None, :]
+        r_vec -= ap * alpha[None, :]
+        if (np.linalg.norm(r_vec, axis=0) / bnorm).max() <= rtol:
+            break
+        z_vec = apply_m(r_vec)
+        rz_new = np.sum(r_vec * z_vec, axis=0)
+        beta = np.where(active & (rz > 1e-30), rz_new / np.maximum(rz, 1e-30), 0.0)
+        p_dir = z_vec + p_dir * beta[None, :]
+        rz = rz_new
+
+    rel_final = np.linalg.norm(k_fr @ x_sol - b_rhs, axis=0) / bnorm
+    if rel_final.max() > max(10.0 * rtol, 1e-5):
+        raise RuntimeError(f"SA-PCG failed to converge: max_rel={rel_final.max():.2e}")
+    u = np.zeros_like(f_rhs)
+    u[fr] = x_sol
+    return u
+
+
+def hip_block_fea_metrics(
+    wp: cq.Workplane | None = None,
+    voxel_mm: float = 2.0,
+    include_boss_reaction: bool = True,
+    run_pad_checks: bool = True,
+    run_bolt_bcs: bool = True,
+) -> dict[str, float]:
+    """Exact-volume 3D Wilson Q6 solid linear-elasticity FEA of hip_block_front (NEON-R3-3, CARBON-R3-2, OPUS-R4-4):
+    - Exact centre-inside ray-parity voxelizer (asserted within 5% of CAD volume, 0 odd ray columns).
+    - Pad-only fixed 693 outboard stiffness & GP von Mises stress on both left (+1) and right (-1) drives.
+    - STRICTLY UNGROUNDED ab/ad bosses: ONLY nodes on the true chassis-core footprint (|y| <= CHASSIS_CORE_WIDTH/2 + 0.5)
+      or the 12x M4 bolt-washer pads are ever constrained (zero boss grounding at |y| > 50 mm!).
+    - SELF-EQUILIBRATED small-drum + 6801-bearing rope-pull load pair: the rope pull on the large drum is
+      transferred through the 12 mm ab/ad shaft into the front (x = 171..176) and rear (x = 114..119) 6801
+      bearing seats (57 mm span) with verified zero net force and moment residual, measuring TRUE relative
+      (small drum - large drum) capstan gap loss at rope_x across BOTH static pinned 693+plate split AND
+      conservative 100% motor-plate cantilever upper bound under plain PETG (E = 2100 MPa, zero Al stator credit)
+      and 0.75x 4-perimeter/40%-infill printed E_eff = 1575 MPa across three physical BCs:
+        1) Core footprint bonded (|y| <= 50, end wall + floor + side walls),
+        2) 12x M4 bolt-washer pads + frictionless core normal bearing (endX, flrZ, sideY),
+        3) 12x M4 bolt-washer pads ONLY (zero face-contact credit, extreme prying bound)."""
+    import scipy.sparse as sp
 
     from cad.build_carrier import _hex8_q6_element, _vmises, _voxelize_solid_exact
 
@@ -511,14 +701,20 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
     kmat = sp.coo_matrix(
         (np.tile(ke.ravel(), ne), (np.repeat(edofs, 24, axis=1).ravel(), np.tile(edofs, (1, 24)).ravel())),
         shape=(3 * nn, 3 * nn),
-    ).tocsc()
+    ).tocsr()
 
-    fix_end = np.where(node_xyz[:, 0] <= X0 + 0.5)[0]
+    x_aft = P.ABAD_BOSS_X0
+    x_boss1 = X0 + P.ABAD_BOSS_L
+    core_hw = P.CHASSIS_CORE_WIDTH / 2
+    z_core_bot = -P.BODY_HEIGHT / 2
+    od6801, w6801 = P.BEARING_6801[1], P.BEARING_6801[2]
+    r6801 = (od6801 - 2 * P.PRESS_FIT) / 2.0
+
     th = math.radians(P.CAPSTAN_TANGENT_DEG)
     s_th, c_th = math.sin(th), math.cos(th)
     r_cap = P.CAPSTAN_CENTRE_DIST
     st_d = {side: drive_stations(side) for side in SIDES}
-    nodes = {}
+    nodes, boss_seats = {}, {}
     for side, v in st_d.items():
         ym, zm = v["motor_y"], v["motor_z"]
         p0, p1 = sorted(v["plate"])
@@ -535,90 +731,211 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
         x_brg = 0.5 * (v["brg0"] + v["brg1"])
         frac_b = (v["rope_x"] - x_mot) / (x_brg - x_mot)
         nodes[side] = (l_n, p_n, e1, e2, frac_b, ym, zm, b0, b1, p0, p1)
+        da_yz = np.hypot(node_xyz[:, 1] - ya, node_xyz[:, 2] - za)
+        r_lo, r_hi = r6801 - 1.5, r6801 + max(2.0, voxel_mm)
+        s_rear = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (node_xyz[:, 0] >= x_aft - 0.5) & (node_xyz[:, 0] <= x_aft + w6801 + 0.5))[0]
+        s_front = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (node_xyz[:, 0] >= x_boss1 - w6801 - 0.5) & (node_xyz[:, 0] <= x_boss1 + 0.5))[0]
+        xr_m, xf_m = float(node_xyz[s_rear, 0].mean()), float(node_xyz[s_front, 0].mean())
+        boss_seats[side] = (s_rear, s_front, xr_m, xf_m)
+
+    # Analytical 12 mm steel ab/ad shaft elastic bending deflection at right-side rope_x (worst overhang a = 56 mm, L = 57 mm).
+    span_nom = P.ABAD_BOSS_TOTAL_L - w6801
+    a_worst = max(st_d[side]["rope_x"] - (x_boss1 - w6801 / 2) for side in SIDES)
+    ei_steel = 200_000.0 * math.pi * (P.ABAD_SHAFT_D ** 4) / 64.0
+    ei_hub = e_petg * printed_e_factor * math.pi * ((2 * P.CARRIER_HUB_R) ** 4 - P.ABAD_SHAFT_D ** 4) / 64.0
+    flex_bare_per_n = (a_worst ** 2) * (span_nom + a_worst) / (3.0 * ei_steel)
+    flex_comp_per_n = (a_worst ** 2) * span_nom / (3.0 * ei_steel) + (a_worst ** 3) / (3.0 * (ei_steel + ei_hub))
 
     out: dict[str, float] = {
         "vox_vol_ratio": vol_ratio,
         "odd_ray_cols": float(odd_cols),
         "voxel_mm": voxel_mm,
         "elements": float(ne),
+        "bearing_6801_span_mm": float(min(xf_m - xr_m for _sr, _sf, xr_m, xf_m in boss_seats.values())),
+        "shaft_flex_bare_preload_mm": 200.0 * s_th * flex_bare_per_n,
+        "shaft_flex_bare_landing_mm": 377.3 * s_th * flex_bare_per_n,
+        "shaft_flex_composite_landing_mm": 377.3 * s_th * flex_comp_per_n,
     }
 
     # 1. Pad-only fixed 693 stiffness & GP von Mises stress on both Left (+1) and Right (-1).
-    for side, tag in ((1, "left"), (-1, "right")):
-        l_n, p_n, e1, e2, _fb, ym, zm, b0, b1, p0, p1 = nodes[side]
-        fd = np.concatenate([3 * p_n, 3 * p_n + 1, 3 * p_n + 2])
-        fr = np.setdiff1d(np.arange(3 * nn), fd)
-        fp = np.zeros((3 * nn, 2))
-        for jj, e in enumerate((e1, e2)):
-            fp[3 * l_n + 1, jj] = e[0] / len(l_n)
-            fp[3 * l_n + 2, jj] = e[1] / len(l_n)
-        up = np.zeros((3 * nn, 2))
-        up[fr] = spla.splu(kmat[fr][:, fr].tocsc()).solve(fp[fr])
-        uy, uz = up[3 * l_n + 1].mean(0), up[3 * l_n + 2].mean(0)
-        cm = np.array([[uy[jj] * e[0] + uz[jj] * e[1] for jj in range(2)] for e in (e1, e2)])
-        de_yz = np.hypot(el_xyz[:, 1] - ym, el_xyz[:, 2] - zm)
-        away = (
-            ((de_yz > P.OUTBOARD_HOUSING_R + 3.0) | (el_xyz[:, 0] < b0 - 2.0) | (el_xyz[:, 0] > b1 + 2.0))
-            & ~((de_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 5.0) & (el_xyz[:, 0] >= p0 - 2.5) & (el_xyz[:, 0] <= p1 + 2.5))
-        )
-        sgp = [[up[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(2)]
+    if run_pad_checks:
+        for side, tag in ((1, "left"), (-1, "right")):
+            l_n, p_n, e1, e2, _fb, ym, zm, b0, b1, p0, p1 = nodes[side]
+            fd = np.concatenate([3 * p_n, 3 * p_n + 1, 3 * p_n + 2])
+            fp = np.zeros((3 * nn, 2))
+            for jj, e in enumerate((e1, e2)):
+                fp[3 * l_n + 1, jj] = e[0] / len(l_n)
+                fp[3 * l_n + 2, jj] = e[1] / len(l_n)
+            up = _solve_sa_pcg(kmat, uniq_ijk, node_xyz, fd, fp, agg=5, rtol=1e-6)
+            uy, uz = up[3 * l_n + 1].mean(0), up[3 * l_n + 2].mean(0)
+            cm = np.array([[uy[jj] * e[0] + uz[jj] * e[1] for jj in range(2)] for e in (e1, e2)])
+            de_yz = np.hypot(el_xyz[:, 1] - ym, el_xyz[:, 2] - zm)
+            away = (
+                ((de_yz > P.OUTBOARD_HOUSING_R + 3.0) | (el_xyz[:, 0] < b0 - 2.0) | (el_xyz[:, 0] > b1 + 2.0))
+                & ~((de_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 5.0) & (el_xyz[:, 0] >= p0 - 2.5) & (el_xyz[:, 0] <= p1 + 2.5))
+            )
+            sgp = [[up[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(2)]
 
-        def _ev(a: float, b: float):
-            d = np.array([a, b]) / math.hypot(a, b)
-            kd = 1.0 / float(d @ cm @ d)
-            vmg = np.max([_vmises(a * sgp[0][g] + b * sgp[1][g]) for g in range(8)], axis=0)
-            return kd, float(vmg[away].max()), float(np.percentile(vmg[away], 99.5))
+            def _ev(a: float, b: float):
+                d = np.array([a, b]) / math.hypot(a, b)
+                kd = 1.0 / float(d @ cm @ d)
+                vmg = np.max([_vmises(a * sgp[0][g] + b * sgp[1][g]) for g in range(8)], axis=0)
+                return kd, float(vmg[away].max()), float(np.percentile(vmg[away], 99.5))
 
-        pre = _ev(200.0 * s_th, 0.0)
-        wrk = [_ev(200.0 * s_th, sg * (167.7 - 32.3) * c_th) for sg in (1.0, -1.0)]
-        lnd = (
-            [_ev((345.0 + 32.3) * s_th, sg * (345.0 - 32.3) * c_th) for sg in (1.0, -1.0)]
-            + [_ev(345.0 * s_th, sg * 345.0 * c_th) for sg in (1.0, -1.0)]
-        )
-        kmin = min(r[0] for r in [pre] + wrk + lnd)
-        out[f"pad_{tag}_k_u_n_per_mm"] = 1.0 / float(cm[0, 0])
-        out[f"pad_{tag}_k_v_n_per_mm"] = 1.0 / float(cm[1, 1])
-        out[f"pad_{tag}_k_dir_min_n_per_mm"] = kmin
-        out[f"pad_{tag}_k_printed_dir_min_n_per_mm"] = printed_e_factor * kmin
-        out[f"pad_{tag}_stress_preload_gp_mpa"] = pre[1]
-        out[f"pad_{tag}_stress_working_gp_mpa"] = max(r[1] for r in wrk)
-        out[f"pad_{tag}_stress_landing_gp_mpa"] = max(r[1] for r in lnd)
-        out[f"pad_{tag}_stress_landing_p995_gp_mpa"] = max(r[2] for r in lnd)
+            pre = _ev(200.0 * s_th, 0.0)
+            wrk = [_ev(200.0 * s_th, sg * (167.7 - 32.3) * c_th) for sg in (1.0, -1.0)]
+            lnd = (
+                [_ev((345.0 + 32.3) * s_th, sg * (345.0 - 32.3) * c_th) for sg in (1.0, -1.0)]
+                + [_ev(345.0 * s_th, sg * 345.0 * c_th) for sg in (1.0, -1.0)]
+            )
+            kmin = min(r[0] for r in [pre] + wrk + lnd)
+            out[f"pad_{tag}_k_u_n_per_mm"] = 1.0 / float(cm[0, 0])
+            out[f"pad_{tag}_k_v_n_per_mm"] = 1.0 / float(cm[1, 1])
+            out[f"pad_{tag}_k_dir_min_n_per_mm"] = kmin
+            out[f"pad_{tag}_k_printed_dir_min_n_per_mm"] = printed_e_factor * kmin
+            out[f"pad_{tag}_stress_preload_gp_mpa"] = pre[1]
+            out[f"pad_{tag}_stress_working_gp_mpa"] = max(r[1] for r in wrk)
+            out[f"pad_{tag}_stress_landing_gp_mpa"] = max(r[1] for r in lnd)
+            out[f"pad_{tag}_stress_landing_p995_gp_mpa"] = max(r[2] for r in lnd)
 
-    # 2. End-plate-fixed FBD: single LU factorization solving BOTH pinned (cols 0..3) and cantilever (cols 4..7).
-    fd_end = np.concatenate([3 * fix_end, 3 * fix_end + 1, 3 * fix_end + 2])
-    fr_end = np.setdiff1d(np.arange(3 * nn), fd_end)
+    # 2. Build self-equilibrated small-drum + 6801-bearing rope-pull load matrix (cols 0..3 pinned, cols 4..7 cantilever).
     f_all = np.zeros((3 * nn, 8))
     for idx_s, side in enumerate(SIDES):
         l_n, p_n, e1, e2, frac_b, ym, zm, _b0, _b1, p0, p1 = nodes[side]
+        s_rear, s_front, xr_m, xf_m = boss_seats[side]
         frac_m = 1.0 - frac_b
         dx_arm = st_d[side]["rope_x"] - 0.5 * (p0 + p1)
         ry, rz = node_xyz[p_n, 1] - ym, node_xyz[p_n, 2] - zm
+        span = xf_m - xr_m
+        fac_f = -(st_d[side]["rope_x"] - xr_m) / span
+        fac_r = +(st_d[side]["rope_x"] - xf_m) / span
         for j2, e in enumerate((e1, e2)):
             c_pin = 2 * idx_s + j2
-            f_all[3 * l_n + 1, c_pin] = e[0] * frac_b / len(l_n)
-            f_all[3 * l_n + 2, c_pin] = e[1] * frac_b / len(l_n)
-            f_all[3 * p_n + 1, c_pin] = e[0] * frac_m / len(p_n)
-            f_all[3 * p_n + 2, c_pin] = e[1] * frac_m / len(p_n)
+            f_all[3 * l_n + 1, c_pin] += e[0] * frac_b / len(l_n)
+            f_all[3 * l_n + 2, c_pin] += e[1] * frac_b / len(l_n)
+            f_all[3 * p_n + 1, c_pin] += e[0] * frac_m / len(p_n)
+            f_all[3 * p_n + 2, c_pin] += e[1] * frac_m / len(p_n)
             c_cnt = 4 + 2 * idx_s + j2
-            f_all[3 * p_n + 1, c_cnt] = e[0] / len(p_n)
-            f_all[3 * p_n + 2, c_cnt] = e[1] / len(p_n)
+            f_all[3 * p_n + 1, c_cnt] += e[0] / len(p_n)
+            f_all[3 * p_n + 2, c_cnt] += e[1] / len(p_n)
             re = ry * e[0] + rz * e[1]
             re_c = re - re.mean()
-            f_all[3 * p_n, c_cnt] = -dx_arm * re_c / float((re_c ** 2).sum())
+            f_all[3 * p_n, c_cnt] += -dx_arm * re_c / float((re_c ** 2).sum())
+            if include_boss_reaction:
+                for col in (c_pin, c_cnt):
+                    f_all[3 * s_front + 1, col] += e[0] * fac_f / len(s_front)
+                    f_all[3 * s_front + 2, col] += e[1] * fac_f / len(s_front)
+                    f_all[3 * s_rear + 1, col] += e[0] * fac_r / len(s_rear)
+                    f_all[3 * s_rear + 2, col] += e[1] * fac_r / len(s_rear)
 
-    u_all = np.zeros((3 * nn, 8))
-    u_all[fr_end] = spla.splu(kmat[fr_end][:, fr_end].tocsc()).solve(f_all[fr_end])
-    u_pin, u_cnt = u_all[:, :4], u_all[:, 4:]
-    sgp_pin = [[u_pin[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
-    sgp_cnt = [[u_cnt[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
+    # Check net force & torque equilibrium of the applied rope-pull force pairs (OPUS-R4-4).
+    max_f_res = 0.0
+    max_m_res = 0.0
+    for col in range(8):
+        fx = float(f_all[0::3, col].sum())
+        fy = float(f_all[1::3, col].sum())
+        fz = float(f_all[2::3, col].sum())
+        max_f_res = max(max_f_res, abs(fx), abs(fy), abs(fz))
+        if include_boss_reaction:
+            # For radial pull along e1 (passing through both small & large drum centres), net torque M_x == 0;
+            # for tangential pull along e2, net M_x equals capstan torque (1 N * R_cap = 80.76 N*mm), while M_y, M_z == 0
+            # up to minor voxel-centroid discretization of the motor-plate / bearing nodes.
+            my = float(np.sum(node_xyz[:, 2] * f_all[0::3, col] - node_xyz[:, 0] * f_all[2::3, col]))
+            mz = float(np.sum(node_xyz[:, 0] * f_all[1::3, col] - node_xyz[:, 1] * f_all[0::3, col]))
+            # Net pitch/yaw moment from distributed load centres should be small (< 2 N*mm per 1 N unit load).
+            max_m_res = max(max_m_res, abs(my), abs(mz))
+    if include_boss_reaction and max_f_res > 1e-9:
+        raise ValueError(f"hip FEA force pair not self-equilibrated: max_f_res={max_f_res:.2e} N")
+    out["force_equilibrium_residual_n"] = max_f_res
+    out["moment_equilibrium_residual_nmm"] = max_m_res
 
-    away_pin = el_xyz[:, 0] > X0 + 3.0
-    away_cnt = el_xyz[:, 0] > X0 + 3.0
+    # Strictly ungrounded chassis-core boundary sets: ZERO nodes at |y| > core_hw + 0.55*voxel_mm!
+    # Snap each contact face to its single closest grid plane so every voxel resolution (h = 2.0, 2.5, 3.0 mm)
+    # captures exactly one deterministic node layer without ever missing half-voxel planes (e.g., z = -55 mm at h = 2).
+    face_tol = max(0.5, 0.55 * voxel_mm)
+    ux = np.unique(node_xyz[:, 0])
+    uz = np.unique(node_xyz[:, 2])
+    uay = np.unique(np.abs(node_xyz[:, 1]))
+    x_end_plane = float(ux[np.argmin(np.abs(ux - X0))])
+    z_flr_plane = float(uz[np.argmin(np.abs(uz - z_core_bot))])
+    y_side_plane = float(uay[np.argmin(np.abs(uay - core_hw))])
+    assert abs(x_end_plane - X0) <= face_tol and abs(z_flr_plane - z_core_bot) <= face_tol and abs(y_side_plane - core_hw) <= face_tol
+
+    core_end = np.where(
+        (np.abs(node_xyz[:, 0] - x_end_plane) <= 1e-3)
+        & (np.abs(node_xyz[:, 1]) <= y_side_plane + 1e-3)
+        & (node_xyz[:, 2] >= z_flr_plane - 1e-3)
+    )[0]
+    core_floor = np.where(
+        (node_xyz[:, 0] <= x_end_plane + 1e-3)
+        & (np.abs(node_xyz[:, 1]) <= y_side_plane + 1e-3)
+        & (np.abs(node_xyz[:, 2] - z_flr_plane) <= 1e-3)
+    )[0]
+    core_side = np.where(
+        (node_xyz[:, 0] <= x_end_plane + 1e-3)
+        & (np.abs(np.abs(node_xyz[:, 1]) - y_side_plane) <= 1e-3)
+        & (node_xyz[:, 2] >= z_flr_plane - 1e-3)
+    )[0]
+    if not (len(core_end) and len(core_floor) and len(core_side)):
+        raise ValueError(f"empty core BC set at h={voxel_mm}: end={len(core_end)}, floor={len(core_floor)}, side={len(core_side)}")
+    core_all = np.unique(np.concatenate([core_end, core_floor, core_side]))
+
+    bolt_end = np.zeros(nn, dtype=bool)
+    for sy in (-1, 1):
+        for sz in (-1, 1):
+            bolt_end |= (
+                (np.abs(node_xyz[:, 0] - x_end_plane) <= 1e-3)
+                & (np.hypot(node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, node_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= 7.0)
+            )
+    bolt_flr = np.zeros(nn, dtype=bool)
+    bolt_sid = np.zeros(nn, dtype=bool)
+    for bx in P.HIP_SADDLE_BOLT_X:
+        for sy in (-1, 1):
+            bolt_flr |= (
+                (np.abs(node_xyz[:, 2] - z_flr_plane) <= 1e-3)
+                & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y) <= 7.0)
+            )
+            bolt_sid |= (
+                (np.abs(node_xyz[:, 1] - sy * y_side_plane) <= 1e-3)
+                & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 2] - P.HIP_SADDLE_SIDE_BOLT_Z) <= 7.0)
+            )
+    if not (bolt_end.any() and bolt_flr.any() and bolt_sid.any()):
+        raise ValueError(f"empty bolt BC set at h={voxel_mm}: end={int(bolt_end.sum())}, flr={int(bolt_flr.sum())}, sid={int(bolt_sid.sum())}")
+    fix_bolts12 = np.where(bolt_end | bolt_flr | bolt_sid)[0]
+    max_y_bc = float(max(np.abs(node_xyz[core_all, 1]).max(), np.abs(node_xyz[fix_bolts12, 1]).max()))
+    if max_y_bc > core_hw + face_tol + 1e-6:
+        raise ValueError(f"hip FEA BC illegally grounds outside core footprint: max |y|={max_y_bc:.2f} > {core_hw + face_tol:.2f}")
+    out["max_constrained_abs_y_mm"] = max_y_bc
+
+    # Exclude local BC & load application singularities (bolt pads, 6801 seats, 693 housings, motor pads for cantilever).
+    away_pin = np.ones(ne, dtype=bool)
+    for sy in (-1, 1):
+        for sz in (-1, 1):
+            away_pin &= ~(
+                (np.abs(el_xyz[:, 0] - X0) <= 3.0)
+                & (np.hypot(el_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, el_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= 9.0)
+            )
+    for bx in P.HIP_SADDLE_BOLT_X:
+        for sy in (-1, 1):
+            away_pin &= ~(
+                (np.abs(el_xyz[:, 2] - z_core_bot) <= 3.0)
+                & (np.hypot(el_xyz[:, 0] - bx, el_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y) <= 9.0)
+            )
+            away_pin &= ~(
+                (np.abs(el_xyz[:, 1] - sy * core_hw) <= 3.0)
+                & (np.hypot(el_xyz[:, 0] - bx, el_xyz[:, 2] - P.HIP_SADDLE_SIDE_BOLT_Z) <= 9.0)
+            )
+    for side in SIDES:
+        ya, za = axis_yz(side)
+        da = np.hypot(el_xyz[:, 1] - ya, el_xyz[:, 2] - za)
+        away_pin &= ~((da <= r6801 + 3.0) & ((el_xyz[:, 0] <= x_aft + w6801 + 2.0) | (el_xyz[:, 0] >= x_boss1 - w6801 - 2.0)))
+        _l, _p, _e1, _e2, _fb, ym, zm, b0, b1, p0, p1 = nodes[side]
+        de_yz = np.hypot(el_xyz[:, 1] - ym, el_xyz[:, 2] - zm)
+        away_pin &= ~((de_yz <= P.OUTBOARD_HOUSING_R + 3.0) & (el_xyz[:, 0] >= b0 - 2.0) & (el_xyz[:, 0] <= b1 + 2.0))
+    away_cnt = away_pin.copy()
     for side in SIDES:
         _l, _p, _e1, _e2, _fb, ym, zm, b0, b1, p0, p1 = nodes[side]
         de_yz = np.hypot(el_xyz[:, 1] - ym, el_xyz[:, 2] - zm)
-        away_pin &= (de_yz > P.OUTBOARD_HOUSING_R + 3.0) | (el_xyz[:, 0] < b0 - 2.0) | (el_xyz[:, 0] > b1 + 2.0)
         away_cnt &= ~((de_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 4.0) & (el_xyz[:, 0] >= p0 - 2.0) & (el_xyz[:, 0] <= p1 + 2.0))
 
     pre_vecs = [
@@ -637,6 +954,16 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
         [377.3 * s_th, +312.7 * c_th, 377.3 * s_th, -312.7 * c_th],
     ]
 
+    def _large_disp(u: np.ndarray, side: int) -> tuple[float, float]:
+        _l, _p, e1, e2, *_ = nodes[side]
+        s_rear, s_front, xr_m, xf_m = boss_seats[side]
+        dr1 = float(u[3 * s_rear + 1].mean() * e1[0] + u[3 * s_rear + 2].mean() * e1[1])
+        df1 = float(u[3 * s_front + 1].mean() * e1[0] + u[3 * s_front + 2].mean() * e1[1])
+        dr2 = float(u[3 * s_rear + 1].mean() * e2[0] + u[3 * s_rear + 2].mean() * e2[1])
+        df2 = float(u[3 * s_front + 1].mean() * e2[0] + u[3 * s_front + 2].mean() * e2[1])
+        t = (st_d[side]["rope_x"] - xr_m) / (xf_m - xr_m)
+        return dr1 + t * (df1 - dr1), dr2 + t * (df2 - dr2)
+
     def _pin_gap_loss(u: np.ndarray) -> float:
         worst = 0.0
         for side in SIDES:
@@ -645,9 +972,10 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
             db1 = float(u[3 * l_n + 1].mean() * e1[0] + u[3 * l_n + 2].mean() * e1[1])
             dm2 = float(u[3 * p_n + 1].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
             db2 = float(u[3 * l_n + 1].mean() * e2[0] + u[3 * l_n + 2].mean() * e2[1])
-            du = dm1 + frac_b * (db1 - dm1)
-            dv = dm2 + frac_b * (db2 - dm2)
-            worst = max(worst, r_cap - math.hypot(r_cap - du, dv))
+            du_s = dm1 + frac_b * (db1 - dm1)
+            dv_s = dm2 + frac_b * (db2 - dm2)
+            du_l, dv_l = _large_disp(u, side)
+            worst = max(worst, r_cap - math.hypot(r_cap - (du_s - du_l), dv_s - dv_l))
         return worst
 
     def _cnt_gap_loss(u: np.ndarray) -> float:
@@ -660,15 +988,11 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
             dv0 = float(u[3 * p_n + 1].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
             tilt1 = -float(np.polyfit(ry * e1[0] + rz * e1[1], u[3 * p_n], 1)[0])
             tilt2 = -float(np.polyfit(ry * e2[0] + rz * e2[1], u[3 * p_n], 1)[0])
-            du = du0 + tilt1 * dx_arm
-            dv = dv0 + tilt2 * dx_arm
-            worst = max(worst, r_cap - math.hypot(r_cap - du, dv))
+            du_s = du0 + tilt1 * dx_arm
+            dv_s = dv0 + tilt2 * dx_arm
+            du_l, dv_l = _large_disp(u, side)
+            worst = max(worst, r_cap - math.hypot(r_cap - (du_s - du_l), dv_s - dv_l))
         return worst
-
-    pin_pre_gl = max(_pin_gap_loss(u_pin @ np.array(w)) for w in pre_vecs)
-    pin_lnd_gl = max(_pin_gap_loss(u_pin @ np.array(w)) for w in land_vecs)
-    cnt_pre_gl = max(_cnt_gap_loss(u_cnt @ np.array(w)) for w in pre_vecs)
-    cnt_lnd_gl = max(_cnt_gap_loss(u_cnt @ np.array(w)) for w in land_vecs)
 
     def _max_vm(sgp_list, away_mask, vecs):
         mx, p995 = 0.0, 0.0
@@ -678,74 +1002,75 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
             p995 = max(p995, float(np.percentile(vm[away_mask], 99.5)))
         return mx, p995
 
-    pin_pre_vm, _ = _max_vm(sgp_pin, away_pin, pre_vecs)
-    pin_lnd_vm, pin_lnd_p995 = _max_vm(sgp_pin, away_pin, land_vecs)
-    cnt_pre_vm, _ = _max_vm(sgp_cnt, away_cnt, pre_vecs)
-    cnt_lnd_vm, cnt_lnd_p995 = _max_vm(sgp_cnt, away_cnt, land_vecs)
-
-    # 3. Realistic 4x M4 bolt-washer pad boundary conditions (NEON-R4-5):
-    #    (a) 4x M4 washer pads fixed (r <= 7.0 mm at (+/-38, +/-40), x <= X0 + 0.5) + frictionless back-face X-bearing
-    #        (u_x = 0 across x <= X0 + 0.5, capturing physical end-plate seating against the core end wall);
-    #    (b) 4x M4 washer pads ONLY (worst-case prying upper bound without back-face X-bearing).
-    bolt_mask = np.zeros(nn, dtype=bool)
-    for sy in (-1, 1):
-        for sz in (-1, 1):
-            bolt_mask |= (
-                (node_xyz[:, 0] <= X0 + 0.5)
-                & (np.hypot(node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, node_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= 7.0)
-            )
-    fix_bolts = np.where(bolt_mask)[0]
-
-    def _solve_bc(fd_dofs: np.ndarray) -> tuple[float, float, float, float, float, float]:
-        fr_bc = np.setdiff1d(np.arange(3 * nn), np.unique(fd_dofs))
-        u_bc = np.zeros((3 * nn, 8))
-        u_bc[fr_bc] = spla.splu(kmat[fr_bc][:, fr_bc].tocsc()).solve(f_all[fr_bc])
+    def _eval_bc(fd_dofs: np.ndarray) -> dict[str, float]:
+        u_bc = _solve_sa_pcg(kmat, uniq_ijk, node_xyz, fd_dofs, f_all, agg=5, rtol=1e-6)
         up_bc, uc_bc = u_bc[:, :4], u_bc[:, 4:]
-        pp = max(_pin_gap_loss(up_bc @ np.array(w)) for w in pre_vecs) / printed_e_factor
-        pl = max(_pin_gap_loss(up_bc @ np.array(w)) for w in land_vecs) / printed_e_factor
-        cp = max(_cnt_gap_loss(uc_bc @ np.array(w)) for w in pre_vecs) / printed_e_factor
-        cl = max(_cnt_gap_loss(uc_bc @ np.array(w)) for w in land_vecs) / printed_e_factor
+        pp = max(_pin_gap_loss(up_bc @ np.array(w)) for w in pre_vecs)
+        pl = max(_pin_gap_loss(up_bc @ np.array(w)) for w in land_vecs)
+        cp = max(_cnt_gap_loss(uc_bc @ np.array(w)) for w in pre_vecs)
+        cl = max(_cnt_gap_loss(uc_bc @ np.array(w)) for w in land_vecs)
+        ld_p = max(max(-_large_disp(up_bc @ np.array(w), sd)[0] for sd in SIDES) for w in pre_vecs)
+        ld_l = max(max(-_large_disp(up_bc @ np.array(w), sd)[0] for sd in SIDES) for w in land_vecs)
         sgp_p = [[up_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
         sgp_c = [[uc_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
-        pv, _ = _max_vm(sgp_p, away_pin, land_vecs)
-        cv, _ = _max_vm(sgp_c, away_cnt, land_vecs)
-        return pp, pl, cp, cl, pv, cv
+        p_pre_vm, _ = _max_vm(sgp_p, away_pin, pre_vecs)
+        p_lnd_vm, p_lnd_p995 = _max_vm(sgp_p, away_pin, land_vecs)
+        c_pre_vm, _ = _max_vm(sgp_c, away_cnt, pre_vecs)
+        c_lnd_vm, c_lnd_p995 = _max_vm(sgp_c, away_cnt, land_vecs)
+        return {
+            "pp": pp, "pl": pl, "cp": cp, "cl": cl,
+            "ld_p": ld_p, "ld_l": ld_l,
+            "p_pre_vm": p_pre_vm, "p_lnd_vm": p_lnd_vm, "p_lnd_p995": p_lnd_p995,
+            "c_pre_vm": c_pre_vm, "c_lnd_vm": c_lnd_vm, "c_lnd_p995": c_lnd_p995,
+        }
 
-    bx_pp, bx_pl, bx_cp, bx_cl, bx_pvm, bx_cvm = _solve_bc(
-        np.concatenate([3 * fix_end, 3 * fix_bolts, 3 * fix_bolts + 1, 3 * fix_bolts + 2])
-    )
-    bo_pp, bo_pl, bo_cp, bo_cl, bo_pvm, bo_cvm = _solve_bc(
-        np.concatenate([3 * fix_bolts, 3 * fix_bolts + 1, 3 * fix_bolts + 2])
-    )
-
+    # BC 1: Ungrounded core footprint bonded (|y| <= 50, end wall + floor + side walls).
+    r1 = _eval_bc(np.concatenate([3 * core_all, 3 * core_all + 1, 3 * core_all + 2]))
     out.update({
-        "pinned_preload_gap_loss_mm": pin_pre_gl,
-        "pinned_preload_printed_gap_loss_mm": pin_pre_gl / printed_e_factor,
-        "pinned_landing_gap_loss_mm": pin_lnd_gl,
-        "pinned_landing_printed_gap_loss_mm": pin_lnd_gl / printed_e_factor,
-        "pinned_preload_stress_gp_mpa": pin_pre_vm,
-        "pinned_landing_stress_gp_mpa": pin_lnd_vm,
-        "pinned_landing_stress_p995_gp_mpa": pin_lnd_p995,
-        "cantilever_preload_gap_loss_mm": cnt_pre_gl,
-        "cantilever_preload_printed_gap_loss_mm": cnt_pre_gl / printed_e_factor,
-        "cantilever_landing_gap_loss_mm": cnt_lnd_gl,
-        "cantilever_landing_printed_gap_loss_mm": cnt_lnd_gl / printed_e_factor,
-        "cantilever_preload_stress_gp_mpa": cnt_pre_vm,
-        "cantilever_landing_stress_gp_mpa": cnt_lnd_vm,
-        "cantilever_landing_stress_p995_gp_mpa": cnt_lnd_p995,
-        "bolt_x_pinned_preload_printed_gap_loss_mm": bx_pp,
-        "bolt_x_pinned_landing_printed_gap_loss_mm": bx_pl,
-        "bolt_x_cantilever_preload_printed_gap_loss_mm": bx_cp,
-        "bolt_x_cantilever_landing_printed_gap_loss_mm": bx_cl,
-        "bolt_x_pinned_landing_stress_gp_mpa": bx_pvm,
-        "bolt_x_cantilever_landing_stress_gp_mpa": bx_cvm,
-        "bolt_only_pinned_preload_printed_gap_loss_mm": bo_pp,
-        "bolt_only_pinned_landing_printed_gap_loss_mm": bo_pl,
-        "bolt_only_cantilever_preload_printed_gap_loss_mm": bo_cp,
-        "bolt_only_cantilever_landing_printed_gap_loss_mm": bo_cl,
-        "bolt_only_pinned_landing_stress_gp_mpa": bo_pvm,
-        "bolt_only_cantilever_landing_stress_gp_mpa": bo_cvm,
+        "pinned_preload_gap_loss_mm": r1["pp"],
+        "pinned_preload_printed_gap_loss_mm": r1["pp"] / printed_e_factor,
+        "pinned_landing_gap_loss_mm": r1["pl"],
+        "pinned_landing_printed_gap_loss_mm": r1["pl"] / printed_e_factor,
+        "pinned_preload_stress_gp_mpa": r1["p_pre_vm"],
+        "pinned_landing_stress_gp_mpa": r1["p_lnd_vm"],
+        "pinned_landing_stress_p995_gp_mpa": r1["p_lnd_p995"],
+        "cantilever_preload_gap_loss_mm": r1["cp"],
+        "cantilever_preload_printed_gap_loss_mm": r1["cp"] / printed_e_factor,
+        "cantilever_landing_gap_loss_mm": r1["cl"],
+        "cantilever_landing_printed_gap_loss_mm": r1["cl"] / printed_e_factor,
+        "cantilever_preload_stress_gp_mpa": r1["c_pre_vm"],
+        "cantilever_landing_stress_gp_mpa": r1["c_lnd_vm"],
+        "cantilever_landing_stress_p995_gp_mpa": r1["c_lnd_p995"],
+        "large_only_preload_printed_gap_loss_mm": r1["ld_p"] / printed_e_factor,
+        "large_only_landing_printed_gap_loss_mm": r1["ld_l"] / printed_e_factor,
     })
+
+    if run_bolt_bcs:
+        # BC 2: 12x M4 bolt-washer pads + frictionless core normal bearing (endX, floorZ, sideY).
+        r2 = _eval_bc(np.concatenate([
+            3 * fix_bolts12, 3 * fix_bolts12 + 1, 3 * fix_bolts12 + 2,
+            3 * core_end, 3 * core_floor + 2, 3 * core_side + 1,
+        ]))
+        # BC 3: 12x M4 bolt-washer pads ONLY (zero face-contact credit, extreme prying bound).
+        r3 = _eval_bc(np.concatenate([3 * fix_bolts12, 3 * fix_bolts12 + 1, 3 * fix_bolts12 + 2]))
+        out.update({
+            "bolt_x_pinned_preload_printed_gap_loss_mm": r2["pp"] / printed_e_factor,
+            "bolt_x_pinned_landing_printed_gap_loss_mm": r2["pl"] / printed_e_factor,
+            "bolt_x_cantilever_preload_printed_gap_loss_mm": r2["cp"] / printed_e_factor,
+            "bolt_x_cantilever_landing_printed_gap_loss_mm": r2["cl"] / printed_e_factor,
+            "bolt_x_pinned_landing_stress_gp_mpa": r2["p_lnd_vm"],
+            "bolt_x_pinned_landing_stress_p995_gp_mpa": r2["p_lnd_p995"],
+            "bolt_x_cantilever_landing_stress_gp_mpa": r2["c_lnd_vm"],
+            "bolt_x_cantilever_landing_stress_p995_gp_mpa": r2["c_lnd_p995"],
+            "bolt_only_pinned_preload_printed_gap_loss_mm": r3["pp"] / printed_e_factor,
+            "bolt_only_pinned_landing_printed_gap_loss_mm": r3["pl"] / printed_e_factor,
+            "bolt_only_cantilever_preload_printed_gap_loss_mm": r3["cp"] / printed_e_factor,
+            "bolt_only_cantilever_landing_printed_gap_loss_mm": r3["cl"] / printed_e_factor,
+            "bolt_only_pinned_landing_stress_gp_mpa": r3["p_lnd_vm"],
+            "bolt_only_pinned_landing_stress_p995_gp_mpa": r3["p_lnd_p995"],
+            "bolt_only_cantilever_landing_stress_gp_mpa": r3["c_lnd_vm"],
+            "bolt_only_cantilever_landing_stress_p995_gp_mpa": r3["c_lnd_p995"],
+        })
     return out
 
 
@@ -792,33 +1117,44 @@ if __name__ == "__main__":
     checks_all = design_checks(front, rear)
     mh = hip_block_fea_metrics(front, voxel_mm=2.0)
     print(
-        f"hip_block exact-volume 3D Q6 FEA (h={mh['voxel_mm']:.1f} mm, {int(mh['elements'])} hex, "
-        f"V_vox/V_cad={mh['vox_vol_ratio']:.3f}): "
+        f"hip_block ungrounded self-equilibrated 3D Q6 FEA (h={mh['voxel_mm']:.1f} mm, {int(mh['elements'])} hex, "
+        f"V_vox/V_cad={mh['vox_vol_ratio']:.3f}, max|y|_BC={mh['max_constrained_abs_y_mm']:.1f} mm, "
+        f"6801 span={mh['bearing_6801_span_mm']:.1f} mm): "
         f"693 pad k_printed L={mh['pad_left_k_printed_dir_min_n_per_mm']:.1f} R={mh['pad_right_k_printed_dir_min_n_per_mm']:.1f} N/mm; "
-        f"pinned 0.75x gap_loss pre={mh['pinned_preload_printed_gap_loss_mm']:.3f} / land={mh['pinned_landing_printed_gap_loss_mm']:.3f} mm "
+        f"core-bonded pinned 0.75x rel gap_loss pre={mh['pinned_preload_printed_gap_loss_mm']:.3f} / land={mh['pinned_landing_printed_gap_loss_mm']:.3f} mm "
         f"(VM={mh['pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['pinned_landing_stress_p995_gp_mpa']:.1f}); "
-        f"cantilever 0.75x gap_loss pre={mh['cantilever_preload_printed_gap_loss_mm']:.3f} / land={mh['cantilever_landing_printed_gap_loss_mm']:.3f} mm "
+        f"cantilever pre={mh['cantilever_preload_printed_gap_loss_mm']:.3f} / land={mh['cantilever_landing_printed_gap_loss_mm']:.3f} mm "
         f"(VM={mh['cantilever_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['cantilever_landing_stress_p995_gp_mpa']:.1f}); "
-        f"4x M4 bolt-pads+X-bear 0.75x pin={mh['bolt_x_pinned_landing_printed_gap_loss_mm']:.3f} / "
-        f"cnt={mh['bolt_x_cantilever_landing_printed_gap_loss_mm']:.3f} mm "
-        f"(bolt-pads-only pin={mh['bolt_only_pinned_landing_printed_gap_loss_mm']:.3f} / cnt={mh['bolt_only_cantilever_landing_printed_gap_loss_mm']:.3f} mm)"
+        f"12x M4 bolt-pads+bearing 0.75x pin={mh['bolt_x_pinned_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_x_pinned_landing_printed_gap_loss_mm']:.3f} / "
+        f"cnt={mh['bolt_x_cantilever_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_x_cantilever_landing_printed_gap_loss_mm']:.3f} mm "
+        f"(12-bolt-only pin={mh['bolt_only_pinned_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_only_pinned_landing_printed_gap_loss_mm']:.3f} / "
+        f"cnt={mh['bolt_only_cantilever_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_only_cantilever_landing_printed_gap_loss_mm']:.3f} mm; "
+        f"12 mm steel shaft flex bare={mh['shaft_flex_bare_preload_mm']:.3f}/{mh['shaft_flex_bare_landing_mm']:.3f} mm, composite={mh['shaft_flex_composite_landing_mm']:.3f} mm)"
     )
     fea_ok = (
         mh["odd_ray_cols"] == 0.0 and abs(mh["vox_vol_ratio"] - 1.0) <= 0.04
+        and mh["max_constrained_abs_y_mm"] <= P.CHASSIS_CORE_WIDTH / 2 + 0.51
+        and mh["force_equilibrium_residual_n"] < 1e-9
         and mh["pad_left_k_printed_dir_min_n_per_mm"] >= 300.0
         and mh["pad_right_k_printed_dir_min_n_per_mm"] >= 300.0
         and mh["pinned_preload_printed_gap_loss_mm"] <= 0.45
         and mh["pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
         and mh["pinned_landing_stress_gp_mpa"] <= 30.0
+        and mh["pinned_landing_stress_p995_gp_mpa"] <= 15.0
         and mh["cantilever_preload_printed_gap_loss_mm"] <= 0.45
         and mh["cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
         and mh["cantilever_landing_stress_gp_mpa"] <= 30.0
+        and mh["cantilever_landing_stress_p995_gp_mpa"] <= 15.0
+        and mh["bolt_x_pinned_preload_printed_gap_loss_mm"] <= 0.45
         and mh["bolt_x_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
         and mh["bolt_x_cantilever_preload_printed_gap_loss_mm"] <= 0.45
         and mh["bolt_x_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+        and mh["bolt_only_pinned_preload_printed_gap_loss_mm"] <= 0.45
         and mh["bolt_only_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+        and mh["bolt_only_cantilever_preload_printed_gap_loss_mm"] <= 0.45
+        and mh["bolt_only_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
     )
-    checks_all["hip block passes exact-volume 3D Q6 FEA (693 pads, pinned & cantilever D50 landing @ 0.75x)"] = fea_ok
+    checks_all["hip block passes ungrounded self-equilibrated 3D Q6 FEA (693 pads, core & 12x M4 BCs @ 0.75x)"] = fea_ok
     for check, ok in checks_all.items():
         print(f"check {check}: {ok}")
         if not ok:

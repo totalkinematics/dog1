@@ -409,8 +409,14 @@ HIP_BLOCK_PLATE_Z0 = -BODY_HEIGHT / 2
 HIP_BLOCK_PLATE_Z1 = 50.0
 HIP_BLOCK_TOF_NOTCH_CLEAR = 1.0           # notch around the ToF bracket flange
 ABAD_BOSS_R = ABAD_ENVELOPE_R - 1.0
-ABAD_BOSS_L = 16.0                        # two 6801s, one seated at each end
+ABAD_BOSS_L = 16.0                        # forward boss projection past end wall (keeps CARRIER_X0 = 176.5 mm)
+ABAD_BOSS_AFT_EXT = 46.0                  # aft boss extension along core sides (x = 114..176 -> 57 mm 6801 span, OPUS-R4-4)
 HIP_ARM_H = 24.0                          # web from the end plate to each boss
+HIP_SADDLE_T = 8.0                        # under-core cross-tie saddle thickness (z = -63..-55; 12 mm floor grip -> M4 x 20)
+HIP_SADDLE_BOLT_X = (121.0, 140.0)        # 4x floor and 4x side-wall M4 x 20 saddle bolts into core_half
+HIP_SADDLE_SIDE_BOLT_Z = -12.0            # side-wall M4 x 20 bolt Z (9 mm above arm top, 36 mm below harness cutout)
+HIP_SADDLE_SIDE_Z1 = -3.0                 # top Z of side-wall cheek bolt flange (9 mm margin above side bolts)
+ABAD_PLATE_RING_T = 3.5                   # drum-side outer motor-plate stiffening ring (clears drum, washers, ropes & rim)
 ABAD_MOTOR_PLATE_T = 4.0
 ABAD_MOTOR_PLATE_D = 44.0
 ABAD_DRUM_GAP = 1.0                       # motor plate to small drum hub; boss end to ab/ad drum
@@ -534,12 +540,12 @@ PRINT_BED_Z = 250.0
 # --------------------------------------------------------------------------
 # Bottom-up CAD + hardware mass basis at 75% effective print fill (1.27 g/cm^3 PETG,
 # 1.24 g/cm^3 PLA+) and 100% PET-CF (1.30 g/cm^3), synced to stl/manifest.csv (D59):
-#   4x corner (1.115 kg) + 2x hip (0.560 kg) + battery (0.940 kg) + ebox (0.506 kg)
-#   + core/cradle/ebox plastic & misc hardware (1.274 kg) = 8.30 kg total.
+#   4x corner (1.155 kg) + 2x hip (0.770 kg) + battery (0.940 kg) + ebox (0.506 kg)
+#   + core/cradle/ebox plastic & misc hardware (1.274 kg) = 8.88 kg total.
 # MASS_TOTAL_TARGET is stated on the D33 baseline-motor convention so sim/model.py:masses()
 # evaluates total = MASS_TOTAL_TARGET + (MASS_SBC_PACKAGE - MASS_PI_ZERO_PACKAGE)
-#                   - 12 * (MASS_MOTOR_BASELINE - MASS_MOTOR) = 8.30 kg.
-MASS_TOTAL_TARGET = 9.07          # yields 8.30 kg bottom-up total with D33 130 g motors (D59)
+#                   - 12 * (MASS_MOTOR_BASELINE - MASS_MOTOR) = 8.88 kg.
+MASS_TOTAL_TARGET = 9.65          # yields 8.88 kg bottom-up total with D33 130 g motors (D59)
 MASS_MOTOR = 0.13                 # MAD 5008 EEE V2.0, 130 g (D33)
 MASS_MOTOR_BASELINE = 0.20        # motor mass assumed in MASS_TOTAL_TARGET (D33)
 MASS_XDRIVE = 0.03
@@ -548,9 +554,9 @@ MASS_BATTERY = 0.82
 # +70 g over the spec's Pi Zero 2 W (16 g). decisions D2.
 MASS_SBC_PACKAGE = 0.086
 MASS_PI_ZERO_PACKAGE = 0.016      # the spec's SBC that the Pi 4 replaced (D2)
-MASS_HIP_BLOCK = 0.30             # 262.2 cm^3 PETG @ 75% (250 g) + 4x 6801 + 2x 693 + 2x small drum A + bolts (D59)
+MASS_HIP_BLOCK = 0.51             # 438.4 cm^3 PETG @ 75% (418 g) + 4x 6801 + 2x 693 + 2x small drum A + 12x M4 bolts (D59)
 MASS_EBOX_ELECTRONICS = 0.42      # 12 XDrives, Teensy, bucks, CAN board, wiring
-MASS_CARRIER_STRUCTURE = 0.67     # 309.4 cm^3 carrier (295 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + shafts/collar/bearings (240 g) (D59)
+MASS_CARRIER_STRUCTURE = 0.71     # 309.4 cm^3 carrier (295 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + 100/110 mm ab/ad & 80 mm pitch shafts/collar/bearings (280 g) (D59)
 MASS_LEG_LINK = 0.035             # each crank and distal link
 MASS_FOOT = 0.045                 # squash ball, TPU cup, bolts
 
@@ -592,6 +598,8 @@ FOOT_LATERAL_OFFSET = LINK_THICK / 2 + FOOT_SPIGOT_LEN + FOOT_CUP_THICK + FOOT_B
 
 # Hip block station along X (decisions D10). Ab/ad drive stations: abad_drive() (D15).
 HIP_BLOCK_X0 = CHASSIS_CORE_LENGTH / 2
+ABAD_BOSS_X0 = HIP_BLOCK_X0 - ABAD_BOSS_AFT_EXT   # 114.0 mm: aft face of extended 6801 boss & under-core saddle (OPUS-R4-4)
+ABAD_BOSS_TOTAL_L = ABAD_BOSS_AFT_EXT + ABAD_BOSS_L  # 62.0 mm overall boss length (57.0 mm 6801 c-to-c span)
 SMALL_DRUM_HUB_TO_CORE_MID = SMALL_DRUM_HUB_LEN + SMALL_DRUM_FLANGE_T + SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH / 2
 
 # Pitch stack along Y, left leg (decisions D11). From the inboard face of the
@@ -630,7 +638,7 @@ SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 6
 # motor end: hub (+ SMALL_DRUM_B_HUB_EXT on joint B), flange, core, flange, boss.
 SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
 SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # blind 5 mm bore (drum A & ab/ad)
-SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # 5 mm shaft insertion depth inside 8x5 steel sleeve (1.05 mm inboard of cross hole)
+SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # max open 5 mm ID depth inside 8x5 steel sleeve (1.05 mm inboard of cross hole); standard D36 path (a) 12 mm shaft engages SMALL_DRUM_SHAFT_ENGAGE = 7.0 mm (OPUS-R4-3)
 SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # pressed 8 mm OD x 5 mm ID seamless steel reinforcement sleeve (z = 0..35.5 mm, NEON-R4-4/CARBON-R4-2)
 SMALL_DRUM_B_SLEEVE_ID = 5.0
 SMALL_DRUM_B_BOSS_D = 12.0                                      # outboard boss OD on joint B (2.05 mm PET-CF wall around 7.90 mm sleeve press bore)
@@ -821,7 +829,7 @@ PITCH_SPACER_INTERNAL_L = LARGE_DRUM_RIM_THICK - 2 * BEARING_6704[2]            
 PITCH_SPACER_CRANK_A_L = DRUM_B_Y0 - (PITCH_DRUM_INNER_Y + LARGE_DRUM_RIM_THICK)         # 9.0 mm: through Crank A
 PITCH_SPACER_CRANK_B_L = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_CLEAR - (DRUM_B_Y0 + LARGE_DRUM_RIM_THICK)  # 8.5 mm: through Crank B to collar
 ABAD_SHAFT_CROSS_HOLE_D = ABAD_SHAFT_D + 0.2      # through the pitch shaft at the axis crossing
-ABAD_SHAFT_X0 = HIP_BLOCK_X0 - 2.0                # retaining clip behind the aft 6801
+ABAD_SHAFT_X0 = ABAD_BOSS_X0 - 2.0                # retaining E-clip behind the aft 6801 at x = 114 mm (100/110 mm shafts, OPUS-R4-4)
 ABAD_SHAFT_END_GAP = 3.0                          # shaft end to the ab/ad drum face
 ABAD_DRUM_MOTOR_CUT = 2.0                         # ab/ad drum web cut back around the pitch motors
 # Length of an ab/ad strand that still rides within margin of its own drum rim.

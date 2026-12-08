@@ -54,6 +54,14 @@ def core_half(front: bool) -> cq.Workplane:
             body = body.cut(_rod(CAVITY_X1 - 1, sy * P.HIP_BLOCK_BOLT_Y, sz * P.HIP_BLOCK_BOLT_Z,
                                  P.M4_CLEAR, P.CHASSIS_END_WALL + 2, (1, 0, 0)))
 
+    # Floor & side walls: 8x M4 x 20 for the aft-extended hip block saddle & cheek flanges (OPUS-R4-4).
+    for bx in P.HIP_SADDLE_BOLT_X:
+        for sy in (-1, 1):
+            body = body.cut(_rod(bx, sy * P.HIP_BLOCK_BOLT_Y, Z_BOT - 1,
+                                 P.M4_CLEAR, P.CHASSIS_FLOOR + 2, (0, 0, 1)))
+            body = body.cut(_rod(bx, sy * (INNER_Y - 1), P.HIP_SADDLE_SIDE_BOLT_Z,
+                                 P.M4_CLEAR, P.CHASSIS_WALL + 2, (0, sy, 0)))
+
 
     # Lip inserts for the e-box.
     for sy in (-1, 1):
@@ -202,6 +210,8 @@ def design_checks() -> dict[str, bool]:
         return lip_lo + 1 <= y - P.M3_INSERT_D / 2 and y + P.M3_INSERT_D / 2 <= lip_hi - 1
 
     nut = P.M4_NUT_AF / 2
+    m4_w = P.M4_WASHER_D / 2
+    end_nut_x = CAVITY_X1 - P.M4_WASHER_T - P.M4_NYLOCK_H
     centre_hit, low_hit = tof_ground_hits_mm()
     return {
         "camera plate faces along its optical axis": faces_axis(cam_p, cam_fc, P.CAM_PITCH_DEG),
@@ -231,6 +241,16 @@ def design_checks() -> dict[str, bool]:
             P.CHASSIS_HARNESS_HOLE_Z + P.CHASSIS_HARNESS_HOLE_W / 2 <= Z_TOP - P.CHASSIS_LIP_THICK - 5.0
             and P.CHASSIS_HARNESS_HOLE_X + P.CHASSIS_HARNESS_HOLE_H / 2 + P.CHASSIS_HARNESS_HOLE_W / 2 <= CAVITY_X1 - 5.0
             and P.CHASSIS_HARNESS_HOLE_X - P.CHASSIS_HARNESS_HOLE_H / 2 >= SPLICE_T + 10.0
+        ),
+        "hip saddle floor M4 washers/nuts clear cavity walls, IMU and end-wall nuts": (
+            P.HIP_BLOCK_BOLT_Y + m4_w <= INNER_Y - 1.0
+            and max(P.HIP_SADDLE_BOLT_X) + m4_w <= end_nut_x - 0.5
+            and min(P.HIP_SADDLE_BOLT_X) - m4_w >= P.IMU_MOUNT_X + P.IMU_BOARD_W / 2 + 10.0
+        ),
+        "hip saddle side-wall M4 washers/nuts clear floor, harness cutouts and end-wall nuts": (
+            P.HIP_SADDLE_SIDE_BOLT_Z - m4_w >= Z_BOT + P.CHASSIS_FLOOR + 2.0
+            and P.HIP_SADDLE_SIDE_BOLT_Z + m4_w <= P.CHASSIS_HARNESS_HOLE_Z - P.CHASSIS_HARNESS_HOLE_W / 2 - 5.0
+            and max(P.HIP_SADDLE_BOLT_X) + m4_w <= end_nut_x - 0.5
         ),
     }
 

@@ -399,8 +399,9 @@ def carrier_front(side: int) -> cq.Workplane:
         w_plane = cq.Plane(origin=(cx_w, yw0, cz_w), xDir=(ux_w, 0.0, uz_w), normal=(0.0, 1.0, 0.0))
         body = body.cut(cq.Workplane(w_plane).polyline(win_pts).close().extrude(yw1 - yw0))
 
-    # Aft trim: clear the hip boss (x < CARRIER_X0 below z = CARRIER_HUB_TRIM_Z) and keep upper carrier
-    # flush with the hip end-plate front face (x >= CARRIER_UPPER_X0 = 168.0 mm) so Motor B's +v_b bypass arch stays continuous.
+    # Aft trim: clear the hip boss (x < CARRIER_X0 below z = CARRIER_HUB_TRIM_Z), keep >= 1.0 mm axial
+    # running clearance to the hip end-plate front face (x >= CARRIER_UPPER_X0 = 169.0 mm), and cut the
+    # bounded upper M4 fastener relief pocket clearing the M4x25 socket heads & washers across +/-30 deg.
     body = body.cut(_box(x0 - 100.0, x0, -400.0, 400.0, -400.0, P.CARRIER_HUB_TRIM_Z))
     body = body.cut(_box(x0 - 100.0, P.CARRIER_UPPER_X0, -400.0, 400.0, -400.0, 400.0))
     m4_y0, m4_y1 = sorted((0.0, s * P.CARRIER_M4_POCKET_Y1))
@@ -564,8 +565,9 @@ def set_screw_coaxial_open_angles_deg(
 
 
 def hip_m4_fastener_envelopes() -> list[tuple[str, cq.Solid]]:
-    """4x ISO 4762 M4 x 25 socket-head + DIN 125 flat washer envelopes proud of the front hip-block end plate
-    (x = 168.0..172.8 mm at y = +/-HIP_BLOCK_BOLT_Y, z = +/-HIP_BLOCK_BOLT_Z; NEON-R4-1 / CARBON-R4-1)."""
+    """All 12 ISO 4762 M4 socket-head + DIN 125 flat washer envelopes proud of the front hip block:
+    4x M4 x 25 on the end plate (x = 168.0..172.8 mm) plus 4x floor and 4x side-wall M4 x 20 saddle bolts
+    (NEON-R4-1 / CARBON-R4-1 / OPUS-R4-4)."""
     x_face = P.HIP_BLOCK_X0 + P.HIP_BLOCK_PLATE_T
     x_wash = x_face + P.M4_WASHER_T
     x_head = x_wash + P.M4_HEAD_H
@@ -575,7 +577,21 @@ def hip_m4_fastener_envelopes() -> list[tuple[str, cq.Solid]]:
             by, bz = sy * P.HIP_BLOCK_BOLT_Y, sz * P.HIP_BLOCK_BOLT_Z
             washer = _xcyl(x_face, x_wash, by, bz, P.M4_WASHER_D / 2)
             head = _xcyl(x_wash, x_head, by, bz, P.M4_HEAD_D / 2)
-            out.append((f"hip M4 fastener ({sy:+d},{sz:+d})", washer.fuse(head)))
+            out.append((f"hip M4 end fastener ({sy:+d},{sz:+d})", washer.fuse(head)))
+    z_sad = -P.BODY_HEIGHT / 2 - P.HIP_SADDLE_T
+    hw = P.HIP_BLOCK_PLATE_HALF_W
+    for bx in P.HIP_SADDLE_BOLT_X:
+        for sy in (-1, 1):
+            fw = cq.Solid.makeCylinder(P.M4_WASHER_D / 2, P.M4_WASHER_T,
+                                       cq.Vector(bx, sy * P.HIP_BLOCK_BOLT_Y, z_sad - P.M4_WASHER_T), cq.Vector(0, 0, 1))
+            fh = cq.Solid.makeCylinder(P.M4_HEAD_D / 2, P.M4_HEAD_H,
+                                       cq.Vector(bx, sy * P.HIP_BLOCK_BOLT_Y, z_sad - P.M4_WASHER_T - P.M4_HEAD_H),
+                                       cq.Vector(0, 0, 1))
+            out.append((f"hip M4 floor fastener (x={bx:.0f},{sy:+d})", fw.fuse(fh)))
+            sw = _ycyl(sy * hw, sy * (hw + P.M4_WASHER_T), bx, P.HIP_SADDLE_SIDE_BOLT_Z, P.M4_WASHER_D / 2)
+            sh = _ycyl(sy * (hw + P.M4_WASHER_T), sy * (hw + P.M4_WASHER_T + P.M4_HEAD_H),
+                       bx, P.HIP_SADDLE_SIDE_BOLT_Z, P.M4_HEAD_D / 2)
+            out.append((f"hip M4 side fastener (x={bx:.0f},{sy:+d})", sw.fuse(sh)))
     return out
 
 
@@ -609,7 +625,7 @@ def design_checks(side: int, wp: cq.Workplane, hip) -> dict[str, bool]:
             min_m4_dist = min(min_m4_dist, d_mf)
     checks = {f"carrier and pitch shaft clear of the {n} at every ab/ad angle": n not in hit for n, _ in statics + drives}
     checks["carrier clears hip block by >= 0.5 mm across ab/ad sweep (zero rubbing)"] = min_hip_dist >= 0.5 - 1e-4
-    checks["carrier clears all 4 hip end-plate M4 fasteners by >= 1.5 mm across ab/ad sweep"] = min_m4_dist >= 1.5 - 1e-4
+    checks["carrier clears all 12 hip M4 fasteners by >= 1.5 mm across ab/ad sweep"] = min_m4_dist >= 1.5 - 1e-4
     checks["carrier clear of the ab/ad rope strands at every ab/ad angle"] = "strands" not in hit
     checks["carrier clear of the pitch drum and crank hub sweeps"] = not any(_hits(s, b) for b in pitch_drum_bands(side))
     checks["carrier clear of the pitch motors and small drums"] = not any(_hits(s, o) for _n, o in pitch_drive_solids(side))
@@ -1070,7 +1086,7 @@ def _solve_pad_fixed_joint(ctx: dict, joint: str, printed_e_factor: float = 0.75
         f_pad[3 * load_n, jj] = e[0] / len(load_n)
         f_pad[3 * load_n + 2, jj] = e[1] / len(load_n)
     u_pad = np.zeros((3 * nn, 2))
-    u_pad[fr_pad] = spla.splu(kmat[fr_pad][:, fr_pad].tocsc()).solve(f_pad[fr_pad])
+    u_pad[fr_pad] = spla.splu(kmat[fr_pad][:, fr_pad].tocsc(), permc_spec="MMD_AT_PLUS_A").solve(f_pad[fr_pad])
     ux, uz = u_pad[3 * load_n].mean(0), u_pad[3 * load_n + 2].mean(0)
     cm = np.array([[ux[jj] * e[0] + uz[jj] * e[1] for jj in range(2)] for e in (e1, e2)])
     k_u = 1.0 / float(cm[0, 0])
@@ -1125,6 +1141,37 @@ def joint_a_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
         "elements": float(ctx["ne"]),
     })
     return out
+
+
+def _carrier_ab_load_vectors() -> tuple[list[tuple[str, np.ndarray]], list[np.ndarray]]:
+    """Full 64-combination B x A Cartesian product {0, pre, work+/-, 32+/-, 0+/-}^2 (OPUS-R4-1 & OPUS-R4-2(c))
+    plus the 24 non-zero extreme vertices for convex GP von Mises stress evaluation."""
+    th = math.radians(P.CAPSTAN_TANGENT_DEG)
+    s_th, c_th = math.sin(th), math.cos(th)
+    f_pre = 200.0 * s_th
+    states_1d = [
+        ("0", (0.0, 0.0)),
+        ("pre", (f_pre, 0.0)),
+        ("work+", (f_pre, +(167.7 - 32.3) * c_th)),
+        ("work-", (f_pre, -(167.7 - 32.3) * c_th)),
+        ("32+", ((345.0 + 32.3) * s_th, +(345.0 - 32.3) * c_th)),
+        ("32-", ((345.0 + 32.3) * s_th, -(345.0 - 32.3) * c_th)),
+        ("0+", (345.0 * s_th, +345.0 * c_th)),
+        ("0-", (345.0 * s_th, -345.0 * c_th)),
+    ]
+    ab_full = [
+        (f"(B{lb}, A{la})", np.array([b1, b2, a1, a2]))
+        for lb, (b1, b2) in states_1d
+        for la, (a1, a2) in states_1d
+    ]
+    vm_states = [states_1d[0][1], states_1d[4][1], states_1d[5][1], states_1d[6][1], states_1d[7][1]]
+    ab_vm = [
+        np.array([b1, b2, a1, a2])
+        for b1, b2 in vm_states
+        for a1, a2 in vm_states
+        if (b1 != 0.0 or a1 != 0.0)
+    ]
+    return ab_full, ab_vm
 
 
 def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0, side: int = 1) -> dict[str, float]:
@@ -1189,7 +1236,7 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
         f_boss[3 * p_n, col] = e[0] * fm / len(p_n)
         f_boss[3 * p_n + 2, col] = e[1] * fm / len(p_n)
     u_boss = np.zeros((3 * nn, 4))
-    u_boss[fr_boss] = spla.splu(kmat[fr_boss][:, fr_boss].tocsc()).solve(f_boss[fr_boss])
+    u_boss[fr_boss] = spla.splu(kmat[fr_boss][:, fr_boss].tocsc(), permc_spec="MMD_AT_PLUS_A").solve(f_boss[fr_boss])
 
     def _gap_loss_joint(u: np.ndarray, p_n, l_n, e1, e2, frac: float) -> float:
         dm1 = float(u[3 * p_n].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
@@ -1212,11 +1259,17 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
         return math.degrees(math.atan(abs(float(np.polyfit(u_c_pad, u[3 * pad_b + 1], 1)[0]))))
 
     f_pre = 200.0 * s_th
-    w_pre_ab = np.array([f_pre, 0.0, f_pre, 0.0])
+    pre_ab_vecs = [
+        np.array([f_pre, 0.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, f_pre, 0.0]),
+        np.array([f_pre, 0.0, f_pre, 0.0]),
+    ]
+    w_pre_ab = pre_ab_vecs[-1]
     u_pre_ab = u_boss @ w_pre_ab
-    collapse_pre = max(_gap_loss_b(f_pre * u_boss[:, 0], fb_rope), _gap_loss_b(u_pre_ab, fb_rope))
-    collapse_flange_pre = max(_gap_loss_b(f_pre * u_boss[:, 0], fb_flange), _gap_loss_b(u_pre_ab, fb_flange))
-    pad_tilt_pre = _pad_tilt_deg(u_pre_ab)
+    collapse_pre = max(_gap_loss_b(u_boss @ w, fb_rope) for w in pre_ab_vecs)
+    collapse_flange_pre = max(_gap_loss_b(u_boss @ w, fb_flange) for w in pre_ab_vecs)
+    collapse_a_flange_pre = max(_gap_loss_a(u_boss @ w, fa_flange) for w in pre_ab_vecs)
+    pad_tilt_pre = max(_pad_tilt_deg(u_boss @ w) for w in pre_ab_vecs)
 
     # Full 4-vector D50 landing cases on Joint B alone (including 32.3 N slack & +/-v_b coupling):
     b_land_vecs = [
@@ -1225,21 +1278,14 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
         np.array([345.0 * s_th, +345.0 * c_th, 0.0, 0.0]),
         np.array([345.0 * s_th, -345.0 * c_th, 0.0, 0.0]),
     ]
-    # Simultaneous Joint A + Joint B D50 landing cases: ALL 4 (+/-v_b, +/-v_a) sign combinations for BOTH
-    # 345/32.3 N and 345/0 N (explicitly including worst-case (+v_b, -v_a); NEON-R4-5):
-    ab_land_vecs = [
-        np.array([(345.0 + 32.3) * s_th, sb * (345.0 - 32.3) * c_th,
-                  (345.0 + 32.3) * s_th, sa * (345.0 - 32.3) * c_th])
-        for sb in (-1.0, 1.0) for sa in (-1.0, 1.0)
-    ] + [
-        np.array([345.0 * s_th, sb * 345.0 * c_th, 345.0 * s_th, sa * 345.0 * c_th])
-        for sb in (-1.0, 1.0) for sa in (-1.0, 1.0)
-    ]
+    # Full 64-combination B x A Cartesian product (OPUS-R4-1 & OPUS-R4-2(c)):
+    ab_labeled, ab_vm_vecs = _carrier_ab_load_vectors()
+    ab_full_vecs = [w for _, w in ab_labeled]
     collapse_land = max(_gap_loss_b(u_boss @ w, fb_rope) for w in b_land_vecs)
     collapse_flange_land = max(_gap_loss_b(u_boss @ w, fb_flange) for w in b_land_vecs)
-    collapse_ab_flange_land = max(_gap_loss_b(u_boss @ w, fb_flange) for w in b_land_vecs + ab_land_vecs)
-    collapse_a_flange_land = max(_gap_loss_a(u_boss @ w, fa_flange) for w in b_land_vecs + ab_land_vecs)
-    pad_tilt_land = max(_pad_tilt_deg(u_boss @ w) for w in b_land_vecs + ab_land_vecs)
+    collapse_ab_flange_land = max(_gap_loss_b(u_boss @ w, fb_flange) for w in ab_full_vecs)
+    collapse_a_flange_land = max(_gap_loss_a(u_boss @ w, fa_flange) for w in ab_full_vecs)
+    pad_tilt_land = max(_pad_tilt_deg(u_boss @ w) for w in ab_full_vecs)
 
     de_boss = np.hypot(el_xyz[:, 0] - XH, el_xyz[:, 2] - ZA)
     de_b = np.hypot(el_xyz[:, 0] - c_b[0], el_xyz[:, 2] - c_b[1])
@@ -1253,7 +1299,7 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
     vm_boss_pre = np.max([_vmises(sum(w_pre_ab[jj] * sgp_boss[jj][g] for jj in range(4))) for g in range(8)], axis=0)
     vm_boss_land_list = [
         np.max([_vmises(sum(w[jj] * sgp_boss[jj][g] for jj in range(4))) for g in range(8)], axis=0)
-        for w in b_land_vecs + ab_land_vecs
+        for w in ab_vm_vecs
     ]
     boss_vm_land_max = max(float(arr[away_boss].max()) for arr in vm_boss_land_list)
     boss_vm_land_p995 = max(float(np.percentile(arr[away_boss], 99.5)) for arr in vm_boss_land_list)
@@ -1269,6 +1315,8 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
         "boss_flange_collapse_printed_landing_mm": collapse_flange_land / printed_e_factor,
         "boss_combined_ab_flange_landing_mm": collapse_ab_flange_land,
         "boss_combined_ab_flange_printed_landing_mm": collapse_ab_flange_land / printed_e_factor,
+        "boss_joint_a_flange_preload_mm": collapse_a_flange_pre,
+        "boss_joint_a_flange_printed_preload_mm": collapse_a_flange_pre / printed_e_factor,
         "boss_joint_a_flange_landing_mm": collapse_a_flange_land,
         "boss_joint_a_flange_printed_landing_mm": collapse_a_flange_land / printed_e_factor,
         "boss_pad_tilt_preload_deg": pad_tilt_pre,
@@ -1292,7 +1340,7 @@ def plane_samples(clock: float, joint: str = "A"):
     u = _pol(1.0, clock)
     v = np.array([-u[1], u[0]])
     a = np.radians(np.arange(0.0, 360.0, 5.0))
-    w = P.PITCH_B_STRUT_W if joint == "B" else P.OUTBOARD_STRUT_W
+    w = P.PITCH_B_STRUT_W if joint == "B" else P.PITCH_A_STRUT_W
     r0 = P.OUTBOARD_STRUT_R0
     r1 = r0 + (P.PITCH_B_STRUT_DEPTH if joint == "B" else P.PITCH_A_STRUT_DEPTH)
     housing = [c + P.OUTBOARD_HOUSING_R * np.array([math.cos(t), math.sin(t)]) for t in a] + [c]
@@ -1493,7 +1541,8 @@ if __name__ == "__main__":
           f"boss-fixed 0.75x collapse pre={m_b['boss_drum_collapse_printed_preload_mm']:.3f} / "
           f"B-land={m_b['boss_flange_collapse_printed_landing_mm']:.3f} / "
           f"A+B-flange-land={m_b['boss_combined_ab_flange_printed_landing_mm']:.3f} / "
-          f"JointA-flange-land={m_b['boss_joint_a_flange_printed_landing_mm']:.3f} mm "
+          f"JointA-pre={m_b['boss_joint_a_flange_printed_preload_mm']:.3f} / "
+          f"JointA-land={m_b['boss_joint_a_flange_printed_landing_mm']:.3f} mm "
           f"(VM={m_b['boss_stress_landing_gp_mpa']:.1f} MPa, p99.5={m_b['boss_stress_landing_p995_gp_mpa']:.1f}, "
           f"tilt={m_b['boss_pad_tilt_preload_deg']:.2f}/{m_b['boss_pad_tilt_landing_deg']:.2f} deg); "
           f"bridge_base={100*m_b['bridge_base_supported_frac']:.0f}%, "
@@ -1520,6 +1569,7 @@ if __name__ == "__main__":
             and m_b["stress_landing_p995_gp_mpa"] <= 15.0 and m_b["stress_landing_gp_mpa"] <= 30.0
             and m_b["boss_drum_collapse_printed_preload_mm"] <= 0.45
             and m_b["boss_combined_ab_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+            and m_b["boss_joint_a_flange_printed_preload_mm"] <= 0.45
             and m_b["boss_joint_a_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
             and m_b["boss_stress_preload_gp_mpa"] <= 15.0
             and m_b["boss_stress_landing_gp_mpa"] <= 30.0

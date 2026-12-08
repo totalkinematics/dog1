@@ -68,8 +68,8 @@ LINKS = ("leg_crank", "leg_distal_front", "leg_distal_rear_left", "leg_distal_re
 PRINT_ORIENTATION = {
     "chassis_core_front": "standing on its splice face (D8); supports under the four IMU standoffs",
     "chassis_core_rear": "standing on its splice face (D8)",
-    "hip_block_front": "standing on its end plate; supports under the motor plates and housings (D16)",
-    "hip_block_rear": "standing on its end plate; supports under the motor plates and housings (D16)",
+    "hip_block_front": "standing on its aft boss/saddle face (x = 114 mm); supports under the end plate, motor plates and housings (D16, D59)",
+    "hip_block_rear": "standing on its aft boss/saddle face (x = -114 mm); supports under the end plate, motor plates and housings (D16, D59)",
     # Not settled (D55): nothing flat stands on the bed, and with Y up the ab/ad drum's ends pull across the layers.
     **{f"carrier_{c}": "not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
        for c in ("fl", "fr", "bl", "br")},

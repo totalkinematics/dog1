@@ -111,12 +111,15 @@ def small_drum_b_beam_analysis(
     gap_mm: float = 0.05,
     sleeved: bool = True,
     k_t: float = 2.28,
+    z_shaft_end: float | None = None,
 ) -> dict[str, float]:
     """Exact coupled two-body contact Hermite Euler-Bernoulli stepped-beam analysis of capstan_small_drum_b
-    over the true bearing span z in [z0, z_brg = 38.0 mm] (NEON-R4-4 / CARBON-R4-2):
+    over the true bearing span z in [z0, z_brg = 38.0 mm] (NEON-R4-4 / CARBON-R4-2 / OPUS-R4-3):
     - Body 1: 5.0 mm hardened silver-steel shaft from z0 (0.0 in D56 fixture; -5.0 mm motor internal bearing
-      in-situ) to z_shaft_end = 25.0 mm, rigidly coupled to the drum at the z = 0..4 mm set-screw hub and
-      interacting via unilateral radial contact across clearance `gap_mm` for z in (4.0, 25.0].
+      in-situ) to z_shaft_end (defaults to P.SMALL_DRUM_SHAFT_ENGAGE = P.MOTOR_SHAFT_LEN - P.PITCH_MOTOR_PLATE_T
+      - P.ABAD_DRUM_GAP = 7.0 mm, matching D36 path (a)'s 12 mm shaft protrusion with zero 30 mm special shaft),
+      rigidly coupled to the drum at the z = 0..4 mm set-screw hub and interacting via unilateral radial
+      contact across clearance `gap_mm` for z in (4.0, z_shaft_end].
     - Body 2: stepped PET-CF drum (z = 0..35.5 mm) + continuous pressed 8.0 x 5.0 mm seamless steel sleeve
       (when sleeved=True) + 3.0 mm hardened steel dowel into the 693 bearing spring `k_brg` at z = 38.0 mm.
     - Explicitly checks global static moment equilibrium:
@@ -127,7 +130,8 @@ def small_drum_b_beam_analysis(
     z_anchor = small_drum_core_mid(ext_b)
     z_total = P.small_drum_length(ext_b)
     z_brg = z_total + P.OUTBOARD_BEARING_GAP + P.BEARING_693[2] / 2
-    z_shaft_end = P.SMALL_DRUM_B_BORE_DEPTH - 0.5
+    if z_shaft_end is None:
+        z_shaft_end = P.SMALL_DRUM_SHAFT_ENGAGE
     e_steel = 210000.0
 
     i_sh5 = _i_annulus(P.SMALL_DRUM_BORE_D, 0.0)
@@ -185,7 +189,7 @@ def small_drum_b_beam_analysis(
             if zm >= z_dowel0:
                 ei_s += e_steel * _i_annulus(sl_id, 0.0)
             return ei_s + e_petcf * _i_annulus(od, sl_od, hd)
-        if zm <= P.SMALL_DRUM_B_BORE_DEPTH:
+        if zm <= z_shaft_end + 0.5:
             return e_petcf * _i_annulus(od, P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT)
         if zm < z_dowel0:
             return e_petcf * _i_annulus(od, 0.0, hd)
@@ -283,6 +287,7 @@ def small_drum_b_beam_analysis(
     sig_dowel = r_brg * (z_brg - z_total) / s_dow3
 
     return {
+        "z_shaft_end_mm": float(z_shaft_end),
         "r_brg_n": r_brg,
         "m_root_nmm": m_root,
         "m_anchor_nmm": m_anchor,
