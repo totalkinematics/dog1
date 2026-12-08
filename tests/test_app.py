@@ -300,3 +300,84 @@ def test_escape_disarms_from_any_focus_and_enter_on_disarm_does_not_arm(sim_url,
         _key(cdp, "Enter", 13, "\r")
         assert cdp.eval(state) != "off", "Enter on the page no longer arms"
         cdp.eval("document.getElementById('disarm').click()")
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_r23_real_browser_tab_return_gamepad_latch_and_gait_mouse_focus(sim_url, app_url, tmp_path):
+    """Council R23 (NEON-R22-1 / OPUS-R22-1 / CARBON-R22-1 / OPUS-R22-3):
+    (1) Hiding the real browser tab via Target.createTarget + Target.activateTarget suspends rAF;
+        holding gamepad A while hidden and switching back to the tab must latch and NOT arm.
+    (2) Real mouse no-op click on #gait keeps #gait focused without swallowing W/S or Space-to-stand,
+        while keyboard change on #gait keeps focus on #gait."""
+    with _chrome_page(tmp_path) as cdp:
+        cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
+        cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+        cdp.until(
+            "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+            " && !!window.dog1.state.telemetry && window.dog1.state.telemetry.mode === 'idle'",
+            15,
+            "connected as driver with idle telemetry",
+        )
+        cdp.call("Page.bringToFront")
+
+        # (1) Real tab-switch hiding (suspends rAF in Chrome): held A on return must NOT arm.
+        cdp.eval("""(() => {
+          window.__rafCount = 0;
+          const bump = () => { window.__rafCount += 1; requestAnimationFrame(bump); };
+          requestAnimationFrame(bump);
+          window.__pad = {index: 0, id: 'pad-a', connected: true, axes: [0, 0, 0, 0],
+            buttons: Array.from({length: 4}, () => ({pressed: false}))};
+          Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => [window.__pad]});
+        })()""")
+        cdp.until("window.dog1.state.padKey === '0:pad-a' && window.__rafCount >= 3", 5, "pad latched while visible")
+        orig_target = cdp.call("Target.getTargetInfo")["targetInfo"]["targetId"]
+        other = cdp.call("Target.createTarget", url="about:blank")["targetId"]
+        try:
+            cdp.call("Target.activateTarget", targetId=other)
+            cdp.until("document.hidden === true", 5, "tab hidden by second target")
+            assert cdp.eval("window.dog1.state.padKey") is None, "visibilitychange(hidden) did not clear padKey"
+            raf_before = cdp.eval("window.__rafCount")
+            cdp.eval("window.__pad.buttons[0].pressed = true")
+            time.sleep(0.35)
+            raf_after = cdp.eval("window.__rafCount")
+            assert raf_after == raf_before, f"expected Chrome to pause rAF while hidden ({raf_before} -> {raf_after})"
+            cdp.call("Target.activateTarget", targetId=orig_target)
+            cdp.until("document.hidden === false", 5, "tab returned")
+            cdp.until("window.dog1.state.padKey === '0:pad-a' && window.__rafCount > " + str(raf_after), 5,
+                      "pad re-latched on return")
+            time.sleep(0.2)
+            assert cdp.eval("window.dog1.arm.state") == "off", "held A across real tab return armed the robot"
+            assert cdp.eval("window.dog1.state.telemetry.mode") == "idle"
+            # Releasing A then pressing A arms cleanly.
+            cdp.eval("window.__pad.buttons[0].pressed = false")
+            time.sleep(0.08)
+            cdp.eval("window.__pad.buttons[0].pressed = true")
+            cdp.until("window.dog1.arm.state !== 'off'", 5, "fresh A press after release arms")
+        finally:
+            cdp.call("Target.closeTarget", targetId=other)
+            cdp.eval("Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => []})")
+            cdp.eval("document.getElementById('disarm').click()")
+
+        # (2) Real mouse no-op click on #gait leaves #gait focused; W/S still drive and Space still stands.
+        cdp.call("Page.bringToFront")
+        cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        cdp.eval("(() => { const g = document.getElementById('gait'); g.value = 'trot'; g.dispatchEvent(new Event('change')); })()")
+        assert cdp.eval("window.dog1.state.gait") == "trot"
+        rect = cdp.eval("(() => { const g = document.getElementById('gait'); g.scrollIntoView();"
+                        " const r = g.getBoundingClientRect();"
+                        " return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()")
+        cdp.call("Input.dispatchMouseEvent", type="mousePressed", x=rect["x"], y=rect["y"], button="left", clickCount=1)
+        cdp.call("Input.dispatchMouseEvent", type="mouseReleased", x=rect["x"], y=rect["y"], button="left", clickCount=1)
+        assert cdp.eval("document.activeElement.id") == "gait"
+        _key_event(cdp, "keyDown", "w", "KeyW", 87, "w")
+        assert cdp.eval("window.dog1.drive().vx") > 0, "W swallowed after no-op mouse click on #gait"
+        _key_event(cdp, "keyUp", "w", "KeyW", 87)
+        _key_event(cdp, "keyDown", " ", "Space", 32, " ")
+        _key_event(cdp, "keyUp", " ", "Space", 32)
+        assert cdp.eval("window.dog1.state.gait") == "stand", "Space swallowed after no-op mouse click on #gait"
+        # Keyboard change on #gait keeps focus on #gait.
+        cdp.eval("(() => { const g = document.getElementById('gait'); g.focus();"
+                 " g.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));"
+                 " g.value = 'trot'; g.dispatchEvent(new Event('change')); })()")
+        assert cdp.eval("window.dog1.state.gait") == "trot"
+        assert cdp.eval("document.activeElement.id") == "gait", "keyboard change on #gait lost focus"

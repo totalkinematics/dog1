@@ -43,6 +43,7 @@ class FakeNode extends EventTarget {
   blur() {
     if (fakeDoc && fakeDoc.activeElement === this) {
       fakeDoc.activeElement = fakeDoc.body;
+      this.dispatchEvent(new Event("blur"));
     }
   }
   get id() { return this._id; }
@@ -233,8 +234,24 @@ before(async () => {
     ["joints", "div"],
   ]) {
     const node = new FakeNode(tag, id);
-    if (id === "speed") node.value = "0.6";
+    if (id === "robot-url") node.type = "text";
+    if (id === "speed") {
+      node.type = "range";
+      node.value = "0.6";
+    }
     if (id === "gait") node.value = "stand";
+    if (id === "video") {
+      node.width = 1280;
+      node.height = 720;
+      const ctx = {
+        drawn: [],
+        clears: [],
+        drawImage(bmp, x, y, w, h) { this.drawn.push({ bmp, x, y, w, h }); },
+        clearRect(x, y, w, h) { this.clears.push({ x, y, w, h }); },
+      };
+      node._ctx = ctx;
+      node.getContext = () => ctx;
+    }
   }
 
   const win = new EventTarget();
@@ -1029,26 +1046,108 @@ test("OPUS-R18-1 (J3): window blur drops held drive keys while document remains 
     `OPUS-R18-1: commands after window blur kept nonzero velocity: ${JSON.stringify(sentControl)}`);
 });
 
-test("OPUS-R21-1: hello{video:false} reports no video / camera unavailable while control works normally", () => {
+test("OPUS-R21-1 / NEON-R22-2 / CARBON-R22-2: connect() resets video state and canvas and guards in-flight decode across reconnect to video:false", async () => {
   nowMs = 25000;
-  sentControl.length = 0;
-  el("connect").dispatchEvent(new Event("click"));
-  const ws = latestControlWS();
-  const vidWs = fakeSockets[fakeSockets.length - 1];
-  ws.readyState = FakeWS.OPEN;
-  vidWs.readyState = FakeWS.OPEN;
-  ws.dispatchEvent(new Event("open"));
-  vidWs.dispatchEvent(new Event("open"));
-  ws.dispatchEvent(new MessageEvent("message", {
-    data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "pi", video: false }),
-  }));
-  assert.equal(el("link-status").textContent, "driving (pi), no video");
-  window.dog1.state.frames = 0;
-  runIntervals(1000);
-  assert.match(el("video-status").textContent, /camera unavailable/i);
+  const canvas = el("video");
+  const ctx = canvas._ctx;
+  const savedCreateImageBitmap = globalThis.createImageBitmap;
+  const closedBmps = [];
+  let pendingResolve = null;
+  let pendingReject = null;
+  let mode = "immediate";
+  globalThis.createImageBitmap = () => {
+    if (mode === "immediate") {
+      const bmp = { width: 1280, height: 720, close() { closedBmps.push(this); } };
+      return Promise.resolve(bmp);
+    }
+    if (mode === "pending-resolve") {
+      return new Promise((resolve) => { pendingResolve = resolve; });
+    }
+    return new Promise((_, reject) => { pendingReject = reject; });
+  };
+  try {
+    // Link 1: healthy video session receives 2 frames, then starts an in-flight 3rd decode.
+    sentControl.length = 0;
+    ctx.drawn.length = 0;
+    ctx.clears.length = 0;
+    el("connect").dispatchEvent(new Event("click"));
+    const ws1 = latestControlWS();
+    const vid1 = fakeSockets[fakeSockets.length - 1];
+    ws1.readyState = FakeWS.OPEN;
+    vid1.readyState = FakeWS.OPEN;
+    ws1.dispatchEvent(new Event("open"));
+    vid1.dispatchEvent(new Event("open"));
+    ws1.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim", video: true }),
+    }));
+    vid1.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([0xff, 0xd8]).buffer }));
+    await new Promise((r) => setTimeout(r, 0));
+    vid1.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([0xff, 0xd8]).buffer }));
+    await new Promise((r) => setTimeout(r, 0));
+    runIntervals(1000);
+    assert.equal(window.dog1.state.frames, 2);
+    assert.equal(ctx.drawn.length, 2);
+    assert.equal(el("video-status").textContent, "1280x720, 2 fps, 2 frames");
+
+    // Start an in-flight decode on Link 1 that will resolve only AFTER reconnecting to Link 2.
+    mode = "pending-resolve";
+    vid1.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([0xff, 0xd8]).buffer }));
+    assert.equal(window.dog1.state.decoding, true);
+    assert.equal(typeof pendingResolve, "function");
+
+    // Reconnect to Link 2 (camera unavailable: hello.video === false) WITHOUT manually zeroing frames!
+    ctx.drawn.length = 0;
+    ctx.clears.length = 0;
+    el("connect").dispatchEvent(new Event("click"));
+    assert.equal(window.dog1.state.frames, 0, "NEON-R22-2: connect() must reset state.frames");
+    assert.equal(window.dog1.state.frameErrors, 0, "NEON-R22-2: connect() must reset state.frameErrors");
+    assert.deepEqual(window.dog1.state.frameSize, [0, 0], "NEON-R22-2: connect() must reset state.frameSize");
+    assert.equal(window.dog1.state.fps, 0, "NEON-R22-2: connect() must reset state.fps");
+    assert.equal(window.dog1.state.pendingFrame, null, "NEON-R22-2: connect() must clear pendingFrame");
+    assert.equal(el("video-status").textContent, "no video", "NEON-R22-2: connect() must reset #video-status");
+    assert.deepEqual(ctx.clears, [{ x: 0, y: 0, w: 1280, h: 720 }], "NEON-R22-2: connect() must clear canvas");
+
+    const ws2 = latestControlWS();
+    const vid2 = fakeSockets[fakeSockets.length - 1];
+    ws2.readyState = FakeWS.OPEN;
+    vid2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    vid2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "pi", video: false }),
+    }));
+    assert.equal(el("link-status").textContent, "driving (pi), no video");
+    assert.match(el("video-status").textContent, /camera unavailable/i,
+      "NEON-R22-2: hello{video:false} must immediately report camera unavailable after reconnect");
+
+    // Stale Link 1 decode resolves now: must close bitmap, NOT draw onto canvas, and NOT increment frames.
+    const staleBmp = { width: 1280, height: 720, close() { closedBmps.push(this); } };
+    pendingResolve(staleBmp);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(closedBmps.includes(staleBmp), "CARBON-R22-2: stale decoded bitmap must be closed");
+    assert.equal(ctx.drawn.length, 0, "CARBON-R22-2: stale Link 1 frame must not paint on Link 2 canvas");
+    assert.equal(window.dog1.state.frames, 0, "CARBON-R22-2: stale Link 1 frame must not increment Link 2 frames");
+
+    runIntervals(1000);
+    assert.equal(window.dog1.state.fps, 0, "framesAtLastTick must reset in connect() so fps never goes negative");
+    assert.match(el("video-status").textContent, /camera unavailable/i,
+      "everySecond() must keep reporting camera unavailable after reconnect");
+
+    // Also verify a stale failed decode from an old link does not increment frameErrors on the new link.
+    mode = "pending-reject";
+    vid2.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([0x00]).buffer }));
+    assert.equal(typeof pendingReject, "function");
+    el("connect").dispatchEvent(new Event("click"));
+    pendingReject(new Error("corrupt jpeg"));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(window.dog1.state.frameErrors, 0, "stale decode error must not increment new link frameErrors");
+  } finally {
+    if (savedCreateImageBitmap === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = savedCreateImageBitmap;
+  }
 });
 
-test("OPUS-R21-2: double Arm press in telemetry-lag window does not drop enable, and Disarm->Arm waits for idle", () => {
+test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while lost edge / Teensy reset mid-arm recovers cleanly", () => {
   nowMs = 26000;
   const ws = connectAsDriver();
   sendTelemetry(ws, "idle");
@@ -1061,8 +1160,12 @@ test("OPUS-R21-2: double Arm press in telemetry-lag window does not drop enable,
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
   assert.equal(el("arm").disabled, true, "OPUS-R21-2: Arm button must disable while arming/armed in idle");
 
-  // Second Arm attempt before first "active" telemetry arrives (via click, direct dispatch, and Enter):
-  // must NOT reset ArmSequencer or emit enable:false.
+  // One idle telemetry frame inside the lag window (< 300 ms) must NOT drop enable;
+  // second Arm attempt (via click, direct dispatch, and Enter) stays idempotent.
+  nowMs += 50;
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "on", "single idle frame in lag window must not disarm");
+  assert.equal(el("arm").disabled, true);
   el("arm").dispatchEvent(new Event("click"));
   dispatchBodyEnter();
   tickCommands(2);
@@ -1092,16 +1195,51 @@ test("OPUS-R21-2: double Arm press in telemetry-lag window does not drop enable,
   assert.equal(window.dog1.arm.state, "off", "Arm before idle telemetry must not enter stale resuming");
 
   // Once "idle" telemetry arrives, Arm re-enables and emits a fresh rising edge.
+  // Idle frames arriving during the 2-tick enable:false prelude (including after tick 2 flips
+  // arm.state to "on" before tick 3 emits enable:true) must NOT prematurely trip armConfirm.
   sentControl.length = 0;
   sendTelemetry(ws, "idle");
   assert.equal(window.dog1.state.localDisarmPending, false);
   assert.equal(el("arm").disabled, false);
   el("arm").click();
+  tickCommands(2);  // [false, false] -> arm.state === "on", enable:true NOT yet sent
+  assert.equal(window.dog1.arm.state, "on");
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false]);
+  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "on", "idle frames before first enable:true must not trip armConfirm");
+  tickCommands(1);  // emits first enable:true -> starts armConfirm window
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+
+  // OPUS-R22-2 (A): Teensy reset / lost arm edge — 3 idle telemetry frames arrive after enable:true.
+  // App must disarm locally, re-enable Arm, report "Arm not confirmed: robot still Idle", and allow retry.
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "on", "1st idle frame after enable:true stays inside lag window");
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "on", "2nd idle frame stays inside Wi-Fi/sim lag window");
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "off", "OPUS-R22-2: 3 idle frames after enable:true must disarm locally");
+  assert.equal(el("arm").disabled, false, "OPUS-R22-2: Arm button must re-enable after unconfirmed idle");
+  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
+
+  // Next Arm press clears the notice and produces a fresh rising edge [false, false, true].
+  sentControl.length = 0;
+  el("arm").click();
+  assert.doesNotMatch(el("drive-readout").textContent, /Arm not confirmed/);
   tickCommands(3);
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
 
+  // OPUS-R22-2 (B): Teensy brownout pauses telemetry >= 300 ms, then sends 1 post-reboot idle frame -> recovers!
+  nowMs += 350;
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "off", "OPUS-R22-2: idle frame >= 300 ms after enable:true must disarm");
+  assert.equal(el("arm").disabled, false);
+  assert.match(el("drive-readout").textContent, /Arm not confirmed: robot still Idle/);
+
   // Holding re-enables Arm so operator can resume cleanly without dropping enable.
   sendTelemetry(ws, "holding");
+  assert.doesNotMatch(el("drive-readout").textContent, /Arm not confirmed/);
   assert.equal(el("arm").disabled, false, "Arm must re-enable in Holding");
   sentControl.length = 0;
   el("arm").click();
@@ -1110,7 +1248,7 @@ test("OPUS-R21-2: double Arm press in telemetry-lag window does not drop enable,
   assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true, false]);
 });
 
-test("OPUS-R21-3: pointer clicks and gait picker blur focus so Space stands and drive keys work, while keyboard focus on Disarm still works", () => {
+test("OPUS-R21-3 / CARBON-R22-1 / OPUS-R22-3: pointer vs keyboard focus on buttons and #gait (no-op clicks, Space/WASD, keyboard focus preservation)", () => {
   nowMs = 28000;
   const ws = connectAsDriver();
   sendTelemetry(ws, "idle");
@@ -1122,13 +1260,14 @@ test("OPUS-R21-3: pointer clicks and gait picker blur focus so Space stands and 
   tickCommands(3);
   sendTelemetry(ws, "active");
 
-  // 2. Picking Trot from the gait <select> blurs #gait so W/A/S/D and Space immediately work.
+  // 2. Pointer-initiated gait change on #gait blurs #gait so W/A/S/D and Space immediately work.
+  el("gait").dispatchEvent(new Event("pointerdown"));
   el("gait").focus();
   assert.equal(fakeDoc.activeElement, el("gait"));
   el("gait").value = "trot";
   el("gait").dispatchEvent(new Event("change"));
   assert.equal(window.dog1.state.gait, "trot");
-  assert.equal(fakeDoc.activeElement, fakeDoc.body, "OPUS-R21-3: gait change must blur #gait");
+  assert.equal(fakeDoc.activeElement, fakeDoc.body, "OPUS-R21-3 / CARBON-R22-1: pointer gait change must blur #gait");
 
   const wEv = dispatchKey("w", "KeyW");
   assert.equal(wEv.defaultPrevented, true, "KeyW after gait pick must be handled as drive key");
@@ -1136,6 +1275,52 @@ test("OPUS-R21-3: pointer clicks and gait picker blur focus so Space stands and 
   assert.ok(window.dog1.drive().vx > 0);
   globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
   assert.equal(window.dog1.state.keys.size, 0);
+
+  // 2b. No-op mouse click on #gait (focus stays on #gait with no change event):
+  // W/S must still drive (with defaultPrevented so <select> typeahead cannot hijack them),
+  // Space must still stand (matching index.html), and Arrow keys must pass through to native <select>.
+  el("gait").dispatchEvent(new Event("pointerdown"));
+  el("gait").focus();
+  assert.equal(fakeDoc.activeElement, el("gait"));
+  assert.equal(window.dog1.state.gait, "trot");
+
+  const noopW = dispatchKey("w", "KeyW", el("gait"));
+  assert.equal(noopW.defaultPrevented, true, "CARBON-R22-1 / OPUS-R22-3: KeyW on focused #gait must drive");
+  assert.equal(window.dog1.state.keys.has("w"), true);
+  assert.ok(window.dog1.drive().vx > 0);
+  globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+
+  const noopS = dispatchKey("s", "KeyS", el("gait"));
+  assert.equal(noopS.defaultPrevented, true, "CARBON-R22-1: KeyS on focused #gait must drive without select typeahead");
+  assert.ok(window.dog1.drive().vx < 0);
+  globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "s", code: "KeyS" }));
+
+  const noopSpace = dispatchKey(" ", "Space", el("gait"));
+  assert.equal(noopSpace.defaultPrevented, true, "CARBON-R22-1 / OPUS-R22-3: Space on focused #gait must stand");
+  assert.equal(window.dog1.state.gait, "stand");
+  assert.equal(el("gait").value, "stand");
+
+  const noopEnter = dispatchKey("Enter", "Enter", el("gait"));
+  assert.equal(noopEnter.defaultPrevented, false, "Enter on focused #gait must pass to native select, not arm");
+
+  // 2c. Keyboard selection on #gait (Tab/focus + ArrowDown + change) must NOT blur #gait to document.body!
+  el("gait").focus();
+  const arrowDown = dispatchKey("ArrowDown", "ArrowDown", el("gait"));
+  el("gait").dispatchEvent(new Event("keydown"));
+  assert.equal(arrowDown.defaultPrevented, false, "ArrowDown on #gait must pass to native select");
+  el("gait").value = "trot";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(window.dog1.state.gait, "trot");
+  assert.equal(fakeDoc.activeElement, el("gait"), "CARBON-R22-1 / OPUS-R22-3: keyboard change on #gait must keep focus");
+  // Space still stands from keyboard-focused #gait, and T trots with preventDefault (no select typeahead).
+  const kbSpaceGait = dispatchKey(" ", "Space", el("gait"));
+  assert.equal(kbSpaceGait.defaultPrevented, true);
+  assert.equal(window.dog1.state.gait, "stand");
+  assert.equal(fakeDoc.activeElement, el("gait"));
+  const kbT = dispatchKey("t", "KeyT", el("gait"));
+  assert.equal(kbT.defaultPrevented, true, "KeyT on focused #gait must be handled by app, not select typeahead");
+  assert.equal(window.dog1.state.gait, "trot");
+  el("gait").blur();
 
   // 3. Robot enters Holding while trotting; Space must stand (NOT resume trot via focused Arm!).
   sendTelemetry(ws, "holding");
@@ -1150,6 +1335,8 @@ test("OPUS-R21-3: pointer clicks and gait picker blur focus so Space stands and 
 
   // 4. Even when pointer-clicking Arm in Holding fails the neutral check (W held), Arm still blurs
   // so releasing W and pressing Space stands without resuming.
+  el("gait").dispatchEvent(new Event("pointerdown"));
+  el("gait").focus();
   el("gait").value = "trot";
   el("gait").dispatchEvent(new Event("change"));
   window.dog1.state.keys.add("w");
@@ -1188,7 +1375,7 @@ test("OPUS-R21-3: pointer clicks and gait picker blur focus so Space stands and 
   fakeDoc.activeElement = fakeDoc.body;
 });
 
-test("OPUS-R21-4: gamepad button held on initial connect, across dropout, or across pad switch requires release-before-press", () => {
+test("OPUS-R21-4 / NEON-R22-1 / OPUS-R22-1: gamepad button held across connect, dropout, pad switch, hidden tab (no hidden rAF), or window blur requires release-before-press", () => {
   nowMs = 30000;
   const ws = connectAsDriver();
   sendTelemetry(ws, "idle");
@@ -1248,15 +1435,61 @@ test("OPUS-R21-4: gamepad button held on initial connect, across dropout, or acr
     pollPad();
     assert.equal(window.dog1.arm.state, "off", "OPUS-R21-4: second pad appearing first with A held must not arm");
 
-    // 6. Tab hidden -> visible with A held must also latch and never arm.
+    // 6. Real-browser tab hide -> visible (ZERO rAF pollPad() calls while hidden!):
+    // visibilitychange + command timer ticks run while hidden, then returning with A held must latch, NOT arm!
     currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
     pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
     fakeDoc.hidden = true;
+    fakeDoc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(window.dog1.state.padKey, null, "NEON-R22-1 / OPUS-R22-1: visibilitychange(hidden) must clear padKey");
+    tickCommands(2);  // NO pollPad() while hidden (real browsers suspend rAF)
+    currentPads = [mkPad(0, [true, false, false, false], "pad-a")];
+    fakeDoc.hidden = false;
+    fakeDoc.dispatchEvent(new Event("visibilitychange"));
     pollPad();
+    assert.equal(window.dog1.arm.state, "off", "NEON-R22-1 / OPUS-R22-1: held A across hidden tab (no hidden rAF) must not arm");
+    // Release A, then press A -> cleanly arms!
+    currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
+    pollPad();
+    currentPads = [mkPad(0, [true, false, false, false], "pad-a")];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "arming", "fresh A press after tab-return release must arm");
+
+    // 7. Window blur with NO intervening pollPad() while blurred: held A on return must latch, NOT arm!
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+    currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
+    pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    globalThis.window.dispatchEvent(new Event("blur"));
+    assert.equal(window.dog1.state.padKey, null, "NEON-R22-1: window blur must clear padKey");
+    currentPads = [mkPad(0, [true, false, false, false], "pad-a")];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "NEON-R22-1: held A after window blur must not arm");
+
+    // 8. Hidden currentDrive() without visibilitychange also clears padKey.
+    currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
+    pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    fakeDoc.hidden = true;
+    assert.deepEqual(window.dog1.drive(), { vx: 0, vy: 0, wz: 0, active: false });
+    assert.equal(window.dog1.state.padKey, null, "NEON-R22-1: hidden currentDrive() must clear padKey");
     fakeDoc.hidden = false;
     currentPads = [mkPad(0, [true, false, false, false], "pad-a")];
     pollPad();
-    assert.equal(window.dog1.arm.state, "off", "OPUS-R21-4: held A across hidden tab must not arm");
+    assert.equal(window.dog1.arm.state, "off", "NEON-R22-1: held A after hidden currentDrive() must not arm");
+
+    // 9. connect() clears padKey so held A across reconnect latches cleanly.
+    currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
+    pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    const ws2 = connectAsDriver();
+    sendTelemetry(ws2, "idle");
+    assert.equal(window.dog1.state.padKey, null, "NEON-R22-1: connect() must clear padKey");
+    currentPads = [mkPad(0, [true, false, false, false], "pad-a")];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "NEON-R22-1: held A across connect() must not arm");
   } finally {
     fakeDoc.hidden = false;
     currentPads = [];

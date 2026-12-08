@@ -1481,9 +1481,13 @@ losing the link stops the commands, so the robot holds (D22).
 - **Arm** from `Idle` sends two disabled commands, then enabled ones: the rising
   enable edge the supervisor needs to leave `Idle`. Once arming or armed (`on`),
   repeated Arm presses are idempotent (never dropping `enable` back to false in
-  the telemetry-lag window while telemetry still reports `Idle`; OPUS-R21-2);
-  after a local Disarm, Arm waits for `Idle` telemetry confirmation before
-  re-enabling. Pressing **Arm** while in
+  the telemetry-lag window while telemetry still reports `Idle`; OPUS-R21-2); if
+  telemetry still reports `Idle` past the confirmation window (3 `Idle` frames
+  or 300 ms after the first `enable: true` command, e.g. after a Teensy reset
+  mid-arm), the app disarms locally, shows `"Arm not confirmed: robot still Idle"`,
+  and re-enables **Arm** for a fresh rising edge (OPUS-R22-2). After a local
+  Disarm, Arm waits for `Idle` telemetry confirmation before re-enabling.
+  Pressing **Arm** while in
   `Holding` keeps `enable` true and sends a rising `resume` edge (`resume: false`
   for two commands, then `resume: true` for two commands, then `false`) so the
   robot transitions directly `Holding -> Active` without dropping to limp `Idle`
@@ -1502,17 +1506,23 @@ losing the link stops the commands, so the robot holds (D22).
   has keyboard focus, so Tab + Space on Disarm still disarms), Enter arms and
   Esc disarms. Esc works whatever has focus, the gait picker and text boxes
   included; Enter arms only when no control has focus, so Enter on a focused
-  button presses that button. Pointer clicks on the action buttons and changing
-  the gait picker blur the control so mouse clicks never hijack Space or swallow
-  drive keys (OPUS-R21-3). Every disarm (Esc, the button, gamepad B) sends
+  button presses that button. Only text boxes (`#robot-url`) treat W/A/S/D/Q/E,
+  T, and Space as text input: `#gait` and range sliders leave arrow/Home/End/Enter/Tab
+  navigation to the native control while drive keys, T, and Space act directly
+  (so a no-op click on `#gait` never swallows Space-to-stand or drive keys, and
+  `<select>` typeahead never hijacks drive letters). Pointer clicks on the action
+  buttons and pointer-initiated changes on `#gait` blur the control, while
+  keyboard focus on buttons and `#gait` stays put (OPUS-R21-3, CARBON-R22-1,
+  OPUS-R22-3). Every disarm (Esc, the button, gamepad B) sends
   enable off at once instead of at the next 50 ms tick (Neon review 2026-12-02,
   C30).
 - **Gamepad** (Gamepad API, standard mapping): left stick drives, right stick
   turns, and A/B/X/Y arm, disarm, stand and trot. The gamepad overrides the
   keys while a stick is outside the 12% deadzone. Buttons latch on initial
-  connect, reconnect after a dropout, pad switch, or tab return so a button held
-  across a dropout requires release-before-press and never triggers a fresh Arm
-  (OPUS-R21-4).
+  connect, reconnect after a dropout, pad switch, tab return (`visibilitychange`),
+  window blur, or link reconnect so a button held across a dropout or focus
+  change requires release-before-press and never triggers a fresh Arm
+  (OPUS-R21-4, NEON-R22-1, OPUS-R22-1).
 - **Speed slider:** scales both inputs to a fraction of the gait limits.
 
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry

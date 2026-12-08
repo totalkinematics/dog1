@@ -116,6 +116,7 @@ class Bridge:
         self.fd = serial_fd
         self.owns_fd = owns_fd
         self.info = dict(info)
+        self.info.setdefault("video", True)
         self.decoder = SlipDecoder()
         self.controls: set[ServerConnection] = set()
         self.driver: ServerConnection | None = None

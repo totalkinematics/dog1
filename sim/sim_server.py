@@ -291,7 +291,11 @@ class SimServer:
                 raise RuntimeError(f"simulation failed to start: {self.robot.error}")
             if not ready:
                 raise TimeoutError("simulation failed to start: timed out waiting for MuJoCo setup")
-            self.bridge = Bridge(frames, a.fileno(), {"robot": "dog1", "source": "sim"}, owns_fd=False)
+            self.bridge = Bridge(
+                frames, a.fileno(),
+                {"robot": "dog1", "source": "sim", "video": self.fps > 0},
+                owns_fd=False,
+            )
             self.server = await start_server(self.bridge, self.host, self.port)
             self.port = self.server.sockets[0].getsockname()[1]
             return self.port

@@ -10,11 +10,16 @@ import { RobotLink } from "./robot.js";
 const $ = (id) => document.getElementById(id);
 const CLEAR_FAULT_CYCLES = 5;
 const TELEMETRY_STALE_MS = 500;
+const ARM_CONFIRM_IDLE_FRAMES = 3;
+const ARM_CONFIRM_MS = 300;
 const ARMABLE_MODES = new Set(["idle", "holding", "active"]);
 const DISARMED_MODES = new Set(["idle", "fault"]);
 const NO_DRIVE = { vx: 0, vy: 0, wz: 0, active: false };
 
 const arm = new ArmSequencer();
+let connectGen = 0;
+let framesAtLastTick = 0;
+let gaitPointer = false;
 const state = {
   limits: null,
   link: null,
@@ -39,6 +44,8 @@ const state = {
   clearFault: 0,
   allowDisarmSend: false,  // stays false on connect until telemetry shows idle/fault or operator Disarms (NEON-R5-1)
   localDisarmPending: false,  // disarmNow() already reset armed edits while awaiting idle telemetry (CARBON-R15-1)
+  armConfirm: null,  // { sinceCount, sinceAt } set on first enable:true from Idle to bound idempotent lag window (OPUS-R22-2)
+  armNotice: "",
   token: "",  // the Pi's access token, from ?token= (D41)
   lastCommand: null,
   decoding: false,
@@ -65,7 +72,11 @@ function readPad() {
 }
 
 function currentDrive() {
-  if (document.hidden) return { ...NO_DRIVE };
+  if (document.hidden) {
+    state.pad = { ...NO_DRIVE };
+    state.padKey = null;
+    return { ...NO_DRIVE };
+  }
   readPad();
   return state.pad.active ? state.pad : driveFromKeys(state.keys, state.limits, state.speedFrac);
 }
@@ -78,7 +89,12 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   // a non-driver viewer can only emit a plain stop and never mutates local state (CARBON-R15-2).
   if (!driver && (arm.state !== "off" || state.clearFault > 0)) return null;
   const drive = currentDrive();
+  const wasEnable = Boolean(state.lastCommand?.enable);
   const { enable, resume } = arm.step();
+  if (enable && !wasEnable && state.telemetry?.mode === "idle") {
+    state.armConfirm = { sinceCount: state.telemetryCount, sinceAt: performance.now() };
+    state.armNotice = "";
+  }
   const cmd = buildCommand(state.limits, {
     enable,
     resume,
@@ -96,21 +112,35 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
 
 // ---- connection -------------------------------------------------------------
 function connect() {
+  connectGen += 1;
   if (state.link) state.link.close();
   arm.disarm();
   state.allowDisarmSend = false;
   state.localDisarmPending = false;
-  // Nothing from the last link carries over: old readings, last command, held keys, pending fault clears, or joint mode.
+  state.armConfirm = null;
+  state.armNotice = "";
+  // Nothing from the last link carries over: old readings, video frames, last command, held keys, pending fault clears, or joint mode.
   state.hello = null;
   state.telemetry = null;
   state.telemetryAt = 0;
+  state.frames = 0;
+  state.frameErrors = 0;
+  state.frameSize = [0, 0];
+  state.fps = 0;
+  framesAtLastTick = 0;
+  state.pendingFrame = null;
   state.clearFault = 0;
   state.lastCommand = null;
   state.keys.clear();
+  state.pad = { ...NO_DRIVE };
+  state.padKey = null;
   state.joints.fill(0);
   state.sentJoints.fill(0);
   state.blocked.fill(false);
   state.legEdited.fill(false);
+  const canvas = $("video");
+  canvas?.getContext?.("2d")?.clearRect?.(0, 0, canvas.width, canvas.height);
+  $("video-status").textContent = "no video";
   for (let i = 0; i < state.joints.length; i += 1) showJoint(i);
   for (const leg of LEGS) $(`leg-${leg}-warn`).textContent = "";
   $("telemetry").replaceChildren();  // no readings from the last link left on screen without a STALE mark
@@ -124,6 +154,8 @@ function connect() {
     state.hello = e.detail;
     if (e.detail.driver !== true) {
       arm.disarm();  // another client took over with a stop
+      state.armConfirm = null;
+      state.armNotice = "";
       state.clearFault = 0;
     }
     if (e.detail.video === false && !state.frames) {
@@ -147,6 +179,10 @@ function connect() {
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
     if (e.detail.mode === "fault") arm.disarm();
     else state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
+    if (e.detail.mode !== "idle") {
+      state.armConfirm = null;
+      state.armNotice = "";
+    }
     // Leaving armed control (active|holding -> idle|fault) disarms local state (covering unexpected
     // Teensy reset/brownout, MAJOR-3) and resets armed slider edits unless disarmNow() already did so
     // (preserving post-Disarm edits until idle arrives, CARBON-R15-1). Preserve idle -> fault and
@@ -155,7 +191,20 @@ function connect() {
     const leftArmed = Boolean(prevMode && !DISARMED_MODES.has(prevMode) && DISARMED_MODES.has(e.detail.mode));
     if (leftArmed) {
       arm.disarm();
+      state.armConfirm = null;
       if (!wasLocalDisarmPending) resetArmedJointEdits();
+    }
+    // Bound Arm idempotency to the telemetry-lag window: if the robot still reports Idle past
+    // ARM_CONFIRM_IDLE_FRAMES frames or ARM_CONFIRM_MS after the first enable:true (e.g. a lost
+    // rising edge or Teensy reset mid-arm), disarm locally and re-enable Arm (OPUS-R22-2).
+    if (arm.state === "on" && e.detail.mode === "idle" && state.armConfirm) {
+      const framesSince = state.telemetryCount - state.armConfirm.sinceCount;
+      const elapsedMs = state.telemetryAt - state.armConfirm.sinceAt;
+      if (framesSince >= ARM_CONFIRM_IDLE_FRAMES || elapsedMs >= ARM_CONFIRM_MS) {
+        arm.disarm();
+        state.armConfirm = null;
+        state.armNotice = "Arm not confirmed: robot still Idle";
+      }
     }
     syncJointsFromTelemetry();
     updateActionButtons();
@@ -166,6 +215,8 @@ function connect() {
     if (state.link !== link) return;
     if (!e.detail.control || !e.detail.driver) {
       arm.disarm();  // a dropped link never re-enables on its own
+      state.armConfirm = null;
+      state.armNotice = "";
       state.clearFault = 0;
     }
     renderStatus(e.detail);
@@ -209,17 +260,22 @@ function onFrame(buf) {
 async function drawNext() {
   const buf = state.pendingFrame;
   if (!buf) return;
+  const gen = connectGen;
   state.pendingFrame = null;
   state.decoding = true;
   try {
     const bmp = await createImageBitmap(new Blob([buf], { type: "image/jpeg" }));
+    if (gen !== connectGen) {
+      bmp.close?.();
+      return;
+    }
     const canvas = $("video");
     canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
     state.frameSize = [bmp.width, bmp.height];
-    bmp.close();
+    bmp.close?.();
     state.frames += 1;
   } catch {
-    state.frameErrors += 1;
+    if (gen === connectGen) state.frameErrors += 1;
   } finally {
     state.decoding = false;
     if (state.pendingFrame) drawNext();
@@ -470,13 +526,15 @@ function setGait(g) {
 
 // ---- input ------------------------------------------------------------------
 function typingIn(target) {
-  return (target.tagName === "INPUT" && target.type !== "range") || target.tagName === "SELECT";
+  return target.tagName === "INPUT" && target.type !== "range";
 }
 
 // Every stop: disarm, drop held drive inputs and any stale fault-clear request, resync armed sliders, and send enable off now.
 function disarmNow() {
   state.allowDisarmSend = true;
   arm.disarm();
+  state.armConfirm = null;
+  state.armNotice = "";
   state.clearFault = 0;
   dropDrive();
   if (state.telemetry && !DISARMED_MODES.has(state.telemetry.mode)) {
@@ -504,7 +562,8 @@ function armIfNeutral() {
   if (!canArm()) return;
   readPad();
   if (state.keys.size === 0 && !state.pad.active) {
-    state.localDisarmPending = false;
+    state.armConfirm = null;
+    state.armNotice = "";
     arm.arm(state.telemetry.mode);
     updateActionButtons();
     renderDriveReadout();
@@ -551,8 +610,15 @@ function wireInput() {
     }
     applyDriveKeyUp(state.keys, e);
   });
-  window.addEventListener("blur", dropDrive);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) dropDrive(); });
+  window.addEventListener("blur", () => {
+    dropDrive();
+    state.padKey = null;
+  });
+  window.addEventListener("focus", () => { state.padKey = null; });
+  document.addEventListener("visibilitychange", () => {
+    state.padKey = null;
+    if (document.hidden) dropDrive();
+  });
   $("connect").addEventListener("click", (e) => { blurOnPointer(e); connect(); });
   $("arm").addEventListener("click", (e) => { blurOnPointer(e); armIfNeutral(); });
   $("disarm").addEventListener("click", (e) => { blurOnPointer(e); disarmNow(); });
@@ -560,9 +626,16 @@ function wireInput() {
     blurOnPointer(e);
     if (canClearFault()) state.clearFault = CLEAR_FAULT_CYCLES;
   });
-  $("gait").addEventListener("change", (e) => {
+  const gaitEl = $("gait");
+  gaitEl.addEventListener("pointerdown", () => { gaitPointer = true; });
+  gaitEl.addEventListener("mousedown", () => { gaitPointer = true; });
+  gaitEl.addEventListener("keydown", () => { gaitPointer = false; });
+  gaitEl.addEventListener("blur", () => { gaitPointer = false; });
+  gaitEl.addEventListener("change", (e) => {
+    const fromPointer = gaitPointer;
+    gaitPointer = false;
     setGait(e.target.value);
-    e.target?.blur?.();
+    if (fromPointer) e.target?.blur?.();
   });
   $("speed").addEventListener("input", (e) => {
     state.speedFrac = Number(e.target.value);
@@ -596,7 +669,6 @@ function pollGamepad() {
 }
 
 // ---- periodic UI ------------------------------------------------------------
-let framesAtLastTick = 0;
 function everySecond() {
   state.fps = state.frames - framesAtLastTick;
   framesAtLastTick = state.frames;
@@ -610,10 +682,11 @@ function renderDriveReadout() {
   const armText = arm.state === "off"
     ? (state.telemetry?.mode === "holding" && !state.allowDisarmSend ? "holding" : "disarmed")
     : arm.state;
+  const notice = state.armNotice ? ` — ${state.armNotice}` : "";
   $("drive-readout").textContent = c
     ? `${armText}, ${c.gait}, vx ${c.vx.toFixed(0)} mm/s, vy ${c.vy.toFixed(0)} mm/s, wz ${c.wz.toFixed(2)} rad/s` +
-      (state.pad.active ? " (gamepad)" : "")
-    : armText;
+      (state.pad.active ? " (gamepad)" : "") + notice
+    : `${armText}${notice}`;
 }
 
 function everyTenth() {

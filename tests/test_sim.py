@@ -641,3 +641,49 @@ def test_sim_server_stop_does_not_hang_with_stalled_video_client():
                 await asyncio.wait_for(srv.stop(), 6.0)
 
     asyncio.run(body())
+
+
+def test_sim_server_hello_video_flag_and_zero_fps_closes_video_with_1011():
+    """Council R23 (NEON-R22-3 / CARBON-R22-3): SimServer must include 'video': self.fps > 0 in hello
+    (matching firmware/pi/dog1_pi/protocol.py) and close /video with 1011 'camera unavailable' when fps <= 0."""
+    import asyncio
+    import json
+
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    from sim.sim_server import SimServer
+
+    async def body():
+        # (1) fps=0.0 -> hello["video"] is False and /video closes cleanly with 1011 camera unavailable
+        srv0 = SimServer(host="127.0.0.1", port=0, fps=0.0)
+        port0 = await srv0.start()
+        try:
+            async with connect(f"ws://127.0.0.1:{port0}/control") as ctrl:
+                hello0 = json.loads(await asyncio.wait_for(ctrl.recv(), 2.0))
+                assert hello0["type"] == "hello" and hello0["source"] == "sim", hello0
+                assert hello0.get("video") is False, f"expected video=False in fps=0 hello: {hello0}"
+            async with connect(f"ws://127.0.0.1:{port0}/video") as vid:
+                with pytest.raises(ConnectionClosed) as exc_info:
+                    await asyncio.wait_for(vid.recv(), 2.0)
+                assert exc_info.value.rcvd is not None
+                assert exc_info.value.rcvd.code == 1011, exc_info.value.rcvd
+                assert "camera unavailable" in exc_info.value.rcvd.reason.lower(), exc_info.value.rcvd
+        finally:
+            await asyncio.wait_for(srv0.stop(), 6.0)
+
+        # (2) fps>0 -> hello["video"] is True and /video streams a JPEG frame
+        srv5 = SimServer(host="127.0.0.1", port=0, fps=5.0)
+        port5 = await srv5.start()
+        try:
+            async with connect(f"ws://127.0.0.1:{port5}/control") as ctrl:
+                hello5 = json.loads(await asyncio.wait_for(ctrl.recv(), 2.0))
+                assert hello5["type"] == "hello" and hello5["source"] == "sim", hello5
+                assert hello5.get("video") is True, f"expected video=True in fps=5 hello: {hello5}"
+            async with connect(f"ws://127.0.0.1:{port5}/video") as vid:
+                frame = await asyncio.wait_for(vid.recv(), 5.0)
+                assert isinstance(frame, (bytes, bytearray)) and frame[:2] == b"\xff\xd8", len(frame)
+        finally:
+            await asyncio.wait_for(srv5.stop(), 6.0)
+
+    asyncio.run(body())
