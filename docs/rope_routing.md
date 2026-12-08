@@ -134,7 +134,8 @@ in-situ bounds (304 SS sleeve nominal net-section peak `9.7 to 75.7 MPa` at the
 rope cross hole and `2.6 to 189.5 MPa` bending / **`<= 198.7 MPa` combined
 bending + torsion VM** [`198.62 MPa` exact, 96.9% of annealed 304 `Sy = 205 MPa`]
 when bonded across the `z = 2.0 mm` `3.2 mm`-cleared M3 tap — rising to
-`208.5 MPa` bending / **`216.8 MPa` VM > `205 MPa` annealed 304 yield** if
+`208.5 MPa` bending / **`216.8 MPa` VM** [`E_petcf = 3500 MPa`] to **`217.8 MPa`
+VM** [`E_petcf = 5000 MPa`, both `> 205 MPa` annealed 304 yield] if
 epoxy is kept clear of `z <= 3.6 mm`, so bond right up to the M3 thread relief
 or use cold-drawn/1/8-hard 304 or 17-4PH if D36 path (a) is ever built — with
 physical one-sided slip-fit + working sleeve torsion `tau = 11.52 MPa`
@@ -143,20 +144,27 @@ DE-Goodman working-load fatigue **`SF = 1.17`** [`1.173` bonded, bending-only
 `Kt = 2.2`, `Kt_t = 2.0`; bare 5 mm shaft D-flat at `z = 0^-` sees **`534.0 MPa`
 bending / `565.5 MPa` von Mises** at `z = 27.25 mm, k = 423.6 N/mm` and up to
 **`596.4 MPa` bending / `624.8 MPa` von Mises** [`584.2 MPa` root VM] at
-`345/32.3 N` — rising to **`638.2 MPa` von Mises** [`596.0 MPa` root VM] at
+`345/32.3 N` — rising to **`638.2 MPa` von Mises** [`596.0 MPa` root VM,
+`E_petcf = 3500 MPa`] and **`640.8 MPa` von Mises** [`598.3 MPa` root VM,
+`E_petcf = 5000 MPa`, `SF = 1.248` at `800 MPa` / `SF = 1.873` at `1200 MPa`] at
 `345/0 N` slack-out — at the outer groove `z = 29.85 mm` and `k = 400.0 N/mm`
-carrier floor, plus `221-289 MPa` fully-reversed working-load bending amplitude
+carrier floor, plus `220.7-288.6 MPa` fully-reversed working-load bending amplitude
 and `46.6-58.5 MPa` mean torsion — confirming D36 path (a) MUST use a **5 mm h6
 hardened & ground 52100/GCr15 linear shaft [58-62 HRC, `Sy >= 1200 MPa`, static
-`SF >= 1.88`, DE-Goodman elastic-bearing fatigue `SF = 1.48` (`1.485`) with
+`SF >= 1.88` at `E = 3500` / `SF >= 1.87` (`1.873`) at `E = 5000`, DE-Goodman
+elastic-bearing fatigue `SF = 1.48` (`1.485`) with
 working mean torsion (`1.16` rigid clamp; `1.77` series shaft+bearing; `1.63`
 pure bending only)]** or verified **pre-hardened 4140 HT >= 32 HRC / 17-4PH
-H900 [`Sy >= 800-1000 MPa`, `SF >= 1.25-1.57`]** and NEVER as-supplied annealed
+H900 [`Sy >= 800-1000 MPa`, `SF = 1.25-1.57` at `E = 3500` / `1.248-1.56` at
+`E = 5000`]** and NEVER as-supplied annealed
 O1/4140/silver-steel drill rod [`Sy ~ 350-500 MPa`, DE-Goodman fatigue
 `SF = 0.54`]; dowel stress `99 to 264 MPa`, while under consistent elastic motor
 bearings `k_r = 20,000 N/mm` and series internal shaft bending
 `k_r_series = 10,560 N/mm`, clamped in-situ `693ZZ` reactions reach
-**`151.4-177.5 N > 150 N C0`** alongside motor internal `685ZZ/695ZZ` C0
+**`151.4-177.6 N`** at the `400 N/mm` floor [`151.4-158.2 N` `elast20k`,
+`172.1-177.6 N` `series`] and **`155.1-181.2 N`** at live coupled
+`k_b = 423.6 N/mm` [`155.1-161.9 N` `elast20k`, `175.6-181.2 N` `series`]
+(`> 150 N C0`) alongside motor internal `685ZZ/695ZZ` C0
 overload and sub-`1.5` working fatigue per D36/D59, decisively favoring D36
 path (b)). Support the sleeved drum across its **real in-situ bearing span**
 (`z = 0` to `z = 38.0 mm`, **never** clamping the hub out to `z = 22 mm`, which
@@ -245,9 +253,13 @@ turn freely; tape the large drum in place so it stays there.
      compliance and bore slip-fit clearance), winding `A-` outboard breaches
      the `0.800 mm` running-gap gate (`0.803-0.816 mm` pinned; `0.807-0.829 mm`
      under back-wall-included `coupled_series` + slip), whereas mandatory `A+`
-     outboard clears `<= 0.800 mm` across **every** BC (`0.681-0.695 mm`
-     coupled / `0.729-0.741 mm` pinned on exact bearing seat; `<= 0.740 mm`
-     coupled / `<= 0.788 mm` pinned even under back-wall sensitivity; D59).
+     outboard clears `<= 0.800 mm` across **every** BC and **both** Small Drum B
+     and Small Drum A on both `FL` and `FR` (`0.681-0.695 mm` coupled /
+     `0.729-0.741 mm` pinned on exact bearing seat; `<= 0.740 mm` coupled /
+     `0.787-0.788 mm` zero-gap / `0.798 mm` `slip05` pinned under back-wall
+     sensitivity at `h = 2.0 mm`, dropping to `0.561-0.630 mm` at finer
+     exact-plate `h = 4/3 mm`; coupled Small Drum A `0.470-0.659 mm` bearing
+     seat / `0.502-0.719 mm` back-wall; D59).
    - **Ab/ad drives (upper `+Z` strand inboard mandatory):** physically, on
      every ab/ad small drum (front and rear, left and right), you **MUST** wind
      the **upper (`+Z`, hip-spine-side) strand onto the inboard half** of the
@@ -256,10 +268,11 @@ turn freely; tape the large drum in place so it stays there.
      side on right drives `FR`/`BR`) and the **lower (`-Z`, ground-side) strand
      onto the outboard half** (away from the chassis core: `|x| = 222.1 mm`
      693-bearing side on left drives, `|x| = 232.1 mm` motor-plate side on
-     right drives). This keeps converged `h = 1.5 mm` rigid-core `bolt_only`
-     outer-groove totals strictly `<= 0.800 mm` across all BCs (`static_pinned`
-     + 0.05 mm bore slip, `coupled_clamped`, `coupled_elast20k`, `coupled_series`,
-     and monolithic 3D+1D coupling; D59).
+     right drives). This keeps rigid-core `bolt_only` outer-groove totals
+     strictly `<= 0.800 mm` across all three Q6 voxel levels (`h = 2.0, 1.5,
+     1.25 mm`) and all BCs (`static_pinned` + 0.05 mm bore slip,
+     `coupled_clamped`, `coupled_elast20k`, `coupled_series`, and matched-X
+     monolithic 3D+1D `series` and `pinned` coupling; D59).
 
    ```text
    Pitch Joint A Small Drum (left FL/BL shown; right FR/BR mirrors y -> -y):
@@ -403,7 +416,8 @@ later means the bearing is damaged or its seat has crept. Stop and replace it
 **Small-drum 693ZZ and motor-bearing post-landing inspection (OPUS-R5-2 / M3 / NEON-R6-4).**
 In the held D36 path (a) cantilevered-shaft layout, a D50 hard landing
 statically overloads the motor's internal `685ZZ/695ZZ` bearings AND the
-outboard `693ZZ` bearings (`C0 = 150 N`: `151.7-177.7 N` clamped under elastic
+outboard `693ZZ` bearings (`C0 = 150 N`: `151.4-177.6 N` at the `400 N/mm` floor
+and `155.1-181.2 N` at live coupled `k_b = 423.6 N/mm` clamped under elastic
 motor-bearing/internal-shaft compliance, `194-280 N` pinned/symmetric gap) on
 both `capstan_small_drum_a` and `capstan_small_drum_b`. After roping and after
 every hard landing or fall,

@@ -41,7 +41,7 @@ the cut.
 **The 5 V buck's trimmer.** The LM2596 module is adjustable: a trimmer that
 creeps under vibration moves VIN, and one whose wiper opens can send the
 pack's 24 V to a board rated 5.5 V at VIN. After setting 5.0 V (section 7),
-lock it with a dab of the BOM's 5-minute epoxy across the screw's head and
+lock it with a dab of the BOM's structural 2-part epoxy across the screw's head and
 the trimmer's body. Not threadlocker: an anaerobic threadlocker is made for
 metal threads, stays liquid on plastic and can run into the trimmer and open
 its wiper. Read the output again once the epoxy has set, before the Teensy

@@ -539,12 +539,12 @@ M3_NUT_AF = 5.5
 M3_NUT_THICK = 2.4
 M4_NUT_AF = 7.0
 M4_WASHER_D = 9.0              # DIN 125 M4 flat washer outer diameter
-M4_WASHER_ID = 4.3             # DIN 125 M4 flat washer inner diameter (A_washer = 49.10 mm^2; OPUS-R8-1)
+M4_WASHER_ID = 4.3             # DIN 125 M4 flat washer inner diameter (polymer contact ID = max(4.3, M4_CLEAR=4.5) -> A = 47.71 mm^2; NEON-R9-4)
 M4_WASHER_T = 0.8              # DIN 125 M4 flat washer thickness
 M4_NYLOCK_H = 5.0              # DIN 985 M4 nylon-insert locknut height
 M4_NUT_FACTOR_K = 0.20         # dry stainless/steel nut factor K in T_seat = K * d * F (OPUS-R8-1)
 M4_SEAT_TORQUE_MIN_NM = 0.50   # seating torque ABOVE each DIN 985 nut's measured running prevailing torque T_p (625 N preload)
-M4_SEAT_TORQUE_MAX_NM = 0.70   # seating torque ABOVE T_p (875 N preload -> 17.8 MPa <= 20 MPa PETG creep; OPUS-R8-1)
+M4_SEAT_TORQUE_MAX_NM = 0.70   # seating torque ABOVE T_p (875 N preload -> 18.34 MPa <= 20 MPa PETG creep on 4.5 mm hole; OPUS-R8-1 / NEON-R9-4)
 PETG_WASHER_CREEP_LIMIT_MPA = 20.0  # conservative PETG bearing creep limit under DIN 125 M4 flat washer
 PRESS_FIT = 0.05               # bearing seat undersize (radial, per side)
 CLEARANCE = 0.3                # sliding fit

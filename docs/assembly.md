@@ -71,13 +71,21 @@ measuring the section 7 parts for `cam_mount` and `ebox_lid`):
 `cam_mount`, `tof_mount`, `ebox`,
 `ebox_lid`, `leg_crank` (with counterbored M3 bolt holes and 25.5 mm seal
 clearance bore, D59), and `leg_foot_cup`. **Hold** `chassis_core_front` and
-`chassis_core_rear` alongside the hip blocks: coupled multi-material elastic-core
+`chassis_core_rear` alongside the hip blocks: (1) coupled multi-material elastic-core
 3D Q6 FEA (`cad/build_hip.py:hip_block_elastic_core_fea_metrics`) brackets D50
 landing capstan gap loss between `0.706-0.717 mm` (fully bonded interface,
 passes `<= 0.800 mm`) and `0.858-0.882 mm` (12x M4 DIN 125 washer pads only,
-zero face-contact credit, above `0.800 mm`); true preloaded unilateral contact
-lies in between, so hold printing the core halves until unilateral-contact
-verification or core interface stiffening clears with D59. **Hold** the
+zero face-contact credit, above `0.800 mm`); (2) unkeyed `4.5 mm` clearance-hole
+M4 hip-to-core shear reaches `363-387 N` rope-only (`mu_req = 0.60-0.64`) and
+`717-748 N` under self-consistent `259.6 N @ x = 330 mm` landing (`mu_req =
+1.56-1.60 @ 625 N` / `1.01-1.04 @ 875 N`, `37.4-39.5 MPa` thread bearing on
+`4.0 mm` PLA+ walls); and (3) two-front-leg `259.6 N @ x = 330 mm` landing loads
+the lower `x = 0` central chassis-splice M4 bolts to `663.0-708.5 N > 625 N`
+minimum preload (`SF = 0.88-0.94 < 1.0` separation + `519.2 N` unkeyed vertical
+shear). Hold printing the core halves and hip blocks until the D59 redraw adds
+positive mechanical shear keys / dowel pins on both the hip-to-core and `x = 0`
+splice interfaces, upgrades the lower `x = 0` splice bolts, and clears
+unilateral-contact core stiffening. **Hold** the
 distal links (`leg_distal_front`, `leg_distal_rear_left`, `leg_distal_rear_right`):
 the knee pin's edge pressure and the rear links' bending at the FSR groove are
 the owner's call (D58, decision 6), and either fix redraws them. **Hold**
@@ -169,7 +177,9 @@ drums and four carriers are all different.
      `0.015 mm` interference — **never** force-press into an unreamed 7.90 mm
      bore, which induces ~55 MPa hoop splitting stress at the cross hole, D59).
      Degrease the sleeve OD, apply a thin even coat of **plastic-rated
-     structural 2-part epoxy ONLY** (never anaerobic retaining compound on
+     structural 2-part epoxy ONLY** (toughened structural epoxy with `>= 20 min`
+     open time such as `Loctite EA E-20HP` or `3M Scotch-Weld DP420/DP460` —
+     never consumer 5-minute epoxy and never anaerobic retaining compound on
      thermoplastic PET-CF, which risks stress-crazing at the notched cross hole
      and slow/incomplete cure on passive 304 stainless), slide the finished
      17.5 / 35.5 mm 304 SS sleeve flush into the PET-CF bore using a 1.4 mm
@@ -213,11 +223,23 @@ drums and four carriers are all different.
    `0.5-0.7 N*m` without adding `T_p` can leave zero clamp preload! — or
    substitute plain DIN 934 M4 nuts with medium-strength threadlocker so
    `T_seat = 0.5-0.7 N*m` directly satisfies `F = T_seat / (K * d)` with
-   `K = 0.20`, giving **`625-875 N`** clamp preload, keeping DIN 125 washer
-   bearing stress `<= 17.8 MPa < 20 MPa` PETG creep while exceeding `>= 1.25x`
-   the `cad/build_hip.py` FEA peak single-bolt landing tension of **`170-225 N`**
-   [`170-187 N` rope-only, `214-225 N` with self-consistent `259.6 N @ x = 330 mm`
-   foot load]; never over-torque and crush the printed walls).
+   `K = 0.20`, giving **`625-875 N`** clamp preload and keeping DIN 125 washer
+   polymer bearing stress over the `4.5 mm` `M4_CLEAR` hole at
+   **`<= 18.34 MPa < 20 MPa`** [`A = 47.71 mm^2`] PETG/PLA+ creep; never
+   over-torque and crush the printed walls). **D59-HELD `x = 0` central-splice
+   redraw requirement (`cad/build_chassis.py:chassis_splice_bolt_metrics`,
+   `NEON-R9-1`):** while `625-875 N` preload clears 1-leg `259.6 N @ x = 330 mm`
+   (`331.5-354.3 N`, `SF = 1.76-1.89`) and 2-leg `160 N @ x = 330 mm`
+   (`408.6-436.7 N`, `SF = 1.43-1.53`) overturning tension, two-front-leg
+   full-stride landing (`2 x 259.6 N @ x = 330 mm`, `M_y = 171.3 N*m`) loads
+   the bottom `z = -40 mm` splice bolts to **`663.0 N`** (top outer edge
+   `z = +55 mm` pivot, `SF = 0.94 < 1.0`) to **`708.5 N`** (top lip centroid
+   `z = +51 mm` pivot, `SF = 0.88 < 1.0`) — separating the lower splice face
+   at `F_pre_min = 625 N` under **`519.2 N`** unkeyed vertical shear (`86.5 N`
+   per bolt; bottom-bolt `mu_req = inf @ 625 N`, `0.41-0.52 @ 875 N`). Do not
+   print the core halves until the D59 redraw adds positive mechanical shear
+   keys / dowel pins at `x = 0` and upgrades the lower splice bolt capacity
+   (`F_pre_min >= 1.25 * F_splice_2leg`).
 2. IMU: SparkFun BNO086 on the four standoffs in the front half, flat, x
    forward (D8).
 3. `tof_mount` on the front end wall with 2x M3 into the inserts; VL53L1X on
@@ -240,8 +262,17 @@ drums and four carriers are all different.
    and core side walls (`x = +/-121, +/-140 mm`, `z = -12 mm`, 12.0 mm grip ->
    18.6 mm stack; tighten to **measured prevailing torque `T_p` + 0.5-0.7 N*m**
    per section 3, or plain DIN 934 nuts + medium threadlocker at `0.5-0.7 N*m`,
-   so clamp preload is `625-875 N` and DIN 125 washers stay `<= 17.8 MPa < 20 MPa`
-   PETG/PLA+ creep; D59). The rear block is the front block mirrored fore-aft
+   so clamp preload is `625-875 N` — exceeding `>= 1.25x` the `cad/build_hip.py`
+   FEA peak single-bolt hip landing tension of `170-187 N` rope-only / `214-225 N`
+   with `259.6 N @ x = 330 mm` foot load — and DIN 125 washers stay
+   `<= 18.34 MPa < 20 MPa` PETG/PLA+ creep over the `4.5 mm` clearance hole;
+   **D59-HELD hip-to-core shear-key requirement (`NEON-R9-1`):** unkeyed
+   `4.5 mm` clearance-hole shear reaches `363-387 N` rope-only
+   [`mu_req = 0.60-0.64 @ 625 N`] and `717-748 N` under `259.6 N @ x = 330 mm`
+   [`mu_req = 1.56-1.60 @ 625 N` / `1.01-1.04 @ 875 N > 0.25`, `37.4-39.5 MPa`
+   M4 thread bearing on `4.0 mm` PLA+ walls], so add interlocking printed shear
+   keys or steel dowel pins on the hip-to-core interface in the D59 redraw;
+   D59). The rear block is the front block mirrored fore-aft
    (D15); do not swap them.
 3. **Ab/ad motors and small drums (BLOCKED on D36/D47/D59 — do not print hip
    blocks yet):** the monolithic 693 housings create an assembly Catch-22

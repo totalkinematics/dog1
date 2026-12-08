@@ -1004,25 +1004,34 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert m["pinned_landing_sigma_xx_max_mpa"] <= 15.0, m
     assert m["bolt_only_pinned_landing_sigma_xx_max_mpa"] <= 15.0, m
 
-    # CARBON-R8-2 & OPUS-R8-1: +/-2.6 mm outer-groove coupled + monolithic 3D+1D FBD, M4 bolt tension/preload parity,
-    # and importable hip_fea_gate_checks() (with non-tautological perturbation test!).
+    # CARBON-R8-2, OPUS-R8-1, NEON-R9-1/2/4 & OPUS-R9-3/5: +/-2.6 mm matched-X outer-groove coupled + monolithic
+    # 3D+1D FBD (incl. monolithic_pinned, one-sided slip, production moment eq, slip convergence), M4 bolt tension/
+    # shear/friction-slip/washer-area parity, and importable hip_fea_gate_checks() with perturbation tests!
     assert m["outer_groove_offset_mm"] == pytest.approx(2.0 * P.ROPE_GROOVE_PITCH), m
     assert m["outer_groove_moment_eq_res_nmm"] < 1.0, m
-    for key_ui in (
-        "bolt_only_outer_groove_upper_inboard_static_pinned_total_mm",
-        "bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm",
-        "bolt_only_outer_groove_upper_inboard_coupled_elast20k_total_mm",
-        "bolt_only_outer_groove_upper_inboard_coupled_series_total_mm",
-        "bolt_only_outer_groove_upper_inboard_monolithic_series_total_mm",
-        "bolt_only_outer_groove_upper_inboard_monolithic_series_slip05_total_mm",
-    ):
+    assert m["outer_groove_monolithic_moment_eq_res_nmm"] < 1.0, m
+    assert m["bolt_only_outer_groove_monolithic_slip_converged"] == 1.0, m
+    assert m["bolt_only_outer_groove_monolithic_slip_max_viol_mm"] <= 1e-9, m
+    # NEON-R9-2: Matched-X Right-side series_slip05 is ~0.723 mm at h=2.0 (never under-reported as 0.620 mm!):
+    assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] > 0.70, m
+    assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.723, abs=0.01), m
+    for key_ui in H.HIP_UPPER_INBOARD_GAP_KEYS:
         assert m[key_ui] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (key_ui, m[key_ui])
-    # OPUS-R8-1: FEA single-bolt peak landing tension vs T_seat / (K * d) preload & DIN 125 washer creep limit:
+        assert m[key_ui] * 1.05 <= 0.80 * P.CAPSTAN_RUNNING_GAP, (key_ui, m[key_ui])
+    # OPUS-R8-1, NEON-R9-1 & NEON-R9-4: FEA single-bolt peak landing tension, shear, mu_req, thread bearing & washer area over M4_CLEAR:
     assert 140.0 <= m["max_bolt_tension_rope_landing_n"] <= 220.0, m
     assert 180.0 <= m["max_bolt_tension_d50_sc260_landing_n"] <= 280.0, m
+    assert m["max_bolt_shear_rope_only_n"] == pytest.approx(386.9, abs=3.0), m
+    assert m["max_bolt_shear_d50_sc260_landing_n"] == pytest.approx(747.6, abs=5.0), m
+    assert m["max_bolt_mu_req_rope_only_min_preload"] == pytest.approx(0.64, abs=0.03), m
+    assert m["max_bolt_mu_req_landing_min_preload"] == pytest.approx(1.60, abs=0.05), m
+    assert m["max_bolt_thread_bearing_mpa"] == pytest.approx(39.5, abs=1.0), m
+    assert H.hip_bolt_friction_slip_gate_passes(m) is False
     t_pre_min = P.M4_SEAT_TORQUE_MIN_NM * 1000.0 / (P.M4_NUT_FACTOR_K * 4.0)
     t_pre_max = P.M4_SEAT_TORQUE_MAX_NM * 1000.0 / (P.M4_NUT_FACTOR_K * 4.0)
-    a_wash = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - P.M4_WASHER_ID ** 2)
+    a_wash = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - max(P.M4_WASHER_ID, P.M4_CLEAR) ** 2)
+    assert m["bolt_washer_area_mm2"] == pytest.approx(a_wash, abs=1e-6), m
+    assert m["bolt_washer_stress_max_mpa"] == pytest.approx(18.34, abs=0.05), m
     assert m["bolt_preload_min_n"] == pytest.approx(t_pre_min), m
     assert m["bolt_preload_max_n"] == pytest.approx(t_pre_max), m
     assert t_pre_min >= 1.25 * m["max_bolt_tension_d50_sc260_landing_n"], m
@@ -1031,28 +1040,38 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert all(hip_gates.values()), hip_gates
     assert any("outer-groove" in k.lower() for k in hip_gates)
     assert any("m4" in k.lower() and "preload" in k.lower() for k in hip_gates)
-    bad_mh = dict(m)
-    bad_mh["bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm"] = 0.85
-    assert not all(H.hip_fea_gate_checks(bad_mh).values())
+    for bad_k, bad_v in (
+        ("bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm", 0.85),
+        ("bolt_only_outer_groove_upper_inboard_monolithic_pinned_slip05_total_mm", 0.85),
+        ("bolt_only_outer_groove_monolithic_slip_converged", 0.0),
+        ("bolt_only_outer_groove_monolithic_slip_max_viol_mm", 1e-6),
+        ("outer_groove_monolithic_moment_eq_res_nmm", 1.5),
+    ):
+        bad_mh = dict(m)
+        bad_mh[bad_k] = bad_v
+        assert not all(H.hip_fea_gate_checks(bad_mh).values()), f"hip gate missed {bad_k}={bad_v}"
 
-    # OPUS-R5-1 & CARBON-R8-2 mesh-convergence gate at h = 1.5 mm (136k hex): all 3 pinned totals + bare shaft flex
-    # AND mandatory upper-strand-inboard +/-2.6 mm outer-groove coupled/monolithic totals pass <= 0.80 mm!
+    # OPUS-R5-1, CARBON-R8-2, NEON-R9-2 & OPUS-R9-5 mesh discretization check at h = 1.5 mm (136k hex):
+    # route m15 directly through hip_fea_gate_checks() and assert matched-X Right-side slip05 (~0.717 mm, never 0.604 mm)!
     m15 = H.hip_block_fea_metrics(front, voxel_mm=1.5, run_pad_checks=False)
+    assert all(H.hip_fea_gate_checks(m15).values()), H.hip_fea_gate_checks(m15)
     assert m15["odd_ray_cols"] == 0.0 and abs(m15["vox_vol_ratio"] - 1.0) <= 0.04, m15
     assert m15["force_equilibrium_residual_n"] < 1e-9 and m15["moment_equilibrium_residual_nmm"] < 2.0, m15
-    assert m15["outer_groove_moment_eq_res_nmm"] < 1.0, m15
-    # Unconstrained all4 handedness breaches 0.800 mm at converged h = 1.5 mm (CARBON-R8-2), proving winding rule mandatory:
-    assert m15["bolt_only_outer_groove_all4_static_pinned_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, m15
+    assert m15["outer_groove_moment_eq_res_nmm"] < 1.0 and m15["outer_groove_monolithic_moment_eq_res_nmm"] < 1.0, m15
+    assert m15["bolt_only_outer_groove_monolithic_slip_converged"] == 1.0, m15
+    assert m15["bolt_only_outer_groove_monolithic_slip_max_viol_mm"] <= 1e-9, m15
+    assert m15["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] > 0.70, m15
+    assert m15["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.717, abs=0.01), m15
+    assert m15["max_bolt_shear_rope_only_n"] == pytest.approx(363.2, abs=3.0), m15
+    assert m15["max_bolt_shear_d50_sc260_landing_n"] == pytest.approx(717.0, abs=5.0), m15
+    assert m15["max_bolt_mu_req_rope_only_min_preload"] == pytest.approx(0.60, abs=0.03), m15
+    assert m15["max_bolt_mu_req_landing_min_preload"] == pytest.approx(1.56, abs=0.05), m15
+    assert H.hip_bolt_friction_slip_gate_passes(m15) is False
+    # OPUS-R9-5: Unconstrained all4 handedness breaches 0.800 mm under clamped & elast20k across BOTH h=1.5 and h=1.25
+    # (static_pinned drops to 0.7997 mm at h=1.25 so necessity rests on clamped & elast20k):
     assert m15["bolt_only_outer_groove_all4_coupled_clamped_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, m15
     assert m15["bolt_only_outer_groove_all4_coupled_elast20k_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, m15
-    for key_ui in (
-        "bolt_only_outer_groove_upper_inboard_static_pinned_total_mm",
-        "bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm",
-        "bolt_only_outer_groove_upper_inboard_coupled_elast20k_total_mm",
-        "bolt_only_outer_groove_upper_inboard_coupled_series_total_mm",
-        "bolt_only_outer_groove_upper_inboard_monolithic_series_total_mm",
-        "bolt_only_outer_groove_upper_inboard_monolithic_series_slip05_total_mm",
-    ):
+    for key_ui in H.HIP_UPPER_INBOARD_GAP_KEYS:
         assert m15[key_ui] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (key_ui, m15[key_ui])
     assert t_pre_min >= 1.25 * m15["max_bolt_tension_d50_sc260_landing_n"], m15
     for pfx in ("", "bolt_x_", "bolt_only_"):
@@ -1164,6 +1183,70 @@ def test_hip_block_elastic_core_washer_pads_only_within_80pct_running_gap():
 
     me20 = H.hip_block_elastic_core_fea_metrics(voxel_mm=2.0, interface="bolt_pads")
     assert me20["elastic_bolt_only_pinned_landing_total_with_bare_shaft_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, me20
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="owner's decision (D59, NEON-R9-1; chassis_core_front/rear and hip_block_front/rear HELD): "
+           "unkeyed 4.5 mm M4 clearance holes on the 12x M4 hip-to-core joint see 363-387 N rope-only "
+           "(mu_req = 0.60-0.64) and 717-748 N under 259.6 N @ x = 330 mm landing (mu_req = 1.56-1.60 @ 625 N, "
+           "37.4-39.5 MPa PLA+ thread bearing >> 0.25 dry polymer friction), AND the unkeyed 6x M4 x 20 central "
+           "chassis splice at x = 0 sees 663.0 N (outer-edge z = +55 mm pivot, SF = 0.94) to 708.5 N (lip-centroid "
+           "z = +51 mm pivot, SF = 0.88) bottom-bolt tension under 2-leg 259.6 N @ x = 330 mm landing (> 625 N "
+           "min preload, separating the lower splice face under 519.2 N unkeyed vertical shear). Resolve in the D59 "
+           "redraw by adding positive mechanical shear keys / steel dowel pins on both interfaces and upgrading the "
+           "lower x = 0 splice bolts so F_pre_min >= 1.25 * F_splice_2leg.",
+)
+def test_unkeyed_m4_hip_shear_slip_and_x0_chassis_splice_within_limits():
+    """NEON-R9-1: Strict owner-decision gate enforcing unkeyed M4 hip shear-slip (mu_req <= 0.25) AND
+    x = 0 2-leg central chassis-splice separation/shear (F_pre_min >= 1.25 * F_splice_2leg & mu_req <= 0.25)."""
+    from cad import build_chassis as CH
+    from cad import build_hip as H
+
+    mh = H.hip_block_fea_metrics(voxel_mm=2.0, run_pad_checks=False)
+    sm = CH.chassis_splice_bolt_metrics()
+    assert H.hip_bolt_friction_slip_gate_passes(mh, mu_max=0.25), mh
+    assert CH.chassis_splice_bolt_gate_passes(sm, mu_max=0.25), sm
+
+
+def test_chassis_splice_bolt_metrics_and_assembly_doc_honesty():
+    """NEON-R9-1 & NEON-R9-4: Verify exact x = 0 central chassis-splice overturning tension/shear metrics across
+    both pivots (z = +55 mm outer edge & z = +51 mm lip centroid), 1-leg & 2-leg 160/259.6 N at x = 230/330 mm,
+    washer polymer bearing over 4.5 mm M4_CLEAR, and ensure docs/assembly.md section 3 never cites the hip's
+    170-225 N tension for the x = 0 splice."""
+    from pathlib import Path
+
+    from cad import build_chassis as CH
+
+    sm = CH.chassis_splice_bolt_metrics()
+    assert sm["n_bolts"] == 6.0
+    assert sm["bolt_preload_min_n"] == pytest.approx(625.0)
+    assert sm["bolt_preload_max_n"] == pytest.approx(875.0)
+    a_wash = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - max(P.M4_WASHER_ID, P.M4_CLEAR) ** 2)
+    assert sm["bolt_washer_area_mm2"] == pytest.approx(a_wash, abs=1e-6)
+    assert sm["bolt_washer_stress_max_mpa"] == pytest.approx(18.34, abs=0.05)
+    assert sm["bolt_washer_stress_max_mpa"] <= P.PETG_WASHER_CREEP_LIMIT_MPA
+    assert sm["bot_tension_1leg_260n_x330_outer_n"] == pytest.approx(331.51, abs=0.2)
+    assert sm["bot_tension_1leg_260n_x330_lip_n"] == pytest.approx(354.26, abs=0.2)
+    assert sm["bot_tension_2leg_260n_x230_outer_n"] == pytest.approx(462.10, abs=0.2)
+    assert sm["bot_tension_2leg_260n_x330_outer_n"] == pytest.approx(663.01, abs=0.2)
+    assert sm["bot_tension_2leg_260n_x330_lip_n"] == pytest.approx(708.51, abs=0.2)
+    assert sm["bot_preload_sf_min_2leg_260n_x330_outer"] < 1.0
+    assert sm["bot_preload_sf_min_2leg_260n_x330_lip"] < 1.0
+    assert sm["shear_total_2leg_260n_n"] == pytest.approx(519.2, abs=0.1)
+    assert math.isinf(sm["mu_req_bot_bolt_2leg_260n_x330_outer_min_preload"])
+    assert math.isinf(sm["mu_req_bot_bolt_2leg_260n_x330_lip_min_preload"])
+    assert sm["mu_req_bot_bolt_2leg_260n_x330_outer_max_preload"] == pytest.approx(0.408, abs=0.01)
+    assert sm["mu_req_bot_bolt_2leg_260n_x330_lip_max_preload"] == pytest.approx(0.520, abs=0.01)
+    assert CH.chassis_splice_bolt_gate_passes(sm) is False
+
+    root = Path(__file__).resolve().parent.parent
+    asm_txt = (root / "docs" / "assembly.md").read_text()
+    sec3 = asm_txt[asm_txt.index("## 3. Chassis core"):asm_txt.index("## 4. Hip blocks")]
+    assert "170-225" not in sec3, "docs/assembly.md section 3 must not cite hip tension for x = 0 splice"
+    assert "663.0" in sec3 and "708.5" in sec3 and "519.2" in sec3
+    assert "shear key" in sec3.lower() or "dowel pin" in sec3.lower()
+    assert "17.8 MPa" not in asm_txt and "18.34 MPa" in asm_txt
 
 
 def test_jackscrew_dual_flank_anti_rotation_cannot_cam_out():
@@ -1322,21 +1405,33 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
                             m_z0 = r["m_root_nmm"] - r["v_root_n"] * (0.0 - z0)
                             assert r["shaft_dflat_mpa"] == pytest.approx(abs(m_z0) / df_props["s_min_mm3"], rel=1e-4), r
 
-    # CARBON-R6-2 & NEON-R8-2: Verify exact 345/0 N slack-out D-flat VM reaches ~638.2 MPa (tight bore; <= 640 MPa)
-    # and physical one-sided slip-fit M3 sleeve peak reaches 189.47 MPa bending / 198.62 MPa VM bonded
-    # (216.83 MPa > 205 MPa annealed 304 yield under unbonded M3 epoxy keep-out).
+    # CARBON-R6-2, NEON-R8-2 & NEON-R9-3: Verify exact 345/0 N slack-out D-flat VM reaches ~638.2 MPa at E=3500
+    # and ~640.8 MPa at E=5000 (SF = 1.248 @ 800 MPa / SF = 1.873 @ 1200 MPa), and physical one-sided slip-fit
+    # M3 sleeve peak reaches 189.47 MPa bending / 198.62 MPa VM bonded (216.83 MPa @ E=3500 / 217.84 MPa @ E=5000
+    # > 205 MPa annealed 304 yield under unbonded M3 epoxy keep-out).
     r_flr_345_0 = C.small_drum_b_beam_analysis(
         f_landing_n=345.0, torque_nmm=345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0),
-        z0=-5.0, z0_clamp=True, k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, gap_mm=0.0, z_anchor=grooves[-1],
+        z0=-5.0, z0_clamp=True, k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, e_petcf=3500.0, gap_mm=0.0, z_anchor=grooves[-1],
+    )
+    r_flr_345_0_5k = C.small_drum_b_beam_analysis(
+        f_landing_n=345.0, torque_nmm=345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0),
+        z0=-5.0, z0_clamp=True, k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, e_petcf=5000.0, gap_mm=0.0, z_anchor=grooves[-1],
     )
     r_flr_345_0_1s = C.small_drum_b_beam_analysis(
         f_landing_n=345.0, torque_nmm=345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0),
-        z0=-5.0, z0_clamp=True, k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, gap_mm=0.05, one_sided_sign=1.0, z_anchor=grooves[-1],
+        z0=-5.0, z0_clamp=True, k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, e_petcf=3500.0, gap_mm=0.05, one_sided_sign=1.0, z_anchor=grooves[-1],
     )
-    assert r_flr_345_0["shaft_dflat_vm_mpa"] == pytest.approx(638.2, abs=0.5), r_flr_345_0
+    r_flr_345_0_1s_5k = C.small_drum_b_beam_analysis(
+        f_landing_n=345.0, torque_nmm=345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0),
+        z0=-5.0, z0_clamp=True, k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, e_petcf=5000.0, gap_mm=0.05, one_sided_sign=1.0, z_anchor=grooves[-1],
+    )
+    assert r_flr_345_0["shaft_dflat_vm_mpa"] == pytest.approx(638.23, abs=0.3), r_flr_345_0
+    assert r_flr_345_0_5k["shaft_dflat_vm_mpa"] == pytest.approx(640.82, abs=0.3), r_flr_345_0_5k
+    assert r_flr_345_0_5k["shaft_dflat_vm_mpa"] <= 645.0, r_flr_345_0_5k
     assert r_flr_345_0_1s["sleeve_z2_m3_mpa"] == pytest.approx(189.47, abs=0.2), r_flr_345_0_1s
     assert r_flr_345_0_1s["sleeve_peak_vm_mpa"] == pytest.approx(198.62, abs=0.2), r_flr_345_0_1s
     assert r_flr_345_0_1s["sleeve_z2_m3_unbonded_net_vm_mpa"] == pytest.approx(216.83, abs=0.3), r_flr_345_0_1s
+    assert r_flr_345_0_1s_5k["sleeve_z2_m3_unbonded_net_vm_mpa"] == pytest.approx(217.84, abs=0.3), r_flr_345_0_1s_5k
     assert r_flr_345_0_1s["sleeve_z2_m3_unbonded_net_vm_mpa"] > 205.0, r_flr_345_0_1s
 
     # OPUS-R5-5 / m8 revert-killing equilibrium test: corrupting r_brg by 0.5x MUST violate FE nodal moment balance!
@@ -1364,10 +1459,12 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     # gives bonded M3 tap DE-Goodman SF = 1.173 (bending-only 1.204; peak 0.936; zero-gap 1.420; unbonded keep-out 1.072),
     # and Shigley DE-Goodman with working mean torsion t_wrk = 981.65 N*mm gives 52100 H&G elastic-bearing SF = 1.485
     # (rigid 1.160; series 1.772); simultaneously, elastic motor bearings (k_r = 20,000) & series internal-shaft bending
-    # (k_r_series = 10,560) push clamped in-situ 693ZZ reaction to 151.4-177.5 N > 150 N C0 (held under D36 path (a)).
+    # (k_r_series = 10,560) push clamped in-situ 693ZZ reaction to 151.4-177.6 N at the 400 N/mm floor and
+    # 155.1-181.2 N at live coupled k_b = 423.6 N/mm (> 150 N C0; held under D36 path (a); NEON-R9-4 / OPUS-R9-4).
     k_r_series = C.motor_bearing_series_kr_n_per_mm()
     assert k_r_series == pytest.approx(10559.5, abs=5.0), k_r_series
     fat = C.small_drum_b_fatigue_metrics(k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM)
+    assert fat["shaft_working_dflat_amp_elastic_mpa"] == pytest.approx(220.70, abs=0.05), fat
     assert fat["sleeve_working_tau_nom_mpa"] == pytest.approx(11.52, abs=0.1), fat
     assert fat["sleeve_m3_working_pos_mpa"] == pytest.approx(90.50, abs=0.2), fat
     assert fat["sleeve_m3_working_neg_mpa"] == pytest.approx(30.97, abs=0.2), fat
@@ -1383,10 +1480,16 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     assert fat["shaft_fatigue_sf_52100_rigid"] == pytest.approx(1.160, abs=0.01), fat
     assert fat["shaft_fatigue_sf_52100_elastic_pure_bending"] == pytest.approx(1.630, abs=0.01), fat
     assert fat["shaft_fatigue_sf_annealed_drill_rod"] < 0.8, fat
-    assert fat["r_693_d50_32_elast20k_n"] == pytest.approx(151.4, abs=0.5), fat
-    assert fat["r_693_d50_32_series_n"] == pytest.approx(172.1, abs=0.5), fat
-    assert fat["r_693_d50_0_elast20k_1s_n"] > P.BEARING_693_C0_N, fat
-    assert fat["r_693_d50_0_series_1s_n"] > P.BEARING_693_C0_N, fat
+    # OPUS-R9-4 / NEON-R9-4: Exact 693ZZ reactions at BOTH k_brg = 400.0 N/mm floor AND live coupled k_b = 423.6 N/mm:
+    assert fat["r_693_d50_32_elast20k_n"] == pytest.approx(151.36, abs=0.1), fat
+    assert fat["r_693_d50_0_elast20k_1s_n"] == pytest.approx(158.17, abs=0.1), fat
+    assert fat["r_693_d50_32_series_n"] == pytest.approx(172.07, abs=0.1), fat
+    assert fat["r_693_d50_0_series_1s_n"] == pytest.approx(177.63, abs=0.1), fat
+    fat_live = C.small_drum_b_fatigue_metrics(k_brg=423.6)
+    assert fat_live["r_693_d50_32_elast20k_n"] == pytest.approx(155.11, abs=0.1), fat_live
+    assert fat_live["r_693_d50_0_elast20k_1s_n"] == pytest.approx(161.92, abs=0.1), fat_live
+    assert fat_live["r_693_d50_32_series_n"] == pytest.approx(175.61, abs=0.1), fat_live
+    assert fat_live["r_693_d50_0_series_1s_n"] == pytest.approx(181.16, abs=0.1), fat_live
     # Confirm gap sensitivity holds identically down to 0.005 mm (10 um diametral slip clearance):
     fat_5um = C.small_drum_b_fatigue_metrics(k_brg=P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, gap_mm=0.005)
     assert fat_5um["sleeve_m3_fatigue_sf"] == pytest.approx(fat["sleeve_m3_fatigue_sf"], abs=1e-3), fat_5um
@@ -1422,11 +1525,15 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     assert da_m["unsleeved_abad_elast20k_d50_notched_mpa"] > 15.0, da_m
     assert da_m["unsleeved_d56_clamped_d50_notched_mpa"] > 16.5, da_m
     assert da_m["unsleeved_insitu_pinned_d50_notched_mpa"] > 23.0, da_m
-    # Live sleeved Drum A clears <= 12.0 MPa (<= 4.5 MPa worst-case!) across EVERY working & D50 BC!
+    # Live sleeved Drum A clears <= 12.0 MPa (<= 4.5 MPa at E=3500; <= 5.45 MPa at E=5000, live 5.390 MPa!) across EVERY working & D50 BC!
     assert da_m["sleeved_working_max_notched_mpa"] <= 3.0, da_m
     assert da_m["sleeved_d50_max_notched_mpa"] <= 12.0 and da_m["sleeved_d50_max_notched_mpa"] <= 4.5, da_m
+    assert da_m["sleeved_d50_max_notched_mpa_e5000"] == pytest.approx(5.39, abs=0.02), da_m
+    assert da_m["sleeved_d50_max_notched_mpa_e5000"] <= 5.45, da_m
     assert da_m["sleeved_d50_max_sleeve_vm_mpa"] <= 190.0, da_m
+    assert da_m["sleeved_d50_max_sleeve_vm_mpa_e5000"] <= 190.0, da_m
     assert da_m["sleeved_d50_max_shaft_dflat_vm_mpa"] <= sf_allow, da_m
+    assert da_m["sleeved_d50_max_shaft_dflat_vm_mpa_e5000"] <= sf_allow, da_m
     assert da_m["all_converged_and_equilibrated"] == 1.0, da_m
 
     # I3 Drum A beam convergence & equilibrium check.
@@ -1489,8 +1596,12 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     assert "SF = 1.52" not in d59 and "SF = 1.52" not in rr_txt
     assert "SF = 1.64" not in d59 and "SF = 1.64" not in rr_txt and "1.64 elastic-bearing fatigue" not in d36
     assert "1.17" in d59 and "1.48" in d59 and "1.17" in rr_txt and "1.48" in rr_txt and "1.48" in d36
-    assert "151.4" in d59 or "152" in d59
-    assert "172.1" in d59 or "172" in d59 or "174" in d59
+    assert "151.4-177.6 N" in d59 and "155.1-181.2 N" in d59
+    assert "151.4-177.6 N" in rr_txt and "155.1-181.2 N" in rr_txt
+    assert "151.7-177.7" not in rr_txt and "151.7-177.7" not in d59 and "177.5 N" not in d59 and "177.5 N" not in rr_txt
+    assert "220.7 MPa" in d59 and "220.8 MPa" not in d59
+    assert "640.8 MPa" in d59 and "640.8 MPa" in rr_txt
+    assert "217.8 MPa" in d59 and "217.8 MPa" in rr_txt
     # m9 scoped sleeve share & OPUS-R5-2 post-landing small-drum inspection:
     assert "0% at the hub mouth" in rr_txt and "0% at the hub mouth" in d59
     assert "turn all 12 small drums by hand" in rr_txt.lower()
@@ -1508,9 +1619,9 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
            "by static equilibrium (M_root + 43*R_693 = 10,981 N*mm), cantilevered D36 path (a) small drums "
            "statically overload EITHER the motor internal 685ZZ/695ZZ front bearing (547-814 N Drum B, 630-707 N "
            "Drum A > 281/430 N C0) OR elastic-motor-bearing / series-shaft / pinned / symmetric-gap 693ZZ "
-           "(151.4-177.5 N clamped elastic/series, 194-280 N pinned/symmetric > 150 N C0) under D50 landing "
+           "(151.4-177.6 N at 400 N/mm floor / 155.1-181.2 N at live k_b clamped elastic/series, 194-280 N pinned/symmetric > 150 N C0) under D50 landing "
            "(including 345/0 N slack-out), load the M3 set-screw pin to 1.0-3.3 kN (> 0.6-1.0 kN holding power), "
-           "push unbonded M3 keep-out annealed 304 SS VM to 216.8 MPa (> 205 MPa yield), and under physical one-sided "
+           "push unbonded M3 keep-out annealed 304 SS VM to 216.8-217.8 MPa (> 205 MPa yield), and under physical one-sided "
            "slip-fit seating (gap >= 0.005 mm) + working mean torsion t_wrk fall below 1.5 fatigue SF "
            "(304 SS M3 tap DE-Goodman SF = 1.17 bonded / 1.07 unbonded, 52100 shaft DE-Goodman SF = 1.48). Resolved by D36 path (b).",
 )
@@ -2002,7 +2113,8 @@ def test_small_drum_interlayer_and_sleeve_doc_parity():
     assert "<= 194.5 MPa" not in rr_txt and "<= 194.5 MPa" not in dec_txt
     assert "<= 194.4 MPa" not in rr_txt and "<= 194.4 MPa" not in dec_txt
     assert "216.8 MPa" in rr_txt and "216.8 MPa" in dec_txt
-    assert min_sf_shaft >= 1.88 and "SF >= 1.88" in rr_txt and "SF >= 1.89" not in rr_txt
+    assert "217.8 MPa" in rr_txt and "217.8 MPa" in dec_txt
+    assert min_sf_shaft >= 1.88 and "SF >= 1.88" in rr_txt and "SF >= 1.87" in rr_txt and "SF >= 1.89" not in rr_txt
     for bad in ("53 to 75", "103 to 185", "53.0-75.7", "103.3-185.1"):
         assert bad not in rr_txt and bad not in dec_txt, f"OPUS-R7-2 stale sleeve floor range {bad!r}"
 
@@ -2149,28 +2261,23 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
         assert m["outer_groove_offset_mm"] == pytest.approx(2.0 * P.ROPE_GROOVE_PITCH), (tag, m)
         assert m["outer_groove_c_car_sym_err"] < 1e-11, (tag, m)
         assert m["outer_groove_coupled_moment_eq_res_nmm"] < 1.0, (tag, m)
+        assert m["outer_groove_slip_converged"] == 1.0, (tag, m)
+        assert m["outer_groove_slip_max_viol_mm"] <= 1e-9, (tag, m)
         assert 300_000.0 <= m["outer_groove_motor_plate_k_theta_b1_nmm_per_rad"] <= 400_000.0, (tag, m)
         assert 180_000.0 <= m["outer_groove_motor_plate_k_theta_a1_nmm_per_rad"] <= 260_000.0, (tag, m)
         # Unconstrained all4 breaches 0.800 mm under monolithic static_pinned AND back-wall coupled_series (proving A+ mandatory):
         assert m["boss_combined_ab_outer_groove_static_pinned_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_combined_ab_outer_groove_backwall_all4_series_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_combined_ab_outer_groove_backwall_all4_series_slip05_total_mm"] > 0.82, (tag, m)
-        # Mandatory A+ outboard passes <= 0.800 mm across EVERY BC & bore slip-fit clearance (bearing seat & back-wall):
-        for key_ap in (
-            "boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_slip05_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_slip05_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_coupled_series_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_coupled_series_slip025_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_coupled_series_slip05_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm",
-            "boss_combined_ab_outer_groove_a_pos_out_static_pinned_slip05_total_mm",
-            "boss_combined_ab_outer_groove_backwall_a_pos_out_series_total_mm",
-            "boss_combined_ab_outer_groove_backwall_a_pos_out_series_slip05_total_mm",
-            "boss_combined_ab_outer_groove_backwall_a_pos_out_static_pinned_total_mm",
-        ):
+        # OPUS-R9-1 / OPUS-R9-2: Single source-of-truth CARRIER_A_POS_GAP_KEYS covers ALL Drum B + Drum A + back-wall + slip025/slip05:
+        for key_ap in K.CARRIER_A_POS_GAP_KEYS:
             assert m[key_ap] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, key_ap, m[key_ap])
+        # OPUS-R9-2: Coupled Drum A gaps strictly exceed the rigid-boss proxy and export coupled R_693_A reactions:
+        assert m["boss_combined_ab_outer_groove_a_pos_out_static_pinned_drum_a_total_mm"] > m["boss_joint_a_flange_printed_landing_mm"], (tag, m)
+        assert m["boss_combined_ab_outer_groove_backwall_a_pos_out_static_pinned_slip05_drum_a_total_mm"] <= 0.75, (tag, m)
+        assert 140.0 <= m["boss_combined_ab_outer_groove_coupled_clamped_max_r693_a_n"] <= 155.0, (tag, m)
+        assert 155.0 <= m["boss_combined_ab_outer_groove_coupled_series_max_r693_a_n"] <= 170.0, (tag, m)
+        assert 225.0 <= m["boss_combined_ab_outer_groove_static_pinned_max_r693_a_n"] <= 240.0, (tag, m)
         assert (
             m["boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_total_mm"]
             < m["boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_total_mm"]
@@ -2178,21 +2285,52 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
             < m["boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm"]
         ), (tag, m)
 
-    # OPUS-R8-4 & CARBON-R8-3: Importable __main__ gate dict includes outer-groove keys & catches perturbations!
+    # OPUS-R8-4, CARBON-R8-3 & OPUS-R9-1/2/3: Importable __main__ gate dict includes EVERY key in CARRIER_A_POS_GAP_KEYS
+    # AND slip convergence, and catches 0.85 mm perturbation on EVERY single key!
     m_fl = _carrier_b_metrics(1)
     gates = K.carrier_fea_gate_checks(m_a, m_fl)
     assert all(gates.values()), gates
     assert any("outer-groove" in k.lower() and "equilibrium" in k.lower() for k in gates), list(gates)
     assert any("outer-groove" in k.lower() and "coupled" in k.lower() for k in gates), list(gates)
     assert any("outer-groove" in k.lower() and "static-pinned" in k.lower() for k in gates), list(gates)
-    for bad_k, bad_v in (
+    pert_cases = [
         ("outer_groove_coupled_moment_eq_res_nmm", 1.5),
-        ("boss_combined_ab_outer_groove_a_pos_out_coupled_series_total_mm", 0.85),
-        ("boss_combined_ab_outer_groove_a_pos_out_static_pinned_total_mm", 0.85),
-    ):
+        ("outer_groove_slip_converged", 0.0),
+        ("outer_groove_slip_max_viol_mm", 1e-6),
+        *[(k, 0.85) for k in K.CARRIER_A_POS_GAP_KEYS],
+    ]
+    for bad_k, bad_v in pert_cases:
         pert = dict(m_fl)
         pert[bad_k] = bad_v
         assert not all(K.carrier_fea_gate_checks(m_a, pert).values()), f"gate missed {bad_k}={bad_v}"
+
+    # OPUS-R9-3: Direct verification that bounded-QP fallback (force_pgs=True) matches PDAS bit-for-bit across all 4 BCs:
+    import numpy as np
+
+    from cad.build_capstan import motor_bearing_series_kr_n_per_mm, small_drum_core_mid
+
+    st_a, st_b = K.pitch_stations("A"), K.pitch_stations("B")
+    y_brg_b, y_brg_a = 0.5 * (st_b["brg0"] + st_b["brg1"]), 0.5 * (st_a["brg0"] + st_a["brg1"])
+    z_out_b = min(P.small_drum_length(P.SMALL_DRUM_B_HUB_EXT) - P.SMALL_DRUM_BOSS_L, small_drum_core_mid(P.SMALL_DRUM_B_HUB_EXT) + 0.5 * P.LARGE_DRUM_RIM_THICK)
+    z_out_a = min(P.small_drum_length(0.0) - P.SMALL_DRUM_BOSS_L, small_drum_core_mid(0.0) + 0.5 * P.LARGE_DRUM_RIM_THICK)
+    bm_b_t = K._build_small_drum_1d_beam(P.SMALL_DRUM_B_HUB_EXT, P.PITCH_MOTOR_FACE_Y - st_b["y_sd0"], y_brg_b - st_b["y_sd0"], z_eval=z_out_b)
+    bm_a_t = K._build_small_drum_1d_beam(0.0, P.PITCH_MOTOR_FACE_Y - st_a["y_sd0"], y_brg_a - st_a["y_sd0"], z_eval=z_out_a)
+    c_syn = np.diag([1 / 500, 1 / 2000, 1 / 350000, 1 / 500, 1 / 2000, 1 / 350000, 1 / 600, 1 / 2000, 1 / 220000, 1 / 600, 1 / 2000, 1 / 220000])
+    c_syn[0, 6] = c_syn[6, 0] = 0.0005
+    k_syn = np.linalg.inv(c_syn)
+    th_s = math.radians(P.CAPSTAN_TANGENT_DEG)
+    s_t, c_t = math.sin(th_s), math.cos(th_s)
+    s2h = (P.MOTOR_BEARING_SPACING_MM ** 2) / 2.0
+    for loads_t in (
+        [(0.0, 0.0), (0.0, 0.0), (100.0 * s_t, 100.0 * s_t), (0.0, 0.0)],
+        [(32.3 * s_t, 345.0 * s_t), (-32.3 * c_t, 345.0 * c_t), (345.0 * s_t, 0.0), (-345.0 * c_t, 0.0)],
+    ):
+        for kth_t in (None, 20000.0 * s2h, motor_bearing_series_kr_n_per_mm() * s2h, 0.0):
+            for gap_t, sg_t in ((0.025, 0.0), (0.05, 0.0), (0.05, +1.0), (0.05, -1.0)):
+                gb1, ga1, cv1, vl1 = K._solve_monolithic_carrier_slip(k_syn, np.zeros(12), np.zeros(12), bm_b_t, bm_a_t, kth_t, loads_t, 0.0, 0.0, gap_t, sg_t, force_pgs=False)
+                gb2, ga2, cv2, vl2 = K._solve_monolithic_carrier_slip(k_syn, np.zeros(12), np.zeros(12), bm_b_t, bm_a_t, kth_t, loads_t, 0.0, 0.0, gap_t, sg_t, force_pgs=True)
+                assert cv1 and vl1 <= 1e-9 and cv2 and vl2 <= 1e-9
+                assert abs(gb1 - gb2) < 1e-10 and abs(ga1 - ga2) < 1e-10
 
     root = Path(__file__).resolve().parent.parent
     dec_txt = (root / "docs" / "decisions.md").read_text()
@@ -2301,14 +2439,18 @@ def test_no_loctite_638_on_petcf_and_m4_prevailing_torque_parity():
         assert "plastic-rated structural 2-part epoxy" in txt.lower(), lbl
         assert "7649" in txt, f"OPUS-R8-2 missing SF 7649 stainless activator in {lbl}"
 
-    # OPUS-R8-1: Prevailing torque T_p + 0.5-0.7 N*m (or DIN 934 + threadlocker) & no unbacked 370-500 N prose:
+    # OPUS-R8-1 & NEON-R9-4: Prevailing torque T_p + 0.5-0.7 N*m (or DIN 934 + threadlocker), structural >=20 min
+    # epoxy (never consumer 5-minute epoxy!), and DIN 125 washer polymer bearing area using max(M4_WASHER_ID, M4_CLEAR):
     assert "370-500" not in asm_txt and "370-500" not in dec_txt
+    assert "5 minute" not in bom_txt.lower() and "e-20hp" in bom_txt.lower()
     assert "prevailing" in asm_txt.lower() and "din 934" in asm_txt.lower() and "iso 2320" in asm_txt.lower()
     assert "prevailing" in dec_txt.lower() and "din 934" in dec_txt.lower()
-    a_wash = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - P.M4_WASHER_ID ** 2)
+    a_wash = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - max(P.M4_WASHER_ID, P.M4_CLEAR) ** 2)
+    assert a_wash == pytest.approx(47.7129, abs=1e-3)
     f_min = P.M4_SEAT_TORQUE_MIN_NM * 1000.0 / (P.M4_NUT_FACTOR_K * 4.0)
     f_max = P.M4_SEAT_TORQUE_MAX_NM * 1000.0 / (P.M4_NUT_FACTOR_K * 4.0)
     assert f_min == pytest.approx(625.0) and f_max == pytest.approx(875.0)
+    assert f_max / a_wash == pytest.approx(18.339, abs=0.01)
     assert f_max / a_wash <= P.PETG_WASHER_CREEP_LIMIT_MPA
 
 
