@@ -65,7 +65,7 @@
 joints are limited to **9.4 Nm**, the motor's tested 20.6 A through the 9.6:1 capstan, not the 12 Nm above
 (decisions D39). Section 4.5's budget (a 3 Ah pack, a Pi Zero 2 W) is also superseded: D2, D35 and
 `bom/bom.csv`. The VL53L1X range rate and latency below (50 Hz / <30 ms) are superseded by D59:
-**25 Hz (40 ms period) with a 33 ms timing budget in Short distance mode** (~73 ms worst-case latency; +23 mm at 0.6 m/s; Short mode retains 135 cm range in strong ambient light where Long mode drops to 73 cm).
+**25 Hz (40 ms period) with a 33 ms timing budget in Short distance mode** (~73 ms worst-case latency; +23 mm at 0.6 m/s; ST datasheet: 135 cm vs 73 cm Long in strong ambient light on an 88% white target at 100 ms / 16x16 SPADs; outdoor range at 33 ms / 8x8 ROI / dark ground is verified in `docs/calibration.md` section 6).
 
 ---
 

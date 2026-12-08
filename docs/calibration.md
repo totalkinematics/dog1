@@ -221,7 +221,7 @@ the Teensy.
 ## 5. Foot contact sensors
 
 1. With the feet off the ground, read each foot's unloaded raw 12-bit ADC
-   count directly from the Teensy's 1 Hz USB serial line, which ends with
+   count directly from the Teensy's 1 Hz USB serial line, which includes
    `, fsr <FL> <FR> <BL> <BR>` (`firmware/src/main.cpp`). Check that all four
    unloaded counts stay well under 400 and all four contact lights in the app
    stay **off**, and record each foot's unloaded **zero** (section 0: storing
@@ -248,6 +248,12 @@ stands on the floor.
    and stay **yes** for as long as it is covered. A covered sensor reports
    invalid ranges, which the firmware does not count as data; if it clears
    after half a second while still covered, stop.
+4. **Bright-ambient / dark-ground check (OPUS-R3-6):** the ST VL53L1X Short-mode
+   136 cm dark / 135 cm ambient datasheet figures assume an 88% white target,
+   100 ms timing budget, and full 16 x 16 SPAD array. Before walking outdoors,
+   stand the robot at nominal stance on sunlit asphalt and grass and verify that
+   returns stay valid across the 733–965 mm slant window and **obstacle stop: no**
+   holds continuously for 60 s at our 33 ms budget and 8 x 8 SPAD ROI.
 
 ---
 
@@ -268,7 +274,7 @@ pytest suite before printing the affected parts:
 
 ## 8. First steps on the floor
 
-**Following-error margin (D45).** The USB serial line ends with `follow peak
+**Following-error margin (D45).** The USB serial line includes `follow peak
 X rad node N`: the largest counted error since the last arming (a joint
 slower than 1 rad/s, or a faster one moving away from its target), against
 the 0.15 rad fault limit. Read it after a loaded

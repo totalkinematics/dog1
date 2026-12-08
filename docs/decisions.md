@@ -1137,10 +1137,11 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   **25 Hz / 40 ms period**, **33 ms timing budget**, **Short distance mode**
   (`TOF_DISTANCE_MODE = "short"` in `cad/parameters.py`) — 15 ms violates the
   VL53L1X timing budget minimum + 4 ms inter-measurement guard, and per the ST
-  VL53L1X datasheet Short mode reaches 136 cm dark / 135 cm in strong ambient
-  light—covering the 733-965 mm flat-ground slant return and 1,000 mm
-  `OBSTACLE_RANGE_MAX` outdoors—whereas Long mode drops to 73 cm in strong
-  ambient light and would trigger false C29 fail-safe obstacle stops outdoors.)
+  VL53L1X datasheet (88% white target, 100 ms timing budget, full 16 x 16 SPAD
+  array) Short mode reaches 136 cm dark / 135 cm in strong ambient light
+  whereas Long mode drops to 73 cm in strong ambient light; actual outdoor
+  range at 33 ms / 8 x 8 ROI / grazing dark ground is unmeasured and verified
+  in `docs/calibration.md` section 6 step 4.)
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
@@ -2545,15 +2546,17 @@ under the motor's torque).
   all four core side walls.
 
 **Fixed in parameters, BOM and docs:**
-- **VL53L1X timing & Short distance mode (`DOG1-FIRMWARE-PI-SIM-APP-3`, Council R2 `OPUS-2`).**
+- **VL53L1X timing & Short distance mode (`DOG1-FIRMWARE-PI-SIM-APP-3`, Council R2 `OPUS-2`, R3 `OPUS-R3-6/7`).**
   `TOF_TIMING_BUDGET_US` raised from 15000 to **33000 us**, `TOF_PERIOD_MS` from 20 to **40 ms**
   (25 Hz), and `TOF_DISTANCE_MODE = "short"` made the single source of truth in `cad/parameters.py`
-  (validated by `firmware/gen_params.py` and enforced by compile-time `static_assert`s in
-  `firmware/lib/sensors_hw/src/tof_hw.cpp`). Satisfies the VL53L1X timing minimum plus 4 ms
-  inter-measurement guard; per the ST VL53L1X datasheet, Short mode reaches 136 cm dark /
-  135 cm in strong ambient light (covering the 733-965 mm nominal flat-ground slant return and
-  `OBSTACLE_RANGE_MAX = 1000 mm` outdoors), whereas Long mode drops to 73 cm in strong ambient
-  light and would trigger false C29 fail-safe stops outdoors (supersedes D24's 50 Hz / 15 ms /
+  (firmware-side `gen_params.py` validation, `tof_hw.cpp` `static_assert`s, `xdrive_config.py --cs-pin`,
+  `CAN rx dropped`, and `, fsr` telemetry live on the parallel `firmware-pi-sim-app` slice merged at
+  integration). Satisfies the VL53L1X timing minimum plus 4 ms
+  inter-measurement guard; per the ST VL53L1X datasheet (measured on an 88% white target at
+  100 ms timing budget and full 16 x 16 SPAD array), Short mode reaches 136 cm dark /
+  135 cm in strong ambient light whereas Long mode drops to 73 cm in strong ambient light;
+  actual outdoor range at our 33 ms budget, 8 x 8 SPAD ROI, and 20-33.5 deg grazing dark ground
+  is unmeasured until verified in `docs/calibration.md` section 6 step 4 (supersedes D24's 50 Hz / 15 ms /
   Long mode and spec 4.1/4.3's 50 Hz / <30 ms latency; `docs/perception.md`, `docs/spec.md` and
   D24 updated). Worst-case obstacle-to-data latency rises from ~35 ms to **~73 ms** (40 ms period
   + 33 ms integration); at `GAIT_SPEED_MAX_MM_S = 600 mm/s` the extra ~38 ms adds only **~23 mm**

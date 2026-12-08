@@ -22,7 +22,7 @@ XT90-S anti-spark connector pair (main switch loop key),1,Amazon,https://www.ama
 12 AWG silicone wire red and black 1.5 m each,1,Amazon,https://www.amazon.com/s?k=12+awg+silicone+wire,11.99,search link; price est.; adapter to star bus (decisions D42),
 Wiring lot: 16/24 AWG silicone wire; XT60 pairs; CAN twisted pair; 2x 120 ohm terminators,1,Amazon,https://www.amazon.com/s?k=16+awg+silicone+wire+xt60,44.99,search link,
 Dyneema cord 1.0 mm (Robline SK78) 50 m,1,Fisheries Supply,https://fisheriessupply.com/fse-robline-dyneema-whipping-twine,20.54,SK78 creeps more than DM20: pre-stretch before fitting (docs/rope_routing.md; decisions D35),
-PETG filament 1 kg,3,Polymaker / Bambu,https://www.amazon.com/s?k=petg+filament+1kg,16.99,search link,
+PETG filament 1 kg,3,Polymaker / Bambu,https://www.amazon.com/s?k=petg+filament+1kg,16.99,"search link; ~2.81 kg printed at 75% effective fill (~3.75 kg solid at 1.27 g/cm^3 across 2950 cm^3; add 1 spool if printing >75% fill or allowing scrap)",
 PLA+ filament 1 kg,2,Polymaker / Bambu,https://www.amazon.com/s?k=pla+plus+filament+1kg,16.99,search link; the PLA+ parts are 1.1 kg solid (review D1M-8),
 TPU 95A filament 0.5 kg (foot cups),1,Polymaker / Bambu,https://www.amazon.com/s?k=tpu+95a+filament,12.99,search link,
 6704-2RS bearing 20x27x4 (10 pack),2,Amazon,https://www.amazon.com/s?k=6704-2rs+bearing+20x27x4,21.99,search link; 16 needed,

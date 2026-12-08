@@ -40,11 +40,12 @@ body centre, +x forward, +y left, +z up, mm). Reasons are in
 - **Settings.** Short distance mode, **33 ms timing budget**, **25 Hz**
   (40 ms period, satisfying the VL53L1X 20 ms Short-mode / 33 ms Long-mode
   timing budget minimum plus 4 ms inter-measurement guard; spec 4.3 listed 50 Hz;
-  per the ST VL53L1X datasheet, Short mode reaches 136 cm dark /
-  135 cm in strong ambient light—covering the 733-965 mm nominal flat-ground
-  slant return and 1,000 mm `OBSTACLE_RANGE_MAX` outdoors—whereas Long mode
-  drops to 73 cm in strong ambient light and would trigger false C29
-  fail-safe stops outdoors), sensing area narrowed to 8 x 8 SPADs, about
+  per the ST VL53L1X datasheet—measured on an 88% white target at 100 ms timing
+  budget and full 16 x 16 SPAD array—Short mode reaches 136 cm dark / 135 cm in
+  strong ambient light whereas Long mode drops to 73 cm in strong ambient light;
+  actual range at our 33 ms budget, 8 x 8 SPAD ROI, and 20-33.5 deg grazing
+  incidence onto dark ground is unmeasured and must be verified outdoors in
+  `docs/calibration.md` section 6 step 4), sensing area narrowed to 8 x 8 SPADs, about
   **+/-6.75 deg**.
 - **Where it looks** at the nominal 300 mm stance, on flat ground:
 

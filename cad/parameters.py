@@ -107,7 +107,7 @@ BALANCE_FILTER_S = 0.3
 TOF_PERIOD_MS = 40             # 25 Hz: >= TOF_TIMING_BUDGET_US + 4 ms guard (ST VL53L1X UM2510; spec 4.3 had 50 Hz)
 TOF_TIMING_BUDGET_US = 33000   # >= 33 ms Long-mode minimum (also valid in Short mode; Audit 2026-12-07)
 TOF_ROI_SPADS = 8              # 8x8 of 16x16 SPADs: about half the 27 deg FOV
-TOF_DISTANCE_MODE = "short"    # Short mode: 1.36 m dark / 1.35 m bright ambient (Long drops to 73 cm; ST VL53L1X, OPUS-2)
+TOF_DISTANCE_MODE = "short"    # Short mode: ST datasheet 1.36 m dark / 1.35 m bright ambient (88% white, 100 ms, 16x16 SPADs; Long 73 cm); 33 ms / 8x8 / dark ground checked in calibration.md §6 (OPUS-R3-6)
 # TOF_ROI_HALF_FOV_DEG is defined after TOF_FOV_DEG in the perception section.
 TOF_STALE_MS = 200
 OBSTACLE_GROUND_MARGIN = 100.0 # range this much shorter than the nearest ground return

@@ -295,9 +295,13 @@ def test_carrier_joint_b_strut_triangulated_and_stiff():
         assert m["boss_drum_collapse_preload_mm"] <= 0.45, m
         assert m["boss_drum_collapse_landing_mm"] <= 0.80, m
         assert m["boss_stress_preload_gp_mpa"] <= 15.0, m
+        assert m["boss_stress_landing_gp_mpa"] <= 30.0, m
         assert m["boss_stress_landing_p995_gp_mpa"] <= 15.0, m
-    # Mesh refinement on conforming linear-elastic exact-volume geometry must not inflate k upward when refining 2.5->2.0!
-    assert m20["stiffness_n_per_mm"] <= m25["stiffness_n_per_mm"], (m25["stiffness_n_per_mm"], m20["stiffness_n_per_mm"])
+    # Non-nested voxel meshes at h=2.5 vs h=2.0 mm must stay within a tight mesh-refinement band (OPUS-R3-8).
+    k_lo, k_hi = sorted((m20["stiffness_n_per_mm"], m25["stiffness_n_per_mm"]))
+    assert k_hi / k_lo <= 1.30, (m25["stiffness_n_per_mm"], m20["stiffness_n_per_mm"])
+    c_lo, c_hi = sorted((m20["boss_drum_collapse_landing_mm"], m25["boss_drum_collapse_landing_mm"]))
+    assert c_hi / c_lo <= 1.30, (m25["boss_drum_collapse_landing_mm"], m20["boss_drum_collapse_landing_mm"])
     assert abs(m20["vox_vol_ratio"] - 1.0) <= 0.03, m20
 
     # 6. 3D pitch-rope clearance check in design_checks() + plane_clearances() covering low cheeks & outboard webs (CARBON-R2-2).
@@ -648,7 +652,12 @@ def test_docs_parity_calibration_wiring_safety_perception_readme_decisions():
     m_mode = re.search(r"Settings\.\*\*\s+(\w+)\s+distance mode", per_md)
     assert m_mode and m_mode.group(1).lower() == P.TOF_DISTANCE_MODE.lower(), (m_mode, P.TOF_DISTANCE_MODE)
     assert "135 cm" in per_md and "73 cm" in per_md
-    assert "Short distance mode" in dec_md and "135 cm" in dec_md
+    assert "88% white" in per_md and "100 ms" in per_md and "unmeasured" in per_md
+    assert "Short distance mode" in dec_md and "135 cm" in dec_md and "88% white" in dec_md
+    assert "88% white" in cal_md and "asphalt" in cal_md and "60 s" in cal_md
+    # OPUS-R3-7: calibration.md must not make contradictory "ends with" claims for the 1 Hz USB status line.
+    assert "ends with\n   `, fsr" not in cal_md and "ends with `follow peak" not in cal_md
+    assert "includes" in cal_md and ", fsr <FL> <FR> <BL> <BR>" in cal_md and "follow peak" in cal_md
 
     # Council R1 OPUS-R1-2: governing decisions (D17, D24, D59) and docs/spec.md must agree on ToF timing
     # (33 ms / 40 ms Short mode, with latency/stop-distance & ambient-light justification in D59) and PITCH_SHAFT_L.
