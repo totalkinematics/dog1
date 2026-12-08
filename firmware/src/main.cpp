@@ -66,7 +66,7 @@ constexpr uint32_t kTofPollMs = 4u;
 constexpr uint32_t kVbusStaleMs = 2000u;  // 4 missed 2 Hz Get_Vbus replies -> fail-safe battery_low (D45)
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 // Teensy 4.1 Serial1 defaults to 64 B RX/TX rings, smaller than worst-case 74 B SLIP command
-// or 80 B SLIP telemetry frames (w4-dog1-fw-main M8). Expand both >= 256 B before begin().
+// or 86 B SLIP telemetry frames (w4-dog1-fw-main M8, OPUS-R26-1). Expand both >= 256 B before begin().
 uint8_t gLinkRxBuf[256];
 uint8_t gLinkTxBuf[256];
 
@@ -79,6 +79,17 @@ lk::SlipDecoder gRx;
 lk::Command gCmd{};
 Mode gMode = Mode::Idle;
 uint8_t gTxSeq = 0;
+// Causal command/sync ack tracking (OPUS-R26-1): gRx* are stamped on receipt; gApplied* advance only
+// after gSupervisor.update() + syncMode() with !gSupervisor.armPending() so telemetry never reports
+// Idle with an ack for an arm request that has not yet been decided by the supervisor.
+uint8_t gRxCmdSeq = 0;
+bool gRxCmdValid = false;
+uint8_t gAppliedCmdSeq = 0;
+bool gAppliedCmdValid = false;
+uint8_t gRxSyncSeq = 0;
+bool gRxSyncValid = false;
+uint8_t gAppliedSyncSeq = 0;
+bool gAppliedSyncValid = false;
 uint32_t gRejected = 0;
 bool gSelfTestOk = false;
 dog1::Balance gBalance;
@@ -261,11 +272,19 @@ void readLink(uint32_t now_ms) {
   for (uint16_t n = 0; n < kLinkBytesPerPass && Serial1.available() > 0; ++n) {
     const int b = Serial1.read();
     if (b < 0) break;
+    if (!gRx.feed(static_cast<uint8_t>(b))) continue;
     lk::Command c{};
-    if (gRx.feed(static_cast<uint8_t>(b)) && lk::decodeCommand(gRx.data(), gRx.size(), c)) {
+    lk::Sync s{};
+    if (lk::decodeCommand(gRx.data(), gRx.size(), c)) {
       gCmd = c;
+      gRxCmdSeq = c.seq;
+      gRxCmdValid = true;
       gSupervisor.onCommand(now_ms, (c.flags & lk::kFlagEnable) != 0, (c.flags & lk::kFlagResume) != 0);
       if (c.flags & lk::kFlagClearFault) gSupervisor.requestClearFault(now_ms);
+    } else if (lk::decodeSync(gRx.data(), gRx.size(), s)) {
+      // Side-effect-free causal barrier: never touches gSupervisor, gCmd, or actuator state (OPUS-R26-1).
+      gRxSyncSeq = s.seq;
+      gRxSyncValid = true;
     }
   }
 }
@@ -389,6 +408,10 @@ void sendTelemetry(uint32_t now_ms) {
     status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
   dog1::fillSensorTelemetry(t, status, imuFresh(now_ms), gRoll, gPitchUp, gObstacle, gRangeMm, now_ms);
   dog1::fillJointTelemetry(gJoint, now_ms, t.joint_mrad);
+  t.ack_flags = static_cast<uint8_t>((gAppliedCmdValid ? lk::kAckCmdValid : 0u) |
+                                     (gAppliedSyncValid ? lk::kAckSyncValid : 0u));
+  t.cmd_ack = gAppliedCmdValid ? gAppliedCmdSeq : 0u;
+  t.sync_ack = gAppliedSyncValid ? gAppliedSyncSeq : 0u;
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeTelemetry(t, buf, sizeof(buf));
   if (n > 0) Serial1.write(buf, n);
@@ -492,7 +515,7 @@ bool linkSelfTest() {
   c.gait = lk::GaitMode::Trot;
   c.vx_mm_s = -300;
   c.joint_mrad[11] = -1234;
-  uint8_t buf[2 * (lk::kCommandLen + 2) + 2];
+  uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeCommand(c, buf, sizeof(buf));
   lk::SlipDecoder d;
   lk::Command o{};
@@ -500,7 +523,26 @@ bool linkSelfTest() {
   for (size_t i = 0; i < n; ++i) {
     if (d.feed(buf[i]) && lk::decodeCommand(d.data(), d.size(), o)) got = true;
   }
+  lk::Sync s{42u};
+  const size_t sn = lk::encodeSync(s, buf, sizeof(buf));
+  lk::Sync so{};
+  bool gotSync = false;
+  for (size_t i = 0; i < sn; ++i) {
+    if (d.feed(buf[i]) && lk::decodeSync(d.data(), d.size(), so)) gotSync = true;
+  }
+  lk::Telemetry t{};
+  t.seq = 9u;
+  t.ack_flags = static_cast<uint8_t>(lk::kAckCmdValid | lk::kAckSyncValid);
+  t.cmd_ack = 7u;
+  t.sync_ack = 42u;
+  const size_t tn = lk::encodeTelemetry(t, buf, sizeof(buf));
+  lk::Telemetry to{};
+  bool gotTel = false;
+  for (size_t i = 0; i < tn; ++i) {
+    if (d.feed(buf[i]) && lk::decodeTelemetry(d.data(), d.size(), to)) gotTel = true;
+  }
   return got && o.seq == 7 && o.gait == lk::GaitMode::Trot && o.vx_mm_s == -300 && o.joint_mrad[11] == -1234 &&
+         gotSync && so.seq == 42u && gotTel && to.ack_flags == t.ack_flags && to.cmd_ack == 7u && to.sync_ack == 42u &&
          lk::toMrad(NAN) == lk::kNoReadingMrad && lk::toMrad(-100.0f) == lk::kMradMin;
 }
 
@@ -563,6 +605,16 @@ void loop() {
     checkMotion(nowMs);
     (void)gSupervisor.update(nowMs);
     syncMode(nowMs);
+    if (!gSupervisor.armPending()) {
+      if (gRxCmdValid) {
+        gAppliedCmdSeq = gRxCmdSeq;
+        gAppliedCmdValid = true;
+      }
+      if (gRxSyncValid) {
+        gAppliedSyncSeq = gRxSyncSeq;
+        gAppliedSyncValid = true;
+      }
+    }
     senseTick(nowMs);
     if (gMode == Mode::Active) controlTick(nowMs);
   }

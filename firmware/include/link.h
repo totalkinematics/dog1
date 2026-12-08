@@ -8,7 +8,9 @@
 //   0 type 0x01 | 1 seq | 2 flags (bit0 enable, bit1 clear fault, bit2 resume holding) | 3 gait
 //   (0 stand, 1 trot, 2 joint) | 4 vx mm/s i16 | 6 vy mm/s i16 | 8 wz mrad/s i16
 //   | 10..33 12 x joint target mrad i16, CAN node order (joint mode only)
-// Telemetry (Teensy -> Pi), 37 bytes + CRC:
+// Sync (Pi -> Teensy), 2 bytes + CRC (side-effect-free causal barrier; OPUS-R26-1):
+//   0 type 0x02 | 1 seq
+// Telemetry (Teensy -> Pi), 40 bytes + CRC:
 //   0 type 0x81 | 1 seq | 2 mode | 3 fault | 4 fault node | 5 gait | 6 status
 //   (bit0 obstacle stop, bits1-4 contact FL FR BL BR, bit5 self-test ok,
 //   bit6 battery low, bit7 IMU data stale)
@@ -19,6 +21,9 @@
 //   | 13..36 12 x joint position mrad i16 (INT16_MIN = -32768 reserved as "no reading"
 //   for unheard/silent/lost-turn drivers or non-finite values; real readings clamp to
 //   [-32767, 32767]; OPUS-R8-2)
+//   | 37 ack_flags (bit0 cmd_ack valid, bit1 sync_ack valid; 0 at boot so Teensy reboots
+//   are unambiguous; OPUS-R26-1) | 38 cmd_ack (seq of last applied Command)
+//   | 39 sync_ack (seq of last applied Sync)
 #pragma once
 
 #include <stddef.h>
@@ -32,11 +37,16 @@ constexpr uint8_t kEsc = 0xDB;
 constexpr uint8_t kEscEnd = 0xDC;
 constexpr uint8_t kEscEsc = 0xDD;
 constexpr uint8_t kTypeCommand = 0x01;
+constexpr uint8_t kTypeSync = 0x02;
 constexpr uint8_t kTypeTelemetry = 0x81;
 constexpr size_t kJointCount = 12;
 constexpr size_t kCommandLen = 34;
-constexpr size_t kTelemetryLen = 37;
+constexpr size_t kSyncLen = 2;
+constexpr size_t kTelemetryLen = 40;
 constexpr size_t kMaxPacket = 64;  // unframed, CRC included
+
+constexpr uint8_t kAckCmdValid = 0x01;
+constexpr uint8_t kAckSyncValid = 0x02;
 
 constexpr uint8_t kFlagEnable = 0x01;
 constexpr uint8_t kFlagClearFault = 0x02;
@@ -70,6 +80,10 @@ struct Command {
   int16_t joint_mrad[kJointCount];
 };
 
+struct Sync {
+  uint8_t seq;
+};
+
 struct Telemetry {
   uint8_t seq;
   uint8_t mode;
@@ -81,16 +95,21 @@ struct Telemetry {
   int16_t pitch_mrad;
   uint16_t range_mm;
   int16_t joint_mrad[kJointCount];
+  uint8_t ack_flags;
+  uint8_t cmd_ack;
+  uint8_t sync_ack;
 };
 
 uint16_t crc16(const uint8_t* p, size_t n);
 
 // Write a SLIP-framed packet into out; returns its length, or 0 if cap is too small.
 size_t encodeCommand(const Command& c, uint8_t* out, size_t cap);
+size_t encodeSync(const Sync& s, uint8_t* out, size_t cap);
 size_t encodeTelemetry(const Telemetry& t, uint8_t* out, size_t cap);
 
 // Decode an unframed packet (CRC included). False on wrong type, length, CRC or field.
 bool decodeCommand(const uint8_t* p, size_t n, Command& c);
+bool decodeSync(const uint8_t* p, size_t n, Sync& s);
 bool decodeTelemetry(const uint8_t* p, size_t n, Telemetry& t);
 
 // Byte-at-a-time SLIP decoder. feed() returns true when a complete, non-empty,

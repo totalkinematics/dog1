@@ -1608,3 +1608,149 @@ def test_r26_camera_subnormal_and_ultra_low_fps_handling():
         assert src._thread is None or not src._thread.is_alive()
     assert len(published) >= 1 and published[0][:2] == b"\xff\xd8"
 
+
+
+def test_r27_pi_bridge_cmd_ack_sync_ack_roundtrip_and_isolation():
+    """Council R27 (OPUS-R26-1): Pi Bridge maps client command seq -> D23 Command.seq -> cmd_ack
+    and client sync seq -> D23 Sync.seq -> sync_ack cleanly, resets across Teensy reboot / driver
+    takeover / disconnect, ignores viewer sync probes, rejects malformed seq/sync without
+    disconnecting, and handles 8-bit UART seq wraparound (> 260 commands) without collision."""
+    from dog1_pi.link import ACK_CMD_VALID, ACK_SYNC_VALID, Sync
+    from websockets.asyncio.client import connect
+
+    def drain(fd):
+        out = b""
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except (BlockingIOError, OSError):
+                return out
+            if not chunk:
+                return out
+            out += chunk
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        fd = open_serial(os.ttyname(slave), P.LINK_BAUD)
+        bridge = Bridge(LatestFrame(loop), fd, {"robot": "dog1", "source": "pty"})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        url = f"ws://127.0.0.1:{port}/control"
+        try:
+            async with connect(url) as c1, connect(url) as c2:
+                assert json.loads(await c1.recv())["driver"] is True
+                assert json.loads(await c2.recv())["driver"] is False
+
+                # (1) Boot telemetry (ack_flags == 0) emits ack: None, sync_ack: None.
+                os.write(master, Telemetry(1, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, 0, 0, 0).encode())
+                m1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                m2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert m1["ack"] is None and m1["sync_ack"] is None
+                assert m2["ack"] is None and m2["sync_ack"] is None
+
+                # (2) Foreign/pre-session ack_flags=ACK_CMD_VALID with unissued uart_seq emits ack: None.
+                os.write(master, Telemetry(2, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, 200, 0).encode())
+                m1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                await asyncio.wait_for(c2.recv(), 2.0)
+                assert m1["ack"] is None and m1["sync_ack"] is None
+
+                # (3) Driver command with client seq=1 -> D23 Command(seq=0) -> cmd_ack=0 translates to ack=1.
+                await c1.send(json.dumps({"type": "command", "seq": 1, "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.05)
+                pkts = SlipDecoder().feed(drain(master))
+                assert len(pkts) == 1
+                cmd0 = Command.decode(pkts[0])
+                assert cmd0 is not None and cmd0.seq == 0
+                os.write(master, Telemetry(3, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, 0, 0).encode())
+                m1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                await asyncio.wait_for(c2.recv(), 2.0)
+                assert m1["ack"] == 1 and m1["sync_ack"] is None
+
+                # (4) Driver sync probe -> D23 Sync(seq=0) without incrementing stats["commands"].
+                cmds_before = bridge.stats["commands"]
+                await c1.send(json.dumps({"type": "sync", "seq": 1}))
+                await asyncio.sleep(0.05)
+                pkts = SlipDecoder().feed(drain(master))
+                assert len(pkts) == 1
+                syn0 = Sync.decode(pkts[0])
+                assert syn0 is not None and syn0.seq == 0
+                assert bridge.stats["commands"] == cmds_before
+                os.write(master, Telemetry(4, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                           ACK_CMD_VALID | ACK_SYNC_VALID, 0, 0).encode())
+                m1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                await asyncio.wait_for(c2.recv(), 2.0)
+                assert m1["ack"] == 1 and m1["sync_ack"] == 1
+
+                # (5) Teensy reboot clears ack_flags to 0 -> ack and sync_ack both drop to None immediately.
+                os.write(master, Telemetry(0, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, 0, 0, 0).encode())
+                m1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                await asyncio.wait_for(c2.recv(), 2.0)
+                assert m1["ack"] is None and m1["sync_ack"] is None
+
+                # (6) Viewer sync is ignored (no PTY write, no takeover); malformed seq/sync rejected safely.
+                rej_before = bridge.stats["rejected"]
+                await c2.send(json.dumps({"type": "sync", "seq": 5}))
+                for bad in (
+                    {"type": "sync"},
+                    {"type": "sync", "seq": 0},
+                    {"type": "sync", "seq": True},
+                    {"type": "command", "seq": 0, "enable": False},
+                    {"type": "command", "seq": -1, "enable": False},
+                    {"type": "command", "seq": True, "enable": False},
+                    {"type": "command", "seq": 10**400, "enable": False},
+                ):
+                    await c1.send(json.dumps(bad))
+                await asyncio.sleep(0.05)
+                assert drain(master) == b""
+                assert bridge.stats["rejected"] == rej_before + 7
+                assert bridge.driver is not None
+
+                # (7) 8-bit UART wraparound across > 260 commands: repeated old uart_ack never jumps
+                #     prematurely to wrapped client_seq, and wrapped uart_ack resolves accurately!
+                dec = SlipDecoder()
+                last_uart = 0
+                for cseq in range(2, 265):
+                    await c1.send(json.dumps({"type": "command", "seq": cseq, "enable": (cseq % 2 == 0)}))
+                    if cseq % 20 == 0 or cseq == 264:
+                        await asyncio.sleep(0.02)
+                        for p in dec.feed(drain(master)):
+                            dc = Command.decode(p)
+                            if dc is not None:
+                                last_uart = dc.seq
+                        os.write(master, Telemetry(cseq & 0xFF, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                                   ACK_CMD_VALID, last_uart, 0).encode())
+                        m1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                        await asyncio.wait_for(c2.recv(), 2.0)
+                        assert m1["ack"] == cseq, (cseq, last_uart, m1["ack"])
+
+                # (8) Viewer takeover resets ack map so old driver's uart_ack never bleeds into new driver.
+                await c2.send(json.dumps({"type": "command", "seq": 10, "enable": False}))
+                h1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                h2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert h1["driver"] is False and h2["driver"] is True
+                await asyncio.sleep(0.05)
+                take_pkts = [Command.decode(p) for p in SlipDecoder().feed(drain(master))]
+                assert len(take_pkts) == 1 and take_pkts[0] is not None
+                # Old driver's last_uart echo must yield ack: None (not 264 or 10)!
+                os.write(master, Telemetry(99, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                           ACK_CMD_VALID, last_uart, 0).encode())
+                m2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                await asyncio.wait_for(c1.recv(), 2.0)
+                assert m2["ack"] is None
+                # New driver's takeover command uart_seq resolves to 10!
+                os.write(master, Telemetry(100, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12,
+                                           ACK_CMD_VALID, take_pkts[0].seq, 0).encode())
+                m2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                await asyncio.wait_for(c1.recv(), 2.0)
+                assert m2["ack"] == 10
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+            for f in (master, slave):
+                os.close(f)
+
+    asyncio.run(body())

@@ -36,8 +36,9 @@ import numpy as np  # noqa: E402
 from cad import parameters as P  # noqa: E402
 from dog1_pi.camera import LatestFrame  # noqa: E402
 from dog1_pi.link import (  # noqa: E402
-    FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME, STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
-    Command, GaitMode, SlipDecoder, Telemetry, to_mrad,
+    ACK_CMD_VALID, ACK_SYNC_VALID, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME,
+    STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
+    Command, GaitMode, SlipDecoder, Sync, Telemetry, to_mrad,
 )
 from dog1_pi.server import Bridge, start_server  # noqa: E402
 from sim import firmware_lib as fw  # noqa: E402
@@ -157,6 +158,14 @@ class SimRobot(threading.Thread):
         self.tel_period_ms = 1000 // int(P.TELEMETRY_RATE_HZ)
         self.next_tel_ms = 0
         self.seq = 0
+        self.rx_cmd_seq = 0
+        self.rx_cmd_valid = False
+        self.applied_cmd_seq = 0
+        self.applied_cmd_valid = False
+        self.rx_sync_seq = 0
+        self.rx_sync_valid = False
+        self.applied_sync_seq = 0
+        self.applied_sync_valid = False
 
     def _loop(self) -> None:
         t0 = time.monotonic()
@@ -189,13 +198,20 @@ class SimRobot(threading.Thread):
             return
         for packet in self.dec.feed(chunk):
             c = Command.decode(packet)
-            if c is None:
+            if c is not None:
+                self.cmd = c
+                self.rx_cmd_seq = c.seq
+                self.rx_cmd_valid = True
+                self.stats["commands"] += 1
+                self.sup.command(now, bool(c.flags & FLAG_ENABLE), bool(c.flags & FLAG_RESUME))
+                if c.flags & FLAG_CLEAR_FAULT:
+                    self.sup.clear_fault(now)
                 continue
-            self.cmd = c
-            self.stats["commands"] += 1
-            self.sup.command(now, bool(c.flags & FLAG_ENABLE), bool(c.flags & FLAG_RESUME))
-            if c.flags & FLAG_CLEAR_FAULT:
-                self.sup.clear_fault(now)
+            s = Sync.decode(packet)
+            if s is not None:
+                # Side-effect-free causal barrier: never touches Supervisor, cmd, or actuators (OPUS-R26-1).
+                self.rx_sync_seq = s.seq
+                self.rx_sync_valid = True
 
     def _capture_targets(self) -> None:
         """As the firmware's captureTargets(): hold measured joint angles on arming."""
@@ -231,6 +247,13 @@ class SimRobot(threading.Thread):
                 self.settling = True  # from Idle or Holding: settle at ARM_SPEED_MAX_RAD_S (D44)
                 self.ctl.gait.reset()  # as the firmware does on every entry to Active
             self.mode = mode
+        if not self.sup.arm_pending():
+            if self.rx_cmd_valid:
+                self.applied_cmd_seq = self.rx_cmd_seq
+                self.applied_cmd_valid = True
+            if self.rx_sync_valid:
+                self.applied_sync_seq = self.rx_sync_seq
+                self.applied_sync_valid = True
         if mode == MODE_ACTIVE and self.sup.closed_loop_confirmed():  # as controlTick: nothing moves before (dog1-code-1 F2)
             c = self.cmd
             joint_mode = c.gait == GaitMode.JOINT
@@ -282,10 +305,17 @@ class SimRobot(threading.Thread):
             if math.isfinite(ctl.range_mm) and ctl.range_mm > 0.0
             else 0
         )
+        ack_flags = (
+            (ACK_CMD_VALID if self.applied_cmd_valid else 0)
+            | (ACK_SYNC_VALID if self.applied_sync_valid else 0)
+        )
         t = Telemetry(self.seq, self.mode, self.sup.fault(), self.sup.fault_node(), int(self.cmd.gait), status,
                       to_mrad(ctl.roll), to_mrad(ctl.pitch_up),
                       range_mm,
-                      tuple(to_mrad(float(d.qpos[a])) for a in self.qadr))
+                      tuple(to_mrad(float(d.qpos[a])) for a in self.qadr),
+                      ack_flags,
+                      self.applied_cmd_seq if self.applied_cmd_valid else 0,
+                      self.applied_sync_seq if self.applied_sync_valid else 0)
         self.seq = (self.seq + 1) & 0xFF
         try:
             self.link.send(t.encode())

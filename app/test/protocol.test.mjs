@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, armPoseBand, buildCommand, driveFromGamepad, driveFromKeys,
-  gamepadActive, jointPoseAllowed, parseMessage,
+  ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, armPoseBand, buildCommand, buildSync, driveFromGamepad,
+  driveFromKeys, gamepadActive, jointPoseAllowed, parseMessage,
 } from "../src/protocol.js";
 import { RobotLink } from "../src/robot.js";
 
@@ -530,5 +530,50 @@ test("OPUS-R18-1 (J1): RobotLink demotion stops command timer and interval guard
     globalThis.WebSocket = savedWS;
     globalThis.setInterval = savedSetInterval;
     globalThis.clearInterval = savedClearInterval;
+  }
+});
+
+
+test("OPUS-R26-1: buildCommand optional seq, buildSync, and RobotLink.sendSync driver-only barrier", () => {
+  assert.equal("seq" in buildCommand(L, { enable: false, gait: "stand" }), false);
+  assert.equal("seq" in buildCommand(L, { seq: 0, enable: false }), false);
+  assert.equal("seq" in buildCommand(L, { seq: -5, enable: false }), false);
+  assert.equal("seq" in buildCommand(L, { seq: 1.5, enable: false }), false);
+  assert.equal(buildCommand(L, { seq: 42, enable: true }).seq, 42);
+  assert.deepEqual(buildSync(7), { type: "sync", seq: 7 });
+
+  const sent = [];
+  class FakeWS extends EventTarget {
+    static OPEN = 1;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 1;
+      FakeWS.all.push(this);
+    }
+    close() { this.readyState = 3; }
+    send(data) { sent.push(JSON.parse(data)); }
+  }
+  FakeWS.all = [];
+  const saved = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWS;
+  const link = new RobotLink("ws://robot", () => null, 50);
+  try {
+    link.connect();
+    const ctrl = FakeWS.all[0];
+    // Non-driver cannot send sync.
+    ctrl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: false }) }));
+    assert.equal(link.sendSync(1), false);
+    assert.equal(sent.length, 0);
+    // Driver can send sync without incrementing link.sent (command counter).
+    ctrl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true }) }));
+    assert.equal(link.sendSync(0), false);
+    assert.equal(link.sendSync(1), true);
+    assert.equal(link.sent, 0);
+    assert.equal(link.syncSent, 1);
+    assert.deepEqual(sent, [{ type: "sync", seq: 1 }]);
+  } finally {
+    link.close();
+    globalThis.WebSocket = saved;
   }
 });

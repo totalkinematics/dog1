@@ -1088,12 +1088,19 @@ int main() {
   c.seq = 7; c.flags = 3; c.gait = GaitMode::Trot; c.vx_mm_s = -300; c.vy_mm_s = 120; c.wz_mrad_s = -450;
   for (int i = 0; i < 12; ++i) c.joint_mrad[i] = static_cast<int16_t>(i * 100 - 600);
   c.joint_mrad[3] = 0xC0; c.joint_mrad[4] = 0xDB;
+  Sync s{0xC0};
+  Sync s2{0xDB};
   Telemetry t{};
   t.seq = 200; t.mode = 2; t.fault = 1; t.fault_node = 11; t.gait = 1; t.status = 0x2B;
   t.roll_mrad = -123; t.pitch_mrad = 456; t.range_mm = 0xC0DB;
   for (int i = 0; i < 12; ++i) t.joint_mrad[i] = static_cast<int16_t>(-50 * i);
+  t.ack_flags = static_cast<uint8_t>(kAckCmdValid | kAckSyncValid);
+  t.cmd_ack = 0xC0;
+  t.sync_ack = 0xDB;
   uint8_t buf[128];
   hex(buf, encodeCommand(c, buf, sizeof buf));
+  hex(buf, encodeSync(s, buf, sizeof buf));
+  hex(buf, encodeSync(s2, buf, sizeof buf));
   hex(buf, encodeTelemetry(t, buf, sizeof buf));
   return 0;
 }
@@ -1101,7 +1108,7 @@ int main() {
 
 
 def test_link_codec_matches_cpp(tmp_path):
-    from dog1_pi.link import Command, GaitMode, SlipDecoder, Telemetry, crc16
+    from dog1_pi.link import ACK_CMD_VALID, ACK_SYNC_VALID, Command, GaitMode, SlipDecoder, Sync, Telemetry, crc16
 
     assert crc16(b"123456789") == 0x29B1
     src, exe = tmp_path / "x.cpp", tmp_path / "x"
@@ -1113,11 +1120,22 @@ def test_link_codec_matches_cpp(tmp_path):
     j = [i * 100 - 600 for i in range(12)]
     j[3], j[4] = 0xC0, 0xDB
     cmd = Command(7, 3, GaitMode.TROT, -300, 120, -450, tuple(j))
-    tel = Telemetry(200, 2, 1, 11, 1, 0x2B, -123, 456, 0xC0DB, tuple(-50 * i for i in range(12)))
+    syn1 = Sync(0xC0)
+    syn2 = Sync(0xDB)
+    tel = Telemetry(200, 2, 1, 11, 1, 0x2B, -123, 456, 0xC0DB, tuple(-50 * i for i in range(12)),
+                    ACK_CMD_VALID | ACK_SYNC_VALID, 0xC0, 0xDB)
     assert cmd.encode().hex() == out[0]
-    assert tel.encode().hex() == out[1]
-    pk = SlipDecoder().feed(bytes.fromhex(out[0]) + bytes.fromhex(out[1]))
-    assert Command.decode(pk[0]) == cmd and Telemetry.decode(pk[1]) == tel
+    assert syn1.encode().hex() == out[1]
+    assert syn2.encode().hex() == out[2]
+    assert tel.encode().hex() == out[3]
+    pk = SlipDecoder().feed(b"".join(bytes.fromhex(h) for h in out))
+    assert Command.decode(pk[0]) == cmd
+    assert Sync.decode(pk[1]) == syn1 and Sync.decode(pk[2]) == syn2
+    assert Telemetry.decode(pk[3]) == tel
+    assert Sync.decode(pk[0]) is None and Command.decode(pk[1]) is None
+    bad_sync = bytearray(pk[1])
+    bad_sync[-1] ^= 0x01
+    assert Sync.decode(bytes(bad_sync)) is None
 
 def _trot_joints(vx: float, secs: float = 4.0) -> np.ndarray:
     """The firmware gait's joint targets at 1 ms, after a second to get going: [t, leg, joint]."""
@@ -1204,7 +1222,7 @@ def test_tilt_and_following_error_fault_after_their_hold_time():
     s = armed()
     big = P.FOLLOW_ERROR_MAX_RAD + 0.05
     assert run(s, 5, 5 + int(P.FOLLOW_ERROR_MS) - 20, follow=big, node=7) == 1
-    assert run(s, 600, 700) == 1
+    assert run(s, 85, 700) == 1
     assert run(s, 700, 700 + int(P.FOLLOW_ERROR_MS) + 20, follow=big, node=7) == 3
     assert (s.fault(), s.fault_node()) == (5, 7)
 
@@ -2432,3 +2450,120 @@ def test_supervisor_command_silence_relatches_rising_edges_in_idle_and_holding()
     assert sh3.update(t) == 2, "NEON-R24-2: lone resume=True right after entering Holding must stay Holding"
 
 
+
+def test_r27_supervisor_active_command_timeout_before_update_and_arm_pending():
+    """Council R27 (NEON-R26-2 + OPUS-R26-1):
+    (1) In Mode::Active, a returning enable=True command arriving at dt >= COMMAND_TIMEOUT_MS
+        (300 ms and 1000 ms, plus uint32 wrap) BEFORE update() MUST latch command_timed_out_
+        and transition Active -> Holding (requiring a fresh resume edge), never silently refreshing
+        the watchdog!
+    (2) An explicit enable=False Disarm arriving at dt == 300 ms or 1000 ms BEFORE update()
+        (even after an enable=True in the same pass) MUST still transition straight to Mode::Idle.
+    (3) Control check: dt == COMMAND_TIMEOUT_MS - 1 (299 ms) with enable=True stays Active.
+    (4) Supervisor::armPending() is True while an Idle arm request is deferred waiting on
+        post-clear driver heartbeats, and False once resolved or cancelled.
+    (5) main.cpp decodes Sync without touching gSupervisor and promotes gAppliedCmdSeq/gAppliedSyncSeq
+        only after gSupervisor.update(nowMs); syncMode(nowMs); with !gSupervisor.armPending()."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, state=fw.AXIS_CLOSED_LOOP, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err, state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    def arm_active(base_t=100):
+        s = fw.Supervisor(timeout, feedback)
+        healthy(s, base_t, fw.AXIS_IDLE)
+        s.command(base_t, False, False)
+        assert s.update(base_t) == 0
+        t1 = (base_t + 20) & 0xFFFFFFFF
+        healthy(s, t1, fw.AXIS_IDLE)
+        s.command(t1, True, False)
+        assert s.update(t1) == 1
+        healthy(s, t1, fw.AXIS_CLOSED_LOOP)
+        assert s.update(t1) == 1
+        return s, t1
+
+    # (1) Active + enable=True at dt == 300 ms and dt == 1000 ms BEFORE update() -> Holding (2),
+    #     and requires a fresh resume: false -> true edge to return to Active!
+    for base_t in (100, (0xFFFFFFFF - 150)):
+        for dt in (timeout, 1000):
+            s, t_last = arm_active(base_t)
+            t_ret = (t_last + dt) & 0xFFFFFFFF
+            healthy(s, t_ret, fw.AXIS_CLOSED_LOOP)
+            s.command(t_ret, True, False)
+            assert s.update(t_ret) == 2, f"NEON-R26-2: Active->Holding bypassed at base={base_t}, dt={dt}"
+            # Lone resume=True immediately after entering Holding must NOT leave Holding!
+            t_next = (t_ret + 10) & 0xFFFFFFFF
+            healthy(s, t_next, fw.AXIS_CLOSED_LOOP)
+            s.command(t_next, True, True)
+            assert s.update(t_next) == 2
+            # Fresh resume: false -> true leaves Holding -> Active cleanly.
+            t_f = (t_next + 10) & 0xFFFFFFFF
+            healthy(s, t_f, fw.AXIS_CLOSED_LOOP)
+            s.command(t_f, True, False)
+            assert s.update(t_f) == 2
+            t_r = (t_f + 10) & 0xFFFFFFFF
+            healthy(s, t_r, fw.AXIS_CLOSED_LOOP)
+            s.command(t_r, True, True)
+            assert s.update(t_r) == 1
+
+            # Same-pass enable=True followed by enable=True, resume=True before update() STILL enters Holding!
+            s_burst, t_last_b = arm_active(base_t)
+            t_ret_b = (t_last_b + dt) & 0xFFFFFFFF
+            healthy(s_burst, t_ret_b, fw.AXIS_CLOSED_LOOP)
+            s_burst.command(t_ret_b, True, False)
+            s_burst.command(t_ret_b, True, True)
+            assert s_burst.update(t_ret_b) == 2
+
+    # (2) Active + explicit enable=False at dt == 300 ms and 1000 ms BEFORE update() -> Idle (0).
+    for dt in (timeout, 1000):
+        s, t_last = arm_active(100)
+        t_ret = t_last + dt
+        healthy(s, t_ret, fw.AXIS_CLOSED_LOOP)
+        s.command(t_ret, False, False)
+        assert s.update(t_ret) == 0, f"explicit Disarm at dt={dt} must enter Idle"
+
+        # enable=True followed by explicit enable=False in the same pass before update() -> Idle (0).
+        s2, t_last2 = arm_active(100)
+        t_ret2 = t_last2 + dt
+        healthy(s2, t_ret2, fw.AXIS_CLOSED_LOOP)
+        s2.command(t_ret2, True, False)
+        s2.command(t_ret2, False, False)
+        assert s2.update(t_ret2) == 0
+
+    # (3) Control check: dt == COMMAND_TIMEOUT_MS - 1 (299 ms) stays Active.
+    s_ok, t_last = arm_active(100)
+    t_fresh = t_last + timeout - 1
+    healthy(s_ok, t_fresh, fw.AXIS_CLOSED_LOOP)
+    s_ok.command(t_fresh, True, False)
+    assert s_ok.update(t_fresh) == 1
+
+    # (4) armPending() stays True while deferred after Fault clear until post-clear heartbeats arrive.
+    s_p, t_p = arm_active(100)
+    assert s_p.arm_pending() is False
+    healthy(s_p, t_p + 10, fw.AXIS_IDLE, err=1)
+    assert s_p.update(t_p + 10) == 3
+    healthy(s_p, t_p + 30, fw.AXIS_IDLE, err=0x4000)
+    s_p.command(t_p + 30, False, False)
+    s_p.clear_fault(t_p + 30)
+    assert s_p.update(t_p + 30) == 0
+    s_p.command(t_p + 35, True, False)
+    for n in range(1, 13):
+        s_p.encoder(n, t_p + 35)
+    assert s_p.update(t_p + 35) == 0
+    assert s_p.arm_pending() is True, "arm request deferred on !heardSinceClear() must report armPending()"
+    healthy(s_p, t_p + 60, fw.AXIS_IDLE, err=0)
+    assert s_p.update(t_p + 60) == 1
+    assert s_p.arm_pending() is False
+
+    # (5) Pin main.cpp Sync side-effect-free wiring and post-update ack promotion.
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    read_link = main_src.split("void readLink(", 1)[1].split("\n}\n", 1)[0]
+    assert "lk::decodeSync(" in read_link
+    sync_branch = re.sub(r"//.*", "", read_link.split("lk::decodeSync(", 1)[1])
+    assert "gSupervisor" not in sync_branch and "gCmd" not in sync_branch, sync_branch
+    ctrl_block = main_src.split("if (nowUs - lastCtrl >= kCtrlPeriodUs)", 1)[1].split("if (nowMs - lastTof", 1)[0]
+    assert ctrl_block.index("gSupervisor.update(nowMs);") < ctrl_block.index("syncMode(nowMs);") < ctrl_block.index("if (!gSupervisor.armPending())"), ctrl_block

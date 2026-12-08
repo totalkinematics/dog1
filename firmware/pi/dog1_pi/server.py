@@ -33,13 +33,18 @@ from websockets.exceptions import ConnectionClosed
 
 from . import config
 from .camera import LatestFrame
-from .link import FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME, SlipDecoder, Telemetry
-from .protocol import command_from_json
+from .link import (
+    ACK_CMD_VALID, ACK_SYNC_VALID, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME,
+    SlipDecoder, Sync, Telemetry,
+)
+from .protocol import command_from_json, command_seq_from_json, sync_seq_from_json
 
 log = logging.getLogger("dog1_pi")
 
 
 TX_MAX = 32          # queued commands; only alternating flags can fill it, and the newest is always kept
+_SYNC_TX_KEY = -1    # distinct from Command flags (0..7) so Sync never collapses with Command
+_ACK_WINDOW_MAX = 255  # < 256 so every in-flight 8-bit UART seq in a tracking deque is unique
 RECONNECT_MAX_S = 5.0
 DEMOTED_GRACE_S = 0.5  # ten command periods: a demoted app stops sending once its hello arrives
 # Below websockets' 32 KiB write_limit so telemetry never triggers pause_writing() and keepalive pings
@@ -121,6 +126,13 @@ class Bridge:
         self.controls: set[ServerConnection] = set()
         self.driver: ServerConnection | None = None
         self.seq = 0
+        self.sync_seq = 0
+        self._cmd_inflight: deque[tuple[int, int | None]] = deque()
+        self._last_uart_cmd_ack: int | None = None
+        self._cmd_acked: int | None = None
+        self._sync_inflight: deque[tuple[int, int | None]] = deque()
+        self._last_uart_sync_ack: int | None = None
+        self._sync_acked: int | None = None
         self.stats = {"commands": 0, "rejected": 0, "telemetry": 0, "write_errors": 0, "collapsed": 0,
                       "link_lost": 0}
         self.reopen = reopen      # returns a new fd for the link after it is lost; None: stay down
@@ -158,7 +170,48 @@ class Bridge:
                     pass
         self.tx.clear()
         self.tx_buf.clear()
+        self._reset_acks()
         self.loop = None
+
+    def _reset_acks(self) -> None:
+        self._cmd_inflight.clear()
+        self._last_uart_cmd_ack = None
+        self._cmd_acked = None
+        self._sync_inflight.clear()
+        self._last_uart_sync_ack = None
+        self._sync_acked = None
+
+    @staticmethod
+    def _record_inflight(queue: deque[tuple[int, int | None]], uart_seq: int, client_seq: int | None) -> None:
+        while len(queue) >= _ACK_WINDOW_MAX:
+            queue.popleft()
+        queue.append((uart_seq & 0xFF, client_seq))
+
+    @staticmethod
+    def _resolve_ack(
+        valid: bool,
+        uart_ack: int,
+        queue: deque[tuple[int, int | None]],
+        last_uart: int | None,
+        acked: int | None,
+    ) -> tuple[int | None, int | None]:
+        if not valid:
+            return None, None
+        if last_uart is not None and uart_ack == last_uart:
+            return last_uart, acked
+        match_idx: int | None = None
+        for i, (u_seq, _) in enumerate(queue):
+            if u_seq == uart_ack:
+                match_idx = i
+                break
+        if match_idx is None:
+            return last_uart, acked
+        new_acked = acked
+        for _ in range(match_idx + 1):
+            _, c_seq = queue.popleft()
+            if c_seq is not None:
+                new_acked = c_seq
+        return uart_ack, new_acked
 
     def _on_serial(self) -> None:
         try:
@@ -176,7 +229,15 @@ class Bridge:
             if t is None:
                 continue
             self.stats["telemetry"] += 1
-            broadcast(self._readers(), json.dumps(t.to_json()))
+            self._last_uart_cmd_ack, self._cmd_acked = self._resolve_ack(
+                bool(t.ack_flags & ACK_CMD_VALID), t.cmd_ack,
+                self._cmd_inflight, self._last_uart_cmd_ack, self._cmd_acked,
+            )
+            self._last_uart_sync_ack, self._sync_acked = self._resolve_ack(
+                bool(t.ack_flags & ACK_SYNC_VALID), t.sync_ack,
+                self._sync_inflight, self._last_uart_sync_ack, self._sync_acked,
+            )
+            broadcast(self._readers(), json.dumps(t.to_json(ack=self._cmd_acked, sync_ack=self._sync_acked)))
 
     def _readers(self) -> list:
         """The /control clients keeping up: telemetry is not queued without bound for one that stopped reading
@@ -210,6 +271,7 @@ class Bridge:
         self._writer = False
         self.tx.clear()
         self.tx_buf.clear()
+        self._reset_acks()
         self.decoder = SlipDecoder()
         if self.reopen is not None and self.loop is not None and self._retry is None:
             self._retry = self.loop.call_later(self.reconnect_s, self._try_reopen, self.reconnect_s)
@@ -412,6 +474,7 @@ class Bridge:
         became_driver = self.driver is None
         if became_driver:
             self.driver = ws
+            self._reset_acks()
         other_viewers = list(self.controls) if became_driver and self.controls else []
         self.controls.add(ws)
         try:
@@ -425,7 +488,26 @@ class Bridge:
                     self.stats["rejected"] += 1
                     continue
                 try:
-                    cmd = command_from_json(json.loads(message), self.seq)
+                    obj = json.loads(message)
+                except (ValueError, TypeError, OverflowError, RecursionError):
+                    self.stats["rejected"] += 1
+                    continue
+                if isinstance(obj, dict) and obj.get("type") == "sync":
+                    try:
+                        client_sync_seq = sync_seq_from_json(obj)
+                    except (ValueError, TypeError, OverflowError, RecursionError):
+                        self.stats["rejected"] += 1
+                        continue
+                    if self.driver is not ws:
+                        continue  # viewers cannot send sync probes or take over via sync
+                    uart_sync_seq = self.sync_seq
+                    self.sync_seq = (self.sync_seq + 1) & 0xFF
+                    self._record_inflight(self._sync_inflight, uart_sync_seq, client_sync_seq)
+                    self._write(Sync(uart_sync_seq).encode(), _SYNC_TX_KEY)
+                    continue
+                try:
+                    cmd = command_from_json(obj, self.seq)
+                    client_cmd_seq = command_seq_from_json(obj)
                 except (ValueError, TypeError, OverflowError, RecursionError):
                     self.stats["rejected"] += 1
                     continue
@@ -436,12 +518,21 @@ class Bridge:
                     # Once the new driver arms, any demoted client's stop must take over again, or the new
                     # driver's next enable re-arms on the supervisor's edge (Neon re-check 2026-12-02, dog1-code-7 R1).
                     self._demoted.clear()
+                taking_over = viewer and not self._just_demoted(ws)
                 # Any client can stop. The stop reaches the tty before anything awaits, so a driver that stopped
                 # reading cannot hold it up (Neon re-check 2026-12-02, dog1-code-4 F2).
                 self.seq = (self.seq + 1) & 0xFF
+                if taking_over:
+                    self._reset_acks()
+                    self._record_inflight(self._cmd_inflight, cmd.seq, client_cmd_seq)
+                elif not viewer:
+                    self._record_inflight(self._cmd_inflight, cmd.seq, client_cmd_seq)
+                else:
+                    # Demoted old driver's in-flight stop reaches Teensy but must not advance current driver's ack.
+                    self._record_inflight(self._cmd_inflight, cmd.seq, None)
                 self._write(cmd.encode(), cmd.flags)
                 self.stats["commands"] += 1
-                if viewer and not self._just_demoted(ws):
+                if taking_over:
                     # The stop makes it the driver, so the old driver's next enable cannot re-arm on the edge the
                     # supervisor arms on (Neon review 2026-12-02, M25).
                     self._take_over(ws)
@@ -450,6 +541,7 @@ class Bridge:
             self._demoted.pop(ws, None)
             if self.driver is ws:
                 self.driver = None
+                self._reset_acks()
                 self._demoted.clear()  # allow a demoted client to reclaim cleanly once no driver remains (OPUS-R15-10)
                 # Do NOT auto-promote a passive viewer: its disarmed keepalive would send enable=False within
                 # 50 ms and drop an armed robot to limp Idle instead of D22 closed-loop Holding (NEON-4).

@@ -207,6 +207,7 @@ int dog1_sup_follow_peak_node(void* s) { return static_cast<dog1::Supervisor*>(s
 int dog1_sup_closed_loop_confirmed(void* s) {
   return static_cast<dog1::Supervisor*>(s)->closedLoopConfirmed() ? 1 : 0;
 }
+int dog1_sup_arm_pending(void* s) { return static_cast<dog1::Supervisor*>(s)->armPending() ? 1 : 0; }
 
 void* dog1_tx_new(unsigned int capacity, unsigned int reserve, float drain_per_ms, unsigned int target_us,
                   unsigned int encoder_us, unsigned int iq_us, unsigned int vbus_us, int nodes) {

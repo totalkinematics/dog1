@@ -247,7 +247,7 @@ export function buildCommand(limits, c) {
   const [vx, vy] = clampPlanarSpeed(c.vx, c.vy, vmax);
   const joints =
     Array.isArray(c.joints) && c.joints.length === JOINT_COUNT ? c.joints.map(finite) : new Array(JOINT_COUNT).fill(0);
-  return {
+  const cmd = {
     type: "command",
     enable: c.enable === true,
     resume: c.resume === true,
@@ -258,6 +258,13 @@ export function buildCommand(limits, c) {
     wz: clamp(finite(c.wz), -wmax, wmax),
     joints,
   };
+  if (Number.isSafeInteger(c.seq) && c.seq > 0) cmd.seq = c.seq;
+  return cmd;
+}
+
+// Side-effect-free causal barrier message (D23, D25, D32, OPUS-R26-1).
+export function buildSync(seq) {
+  return { type: "sync", seq };
 }
 
 export function parseMessage(text) {

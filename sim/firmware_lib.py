@@ -41,6 +41,7 @@ _SIGNATURES = {
     "dog1_neutral": (_i, [_i, _fp]),
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
     "dog1_sup_closed_loop_confirmed": (_i, [_v]),
+    "dog1_sup_arm_pending": (_i, [_v]),
     "dog1_tx_new": (_v, [_u, _u, _f, _u, _u, _u, _u, _i]),
     "dog1_tx_free": (None, [_v]),
     "dog1_tx_wrote": (None, [_v, _u, _i]),
@@ -385,6 +386,10 @@ class Supervisor(_Handle):
     def closed_loop_confirmed(self) -> bool:
         """Armed, every driver has reported closed loop since the arming; until then the firmware moves nothing."""
         return bool(self._lib.dog1_sup_closed_loop_confirmed(self._h))
+
+    def arm_pending(self) -> bool:
+        """True while an Idle arm request is deferred waiting for post-clear driver heartbeats."""
+        return bool(self._lib.dog1_sup_arm_pending(self._h))
 
 
 class TxPacer(_Handle):

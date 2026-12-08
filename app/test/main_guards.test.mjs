@@ -13,6 +13,7 @@ let nextTimerId = 1;
 const intervals = new Map();
 const fakeSockets = [];
 const sentControl = [];
+const sentSync = [];
 let padRaf = null;
 let fakeDoc = null;
 
@@ -122,7 +123,11 @@ class FakeWS extends EventTarget {
   }
   close() { this.readyState = 3; }
   send(data) {
-    if (this.url.includes("/control")) sentControl.push(JSON.parse(data));
+    if (this.url.includes("/control")) {
+      const msg = JSON.parse(data);
+      if (msg.type === "sync") sentSync.push(msg);
+      else sentControl.push(msg);
+    }
   }
 }
 
@@ -153,6 +158,7 @@ function tickUi() {
 
 function connectAsDriver() {
   sentControl.length = 0;
+  sentSync.length = 0;
   el("connect").dispatchEvent(new Event("click"));
   const ws = latestControlWS();
   ws.readyState = FakeWS.OPEN;
@@ -179,6 +185,8 @@ function sendTelemetry(ws, mode, extra = {}) {
       range_mm: 800,
       self_test_ok: true,
       joints: new Array(12).fill(0),
+      ack: null,
+      sync_ack: null,
       ...extra,
     }),
   }));
@@ -1219,21 +1227,23 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   assert.equal(window.dog1.arm.state, "on", "idle frames before first enable:true must not trip armConfirm");
   tickCommands(1);  // emits first enable:true -> starts armConfirm window
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  const enable1Seq = sentControl[2].seq;
+  assert.ok(Number.isSafeInteger(enable1Seq) && enable1Seq > 0, "driver command must carry monotonic seq");
 
-  // NEON-R23-1 / OPUS-R23-1 (A): A burst of 6 Idle frames at the same nowMs (elapsedMs === 0)
+  // NEON-R23-1 / OPUS-R23-1 (A): A burst of 6 pre-arm Idle frames (ack < enable1Seq) at elapsedMs === 0
   // right after enable:true must NOT disarm (no frame-count-only OR trigger).
   assert.equal(LIMITS.arm_confirm_ms, 500, "arm_confirm_ms must match COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS");
   const confirmStart = nowMs;
-  for (let i = 0; i < 6; i += 1) sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "on", "burst of 6 Idle frames at elapsedMs === 0 must not disarm");
+  for (let i = 0; i < 6; i += 1) sendTelemetry(ws, "idle", { ack: enable1Seq - 1 });
+  assert.equal(window.dog1.arm.state, "on", "burst of 6 pre-arm Idle frames at elapsedMs === 0 must not disarm");
   assert.equal(window.dog1.state.armNotice, "");
   assert.equal(el("arm").disabled, true);
 
-  // NEON-R23-1 / OPUS-R23-1 (B): Teensy reset / lost arm edge — interleave 50 ms tickCommands()
-  // (emitting enable:true) WITH 50 Hz Idle telemetry across 0..520 ms. Must stay armed through
-  // 480 ms and NEVER re-stamp armConfirm on subsequent enable:true ticks (kills Opus mutant M7),
-  // then disarm once an Idle frame arrives at elapsedMs >= arm_confirm_ms (500 ms).
+  // NEON-R23-1 / OPUS-R23-1 (B): Lagging pre-arm Idle telemetry (ack < enable1Seq) across 0..499 ms
+  // stays armed and NEVER re-stamps armConfirm.sinceAt (kills mutant M7); at +500 ms without ack >= enable1Seq,
+  // pauses safely into awaitingSync (locking #arm disabled and sending a side-effect-free sync probe!).
   sentControl.length = 0;
+  sentSync.length = 0;
   for (let dt = 10; dt <= 480; dt += 10) {
     nowMs = confirmStart + dt;
     if (dt % 50 === 0) {
@@ -1241,7 +1251,7 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
       assert.equal(sentControl[sentControl.length - 1].enable, true, `unexpected enable:false at +${dt} ms`);
     }
     if (dt % 20 === 0) {
-      sendTelemetry(ws, "idle");
+      sendTelemetry(ws, "idle", { ack: enable1Seq - 1 });
       assert.equal(window.dog1.arm.state, "on", `prematurely disarmed at +${dt} ms (< ${LIMITS.arm_confirm_ms} ms)`);
       assert.equal(window.dog1.state.armNotice, "");
     }
@@ -1249,25 +1259,35 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmStart,
     "subsequent enable:true ticks must not re-stamp armConfirm.sinceAt (M7)");
   nowMs = confirmStart + 499;
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { ack: enable1Seq - 1 });
   assert.equal(window.dog1.arm.state, "on",
-    "OPUS-R24-3: steady Idle at +499 ms (< arm_confirm_ms) must NOT disarm");
+    "OPUS-R24-3: lagging pre-arm Idle at +499 ms (< arm_confirm_ms) must NOT disarm");
   nowMs = confirmStart + 500;
-  tickCommands(1);
-  assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmStart,
-    "500 ms enable:true tick must not re-stamp armConfirm.sinceAt (M7)");
   sentControl.length = 0;
-  sendTelemetry(ws, "idle");
+  tickCommands(1);
   assert.equal(window.dog1.arm.state, "off",
-    "OPUS-R22-2 / OPUS-R23-1 / OPUS-R24-3: steady Idle at exact +500 ms (=== arm_confirm_ms) must disarm locally");
+    "OPUS-R26-1: unacked armConfirm at +500 ms must pause locally into awaitingSync");
   assert.equal(window.dog1.state.armUnconfirmed, true);
-  assert.equal(window.dog1.state.allowDisarmSend, false,
-    "OPUS-R24-1 / CARBON-R24-1: armConfirm timeout must suppress uncommanded enable:false");
-  assert.equal(el("arm").disabled, false, "OPUS-R22-2: Arm button must re-enable after unconfirmed idle");
-  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
+  assert.equal(window.dog1.state.allowDisarmSend, false);
+  assert.ok(window.dog1.state.awaitingSync !== null, "must lock behind causal awaitingSync barrier");
+  assert.equal(el("arm").disabled, true, "OPUS-R26-1: Arm must stay disabled until causal ack/sync_ack resolves");
+  assert.equal(sentControl.length, 0, "must stop streaming commands immediately on pause");
+  assert.equal(sentSync.length, 1, "must emit a side-effect-free sync probe on pause");
+  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: waiting for robot state/);
+
+  // Lagging pre-arm Idle (ack < enable1Seq, sync_ack: null) keeps #arm DISABLED and emits ZERO commands.
+  sendTelemetry(ws, "idle", { ack: enable1Seq - 1 });
+  assert.equal(el("arm").disabled, true);
   tickCommands(3);
-  assert.equal(sentControl.length, 0,
-    `OPUS-R24-1: commands emitted after unconfirmed Idle expiry: ${JSON.stringify(sentControl)}`);
+  assert.equal(sentControl.length, 0);
+
+  // Causal Idle confirmation (ack >= enable1Seq OR sync_ack >= awaitingSync.syncSeq) unlocks #arm cleanly!
+  const barrierSyncSeq = window.dog1.state.awaitingSync.syncSeq;
+  sendTelemetry(ws, "idle", { ack: null, sync_ack: barrierSyncSeq });
+  assert.equal(window.dog1.state.awaitingSync, null);
+  assert.equal(window.dog1.state.armUnconfirmed, false);
+  assert.equal(el("arm").disabled, false, "causal sync_ack + Idle must re-enable Arm");
+  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
 
   // Next Arm press clears the notice and produces a fresh rising edge [false, false, true].
   sentControl.length = 0;
@@ -1275,28 +1295,39 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   assert.doesNotMatch(el("drive-readout").textContent, /Arm not confirmed/);
   tickCommands(3);
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  const enable2Seq = sentControl[2].seq;
 
-  // OPUS-R22-2 / NEON-R23-1 / OPUS-R24-1 (C): Teensy brownout pauses telemetry >= arm_confirm_ms
-  // (500 ms), then streams steady post-reboot Idle frames (spaced 20 ms >= 15 ms). The first
-  // post-gap Idle frame waits for steady confirmation (so a post-stall burst cannot false-trip),
-  // and the second post-reboot Idle frame 20 ms later disarms cleanly without sending enable:false.
-  nowMs += LIMITS.arm_confirm_ms + 50;
-  sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "on",
-    "OPUS-R24-1: single Idle frame right after a long gap must not trip before steady confirmation");
+  // Immediate causal expiry: Idle telemetry echoing ack === enable2Seq proves Teensy processed
+  // our enable:true and stayed Idle (e.g. lost prelude), immediately disarming and re-enabling #arm!
   nowMs += 20;
-  sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "off",
-    "steady post-brownout Idle >= arm_confirm_ms must disarm locally");
-  assert.equal(window.dog1.state.allowDisarmSend, false);
+  sendTelemetry(ws, "idle", { ack: enable2Seq });
+  assert.equal(window.dog1.arm.state, "off", "causal ack >= cmdSeq with Idle must expire immediately");
+  assert.equal(window.dog1.state.armConfirm, null);
+  assert.equal(window.dog1.state.awaitingSync, null);
   assert.equal(el("arm").disabled, false);
-  assert.match(el("drive-readout").textContent, /Arm not confirmed: robot still Idle/);
+  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
 
-  // Holding arriving after an unconfirmed-Arm timeout keeps allowDisarmSend === false, shows a
-  // persistent late-stall notice (never wiping armNotice to ""), emits ZERO enable:false, and
-  // re-enables Arm so operator can resume cleanly without dropping enable.
+  // OPUS-R26-1 (C): Teensy brownout pauses telemetry >= arm_confirm_ms (500 ms), then streams
+  // post-reboot Idle (ack: null). App pauses into awaitingSync on outage, keeps #arm disabled across
+  // unacked frames, and unlocks immediately once the rebooted Teensy echoes sync_ack.
+  sentControl.length = 0;
+  sentSync.length = 0;
+  el("arm").click();
+  tickCommands(3);
+  nowMs += LIMITS.arm_confirm_ms + 50;
+  tickCommands(1);
+  assert.equal(window.dog1.arm.state, "off");
+  assert.ok(window.dog1.state.awaitingSync !== null);
+  assert.equal(el("arm").disabled, true);
+  // Pre-sync post-reboot Idle (ack: null, sync_ack: null) keeps #arm disabled.
+  sendTelemetry(ws, "idle", { ack: null, sync_ack: null });
+  assert.equal(el("arm").disabled, true);
+  // Holding arriving instead of sync_ack (robot actually armed behind stall) clears awaitingSync,
+  // keeps allowDisarmSend === false, shows persistent late-stall notice, emits ZERO enable:false,
+  // and re-enables Arm so operator can resume cleanly without dropping enable.
   sentControl.length = 0;
   sendTelemetry(ws, "holding");
+  assert.equal(window.dog1.state.awaitingSync, null);
   assert.equal(window.dog1.state.allowDisarmSend, false,
     "OPUS-R24-1 / CARBON-R24-1: Holding after unconfirmed Arm must keep allowDisarmSend false");
   assert.match(el("drive-readout").textContent, /^holding.*Arm confirmed late \(link stall\): robot Holding/);
@@ -1766,15 +1797,17 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   el("arm").click();
   for (let i = 0; i < 3; i += 1) {
     nowMs += 50;
+    sendTelemetry(ws, "idle");
     tickCommands(1);
   }
-  const confirmAt = nowMs;  // 40150
+  const confirmAt = nowMs;  // 40150 (telemetryAt === 40150)
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
   assert.equal(window.dog1.arm.state, "on");
   assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmAt);
 
   // Zero further telemetry arrives. Stay armed while elapsed < arm_confirm_ms (500 ms).
   sentControl.length = 0;
+  sentSync.length = 0;
   for (let dt = 50; dt < LIMITS.arm_confirm_ms; dt += 50) {
     nowMs = confirmAt + dt;
     tickCommands(1);
@@ -1782,8 +1815,8 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
     assert.equal(sentControl[sentControl.length - 1].enable, true);
   }
 
-  // At +arm_confirm_ms (500 ms) with stale telemetry: VERY FIRST command tick disarms locally
-  // and stops sending commands altogether (ZERO enable:true AND ZERO uncommanded enable:false)!
+  // At +arm_confirm_ms (500 ms) with stale telemetry: VERY FIRST command tick pauses locally
+  // (ZERO enable:true AND ZERO uncommanded enable:false; emits side-effect-free sync probe)!
   sentControl.length = 0;
   nowMs = confirmAt + LIMITS.arm_confirm_ms;
   tickCommands(1);
@@ -1793,8 +1826,10 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   assert.equal(window.dog1.state.armUnconfirmed, true);
   assert.equal(window.dog1.state.allowDisarmSend, false,
     "OPUS-R24-1 / CARBON-R24-1: silent Arm expiry must not emit uncommanded enable:false");
+  assert.ok(window.dog1.state.awaitingSync !== null);
   assert.equal(sentControl.length, 0,
     `NEON-R24-1 / OPUS-R24-1: commands emitted at outage expiry: ${JSON.stringify(sentControl)}`);
+  assert.equal(sentSync.length, 1, "must send causal sync probe on outage pause");
   assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: telemetry lost/);
   assert.equal(el("arm").disabled, true, "Arm must remain disabled while telemetry is still stale");
   tickCommands(4);
@@ -1806,6 +1841,7 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   assert.equal(sentControl.length, 1);
   assert.equal(sentControl[0].enable, false, "explicit Disarm must still send enable:false immediately");
   assert.equal(window.dog1.state.armUnconfirmed, false);
+  assert.equal(window.dog1.state.awaitingSync, null);
 
   // Once fresh idle telemetry returns, Arm re-enables and produces a fresh rising edge.
   nowMs += 50;
@@ -1823,16 +1859,20 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   assert.equal(window.dog1.arm.state, "off", "NEON-R24-1: everyTenth() must expire silent armConfirm");
   assert.equal(window.dog1.state.armConfirm, null);
   assert.equal(window.dog1.state.allowDisarmSend, false);
+  assert.ok(window.dog1.state.awaitingSync !== null);
   assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: telemetry lost/);
   sentControl.length = 0;
   tickCommands(2);
   assert.equal(sentControl.length, 0,
     `OPUS-R24-1: tickCommands after tickUi outage expiry emitted commands: ${JSON.stringify(sentControl)}`);
-  // Fresh idle telemetry re-enables Arm and clicking Arm runs [false, false, true] cleanly!
+  // Pre-sync Idle frame keeps allowDisarmSend false AND #arm disabled; causal sync_ack unlocks Arm!
   nowMs += 50;
   sendTelemetry(ws, "idle");
   assert.equal(window.dog1.state.allowDisarmSend, false,
-    "OPUS-R24-1: idle frame while armUnconfirmed is latched must keep allowDisarmSend false");
+    "OPUS-R24-1 / OPUS-R26-1: unacked idle frame while awaitingSync must keep allowDisarmSend false");
+  assert.equal(el("arm").disabled, true, "OPUS-R26-1: unacked idle frame must keep Arm disabled");
+  sendTelemetry(ws, "idle", { sync_ack: window.dog1.state.awaitingSync.syncSeq });
+  assert.equal(window.dog1.state.awaitingSync, null);
   assert.equal(el("arm").disabled, false);
   sentControl.length = 0;
   el("arm").click();
@@ -1861,7 +1901,7 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   // (c2) Telemetry stays fresh for ticks 1 & 2 (flipping arm.state to "on" with enable:false),
   // then turns stale right BEFORE tick 3: must still abort and NEVER emit enable:true!
   nowMs = 47000;
-  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle", { sync_ack: window.dog1.state.awaitingSync.syncSeq });
   nowMs = 47390;  // age 390 ms
   sentControl.length = 0;
   el("arm").click();
@@ -1875,12 +1915,15 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   assert.ok(sentControl.every((c) => c.enable === false),
     `NEON-R24-1: emitted enable:true after tick-2 flip on stale link: ${JSON.stringify(sentControl.map((c) => c.enable))}`);
 
-  // (d1) Holding resume prelude while allowDisarmSend === true: stale telemetry pauses locally
-  // WITHOUT sending resume:true, WITHOUT streaming blind enable:true, AND WITHOUT sending enable:false
-  // (never collapses Holding to Idle and lets Teensy's 300 ms watchdog safely hold stance; NEON-R25-2).
+  // (d1) Holding resume prelude while allowDisarmSend === true (entered Holding from Active):
+  // stale telemetry pauses locally WITHOUT sending resume:true, WITHOUT streaming blind enable:true,
+  // AND WITHOUT sending enable:false (never collapses Holding to Idle; NEON-R25-2).
   nowMs = 49000;
   const wsHold1 = connectAsDriver();
   sendTelemetry(wsHold1, "idle");
+  el("arm").click();
+  tickCommands(3);
+  sendTelemetry(wsHold1, "active");
   sendTelemetry(wsHold1, "holding");
   assert.equal(window.dog1.state.allowDisarmSend, true);
   nowMs = 49450;
@@ -1918,9 +1961,9 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
 });
 
 test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm expiry never emit enable:false or erase late-stall notice", () => {
-  // (a) [idle, idle, active] burst delivered at +550 ms after first enable:true (e.g. 470 ms stall
-  // on 100 ms RTT link, where fresh === true): burst guard ignores pre-arm Idle frames and confirms
-  // straight to arm.state === "on" with ZERO enable:false emitted!
+  // (a) [idle, idle, active] burst delivered at +450 ms (< arm_confirm_ms) confirms directly to "on";
+  //     and at +550 ms (>= arm_confirm_ms) pauses safely into awaitingSync on pre-arm Idle (0 enable:false,
+  //     #arm stays disabled across the burst) and surfaces late-stall Active without ever dropping limp!
   nowMs = 54000;
   const ws = connectAsDriver();
   sendTelemetry(ws, "idle");
@@ -1932,13 +1975,12 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   const tEnable1 = nowMs;
   sentControl.length = 0;
   nowMs = tEnable1 + 80;
-  sendTelemetry(ws, "idle");  // last pre-stall frame at +80 ms
-  // 470 ms downlink stall -> burst drains at +550 ms (gap 470 ms < 500 ms stale, elapsed 550 ms >= 500 ms).
-  nowMs = tEnable1 + 550;
+  sendTelemetry(ws, "idle");
+  // Burst at +450 ms (< 500 ms) confirms straight to "on" with zero enable:false.
+  nowMs = tEnable1 + 450;
   sendTelemetry(ws, "idle");
   sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "on",
-    "OPUS-R24-1 / CARBON-R24-1: pre-arm Idle burst at +550 ms must not disarm");
+  assert.equal(window.dog1.arm.state, "on");
   sendTelemetry(ws, "active");
   tickCommands(2);
   assert.equal(window.dog1.arm.state, "on", "active frame in burst must confirm Arm cleanly");
@@ -1946,7 +1988,8 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   assert.ok(sentControl.length === 2 && sentControl.every((c) => c.enable === true),
     `OPUS-R24-1: burst stall emitted enable:false: ${JSON.stringify(sentControl)}`);
 
-  // (b) [idle, holding] burst delivered at +550 ms after first enable:true: never drops Holding limp!
+  // (b) [idle, holding] burst delivered at +550 ms (>= arm_confirm_ms) after first enable:true:
+  // pauses safely on pre-arm idle (ZERO enable:false, #arm disabled) and confirms late Holding cleanly!
   el("disarm").click();
   nowMs += 20;
   sendTelemetry(ws, "idle");
@@ -1958,11 +2001,14 @@ test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm exp
   sendTelemetry(ws, "idle");
   nowMs = tEnable2 + 550;
   sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "off");
+  assert.equal(window.dog1.state.allowDisarmSend, false);
+  assert.equal(el("arm").disabled, true, "OPUS-R26-1: #arm must stay disabled across pre-arm idle burst");
   sendTelemetry(ws, "holding");
   tickCommands(2);
-  assert.equal(window.dog1.arm.state, "on");
-  assert.ok(sentControl.every((c) => c.enable === true),
+  assert.equal(sentControl.length, 0,
     `CARBON-R24-1: [idle, holding] burst emitted enable:false: ${JSON.stringify(sentControl)}`);
+  assert.match(el("drive-readout").textContent, /^holding.*Arm confirmed late \(link stall\): robot Holding/);
 
   // (c) Long downlink stall (>= 500 ms silent -> silentExpired fires at +500 ms), followed by
   // TCP burst [idle, idle, active] at +650 ms and then Holding at +900 ms:
@@ -2235,137 +2281,80 @@ test("CARBON-R24-3: armIfNeutral() ignores frozen pre-blur gamepad snapshot whil
   }
 });
 
-test("NEON-R25-1 / CARBON-R25-1 / OPUS-R25-1: armConfirm never livelocks on >= 40 ms or Wi-Fi-batched Idle telemetry, kills 2x telemetry_period_ms mutant, and still survives post-stall bursts", () => {
+test("NEON-R25-1 / CARBON-R25-1 / OPUS-R25-1: causal armConfirm never livelocks on steady/batched Idle telemetry and unlocks cleanly on ack or sync_ack", () => {
   // Pin exported telemetry rate/period from cad/parameters.py (OPUS-R25-1).
   assert.equal(LIMITS.telemetry_rate_hz, 50);
   assert.equal(LIMITS.telemetry_period_ms, 20);
   assert.equal(LIMITS.arm_confirm_ms, 500);
 
-  // Helper: arm from Idle, advance to first enable:true, return { ws, tEnable }.
   function armToFirstEnable(startMs) {
     nowMs = startMs;
     const ws = connectAsDriver();
     sendTelemetry(ws, "idle");
     sentControl.length = 0;
+    sentSync.length = 0;
     el("arm").click();
     for (let i = 0; i < 3; i += 1) {
       nowMs += 50;
+      sendTelemetry(ws, "idle");
       tickCommands(1);
     }
     assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
     assert.equal(window.dog1.arm.state, "on");
+    const cmdSeq = sentControl[2].seq;
     sentControl.length = 0;
-    return { ws, tEnable: nowMs };
+    sentSync.length = 0;
+    return { ws, tEnable: nowMs, cmdSeq };
   }
 
-  // (1) 35 ms jittered steady Idle (< 2 * telemetry_period_ms = 40 ms) expires at exact +500 ms
-  // without triggering burst-drain grace (kills Opus mutant A10: burstGap 40 -> 21).
-  {
-    const { ws, tEnable } = armToFirstEnable(70000);
-    // Arrival times ending on exact +500 ms with 35 ms steps: 45, 80, ..., 465, 500
-    for (let dt = 45; dt <= 465; dt += 35) {
+  // (1) Steady 35/40/45/50/100/450 ms Idle cadences WITHOUT ack >= cmdSeq (dropped uplink):
+  // never livelock, pause into awaitingSync at <= 550 ms, emit sync probe (+ 250 ms retry),
+  // keep #arm disabled until sync_ack resolves, and emit zero enable:false while paused!
+  for (const [idx, periodMs] of [35, 40, 45, 50, 100, 450].entries()) {
+    const { ws, tEnable, cmdSeq } = armToFirstEnable(72000 + idx * 3000);
+    let pausedAt = null;
+    for (let dt = 1; dt <= 800; dt += 1) {
       nowMs = tEnable + dt;
-      sendTelemetry(ws, "idle");
-      assert.equal(window.dog1.arm.state, "on", `premature expiry at +${dt} ms (35 ms cadence)`);
-    }
-    nowMs = tEnable + 500;
-    sendTelemetry(ws, "idle");
-    assert.equal(window.dog1.arm.state, "off",
-      "OPUS-R25-1 (A10 killer): 35 ms (< 2 * telemetry_period_ms) Idle at +500 ms must expire immediately");
-    assert.equal(window.dog1.state.allowDisarmSend, false);
-    assert.equal(window.dog1.state.armUnconfirmed, true);
-    assert.equal(el("arm").disabled, false);
-    assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
-    assert.ok(sentControl.every((c) => c.enable === true), "must never emit enable:false on Idle expiry");
-  }
-
-  // (2) Steady 40 ms, 45 ms, 50 ms (phase-locked with 50 ms command & 100 ms UI ticks),
-  // 100 ms (Wi-Fi DTIM), and 450 ms Idle cadences ALL expire cleanly with zero enable:false.
-  for (const [idx, periodMs] of [40, 45, 50, 100, 450].entries()) {
-    const { ws, tEnable } = armToFirstEnable(72000 + idx * 3000);
-    sendTelemetry(ws, "idle");  // sync arrival at tEnable
-    const maxExpireMs = periodMs <= 100 ? 560 : 600;
-    let expiredAt = null;
-    for (let dt = 1; dt <= 1000; dt += 1) {
-      nowMs = tEnable + dt;
-      if (dt % periodMs === 0) sendTelemetry(ws, "idle");
+      if (dt % periodMs === 0) sendTelemetry(ws, "idle", { ack: cmdSeq - 1 });
       if (dt % 50 === 0) tickCommands(1);
       if (dt % 100 === 0) tickUi();
-      if (expiredAt === null && window.dog1.arm.state === "off") expiredAt = dt;
+      if (pausedAt === null && window.dog1.arm.state === "off") pausedAt = dt;
     }
-    assert.ok(expiredAt !== null && expiredAt <= maxExpireMs,
-      `NEON-R25-1 / CARBON-R25-1: ${periodMs} ms Idle cadence failed to expire <= ${maxExpireMs} ms (got ${expiredAt})`);
+    assert.ok(pausedAt !== null && pausedAt <= 550,
+      `NEON-R25-1 / OPUS-R26-1: ${periodMs} ms Idle cadence failed to pause <= 550 ms (got ${pausedAt})`);
     assert.equal(window.dog1.state.armConfirm, null);
     assert.equal(window.dog1.state.armUnconfirmed, true);
     assert.equal(window.dog1.state.allowDisarmSend, false);
-    assert.equal(el("arm").disabled, false, `Arm must re-enable for ${periodMs} ms cadence`);
-    assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
+    assert.ok(window.dog1.state.awaitingSync !== null);
+    assert.equal(el("arm").disabled, true, `Arm must stay disabled before causal proof for ${periodMs} ms cadence`);
+    assert.ok(sentSync.length >= 2, `sync probe must retry every 250 ms while paused (${sentSync.length})`);
     assert.ok(sentControl.every((c) => c.enable === true),
       `${periodMs} ms cadence emitted enable:false: ${JSON.stringify(sentControl)}`);
-    // Verify streaming stopped once expired.
-    const countAfterLoop = sentControl.length;
-    nowMs += 50;
-    tickCommands(3);
-    assert.equal(sentControl.length, countAfterLoop, `${periodMs} ms cadence kept streaming commands after expiry`);
+    // Causal sync_ack unlocks #arm immediately!
+    sendTelemetry(ws, "idle", { ack: null, sync_ack: sentSync[sentSync.length - 1].seq });
+    assert.equal(window.dog1.state.awaitingSync, null);
+    assert.equal(el("arm").disabled, false);
+    assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
   }
 
-  // (3) Batched Wi-Fi delivery (41 ms, 45 ms, and 100 ms batches of 2-5 frames spaced 1 ms apart,
-  // phase-locked with 50 ms command ticks and 100 ms UI ticks): never livelocks, expires cleanly.
+  // (2) Batched Wi-Fi delivery (41 ms, 45 ms, and 100 ms batches of 2-5 frames spaced 1 ms apart)
+  // WITH causal ack === cmdSeq: expires immediately on the first post-command batch without livelock!
   for (const [idx, [batchMs, framesPerBatch]] of [[41, 2], [45, 2], [100, 5]].entries()) {
-    const { ws, tEnable } = armToFirstEnable(90000 + idx * 3000);
-    sendTelemetry(ws, "idle");
+    const { ws, tEnable, cmdSeq } = armToFirstEnable(95000 + idx * 3000);
     let expiredAt = null;
-    for (let dt = 1; dt <= 1000; dt += 1) {
+    for (let dt = 1; dt <= 500; dt += 1) {
       nowMs = tEnable + dt;
       const mod = dt % batchMs;
-      if (mod < framesPerBatch && dt >= batchMs) sendTelemetry(ws, "idle");
+      if (mod < framesPerBatch && dt >= batchMs) sendTelemetry(ws, "idle", { ack: cmdSeq });
       if (dt % 50 === 0) tickCommands(1);
       if (dt % 100 === 0) tickUi();
       if (expiredAt === null && window.dog1.arm.state === "off") expiredAt = dt;
     }
-    assert.ok(expiredAt !== null && expiredAt <= 560,
-      `NEON-R25-1 / OPUS-R25-1: ${batchMs} ms batched (${framesPerBatch}x) Idle failed to expire <= 560 ms (got ${expiredAt})`);
-    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.ok(expiredAt !== null && expiredAt <= batchMs + 5,
+      `NEON-R25-1 / OPUS-R26-1: ${batchMs} ms batched Idle failed causal expiry (got ${expiredAt})`);
+    assert.equal(window.dog1.state.awaitingSync, null);
     assert.equal(el("arm").disabled, false);
     assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
-    assert.ok(sentControl.every((c) => c.enable === true));
-  }
-
-  // (4) Straddling post-stall burst starting just before arm_confirm_ms (+495 ms after 445 ms stall):
-  // [idle@495, idle@498, idle@501, active@503] drains cleanly to arm.state === "on" without false trip.
-  {
-    const { ws, tEnable } = armToFirstEnable(100000);
-    nowMs = tEnable + 50;
-    sendTelemetry(ws, "idle");
-    nowMs = tEnable + 495; sendTelemetry(ws, "idle");
-    nowMs = tEnable + 498; sendTelemetry(ws, "idle");
-    nowMs = tEnable + 501; sendTelemetry(ws, "idle");
-    assert.equal(window.dog1.arm.state, "on", "straddling post-stall burst at +501 ms must not false-trip");
-    nowMs = tEnable + 503; sendTelemetry(ws, "active");
-    tickCommands(2);
-    assert.equal(window.dog1.arm.state, "on");
-    assert.equal(window.dog1.state.armNotice, "");
-    assert.ok(sentControl.every((c) => c.enable === true));
-  }
-
-  // (5) Hard wall-clock deadlineAt (+600 ms = arm_confirm_ms + 5 * telemetry_period_ms):
-  // a 450 ms stall ending at +600 ms expires non-disarmingly and handles late [idle, idle, active] safely.
-  {
-    const { ws, tEnable } = armToFirstEnable(103000);
-    nowMs = tEnable + 150;
-    sendTelemetry(ws, "idle");
-    nowMs = tEnable + 600;
-    tickCommands(1);
-    assert.equal(window.dog1.arm.state, "off", "hard wall-clock deadlineAt (+600 ms) must expire armConfirm");
-    assert.equal(window.dog1.state.armUnconfirmed, true);
-    assert.equal(window.dog1.state.allowDisarmSend, false);
-    assert.equal(sentControl.length, 0, "deadlineAt expiry must emit zero commands");
-    sendTelemetry(ws, "idle");
-    sendTelemetry(ws, "idle");
-    sendTelemetry(ws, "active");
-    tickCommands(2);
-    assert.equal(sentControl.length, 0, "late active after deadlineAt expiry must not emit enable:false");
-    assert.match(el("drive-readout").textContent, /^active.*Arm confirmed late \(link stall\): commands paused/);
   }
 });
 
@@ -2452,11 +2441,10 @@ test("CARBON-R25-2: active or holding telemetry arriving during arming prelude n
     sendTelemetry(ws, "idle");
     el("arm").click();
     tickCommands(3);
-    // Simulate unconfirmed Idle expiry, then user clicks Arm #2 right before delayed Active arrives.
-    for (let dt = 20; dt <= LIMITS.arm_confirm_ms; dt += 20) {
-      nowMs += 20;
-      sendTelemetry(ws, "idle");
-    }
+    const arm1Seq = sentControl[sentControl.length - 1].seq;
+    // Causally confirm Arm #1 stayed Idle so Arm #2 is legally enabled, then race Active during unstarted prelude.
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: arm1Seq });
     assert.equal(window.dog1.arm.state, "off");
     assert.equal(el("arm").disabled, false);
 
@@ -2491,10 +2479,9 @@ test("CARBON-R25-2: active or holding telemetry arriving during arming prelude n
     sendTelemetry(ws, "idle");
     el("arm").click();
     tickCommands(3);
-    for (let dt = 20; dt <= LIMITS.arm_confirm_ms; dt += 20) {
-      nowMs += 20;
-      sendTelemetry(ws, "idle");
-    }
+    const arm1Seq = sentControl[sentControl.length - 1].seq;
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: arm1Seq });
     assert.equal(window.dog1.arm.state, "off");
 
     sentControl.length = 0;
@@ -2508,7 +2495,7 @@ test("CARBON-R25-2: active or holding telemetry arriving during arming prelude n
     assert.equal(window.dog1.arm.state, "resuming", "CARBON-R25-2: unstarted arming + holding must transition to resuming");
     assert.equal(window.dog1.state.armConfirm, null);
     assert.equal(window.dog1.state.armUnconfirmed, false);
-    assert.equal(window.dog1.state.allowDisarmSend, true);
+    assert.equal(window.dog1.state.allowDisarmSend, false);
     assert.equal(window.dog1.state.armNotice, "");
 
     tickCommands(5);
@@ -2568,5 +2555,573 @@ test("CARBON-R25-2: active or holding telemetry arriving during arming prelude n
     tickCommands(4);
     assert.equal(sentControl.length, 0,
       `CARBON-R25-2: post-tick-2 prelude + ${mode} emitted commands: ${JSON.stringify(sentControl)}`);
+  }
+});
+
+
+test("OPUS-R26-1: closed-loop Supervisor co-simulation (G1-G7: U=10 D=700/1000/3000, U=300 D=300, re-press +50/+150/+300 ms, reboot, uplink drop): 0 limp drops, 0 false enable:false, 0 blind drive", () => {
+  // Faithful 1 kHz JS port of firmware/src/safety.cpp (including NEON-R26-2 command_timed_out_
+  // and D23 cmd_ack / sync_ack promoted after update() + !armPending()).
+  class SimSupervisor {
+    constructor(commandTimeoutMs = LIMITS.command_timeout_ms) {
+      this.timeoutMs = commandTimeoutMs;
+      this.mode = "idle";
+      this.commandSeen = false;
+      this.lastCommandMs = 0;
+      this.enable = true;
+      this.armRequest = false;
+      this.resume = true;
+      this.resumeRequest = false;
+      this.commandTimedOut = false;
+      this.rxCmdSeq = null;
+      this.appliedCmdSeq = null;
+      this.rxSyncSeq = null;
+      this.appliedSyncSeq = null;
+      this.transitions = [];
+      this.limpDrops = 0;
+      this.falseIntoArmed = 0;
+      this.lastCmdEnableFalseAt = null;
+      this.activeDrivingTicksAfter = 0;
+    }
+    reboot() {
+      this.mode = "idle";
+      this.commandSeen = false;
+      this.lastCommandMs = 0;
+      this.enable = true;
+      this.armRequest = false;
+      this.resume = true;
+      this.resumeRequest = false;
+      this.commandTimedOut = false;
+      this.rxCmdSeq = null;
+      this.appliedCmdSeq = null;
+      this.rxSyncSeq = null;
+      this.appliedSyncSeq = null;
+    }
+    commandsFresh(t) {
+      return this.commandSeen && (t - this.lastCommandMs) < this.timeoutMs;
+    }
+    onCommand(t, cmd) {
+      const enable = Boolean(cmd.enable);
+      const resume = Boolean(cmd.resume);
+      if ((this.mode === "active" || this.mode === "holding") && !enable) {
+        this.falseIntoArmed += 1;
+        this.lastCmdEnableFalseAt = t;
+      }
+      if (Number.isSafeInteger(cmd.seq) && cmd.seq > 0) this.rxCmdSeq = cmd.seq;
+      const wasFresh = this.commandsFresh(t);
+      this.lastCommandMs = t;
+      this.commandSeen = true;
+      if (!wasFresh) {
+        this.armRequest = false;
+        this.resumeRequest = false;
+        this.enable = true;
+        this.resume = true;
+        if (this.mode === "active" && enable) this.commandTimedOut = true;
+      }
+      if (!enable || this.mode !== "active") this.commandTimedOut = false;
+      if (enable && !this.enable) this.armRequest = true;
+      if (!enable) {
+        this.armRequest = false;
+        this.resumeRequest = false;
+      }
+      if (this.mode === "holding" && enable && resume && !this.resume) this.resumeRequest = true;
+      this.enable = enable;
+      this.resume = resume;
+    }
+    onSync(sync) {
+      // Side-effect-free causal barrier: NEVER touches Supervisor timers or mode!
+      if (Number.isSafeInteger(sync.seq) && sync.seq > 0) this.rxSyncSeq = sync.seq;
+    }
+    update(t) {
+      const prev = this.mode;
+      const fresh = this.commandsFresh(t);
+      if (this.mode === "idle") {
+        this.resumeRequest = false;
+        this.commandTimedOut = false;
+        if (!fresh) {
+          this.enable = true;
+          this.resume = true;
+          this.armRequest = false;
+        } else if (this.enable && this.armRequest) {
+          this.armRequest = false;
+          this.mode = "active";
+        }
+      } else if (this.mode === "active") {
+        this.resumeRequest = false;
+        if (!this.enable && fresh) {
+          this.commandTimedOut = false;
+          this.armRequest = false;
+          this.mode = "idle";
+        } else if (!fresh || this.commandTimedOut) {
+          this.commandTimedOut = false;
+          this.enable = true;
+          this.resume = true;
+          this.armRequest = false;
+          this.mode = "holding";
+        }
+      } else if (this.mode === "holding") {
+        this.commandTimedOut = false;
+        if (!fresh) {
+          this.enable = true;
+          this.resume = true;
+          this.armRequest = false;
+          this.resumeRequest = false;
+        } else if (!this.enable) {
+          this.armRequest = false;
+          this.resumeRequest = false;
+          this.mode = "idle";
+        } else if (this.armRequest || this.resumeRequest) {
+          this.armRequest = false;
+          this.resumeRequest = false;
+          this.mode = "active";
+        }
+      }
+      if (this.mode !== prev) {
+        this.transitions.push({ t, from: prev, to: this.mode });
+        if ((prev === "active" || prev === "holding") && this.mode === "idle") this.limpDrops += 1;
+      }
+      if (this.rxCmdSeq !== null) this.appliedCmdSeq = this.rxCmdSeq;
+      if (this.rxSyncSeq !== null) this.appliedSyncSeq = this.rxSyncSeq;
+    }
+  }
+
+  let simBaseMs = 200000;
+  function runScenario(cfg) {
+    simBaseMs += 20000;
+    const base = simBaseMs;
+    nowMs = base;
+    const ws = connectAsDriver();
+    const sup = new SimSupervisor();
+    const U = cfg.U ?? 10;
+    const D = cfg.D ?? 10;
+    const telPeriod = cfg.telPeriod ?? 20;
+    const batchMs = cfg.batchMs ?? 0;
+    const totalMs = cfg.totalMs ?? 4500;
+    const upQueue = [];
+    const downQueue = [];
+    let lastCmdLen = 0;
+    let lastSyncLen = 0;
+    let firstEnableTrueAt = null;
+    let firstPauseNoticeAt = null;
+    const repressOffsets = new Set(cfg.repressAfterNoticeMs ?? []);
+    const repressFired = new Set();
+    let armedClickDone = false;
+    let holdingEnteredAt = null;
+    let holdingResumeClicked = false;
+    let blindDriveTicks = 0;
+
+    // Seed initial fresh Idle telemetry so the app is ready to arm at t = 100.
+    sendTelemetry(ws, "idle", { ack: null, sync_ack: null });
+
+    const inWindow = (t, win) => win && t >= win[0] && t < win[1];
+    const inAnyWindow = (t, wins) => (wins ?? []).some((w) => inWindow(t, w));
+
+    for (let t = 0; t <= totalMs; t += 1) {
+      nowMs = base + t;
+
+      // 1. Trigger initial Arm at t = 100.
+      if (!armedClickDone && t === 100) {
+        armedClickDone = true;
+        el("arm").click();
+      }
+
+      // 2. Optional Teensy reboot.
+      if (cfg.rebootAt !== undefined && t === cfg.rebootAt) {
+        sup.reboot();
+      }
+
+      // 3. Optional operator re-press attempts (only when UI leaves #arm enabled!).
+      if (firstPauseNoticeAt !== null) {
+        for (const off of repressOffsets) {
+          if (!repressFired.has(off) && t >= firstPauseNoticeAt + off) {
+            repressFired.add(off);
+            el("arm").click();
+          }
+        }
+        if (cfg.spamRepressEvery10 && t % 10 === 0 && !el("arm").disabled) {
+          el("arm").click();
+        }
+      }
+      if (cfg.repressAtAbs !== undefined && firstEnableTrueAt !== null && t === firstEnableTrueAt + cfg.repressAtAbs) {
+        el("arm").click();
+      }
+
+      // 4. Optional Holding-resume scenario (G6): arm first -> uplink stall -> Holding -> downlink stall -> resume + W!
+      if (cfg.holdingResume && !holdingResumeClicked && holdingEnteredAt !== null) {
+        const resumeAt = holdingEnteredAt + cfg.holdingResume.clickAfterMs;
+        if (t === resumeAt) {
+          holdingResumeClicked = true;
+          el("arm").click();
+          if (cfg.holdingResume.holdW) dispatchKey("w", "KeyW");
+        }
+      }
+
+      // 5. App 50 ms command ticks & 100 ms UI ticks.
+      if (t > 0 && t % 50 === 0) tickCommands(1);
+      if (t > 0 && t % 100 === 0) tickUi();
+
+      // Collect newly sent commands and sync probes into FIFO uplink queue.
+      while (lastCmdLen < sentControl.length) {
+        const c = sentControl[lastCmdLen++];
+        if (firstEnableTrueAt === null && c.enable === true) firstEnableTrueAt = t;
+        const drop = cfg.dropUplink?.(t, c) ?? false;
+        if (!drop) upQueue.push({ kind: "cmd", payload: c, readyAt: t + U });
+      }
+      while (lastSyncLen < sentSync.length) {
+        const s = sentSync[lastSyncLen++];
+        const drop = cfg.dropSync?.(t, s) ?? false;
+        if (!drop) upQueue.push({ kind: "sync", payload: s, readyAt: t + U });
+      }
+
+      if (firstPauseNoticeAt === null && window.dog1.state.armNotice.startsWith("Arm not confirmed")) {
+        firstPauseNoticeAt = t;
+      }
+
+      // 6. Deliver FIFO uplink to Teensy (paused during uplink stall windows).
+      const upStalled = inAnyWindow(t, cfg.upStalls) ||
+        (firstEnableTrueAt !== null && inAnyWindow(t - firstEnableTrueAt, cfg.upStallsRel));
+      if (!upStalled) {
+        while (upQueue.length > 0 && upQueue[0].readyAt <= t) {
+          const item = upQueue.shift();
+          if (item.kind === "cmd") sup.onCommand(t, item.payload);
+          else sup.onSync(item.payload);
+        }
+      }
+
+      // 7. Teensy 1 kHz Supervisor::update(t).
+      sup.update(t);
+
+      // Track blind driving past outage for G6 Holding resume.
+      if (cfg.holdingResume && holdingResumeClicked && sup.mode === "active" &&
+          t >= (holdingEnteredAt + cfg.holdingResume.downStallStartMs + 900) &&
+          t < (holdingEnteredAt + cfg.holdingResume.downStallStartMs + cfg.holdingResume.downStallLenMs)) {
+        blindDriveTicks += 1;
+      }
+
+      // 8. Teensy emits telemetry every telPeriod ms into FIFO downlink queue.
+      if (t % telPeriod === 0) {
+        downQueue.push({
+          mode: sup.mode,
+          ack: sup.appliedCmdSeq,
+          sync_ack: sup.appliedSyncSeq,
+          readyAt: t + D,
+        });
+      }
+
+      // 9. Deliver FIFO downlink to browser (respecting stall windows & optional Wi-Fi batching).
+      const downStalled = inAnyWindow(t, cfg.downStalls) ||
+        (firstEnableTrueAt !== null && inAnyWindow(t - firstEnableTrueAt, cfg.downStallsRel)) ||
+        (cfg.holdingResume && holdingEnteredAt !== null &&
+          t >= holdingEnteredAt + cfg.holdingResume.downStallStartMs &&
+          t < holdingEnteredAt + cfg.holdingResume.downStallStartMs + cfg.holdingResume.downStallLenMs);
+      const batchReady = batchMs === 0 || (t % batchMs === 0);
+      if (!downStalled && batchReady) {
+        while (downQueue.length > 0 && downQueue[0].readyAt <= t) {
+          const frame = downQueue.shift();
+          sendTelemetry(ws, frame.mode, { ack: frame.ack, sync_ack: frame.sync_ack });
+          if (holdingEnteredAt === null && frame.mode === "holding") holdingEnteredAt = t;
+        }
+      }
+    }
+
+    // Release KeyW if held.
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+    return {
+      sup,
+      finalRobotMode: sup.mode,
+      finalArmState: window.dog1.arm.state,
+      finalNotice: window.dog1.state.armNotice,
+      armDisabled: el("arm").disabled,
+      awaitingSync: window.dog1.state.awaitingSync,
+      blindDriveTicks,
+    };
+  }
+
+  // G1: Robot never arms (dropped enable:false prelude) across steady 20/40/50/100/450 & batched 41/100 -> causal expiry!
+  for (const [telPeriod, batchMs] of [[20, 0], [40, 0], [50, 0], [100, 0], [450, 0], [20, 41], [20, 100]]) {
+    const r = runScenario({
+      telPeriod,
+      batchMs,
+      dropUplink: (_t, c) => c.enable === false,
+      totalMs: 2500,
+    });
+    assert.equal(r.sup.limpDrops, 0, `G1 (${telPeriod}/${batchMs}) limpDrop`);
+    assert.equal(r.finalRobotMode, "idle");
+    assert.equal(r.finalArmState, "off");
+    assert.equal(r.armDisabled, false, `G1 (${telPeriod}/${batchMs}) Arm failed to unlock`);
+    assert.match(r.finalNotice, /robot still Idle/, `G1 (${telPeriod}/${batchMs}) notice=${r.finalNotice}`);
+  }
+
+  // G2: Robot arms cleanly across steady & batched cadences.
+  for (const [telPeriod, batchMs] of [[20, 0], [40, 0], [50, 0], [100, 0], [450, 0], [20, 41], [20, 100]]) {
+    const r = runScenario({ telPeriod, batchMs, totalMs: 2000 });
+    assert.equal(r.sup.limpDrops, 0);
+    assert.equal(r.sup.falseIntoArmed, 0);
+    assert.equal(r.finalRobotMode, "active");
+    assert.equal(r.finalArmState, "on");
+    assert.equal(r.finalNotice, "");
+  }
+
+  // G3/G4: Downlink stalls [-100,495), [-200,550), [0,750) (steady + batched) and uplink stalls: 0 limp drops!
+  for (const [downStallsRel, batchMs] of [
+    [[[-100, 495]], 0],
+    [[[-200, 550]], 0],
+    [[[0, 750]], 0],
+    [[[0, 750]], 45],
+  ]) {
+    const r = runScenario({ downStallsRel, batchMs, spamRepressEvery10: true, totalMs: 3000 });
+    assert.equal(r.sup.limpDrops, 0, `G3/G4 stall ${JSON.stringify(downStallsRel)} caused limp drop`);
+    assert.equal(r.sup.falseIntoArmed, 0, `G3/G4 stall emitted enable:false into armed robot`);
+  }
+
+  // G5 (OPUS-R26-1 KILLER MATRIX): U=10 D=700/1000/3000 and U=300 D=300 WITH operator re-press attempts
+  // at +50/+150/+300 ms and every 10 ms AND absolute S+695/S+705: ZERO limp drops, ZERO false enable:false!
+  for (const [U, D, repressAfterNoticeMs, totalMs] of [
+    [10, 700, [], 3500],
+    [10, 700, [50], 3500],
+    [10, 700, [150], 3500],
+    [10, 700, [50, 150, 300], 3500],
+    [10, 1000, [300], 4500],
+    [10, 3000, [50, 150, 300, 1000], 7000],
+    [300, 300, [50], 3500],
+    [300, 300, [50, 150, 300], 3500],
+  ]) {
+    const r = runScenario({ U, D, repressAfterNoticeMs, spamRepressEvery10: true, totalMs });
+    assert.equal(r.sup.limpDrops, 0,
+      `OPUS-R26-1 REGRESSION (U=${U}, D=${D}, repress=${repressAfterNoticeMs}): limp=${r.sup.limpDrops}`);
+    assert.equal(r.sup.falseIntoArmed, 0,
+      `OPUS-R26-1 REGRESSION (U=${U}, D=${D}): falseIntoArmed=${r.sup.falseIntoArmed}`);
+    assert.ok(r.finalRobotMode === "holding" || r.finalRobotMode === "active",
+      `OPUS-R26-1 (U=${U}, D=${D}): unexpected final mode ${r.finalRobotMode}`);
+  }
+  for (const repressAtAbs of [695, 705]) {
+    const r = runScenario({ U: 10, D: 700, repressAtAbs, totalMs: 3500 });
+    assert.equal(r.sup.limpDrops, 0, `G7 repress@${repressAtAbs} caused limp drop`);
+    assert.equal(r.sup.falseIntoArmed, 0, `G7 repress@${repressAtAbs} sent enable:false into armed`);
+  }
+
+  // G6 (CARBON-R26-1 + NEON-R25-2 MATRIX): Holding resume + 1500/3000 ms downlink stall at X = 0, 20, 100, 200, 350, 499, 500 ms!
+  // Zero limp drops, zero enable:false into armed, AND ZERO blind driving past outage (SimSupervisor settles in Holding)!
+  for (const clickAfterMs of [0, 20, 100, 200, 350, 499, 500]) {
+    const r = runScenario({
+      upStalls: [[600, 1050]],  // triggers Active -> Holding
+      holdingResume: {
+        clickAfterMs,
+        downStallStartMs: 0,
+        downStallLenMs: 2500,
+        holdW: true,
+      },
+      totalMs: 5500,
+    });
+    assert.equal(r.sup.limpDrops, 0, `G6 X=${clickAfterMs}: limp drop`);
+    assert.equal(r.sup.falseIntoArmed, 0, `G6 X=${clickAfterMs}: false enable:false into armed`);
+    assert.equal(r.blindDriveTicks, 0, `CARBON-R26-1 G6 X=${clickAfterMs}: blind driving persisted past outage!`);
+    assert.equal(r.finalRobotMode, "holding", `G6 X=${clickAfterMs}: must settle in Holding`);
+  }
+
+  // G7b: Genuine lost uplink enable:true (and transient Sync drop recovered on 250 ms retry) + Teensy reboot mid-arm!
+  {
+    let syncDrops = 0;
+    const rDrop = runScenario({
+      dropUplink: (t, c) => c.enable === true && t < 900,
+      dropSync: () => (syncDrops++ === 0),  // drop 1st Sync probe -> 250 ms retry must recover!
+      totalMs: 2500,
+    });
+    assert.equal(rDrop.sup.limpDrops, 0);
+    assert.equal(rDrop.finalRobotMode, "idle");
+    assert.equal(rDrop.awaitingSync, null, "Sync retry must resolve causal barrier");
+    assert.equal(rDrop.armDisabled, false, "Arm must unlock cleanly after Sync retry confirms Idle");
+    assert.match(rDrop.finalNotice, /robot still Idle/);
+
+    const rReboot = runScenario({
+      U: 10,
+      D: 20,
+      rebootAt: 300,  // Teensy reboots right after arming
+      downStalls: [[250, 850]],  // downlink stalled across reboot so Active frames are lost
+      totalMs: 2500,
+    });
+    assert.equal(rReboot.finalRobotMode, "idle");
+    assert.equal(rReboot.awaitingSync, null, "Teensy reboot must resolve via sync_ack");
+    assert.equal(rReboot.armDisabled, false, "Arm must unlock cleanly after Teensy reboot");
+  }
+});
+
+test("CARBON-R26-1: Holding resume (arm.arm('holding') and adoptHolding()) at normal 0-20 ms telemetry age pauses on downlink outage and expires on dropped resume:true", () => {
+  // (1) arm.arm("holding") at normal 20 ms telemetry age + KeyW held + downlink dies:
+  //     armConfirm(pendingMode: "holding") pauses cleanly (zero blind streaming past outage!).
+  {
+    nowMs = 900000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { ack: sentControl[sentControl.length - 1].seq });
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+
+    nowMs = 900200;
+    sendTelemetry(ws, "holding");
+    nowMs = 900220;  // normal 20 ms telemetry age!
+    sentControl.length = 0;
+    sentSync.length = 0;
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming");
+    dispatchKey("w", "KeyW");
+
+    // Ticks 1..4 run at 900270..900420: Tick 3 sets armConfirm(pendingMode: "holding"), Tick 4 flips arm.state -> "on".
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.state.armConfirm?.pendingMode, "holding",
+      "CARBON-R26-1: Holding resume must set armConfirm with pendingMode === 'holding'");
+    assert.equal(el("arm").disabled, true,
+      "CARBON-R26-1: #arm must stay disabled/idempotent while Holding resume is awaiting confirmation");
+
+    // Downlink dead -> at 900700 (500 ms stale), pauses immediately and stops streaming enable:true + vx!
+    nowMs = 900700;
+    sentControl.length = 0;
+    for (let i = 0; i < 10; i += 1) {
+      tickCommands(1);
+      nowMs += 50;
+    }
+    assert.equal(window.dog1.arm.state, "off", "CARBON-R26-1: must pause locally instead of driving blind forever");
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.ok(window.dog1.state.awaitingSync !== null);
+    assert.equal(sentControl.length, 0, `CARBON-R26-1: streamed blind commands past outage: ${JSON.stringify(sentControl)}`);
+    assert.ok(sentSync.length >= 1);
+    assert.match(el("drive-readout").textContent, /^holding.*Arm not confirmed: telemetry lost/);
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+  }
+
+  // (2) adoptHolding() at 0 ms telemetry age + KeyW held + downlink dies: also arms armConfirm and pauses!
+  {
+    nowMs = 910000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "arming");
+    sendTelemetry(ws, "holding");  // 0 ms age -> adoptHolding() -> arm.state === "resuming"
+    assert.equal(window.dog1.arm.state, "resuming");
+    dispatchKey("w", "KeyW");
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    assert.equal(window.dog1.state.armConfirm?.pendingMode, "holding");
+    nowMs = 910500;
+    sentControl.length = 0;
+    tickCommands(5);
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(sentControl.length, 0, "CARBON-R26-1: adoptHolding() streamed blind commands past outage");
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+  }
+
+  // (3) Live 50 Hz Holding telemetry when resume:true is dropped/ignored on Teensy (ack >= cmdSeq):
+  //     expires cleanly to arm.state === "off", notice "robot still Holding", #arm re-enabled, ZERO enable:false!
+  {
+    nowMs = 920000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "holding");
+    sentControl.length = 0;
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      // Echo pre-resume acks (< Tick 3's resume:true seq) while the resume sequence completes.
+      const preResumeAck = i === 0 ? null : sentControl[Math.min(i - 1, 1)].seq;
+      sendTelemetry(ws, "holding", { ack: preResumeAck });
+      tickCommands(1);
+    }
+    const resumeCmdSeq = sentControl[2].seq;
+    assert.equal(sentControl[2].resume, true);
+    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, resumeCmdSeq);
+    assert.equal(el("arm").disabled, true, "Arm must stay disabled while awaiting causal resume ack");
+
+    sentControl.length = 0;
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { ack: resumeCmdSeq });
+    assert.equal(window.dog1.arm.state, "off", "CARBON-R26-1: causal Holding ack must disarm locally instead of sticking 'on'");
+    assert.equal(window.dog1.state.allowDisarmSend, false, "must NEVER emit background enable:false into Holding");
+    assert.equal(el("arm").disabled, false, "Arm must re-enable cleanly for retry");
+    assert.match(el("drive-readout").textContent, /^holding.*Arm not confirmed: robot still Holding/);
+    // Subsequent 50 Hz Holding frames preserve the notice and emit ZERO enable:false!
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { ack: resumeCmdSeq });
+    tickCommands(4);
+    assert.equal(sentControl.length, 0, `emitted commands into Holding after expiry: ${JSON.stringify(sentControl)}`);
+    assert.match(el("drive-readout").textContent, /^holding.*Arm not confirmed: robot still Holding/);
+  }
+});
+
+test("CARBON-R26-2 / NEON-R26-1: idlePrelude stale abort latches armUnconfirmed + awaitingSync and currentCommand() structurally forbids background enable:false into Active/Holding", () => {
+  // (1) PROBE 1 (NEON-R26-1) & CARBON-R26-2: stale abort of zero-frame idlePrelude latches
+  //     armUnconfirmed = true and awaitingSync !== null; neither a subsequent pre-arm Idle frame
+  //     nor a [idle, holding] / [idle, active] burst can re-enable allowDisarmSend or emit enable:false!
+  for (const [idx, burstMode] of ["holding", "active"].entries()) {
+    nowMs = 950000 + idx * 5000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    nowMs += 450;  // still fresh (< 500 ms) at click time? Re-run exact sequence:
+    el("disarm").click();
+    nowMs += 50;
+    sendTelemetry(ws, "idle");  // telemetryAt = t0
+    nowMs += 460;  // age 460 ms < 500 ms -> Arm #2 enters unstarted "arming"
+    sentControl.length = 0;
+    sentSync.length = 0;
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "arming");
+    // Age hits 510 ms >= 500 ms before Tick 1 -> idlePrelude stale abort!
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.armUnconfirmed, true, "NEON-R26-1: idlePrelude stale abort must latch armUnconfirmed");
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.ok(window.dog1.state.awaitingSync !== null, "idlePrelude stale abort must set awaitingSync");
+    assert.equal(sentControl.length, 0);
+
+    // Pre-sync [idle, holding|active] burst (both split across a command tick and back-to-back):
+    // ZERO enable:false emitted, allowDisarmSend stays false, and late-stall notice is preserved!
+    nowMs += 20;
+    sendTelemetry(ws, "idle");
+    assert.equal(window.dog1.state.allowDisarmSend, false,
+      "NEON-R26-1: post-abort pre-sync Idle must not re-enable allowDisarmSend");
+    tickCommands(2);
+    assert.equal(sentControl.length, 0,
+      `NEON-R26-1: emitted enable:false after post-abort Idle: ${JSON.stringify(sentControl)}`);
+    sendTelemetry(ws, burstMode);
+    assert.equal(window.dog1.state.allowDisarmSend, false,
+      `CARBON-R26-2: [idle, ${burstMode}] burst must keep allowDisarmSend false`);
+    assert.match(el("drive-readout").textContent, /Arm confirmed late \(link stall\)/);
+    tickCommands(4);
+    assert.equal(sentControl.length, 0,
+      `CARBON-R26-2: emitted uncommanded enable:false into standing ${burstMode}: ${JSON.stringify(sentControl)}`);
+  }
+
+  // (2) Direct structural guard check (CARBON-R26-2): even if idle -> holding arrives while arm.state === "off"
+  //     with !armUnconfirmed and !localDisarmPending (or even if allowDisarmSend were forced true),
+  //     currentCommand() NEVER emits background enable:false into Active or Holding!
+  for (const [idx, mode] of ["holding", "active"].entries()) {
+    nowMs = 970000 + idx * 2000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    assert.equal(window.dog1.state.allowDisarmSend, true);
+    sentControl.length = 0;
+    sendTelemetry(ws, mode);
+    assert.equal(window.dog1.state.allowDisarmSend, false,
+      `CARBON-R26-2: ${mode} telemetry while disarmed must clear allowDisarmSend`);
+    tickCommands(3);
+    assert.equal(sentControl.length, 0, `emitted enable:false into ${mode}`);
+    // Even if allowDisarmSend is artificially forced true, structural guard in currentCommand() still blocks!
+    window.dog1.state.allowDisarmSend = true;
+    tickCommands(3);
+    assert.equal(sentControl.length, 0,
+      `CARBON-R26-2: structural guard failed to block background enable:false into ${mode}`);
+    // Explicit Disarm (setting localDisarmPending = true) STILL sends enable:false immediately!
+    el("disarm").click();
+    assert.equal(sentControl.length, 1);
+    assert.equal(sentControl[0].enable, false);
   }
 });

@@ -1030,7 +1030,12 @@ intermediate target between two allowed poses is allowed too.
   `Fault`), the supervisor re-latches `enable` and `resume` high just as at
   boot, so a single returning `enable: true` or `resume: true` frame after a
   link or UART outage can never arm or resume without a fresh `false -> true`
-  edge within `COMMAND_TIMEOUT_MS` (NEON-R24-2, CARBON-R23-1).
+  edge within `COMMAND_TIMEOUT_MS` (NEON-R24-2, CARBON-R23-1). Likewise, if
+  `>= COMMAND_TIMEOUT_MS` elapses while `Active` and a returning `enable: true`
+  command arrives before the next `update()` tick, `Supervisor::onCommand()`
+  latches the timeout so `update()` still transitions `Active -> Holding`
+  (requiring a fresh `resume` edge) while an explicit `enable: false` disarm
+  still drops straight to `Idle` (NEON-R26-2).
 - **Holding lasts.** It keeps standing until the operator acts or the power
   key is pulled. Sitting down without a link would itself be motion nobody
   commanded.
@@ -1049,13 +1054,24 @@ lives in `firmware/lib/can_hw`, outside the `-Werror` sources.
 are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
 `firmware/include/link.h`.
 
-- **Command, Pi to Teensy:** enable, clear-fault, and resume-holding bits
-  (`kFlagEnable = 0x01`, `kFlagClearFault = 0x02`, `kFlagResume = 0x04`), gait
-  mode (stand, trot, joint), vx and vy in mm/s, yaw rate in mrad/s, and 12
-  joint targets in mrad (joint mode only).
-- **Telemetry, Teensy to Pi, 50 Hz:** mode, fault and fault node, gait, status
-  bits (obstacle stop, four foot contacts, self-test, battery low, IMU data
-  stale), roll, pitch, range, and 12 joint positions in mrad (`int16`).
+- **Command, Pi to Teensy:** sequence byte `seq`, enable, clear-fault, and
+  resume-holding bits (`kFlagEnable = 0x01`, `kFlagClearFault = 0x02`,
+  `kFlagResume = 0x04`), gait mode (stand, trot, joint), vx and vy in mm/s, yaw
+  rate in mrad/s, and 12 joint targets in mrad (joint mode only).
+- **Sync, Pi to Teensy (`0x02`, 2 bytes + CRC):** side-effect-free causal
+  barrier carrying `seq` (`uint8_t`). Teensy never mutates `Supervisor`,
+  watchdog timers, or actuator state on `Sync`; it records `sync_ack` once
+  `Supervisor::update()` has settled with no pending post-clear arm request
+  (OPUS-R26-1).
+- **Telemetry, Teensy to Pi, 50 Hz (40 bytes + CRC):** mode, fault and fault
+  node, gait, status bits (obstacle stop, four foot contacts, self-test, battery
+  low, IMU data stale), roll, pitch, range, 12 joint positions in mrad
+  (`int16`), plus `ack_flags` (`kAckCmdValid = 0x01`, `kAckSyncValid = 0x02`;
+  both `0` at boot so Teensy resets are unambiguous), `cmd_ack` (last applied
+  `Command.seq`), and `sync_ack` (last applied `Sync.seq`). `cmd_ack` and
+  `sync_ack` advance only after `Supervisor::update()` + `syncMode()` with
+  `!Supervisor::armPending()`, so telemetry never echoes an ack for a deferred
+  arm request while still reporting `Idle` (OPUS-R26-1).
   `INT16_MIN` (`-32768`, `kNoReadingMrad`) is reserved as **no reading** for
   any driver not yet heard, silent past `DRIVER_FEEDBACK_TIMEOUT_MS`, or with a
   lost turn, and for `roll` and `pitch` while IMU data is older than
@@ -1484,49 +1500,51 @@ the D25 protocol, so it can't tell the robot from the simulator.
 losing the link stops the commands, so the robot holds (D22).
 
 - **Arm** from `Idle` sends two disabled commands, then enabled ones: the rising
-  enable edge the supervisor needs to leave `Idle`. Once arming or armed (`on`),
-  repeated Arm presses are idempotent (never dropping `enable` back to false in
-  the telemetry-lag window while telemetry still reports `Idle`; OPUS-R21-2); if
-  the robot has not left `Idle` by `arm_confirm_ms` (500 ms =
-  `COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS`, exported into
-  `app/src/limits.json` alongside `telemetry_rate_hz` and `telemetry_period_ms`)
-  after the first `enable: true` command — whether steady, jittered, or
-  Wi-Fi-batched `Idle` telemetry keeps arriving (`"Arm not confirmed: robot
-  still Idle"`, granting at most one bounded 15 ms wall-clock burst-drain window
-  when a post-gap `Idle` arrives after a gap `>= 2 * telemetry_period_ms` near
-  or past `arm_confirm_ms`, capped by a hard wall-clock ceiling at
-  `arm_confirm_ms + 5 * telemetry_period_ms`, so queued pre-arm `Idle` frames
-  ahead of `Active`/`Holding` in a TCP burst do not false-trip while `>= 40 ms`
-  steady or batched `Idle` cadences still expire cleanly) OR telemetry
-  stops/goes stale during a Pi–Teensy UART or downlink outage (`"Arm not
-  confirmed: telemetry lost"`) — the app aborts locally on the command, UI, and
-  telemetry ticks without emitting uncommanded `enable: false` keepalives
-  (latching `armUnconfirmed` and keeping `allowDisarmSend = false`), so
-  `enable: true` stops streaming immediately while a robot that actually armed
-  behind a downlink stall is never commanded limp to `Idle` and instead
-  transitions cleanly to closed-loop `Holding` with a persistent `"Arm confirmed
-  late (link stall): ..."` notice until the operator presses **Arm** (resume) or
-  **Disarm** (OPUS-R22-2, NEON-R23-1, OPUS-R23-1, NEON-R24-1, CARBON-R23-1,
-  OPUS-R24-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1). Likewise, if
-  telemetry turns stale during the `"arming"` prelude before `enable: true` is
-  emitted or during `"resuming"`, the app pauses locally with `arm.disarm()` and
-  `allowDisarmSend = false` (latching `armUnconfirmed` on stale `"resuming"`),
-  never streaming `enable: true`, `resume: true`, or uncommanded `enable: false`
-  into a stale link so the Teensy's 300 ms watchdog safely holds stance
-  (NEON-R25-2). If delayed `Active` or `Holding` telemetry arrives while an
-  `"arming"` prelude is in flight, the app immediately aborts the `enable: false`
-  prelude — transitioning directly to `"on"` (`Active`) or `"resuming"`
-  (`Holding`) when zero `enable: false` frames were sent yet, or pausing locally
-  (`arm.disarm()`, `allowDisarmSend = false`, `armUnconfirmed = true`) when an
-  `enable: false` frame was already transmitted — so **Arm** never drops a
-  standing robot limp to `Idle` or emits an uncommanded re-arm edge
-  (CARBON-R25-2). After a local Disarm, Arm waits for `Idle` telemetry
-  confirmation before re-enabling.
-  Pressing **Arm** while in
+  enable edge the supervisor needs to leave `Idle`. Pressing **Arm** while in
   `Holding` keeps `enable` true and sends a rising `resume` edge (`resume: false`
   for two commands, then `resume: true` for two commands, then `false`) so the
   robot transitions directly `Holding -> Active` without dropping to limp `Idle`
-  (NEON-R5-1).
+  (NEON-R5-1). Every outgoing driver command carries a monotonic positive integer
+  `seq`, which the Pi bridge maps onto the D23 UART `seq` byte and translates
+  back from Teensy's `cmd_ack`/`sync_ack` into telemetry JSON `"ack"` and
+  `"sync_ack"` (emitting `null` before the active driver's first ack or across a
+  Teensy reset). Both `Idle -> Active|Holding` (`enable: false -> true`) and
+  `Holding -> Active` (`resume: false -> true`) arm a causal `armConfirm` record
+  (`{ pendingMode, cmdSeq, sinceAt }`) that keeps **Arm** idempotent until
+  resolved (OPUS-R21-2, OPUS-R26-1, CARBON-R26-1):
+  1. **Confirmed:** telemetry leaves `pendingMode` (`Active`/`Holding` from
+     `Idle`, or `Active` from `Holding`), clearing `armConfirm`.
+  2. **Causal non-confirmation:** telemetry stays in `pendingMode` with
+     `ack >= cmdSeq` (causal proof Teensy applied our rising-edge command and
+     remained `Idle`/`Holding`), immediately disarming locally, updating the
+     notice to `"Arm not confirmed: robot still Idle"` or `"Arm not confirmed:
+     robot still Holding"`, keeping `allowDisarmSend = false` in `Holding`, and
+     safely re-enabling **Arm** for retry.
+  3. **Causal sync barrier on timeout or stale telemetry:** if telemetry goes
+     stale (`>= 500 ms`) during an `"arming"`/`"resuming"` prelude or while
+     `armConfirm` is active, or `arm_confirm_ms` (500 ms =
+     `COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS`) elapses without
+     `ack >= cmdSeq` (e.g. a 700–3000 ms buffered downlink queue or dropped
+     uplink packet), the app immediately pauses locally (`arm.disarm()`,
+     `armUnconfirmed = true`, `allowDisarmSend = false`, stopping both
+     `enable: true` drive streaming and any `enable: false` keepalives), locks
+     **Arm** disabled behind `awaitingSync`, and sends a side-effect-free
+     `{"type": "sync", "seq": ...}` probe (retried every 250 ms while paused).
+     **Arm** stays disabled across any lagging pre-command `Idle`/`Holding`
+     frames until either (a) delayed `Active`/`Holding` confirms late (clearing
+     `awaitingSync`, keeping commands paused with `"Arm confirmed late (link
+     stall): ..."` and letting **Arm** resume without `enable: false`), or (b)
+     `pendingMode` telemetry arrives with `ack >= cmdSeq` or
+     `sync_ack >= awaitingSync.syncSeq` (proving the robot truly remained
+     `Idle`/`Holding` after every transmitted command, clearing `awaitingSync`,
+     and re-enabling **Arm**).
+  Structurally, `currentCommand()` never emits an automatic background
+  `enable: false` keepalive while `arm.state === "off"` and live telemetry
+  reports `Active` or `Holding` unless the operator explicitly pressed
+  **Disarm** (`localDisarmPending`), and defense-in-depth prelude guards still
+  abort any `"arming"` prelude immediately if `Active`/`Holding` arrives
+  (CARBON-R25-2, CARBON-R26-2, NEON-R26-1). After a local Disarm, Arm waits for
+  `Idle` telemetry confirmation before re-enabling.
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection
   also disarms the app, so reconnecting never re-enables by itself; when
   reconnecting to a standing robot in `Holding`, the app suppresses automatic

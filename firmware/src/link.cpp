@@ -70,6 +70,10 @@ uint16_t crc16(const uint8_t* p, size_t n) {
   return crc;
 }
 
+static_assert(kCommandLen + 2 <= kMaxPacket, "Command packet fits in SlipDecoder");
+static_assert(kSyncLen + 2 <= kMaxPacket, "Sync packet fits in SlipDecoder");
+static_assert(kTelemetryLen + 2 <= kMaxPacket, "Telemetry packet fits in SlipDecoder");
+
 size_t encodeCommand(const Command& c, uint8_t* out, size_t cap) {
   uint8_t raw[kCommandLen + 2];
   raw[0] = kTypeCommand;
@@ -81,6 +85,13 @@ size_t encodeCommand(const Command& c, uint8_t* out, size_t cap) {
   putI16(raw + 8, c.wz_mrad_s);
   for (size_t i = 0; i < kJointCount; ++i) putI16(raw + 10 + 2 * i, c.joint_mrad[i]);
   return finish(raw, kCommandLen, out, cap);
+}
+
+size_t encodeSync(const Sync& s, uint8_t* out, size_t cap) {
+  uint8_t raw[kSyncLen + 2];
+  raw[0] = kTypeSync;
+  raw[1] = s.seq;
+  return finish(raw, kSyncLen, out, cap);
 }
 
 size_t encodeTelemetry(const Telemetry& t, uint8_t* out, size_t cap) {
@@ -96,6 +107,9 @@ size_t encodeTelemetry(const Telemetry& t, uint8_t* out, size_t cap) {
   putI16(raw + 9, t.pitch_mrad);
   putU16(raw + 11, t.range_mm);
   for (size_t i = 0; i < kJointCount; ++i) putI16(raw + 13 + 2 * i, t.joint_mrad[i]);
+  raw[37] = t.ack_flags;
+  raw[38] = t.cmd_ack;
+  raw[39] = t.sync_ack;
   return finish(raw, kTelemetryLen, out, cap);
 }
 
@@ -112,6 +126,12 @@ bool decodeCommand(const uint8_t* p, size_t n, Command& c) {
   return true;
 }
 
+bool decodeSync(const uint8_t* p, size_t n, Sync& s) {
+  if (n != kSyncLen + 2 || p[0] != kTypeSync || !crcOk(p, n)) return false;
+  s.seq = p[1];
+  return true;
+}
+
 bool decodeTelemetry(const uint8_t* p, size_t n, Telemetry& t) {
   if (n != kTelemetryLen + 2 || p[0] != kTypeTelemetry || !crcOk(p, n)) return false;
   t.seq = p[1];
@@ -124,6 +144,9 @@ bool decodeTelemetry(const uint8_t* p, size_t n, Telemetry& t) {
   t.pitch_mrad = getI16(p + 9);
   t.range_mm = getU16(p + 11);
   for (size_t i = 0; i < kJointCount; ++i) t.joint_mrad[i] = getI16(p + 13 + 2 * i);
+  t.ack_flags = p[37];
+  t.cmd_ack = p[38];
+  t.sync_ack = p[39];
   return true;
 }
 

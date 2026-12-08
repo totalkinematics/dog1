@@ -23,6 +23,15 @@ void Supervisor::onCommand(uint32_t now_ms, bool enable, bool resume) {
     resume_request_ = false;
     enable_ = true;
     resume_ = true;
+    // If >= COMMAND_TIMEOUT_MS elapsed while Active before update() ran, latch the timeout so a
+    // returning enable=true command still transitions Active -> Holding (requiring a fresh resume
+    // edge) rather than silently refreshing the watchdog (NEON-R26-2). Explicit !enable still goes Idle.
+    if (mode_ == Mode::Active && enable) {
+      command_timed_out_ = true;
+    }
+  }
+  if (!enable || mode_ != Mode::Active) {
+    command_timed_out_ = false;
   }
   if (enable && !enable_) arm_request_ = true;  // rising edge arms from Idle
   if (!enable) {
@@ -183,6 +192,7 @@ void Supervisor::enterFault(FaultCode code, uint8_t node) {
   fault_node_ = node;
   arm_request_ = false;
   resume_request_ = false;
+  command_timed_out_ = false;
   clear_requested_ = false;
   awaiting_clear_ = false;
 }
@@ -197,6 +207,7 @@ Mode Supervisor::update(uint32_t now_ms) {
   switch (mode_) {
     case Mode::Idle:
       resume_request_ = false;  // resume only leaves Holding; Idle strictly requires enable rising edge
+      command_timed_out_ = false;
       if (!fresh) {
         enable_ = true;
         resume_ = true;
@@ -236,17 +247,20 @@ Mode Supervisor::update(uint32_t now_ms) {
         enterFault(tipped_ ? FaultCode::Tilt : FaultCode::ImuStale, 0);  // tipped at any reading: Tilt
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
-      } else if (!fresh) {
+      } else if (!enable_ && fresh) {
+        command_timed_out_ = false;
+        arm_request_ = false;
+        mode_ = Mode::Idle;
+      } else if (!fresh || command_timed_out_) {
+        command_timed_out_ = false;
         enable_ = true;
         resume_ = true;
         arm_request_ = false;
         mode_ = Mode::Holding;
-      } else if (!enable_) {
-        arm_request_ = false;
-        mode_ = Mode::Idle;
       }
       break;
     case Mode::Holding:
+      command_timed_out_ = false;
       if (drivers != FaultCode::None) {
         enterFault(drivers, node);
       } else if (idle != FaultCode::None) {
@@ -272,6 +286,7 @@ Mode Supervisor::update(uint32_t now_ms) {
       break;
     case Mode::Fault:
       resume_request_ = false;
+      command_timed_out_ = false;
       if (!fresh) {
         enable_ = true;
         resume_ = true;

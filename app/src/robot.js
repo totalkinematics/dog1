@@ -4,7 +4,7 @@
 //
 // Events: "hello" (detail: hello message), "telemetry" (telemetry message),
 // "frame" (ArrayBuffer holding one JPEG), "status" ({control, video, driver}).
-import { parseMessage } from "./protocol.js";
+import { buildSync, parseMessage } from "./protocol.js";
 
 export function endpointUrl(baseUrl, endpoint, token = "") {
   const url = new URL(baseUrl);
@@ -31,6 +31,7 @@ export class RobotLink extends EventTarget {
     this.timer = null;
     this.driver = false;
     this.sent = 0;
+    this.syncSent = 0;
   }
 
   connect() {
@@ -94,6 +95,15 @@ export class RobotLink extends EventTarget {
     if (!cmd || (!isDriver && (cmd.enable || cmd.resume || cmd.clear_fault))) return;
     this.control.send(JSON.stringify(cmd));
     this.sent += 1;
+  }
+
+  // Side-effect-free causal barrier probe (D23, D32, OPUS-R26-1): driver-only, does not
+  // increment `this.sent` (which counts robot commands) and never touches Teensy actuator state.
+  sendSync(seq) {
+    if (!this.connected || !this.driver || !Number.isSafeInteger(seq) || seq <= 0) return false;
+    this.control.send(JSON.stringify(buildSync(seq)));
+    this.syncSent += 1;
+    return true;
   }
 
   close() {

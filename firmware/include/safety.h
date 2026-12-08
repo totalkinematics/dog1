@@ -74,6 +74,8 @@ class Supervisor {
   bool closedLoopConfirmed() const;
   uint8_t followPeakNode() const { return follow_peak_node_; }
   bool commandsFresh(uint32_t now_ms) const;
+  // True while an Idle arm request is deferred waiting for post-clear heartbeats (D23 causal ack barrier).
+  bool armPending() const { return mode_ == Mode::Idle && enable_ && arm_request_; }
   // with_errors false checks only that every driver answers.
   FaultCode checkDrivers(uint32_t now_ms, uint8_t& node, bool with_errors = true) const;
 
@@ -99,6 +101,7 @@ class Supervisor {
   bool arm_request_ = false;
   bool resume_ = true;  // starts high and re-latches on command timeout so a lone resume bit never leaves Holding
   bool resume_request_ = false;
+  bool command_timed_out_ = false;  // latched when >= COMMAND_TIMEOUT_MS elapses in Active before update() (NEON-R26-2)
   bool pose_ok_ = true;
   float tilt_max_rad_ = 0.0f;
   uint32_t tilt_hold_ms_ = 0;
