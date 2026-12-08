@@ -24,7 +24,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 FW = ROOT / "firmware"
-SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "sensing", "safety", "tx_pace")] + [
+SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "link", "gait", "sensing", "safety", "tx_pace")] + [
     FW / "host" / "dog1_host.cpp"
 ]
 BUILD = ROOT / "sim" / ".build"

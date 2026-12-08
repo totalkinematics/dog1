@@ -122,4 +122,12 @@ bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount]
 bool guardTarget(Leg leg, const LegJoints& current, const LegJoints& requested, float max_step_rad,
                  LegJoints& next);
 
+// Encode one driver's live angle for link telemetry (OPUS-R8-2, OPUS-R9-1): returns link::toMrad(j.joint())
+// when j.fresh(now_ms) is true, or link::kNoReadingMrad (-32768) when unheard, silent, in doubt, or lost.
+int16_t telemetryMrad(const DriverJoint& j, uint32_t now_ms);
+
+// Populate all 12 joint telemetry entries in CAN node order using telemetryMrad().
+void fillJointTelemetry(const DriverJoint (&joints)[kNodeCount], uint32_t now_ms,
+                        int16_t (&joint_mrad)[kNodeCount]);
+
 }  // namespace dog1

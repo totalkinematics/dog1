@@ -1627,20 +1627,49 @@ int main() {
   CHECK(toMrad(1e38f) == 32767, "toMrad(+1e38) must clamp to 32767");
   CHECK(toMrad(0.0f) == 0, "toMrad(0) must return 0");
 
-  DriverJoint unheard({1.0f, 0.4f});
-  CHECK(!unheard.seen() && !unheard.fresh(100u), "unheard driver must not be seen or fresh");
-  CHECK(std::isnan(unheard.joint()), "unheard DriverJoint::joint() must be NaN");
-  CHECK(!armPoseAllowed(Leg::FL, {unheard.joint(), 0.0f, 0.0f}), "unheard NaN joint must fail armPoseAllowed");
-  CHECK(toMrad(unheard.joint()) == kNoReadingMrad, "unheard DriverJoint must encode to -32768");
+  // Drive real DriverJoint objects through all 5 states (unheard, fresh zero, fresh non-zero,
+  // silent, in-doubt after silence, lost turn) and encode through the actual firmware helper
+  // fillJointTelemetry() called by main.cpp::sendTelemetry() (OPUS-R8-2, OPUS-R9-1).
+  DriverJoint joints[kNodeCount];
+  for (uint8_t i = 0; i < kNodeCount; ++i) joints[i] = DriverJoint({1.0f, 0.4f});
 
-  DriverJoint at_zero({1.0f, 0.4f});
-  CHECK(at_zero.onReading(0.4f, 0.0f, 100u), "at_zero onReading failed");
-  CHECK(at_zero.seen() && at_zero.fresh(100u), "at_zero must be seen and fresh");
-  CHECK(toMrad(at_zero.joint()) == 0, "real reading at calibrated zero must encode to 0");
+  // 0: unheard
+  CHECK(!joints[0].seen() && !joints[0].fresh(400u), "unheard driver must not be seen or fresh");
+  CHECK(std::isnan(joints[0].joint()), "unheard DriverJoint::joint() must be NaN");
+  CHECK(!armPoseAllowed(Leg::FL, {joints[0].joint(), 0.0f, 0.0f}), "unheard NaN joint must fail armPoseAllowed");
+  CHECK(telemetryMrad(joints[0], 400u) == kNoReadingMrad, "unheard DriverJoint must encode to -32768");
 
-  DriverJoint stale({1.0f, 0.4f});
-  CHECK(stale.onReading(0.4f, 0.0f, 100u), "stale onReading failed");
-  CHECK(!stale.fresh(100u + param::DRIVER_FEEDBACK_TIMEOUT_MS), "stale driver must not be fresh");
+  // 1: fresh at calibrated zero (0.0 rad -> 0 mrad)
+  CHECK(joints[1].onReading(0.4f, 0.0f, 350u), "at_zero onReading failed");
+  CHECK(joints[1].seen() && joints[1].fresh(400u), "at_zero must be seen and fresh");
+  CHECK(telemetryMrad(joints[1], 400u) == 0, "real reading at calibrated zero must encode to 0");
+
+  // 2: fresh non-zero (+0.5 rad -> 500 mrad, after initial D43 power-up reading at zero)
+  const float turns_half_rad = motorTurns(0.5f, {1.0f, 0.4f});
+  CHECK(joints[2].onReading(0.4f, 0.0f, 300u), "fresh non-zero initial onReading failed");
+  CHECK(joints[2].onReading(turns_half_rad, 0.0f, 350u), "fresh non-zero onReading failed");
+  CHECK(joints[2].fresh(400u), "fresh non-zero driver must be fresh");
+  CHECK(telemetryMrad(joints[2], 400u) == 500, "fresh +0.5 rad must encode to 500 mrad");
+
+  // 3: silent (>= DRIVER_FEEDBACK_TIMEOUT_MS since last kept reading)
+  CHECK(joints[3].onReading(0.4f, 0.0f, 100u), "silent onReading failed");
+  CHECK(!joints[3].fresh(100u + param::DRIVER_FEEDBACK_TIMEOUT_MS), "silent driver must not be fresh");
+
+  // 4: in doubt (reading arrived after silence, before post-silence heartbeat judges it)
+  CHECK(joints[4].onReading(0.4f, 0.0f, 100u), "doubt initial onReading failed");
+  CHECK(joints[4].onHeartbeat(0u, 100u), "doubt initial heartbeat failed");
+  CHECK(joints[4].onReading(0.4f, 0.0f, 100u + param::DRIVER_FEEDBACK_TIMEOUT_MS + 10u), "doubt return onReading failed");
+  CHECK(!joints[4].kept() && !joints[4].fresh(400u), "doubted driver must not be kept or fresh");
+
+  // 5: lost turn (heartbeat after silence without watchdog bit -> turnLost)
+  CHECK(joints[5].onReading(0.4f, 0.0f, 100u), "lost initial onReading failed");
+  CHECK(joints[5].onHeartbeat(0u, 100u), "lost initial heartbeat failed");
+  CHECK(!joints[5].onHeartbeat(0u, 100u + param::DRIVER_FEEDBACK_TIMEOUT_MS + 10u), "lost heartbeat must fail");
+  CHECK(joints[5].turnLost() && !joints[5].fresh(400u), "lost driver must not be fresh");
+
+  // Verify clamp saturation extremes directly on toMrad.
+  CHECK(toMrad(-32.768f) == -32767, "toMrad negative clamp failed");
+  CHECK(toMrad(32.768f) == 32767, "toMrad positive clamp failed");
 
   Telemetry t{};
   t.seq = 42;
@@ -1652,12 +1681,7 @@ int main() {
   t.roll_mrad = toMrad(0.0f);
   t.pitch_mrad = toMrad(NAN);
   t.range_mm = 800;
-  for (size_t i = 0; i < kJointCount; ++i) t.joint_mrad[i] = kNoReadingMrad;
-  t.joint_mrad[0] = toMrad(unheard.joint());                       // -32768 (unheard -> null)
-  t.joint_mrad[1] = toMrad(at_zero.joint());                       // 0 (calibrated zero -> 0.0)
-  t.joint_mrad[2] = toMrad(-32.768f);                              // -32767 (clamped extreme -> -32.767)
-  t.joint_mrad[3] = toMrad(32.768f);                               // 32767 (clamped extreme -> 32.767)
-  t.joint_mrad[4] = stale.fresh(400u) ? toMrad(stale.joint()) : kNoReadingMrad;  // -32768 (silent -> null)
+  fillJointTelemetry(joints, 400u, t.joint_mrad);
 
   uint8_t buf[128];
   const size_t n = encodeTelemetry(t, buf, sizeof(buf));
@@ -1690,28 +1714,32 @@ int main() {
     assert len(packets) == 1
     decoded = Telemetry.decode(packets[0])
     assert decoded is not None
-    assert decoded.joint_mrad[0] == -32768
-    assert decoded.joint_mrad[1] == 0
-    assert decoded.joint_mrad[2] == -32767
-    assert decoded.joint_mrad[3] == 32767
-    assert decoded.joint_mrad[4] == -32768
+    assert decoded.joint_mrad[0] == -32768  # unheard
+    assert decoded.joint_mrad[1] == 0       # fresh zero
+    assert decoded.joint_mrad[2] == 500     # fresh +0.5 rad
+    assert decoded.joint_mrad[3] == -32768  # silent
+    assert decoded.joint_mrad[4] == -32768  # in doubt
+    assert decoded.joint_mrad[5] == -32768  # lost turn
 
     js = decoded.to_json()
     assert js["roll"] == 0.0 and js["pitch"] is None
     assert js["joints"][0] is None, "OPUS-R8-2: unheard joint must decode to None (JSON null)"
     assert js["joints"][1] == 0.0, "calibrated zero reading must decode to 0.0"
-    assert js["joints"][2] == -32.767, "clamped negative extreme must stay finite, not None"
-    assert js["joints"][3] == 32.767
-    assert js["joints"][4] is None, "stale driver joint must decode to None (JSON null)"
-    assert all(j is None for j in js["joints"][5:])
+    assert js["joints"][2] == 0.5, "fresh +0.5 rad reading must decode to 0.5"
+    assert js["joints"][3] is None, "silent driver joint must decode to None (JSON null)"
+    assert js["joints"][4] is None, "doubted driver joint must decode to None (JSON null)"
+    assert js["joints"][5] is None, "lost-turn driver joint must decode to None (JSON null)"
+    assert all(j is None for j in js["joints"][6:])
     # JSON round-trip preserves null cleanly.
     rt = json.loads(json.dumps(js))
-    assert rt["joints"][0] is None and rt["joints"][1] == 0.0 and rt["joints"][2] == -32.767
+    assert rt["joints"][0] is None and rt["joints"][1] == 0.0 and rt["joints"][2] == 0.5
+    assert rt["joints"][3] is None and rt["joints"][4] is None and rt["joints"][5] is None
 
-    # Wiring check in main.cpp and docs parity in D23 + calibration.md.
+    # Exact wiring check: sendTelemetry delegates directly to dog1::fillJointTelemetry (no inline bypass).
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
     send_tel = main_src.split("void sendTelemetry", 1)[1].split("\n}\n", 1)[0]
-    assert "lk::toMrad(" in send_tel and "lk::kNoReadingMrad" in send_tel and ".fresh(now_ms)" in send_tel
+    assert "dog1::fillJointTelemetry(gJoint, now_ms, t.joint_mrad);" in send_tel, send_tel
+    assert "t.joint_mrad[" not in send_tel, send_tel
 
     decisions = (ROOT / "docs" / "decisions.md").read_text()
     d23 = decisions.split("## D23.", 1)[1].split("## D24.", 1)[0]
@@ -1720,8 +1748,8 @@ int main() {
     cal = (ROOT / "docs" / "calibration.md").read_text()
     sec2 = cal.split("## 2. First power on the stand", 1)[1].split("## 3.", 1)[0]
     sec3 = cal.split("## 3. Joint zeros", 1)[1].split("## 4.", 1)[0]
-    assert "dash" in sec2.lower() and "not been heard" in sec2.lower(), sec2
-    assert "dash" in sec3.lower() and "not been heard" in sec3.lower(), sec3
+    assert "dash" in sec2.lower() and "not been heard" in sec2.lower() and "lost its turn" in sec2.lower(), sec2
+    assert "dash" in sec3.lower() and "not been heard" in sec3.lower() and "lost its turn" in sec3.lower(), sec3
 
 
 # ---------------------------------------------------------------------------

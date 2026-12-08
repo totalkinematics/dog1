@@ -382,9 +382,7 @@ void sendTelemetry(uint32_t now_ms) {
   t.roll_mrad = lk::toMrad(gRoll);
   t.pitch_mrad = lk::toMrad(gPitchUp);
   t.range_mm = static_cast<uint16_t>(lroundf(fminf(fmaxf(gRangeMm, 0.0f), 65535.0f)));
-  for (uint8_t i = 0; i < dog1::kNodeCount; ++i) {
-    t.joint_mrad[i] = gJoint[i].fresh(now_ms) ? lk::toMrad(gJoint[i].joint()) : lk::kNoReadingMrad;
-  }
+  dog1::fillJointTelemetry(gJoint, now_ms, t.joint_mrad);
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeTelemetry(t, buf, sizeof(buf));
   if (n > 0) Serial1.write(buf, n);
@@ -594,21 +592,23 @@ void loop() {
     lastReport = nowMs;
     // Non-blocking 1 Hz USB debug report (D38, OPUS-R4-2): never stall loop() past the 100 ms driver watchdog.
     // Commissioning reads follow peak (D45; Neon review 2026-12-02, C31) and raw 12-bit FSR counts (docs/calibration.md).
-    const dog1::UsbReport report{
-        gSelfTestOk,
-        modeName(gMode),
-        gRejected,
-        gTxDropped,
-        dog1::canhw::rxDropped(),
-        gImuReady,
-        gTofReady,
-        dog1::tofhw::errorCount(),
-        dog1::tofhw::busClearCount(),
-        gSupervisor.followPeak(),
-        gSupervisor.followPeakNode(),
-        {gFsrRaw[0], gFsrRaw[1], gFsrRaw[2], gFsrRaw[3]},
-        gUsbReportsDropped,
-    };
+    dog1::UsbReport report{};
+    report.self_test_ok = gSelfTestOk;
+    report.mode = modeName(gMode);
+    report.rejected_targets = gRejected;
+    report.can_tx_dropped = gTxDropped;
+    report.can_rx_dropped = dog1::canhw::rxDropped();
+    report.imu_ready = gImuReady;
+    report.tof_ready = gTofReady;
+    report.tof_errors = dog1::tofhw::errorCount();
+    report.tof_bus_clears = dog1::tofhw::busClearCount();
+    report.follow_peak_rad = gSupervisor.followPeak();
+    report.follow_peak_node = gSupervisor.followPeakNode();
+    report.fsr_raw[0] = gFsrRaw[0];
+    report.fsr_raw[1] = gFsrRaw[1];
+    report.fsr_raw[2] = gFsrRaw[2];
+    report.fsr_raw[3] = gFsrRaw[3];
+    report.usb_reports_dropped = gUsbReportsDropped;
     dog1::writeUsbReportNonBlocking(Serial, report, gUsbReportsDropped);
   }
 }

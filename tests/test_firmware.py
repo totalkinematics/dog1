@@ -1466,8 +1466,9 @@ def test_usb_report_is_non_blocking_and_fits_in_one_slot(tmp_path):
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
     report_block = main_src.split("lastReport = nowMs;", 1)[1]
     assert "writeUsbReportNonBlocking(Serial," in report_block
-    assert "dog1::tofhw::errorCount()" in report_block
-    assert "dog1::tofhw::busClearCount()" in report_block
+    assert re.search(r"\breport\.can_rx_dropped\s*=\s*dog1::canhw::rxDropped\(\)\s*;", report_block), report_block
+    assert re.search(r"\breport\.tof_errors\s*=\s*dog1::tofhw::errorCount\(\)\s*;", report_block), report_block
+    assert re.search(r"\breport\.tof_bus_clears\s*=\s*dog1::tofhw::busClearCount\(\)\s*;", report_block), report_block
 
     usb_h = ROOT / "firmware" / "include" / "usb_report.h"
     usb_cpp = ROOT / "firmware" / "src" / "usb_report.cpp"

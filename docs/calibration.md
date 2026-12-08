@@ -182,7 +182,8 @@ With the drivers **idle** (limp), for each leg:
    9.6 / 360** (if reading the raw JSON telemetry field `joints`, which is
    in radians in CAN node order, use **motor turns = value_rad x 9.6 /
    (2 pi)**). A dash (`—`) means that driver has not been heard since the
-   Teensy started: fix it before going on. Record that as the joint's
+   Teensy started (or has gone silent / lost its turn: reset the Teensy in the
+   zero pose after fixing it): fix it before going on. Record that as the joint's
    **zero_turns**.
 3. Move each joint by hand in its positive direction: ab/ad swinging the foot
    **outward**, joints A and B turning their crank **forward** (D21). If the

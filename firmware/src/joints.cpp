@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "dog1_params.h"
+#include "link.h"
 
 namespace dog1 {
 namespace {
@@ -179,6 +180,18 @@ bool guardTarget(Leg leg, const LegJoints& current, const LegJoints& requested, 
   if (!jointPoseAllowed(leg, requested)) return false;
   next = stepToward(current, requested, max_step_rad);
   return true;
+}
+
+int16_t telemetryMrad(const DriverJoint& j, uint32_t now_ms) {
+  return j.fresh(now_ms) ? link::toMrad(j.joint()) : link::kNoReadingMrad;
+}
+
+void fillJointTelemetry(const DriverJoint (&joints)[kNodeCount], uint32_t now_ms,
+                        int16_t (&joint_mrad)[kNodeCount]) {
+  static_assert(kNodeCount == link::kJointCount, "joint telemetry array size mismatch");
+  for (uint8_t i = 0; i < kNodeCount; ++i) {
+    joint_mrad[i] = telemetryMrad(joints[i], now_ms);
+  }
 }
 
 }  // namespace dog1
