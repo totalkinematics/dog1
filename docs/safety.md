@@ -120,7 +120,11 @@ switch within reach during every test.
   stale or the IMU missing (the self-test line says `imu missing`, the app
   "IMU stale") an arm request enters Fault `imu_stale`, and an armed robot
   whose IMU data stays stale for 200 ms does too and goes limp. A body already
-  tipped past 45 deg refuses the arm with `tilt` (D45).
+  tipped past 45 deg refuses the arm with `tilt` (D45). If a confirmed stream
+  silently stops mid-run, `firmware/lib/sensors_hw/src/imu_hw.cpp` runs a
+  non-blocking hang watchdog (500 ms timeout, 3 fast open-drain `RST` tries,
+  then a 2 s slow back-off) while keeping the IMU reported stale and arming
+  blocked until valid GRV samples resume (`docs/calibration.md` section 4).
 - **Protect against every firmware fault.** A Teensy that stops talking to the
   drivers lets them go limp within 0.1 s (D38). A Teensy that hangs while it
   still sends frames is not caught. Use the main switch.

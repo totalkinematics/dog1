@@ -35,7 +35,8 @@ constexpr uint32_t kRstBootTimeoutUs = 250000u;  // max wait for BNO086 INT LOW 
 // 200 ms confirmed-idle window. If a confirmed stream stops delivering valid GRV packets (INT stuck
 // HIGH, INT wedged LOW with invalid/non-GRV frames, or zero-norm packets), pulse RST and re-enable
 // GRV without blocking while poll() stays false (stale/faulted) until valid GRV packets resume.
-// Consecutive unconfirmed RST pulses back off after kMaxFastResetAttempts to bound RST/bus traffic.
+// Consecutive unrecovered RST pulses back off to kSlowRetryTimeoutUs after kMaxFastResetAttempts
+// to bound RST/bus traffic (NEON-R19-1).
 constexpr uint32_t kHangTimeoutUs = 500000u;
 constexpr uint8_t kMaxFastResetAttempts = 3u;
 constexpr uint32_t kSlowRetryTimeoutUs = 2000000u;
@@ -165,7 +166,7 @@ void onEvent(void*, sh2_AsyncEvent_t* pEvent) {
     gNeedReenable = false;
     gReenableSent = false;
     gWaitFreshReset = false;
-    gRecoveryAttempts = 0;
+    // Keep gRecoveryAttempts until a valid GRV sample actually decodes in onSensor() (NEON-R19-1).
     gResetState = ResetState::Idle;
   }
 }
@@ -209,6 +210,10 @@ uint32_t reenableTimeoutUs() {
   // CEVA sh2.c ADVERT_TIMEOUT_US = 200 ms) for Advert -> ResetComplete spacing (NEON-R2-1).
   if (gWaitFreshReset) return kRstBootTimeoutUs;
   return gReenableSent ? kConfirmTimeoutUs : kReenableGraceUs;
+}
+
+uint32_t hangTimeoutUs() {
+  return gRecoveryAttempts >= kMaxFastResetAttempts ? kSlowRetryTimeoutUs : kHangTimeoutUs;
 }
 
 void startRstPulse(uint32_t now_us) {
@@ -333,7 +338,7 @@ bool poll(float& roll_rad, float& pitch_rad) {
       if ((now_us - gReenableWaitStartUs) >= reenableTimeoutUs()) {
         startRstPulse(now_us);
       }
-    } else if ((now_us - gLastConfirmedUs) >= kHangTimeoutUs) {
+    } else if ((now_us - gLastConfirmedUs) >= hangTimeoutUs()) {
       startHangRecovery(now_us);
     }
     return false;
@@ -372,7 +377,7 @@ bool poll(float& roll_rad, float& pitch_rad) {
       if ((post_us - gReenableWaitStartUs) >= reenableTimeoutUs()) {
         startRstPulse(post_us);
       }
-    } else if ((post_us - gLastConfirmedUs) >= kHangTimeoutUs) {
+    } else if ((post_us - gLastConfirmedUs) >= hangTimeoutUs()) {
       startHangRecovery(post_us);
     }
     return false;

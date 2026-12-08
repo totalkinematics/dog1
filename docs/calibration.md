@@ -229,6 +229,29 @@ firmware's non-blocking reset recovery (`kReenableGraceUs = 100 ms` in
 blocking `loop()` (and if armed on the stand, confirm clean recovery or
 `imu_stale` fault without tripping CAN watchdogs).
 
+Also run a **post-confirmation BNO086 hang watchdog check** on the stand
+(drivers idle, live telemetry running). If a confirmed GRV stream stops
+delivering valid samples (whether `INT` stays HIGH, stays wedged LOW, or emits
+only invalid/zero-norm packets), `firmware/lib/sensors_hw/src/imu_hw.cpp`
+keeps `poll()` fail-closed (`imu_stale`, arming blocked) and pulses open-drain
+`RST` after `kHangTimeoutUs = 500 ms` for up to `kMaxFastResetAttempts = 3`
+fast tries before backing off to `kSlowRetryTimeoutUs = 2 s` until valid GRV
+packets resume (unverified on physical BNO086 silicon — confirm on the bench):
+
+1. With live telemetry running and drivers idle, hold BNO086 `RST` (Teensy
+   pin 8, pull-up-only / open-drain, <= 0.5 mA) to `GND` for about **3 s**,
+   then release.
+2. Confirm the app shows **IMU stale** within about 0.05 s (`IMU_STALE_MS`)
+   and refuses arming (`imu_stale`) while held.
+3. After releasing `RST`, confirm roll/pitch telemetry resumes automatically
+   within about **0.5 s** (and in any case within one slow back-off period,
+   about **2.3 s**) without rebooting the Teensy or blocking `loop()`.
+4. Optionally, to observe the firmware's open-drain `RST` pulse cadence on a
+   scope or logic analyzer (pulses at about **0.50 s**, **1.01 s**, and
+   **1.52 s** after the last valid sample, then about every **2.26 s**),
+   unplug the IMU mid-run after boot instead of holding pin 8 to `GND` so
+   pin 8 remains free to pull up.
+
 ---
 
 ## 5. Foot contact sensors
