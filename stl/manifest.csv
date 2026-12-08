@@ -6,24 +6,24 @@ tof_mount,1,PLA+,11.19,39.9 x 40.0 x 40.0,True,x-up rot 0 deg,any that fits
 ebox,1,PLA+,122.12,200.0 x 100.0 x 45.0,True,x-up rot 0 deg,any that fits
 ebox_lid,1,PLA+,57.93,200.0 x 100.0 x 3.0,True,x-up rot 0 deg,any that fits
 battery_cradle,1,PETG,294.94,195.2 x 143.0 x 108.0,True,y-up rot 0 deg,"on its closed +Y wall; supports under both rails' full length and the tie pads; the key's and the ties' pulls lie in the layers, the -Y strap ears' across them (D53)"
-hip_block_front,1,PETG,261.14,83.8 x 210.0 x 132.2,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
-hip_block_rear,1,PETG,261.14,83.8 x 210.0 x 132.2,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
-carrier_fl,1,PETG,302.0,121.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
-carrier_fr,1,PETG,304.69,121.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
-carrier_bl,1,PETG,302.0,121.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
-carrier_br,1,PETG,304.69,121.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
+hip_block_front,1,PETG,262.19,83.8 x 210.0 x 132.2,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
+hip_block_rear,1,PETG,262.19,83.8 x 210.0 x 132.2,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
+carrier_fl,1,PETG,309.62,120.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
+carrier_fr,1,PETG,309.07,120.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
+carrier_bl,1,PETG,309.62,120.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
+carrier_br,1,PETG,309.07,120.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
 leg_crank,8,PETG,27.24,156.0 x 56.0 x 8.0,True,z-up rot 0 deg,"flat on a link face, layers along the link"
 leg_distal_front,4,PETG,23.87,196.0 x 16.0 x 8.0,True,z-up rot 0 deg,"flat on a link face, layers along the link"
 leg_distal_rear_left,2,PETG,34.79,228.1 x 32.0 x 14.0,True,z-up rot 26 deg,"flat on a link face, layers along the link"
 leg_distal_rear_right,2,PETG,34.79,228.1 x 32.0 x 14.0,True,z-up rot 26 deg,"flat on a link face, layers along the link"
 leg_foot_cup,4,TPU 95A,2.87,32.0 x 32.0 x 4.0,True,x-up rot 0 deg,any that fits
 capstan_small_drum_a,8,PET-CF (100% infill),2.62,20.5 x 20.5 x 17.5,True,z-up rot 0 deg,axis vertical
-capstan_small_drum_b,4,PET-CF (100% infill),5.77,20.5 x 20.5 x 35.5,True,z-up rot 0 deg,axis vertical
-capstan_drum_fl_a,1,PETG,58.46,107.1 x 139.4 x 9.0,True,z-up rot 0 deg,flat on a face
-capstan_drum_fl_b,1,PETG,58.37,137.7 x 127.9 x 9.0,True,z-up rot 0 deg,flat on a face
-capstan_drum_fr_a,1,PETG,58.46,107.1 x 139.4 x 9.0,True,z-up rot 0 deg,flat on a face
-capstan_drum_fr_b,1,PETG,58.37,137.7 x 127.9 x 9.0,True,z-up rot 0 deg,flat on a face
-capstan_drum_bl_a,1,PETG,58.31,139.3 x 108.3 x 9.0,True,z-up rot 0 deg,flat on a face
-capstan_drum_bl_b,1,PETG,58.31,128.7 x 137.3 x 9.0,True,z-up rot 0 deg,flat on a face
-capstan_drum_br_a,1,PETG,58.31,139.3 x 108.3 x 9.0,True,z-up rot 0 deg,flat on a face
-capstan_drum_br_b,1,PETG,58.31,128.7 x 137.3 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_small_drum_b,4,PET-CF (100% infill),4.81,20.5 x 20.5 x 35.5,True,z-up rot 0 deg,axis vertical
+capstan_drum_fl_a,1,PETG,59.79,107.1 x 139.4 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_drum_fl_b,1,PETG,59.7,137.7 x 127.9 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_drum_fr_a,1,PETG,59.79,107.1 x 139.4 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_drum_fr_b,1,PETG,59.7,137.7 x 127.9 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_drum_bl_a,1,PETG,59.64,139.3 x 108.3 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_drum_bl_b,1,PETG,59.64,128.7 x 137.3 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_drum_br_a,1,PETG,59.64,139.3 x 108.3 x 9.0,True,z-up rot 0 deg,flat on a face
+capstan_drum_br_b,1,PETG,59.64,128.7 x 137.3 x 9.0,True,z-up rot 0 deg,flat on a face
