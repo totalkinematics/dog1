@@ -81,18 +81,75 @@ function currentDrive() {
   return state.pad.active ? state.pad : driveFromKeys(state.keys, state.limits, state.speedFrac);
 }
 
+function armConfirmMs() {
+  return state.limits?.arm_confirm_ms ?? DEFAULT_ARM_CONFIRM_MS;
+}
+
+// Bound Arm idempotency to arm_confirm_ms across BOTH live Idle telemetry AND complete
+// Pi-Teensy telemetry/UART outages, and abort an in-flight arm/resume prelude before emitting
+// a rising edge into a stale link (OPUS-R22-2, NEON-R23-1, OPUS-R23-1, NEON-R24-1, CARBON-R23-1).
+function expireUnconfirmedArm(now = performance.now()) {
+  const fresh = telemetryFresh(now);
+  if (!fresh) {
+    const idlePrelude =
+      arm.state === "arming" ||
+      (arm.state === "on" && !state.lastCommand?.enable && !state.armConfirm && state.telemetry?.mode === "idle");
+    if (idlePrelude) {
+      arm.disarm();
+      state.armConfirm = null;
+      state.armNotice = "Arm not confirmed: telemetry lost";
+      updateActionButtons();
+      renderDriveReadout();
+      return true;
+    }
+    if (arm.state === "resuming") {
+      // Never emit resume:true into a stale link, and never drop Holding to limp Idle by sending
+      // enable:false when allowDisarmSend is already true (NEON-R5-1, NEON-R24-1).
+      if (state.allowDisarmSend) arm.cancelResume();
+      else arm.disarm();
+      state.armConfirm = null;
+      state.armNotice = "Arm not confirmed: telemetry lost";
+      updateActionButtons();
+      renderDriveReadout();
+      return true;
+    }
+  }
+  if (arm.state === "on" && state.armConfirm) {
+    const confirmMs = armConfirmMs();
+    const idleExpired =
+      state.telemetry?.mode === "idle" &&
+      state.telemetryCount - state.armConfirm.sinceCount >= 1 &&
+      state.telemetryAt - state.armConfirm.sinceAt >= confirmMs;
+    const silentExpired = !fresh && now - state.armConfirm.sinceAt >= confirmMs;
+    if (idleExpired || silentExpired) {
+      arm.disarm();
+      state.armConfirm = null;
+      state.armNotice = silentExpired
+        ? "Arm not confirmed: telemetry lost"
+        : "Arm not confirmed: robot still Idle";
+      updateActionButtons();
+      renderDriveReadout();
+      return true;
+    }
+  }
+  return false;
+}
+
 function currentCommand(driver = Boolean(state.link?.driver)) {
+  const now = performance.now();
   // Never emit an uncommanded enable=false keepalive while waiting for first telemetry or
   // newly connected to a standing robot in Holding (NEON-R5-1).
   if (arm.state === "off" && state.clearFault === 0 && !state.allowDisarmSend) return null;
   // Check driver status before stepping arm/clearFault or overwriting state.lastCommand so
   // a non-driver viewer can only emit a plain stop and never mutates local state (CARBON-R15-2).
   if (!driver && (arm.state !== "off" || state.clearFault > 0)) return null;
+  const expired = expireUnconfirmedArm(now);
+  if (arm.state === "off" && state.clearFault === 0 && !state.allowDisarmSend) return null;
   const drive = currentDrive();
   const wasEnable = Boolean(state.lastCommand?.enable);
   const { enable, resume } = arm.step();
   if (enable && !wasEnable && !state.armConfirm && arm.state === "on" && state.telemetry?.mode === "idle") {
-    state.armConfirm = { sinceCount: state.telemetryCount, sinceAt: performance.now() };
+    state.armConfirm = { sinceCount: state.telemetryCount, sinceAt: now };
     state.armNotice = "";
   }
   const cmd = buildCommand(state.limits, {
@@ -107,6 +164,7 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   });
   if (state.clearFault > 0) state.clearFault -= 1;
   state.lastCommand = cmd;
+  if (expired) renderDriveReadout();
   return cmd;
 }
 
@@ -194,20 +252,7 @@ function connect() {
       state.armConfirm = null;
       if (!wasLocalDisarmPending) resetArmedJointEdits();
     }
-    // Bound Arm idempotency to the link/driver confirmation budget (limits.arm_confirm_ms =
-    // COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS): if at least one Idle telemetry frame
-    // still arrives at or past arm_confirm_ms after the first enable:true (e.g. a lost rising
-    // edge or Teensy reset mid-arm), disarm locally and re-enable Arm (OPUS-R22-2, NEON-R23-1, OPUS-R23-1).
-    if (arm.state === "on" && e.detail.mode === "idle" && state.armConfirm) {
-      const framesSince = state.telemetryCount - state.armConfirm.sinceCount;
-      const elapsedMs = state.telemetryAt - state.armConfirm.sinceAt;
-      const confirmMs = state.limits?.arm_confirm_ms ?? DEFAULT_ARM_CONFIRM_MS;
-      if (framesSince >= 1 && elapsedMs >= confirmMs) {
-        arm.disarm();
-        state.armConfirm = null;
-        state.armNotice = "Arm not confirmed: robot still Idle";
-      }
-    }
+    expireUnconfirmedArm(state.telemetryAt);
     syncJointsFromTelemetry();
     updateActionButtons();
     renderDriveReadout();
@@ -484,8 +529,8 @@ function loadJointsFromTelemetry() {
   }
 }
 
-function telemetryFresh() {
-  return !!state.telemetry && performance.now() - state.telemetryAt < TELEMETRY_STALE_MS;
+function telemetryFresh(now = performance.now()) {
+  return !!state.telemetry && now - state.telemetryAt < TELEMETRY_STALE_MS;
 }
 
 function canArm() {
@@ -703,6 +748,7 @@ function renderDriveReadout() {
 }
 
 function everyTenth() {
+  expireUnconfirmedArm();
   renderTelemetry();
   updateActionButtons();
   renderDriveReadout();

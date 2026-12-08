@@ -2308,3 +2308,127 @@ int main() {
     res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
     assert res.stdout.strip() == "OK", (res.stdout, res.stderr)
 
+
+def test_supervisor_command_silence_relatches_rising_edges_in_idle_and_holding():
+    """NEON-R24-2 / CARBON-R23-1: >= COMMAND_TIMEOUT_MS command silence in Idle or Holding
+    (or Fault) must re-latch enable_ and resume_ high (matching boot) so a single returning
+    enable=True (Idle) or enable=True, resume=True (Holding) packet after a UART/Wi-Fi outage
+    can never arm or resume without a fresh false -> true edge within COMMAND_TIMEOUT_MS."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, state=fw.AXIS_IDLE):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0, state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    # (1) Idle: silence >= COMMAND_TIMEOUT_MS WITH periodic 10 ms update() ticks (realistic Teensy loop)
+    s = fw.Supervisor(timeout, feedback)
+    healthy(s, 0, fw.AXIS_IDLE)
+    s.command(0, False, False)
+    assert s.update(0) == 0
+    for t in range(10, 2510, 10):
+        healthy(s, t, fw.AXIS_IDLE)
+        assert s.update(t) == 0
+    # Returning lone enable=True (and repeated enable=True) must NOT arm!
+    for dt in (0, 50, 100):
+        t = 2510 + dt
+        healthy(s, t, fw.AXIS_IDLE)
+        s.command(t, True, False)
+        assert s.update(t) == 0, f"NEON-R24-2: lone enable=True armed after Idle silence at t={t}"
+    # Fresh false -> true within COMMAND_TIMEOUT_MS arms cleanly.
+    healthy(s, 2650, fw.AXIS_IDLE)
+    s.command(2650, False, False)
+    assert s.update(2650) == 0
+    healthy(s, 2660, fw.AXIS_IDLE)
+    s.command(2660, True, False)
+    assert s.update(2660) == 1
+
+    # (2) Idle: exact COMMAND_TIMEOUT_MS boundary WITH ZERO intermediate update() calls
+    # (verifies onCommand() captures was_fresh BEFORE updating last_command_ms_).
+    s_no_upd = fw.Supervisor(timeout, feedback)
+    healthy(s_no_upd, 0, fw.AXIS_IDLE)
+    s_no_upd.command(0, False, False)
+    assert s_no_upd.update(0) == 0
+    healthy(s_no_upd, timeout, fw.AXIS_IDLE)
+    s_no_upd.command(timeout, True, False)
+    assert s_no_upd.update(timeout) == 0, "NEON-R24-2: onCommand() armed at exact COMMAND_TIMEOUT_MS without intermediate update()"
+    # Control check: COMMAND_TIMEOUT_MS - 1 IS still fresh and arms normally.
+    s_fresh = fw.Supervisor(timeout, feedback)
+    healthy(s_fresh, 0, fw.AXIS_IDLE)
+    s_fresh.command(0, False, False)
+    assert s_fresh.update(0) == 0
+    healthy(s_fresh, timeout - 1, fw.AXIS_IDLE)
+    s_fresh.command(timeout - 1, True, False)
+    assert s_fresh.update(timeout - 1) == 1
+
+    # (3) Holding: after arming -> Holding, silence >= COMMAND_TIMEOUT_MS (both immediately on entry
+    # and after observing {enable=True, resume=False} in Holding) must reject lone {enable=True, resume=True}
+    # until a fresh resume: false -> true edge arrives within COMMAND_TIMEOUT_MS.
+    def enter_holding(sup, t0=0):
+        healthy(sup, t0, fw.AXIS_IDLE)
+        sup.command(t0, False, False)
+        assert sup.update(t0) == 0
+        t = t0 + 10
+        healthy(sup, t, fw.AXIS_IDLE)
+        sup.command(t, True, False)
+        assert sup.update(t) == 1
+        for _ in range(timeout // 10 + 4):
+            t += 10
+            healthy(sup, t, fw.AXIS_CLOSED_LOOP)
+            mode = sup.update(t)
+        assert mode == 2
+        return t
+
+    # (3a) Holding silence WITH intermediate update() ticks after resume=False was previously seen.
+    sh = fw.Supervisor(timeout, feedback)
+    t = enter_holding(sh, 0)
+    t += 10
+    healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+    sh.command(t, True, False)  # sets resume_ = false in Holding
+    assert sh.update(t) == 2
+    for _ in range(timeout // 10 + 20):
+        t += 10
+        healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+        assert sh.update(t) == 2
+    for dt in (0, 50, 100):
+        healthy(sh, t + dt, fw.AXIS_CLOSED_LOOP)
+        sh.command(t + dt, True, True)
+        assert sh.update(t + dt) == 2, f"NEON-R24-2: lone resume=True left Holding after silence at dt={dt}"
+    # Fresh resume: false -> true within COMMAND_TIMEOUT_MS leaves Holding -> Active cleanly.
+    t += 150
+    healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+    sh.command(t, True, False)
+    assert sh.update(t) == 2
+    t += 10
+    healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+    sh.command(t, True, True)
+    assert sh.update(t) == 1
+
+    # (3b) Holding silence WITHOUT intermediate update() ticks (exact COMMAND_TIMEOUT_MS boundary).
+    sh2 = fw.Supervisor(timeout, feedback)
+    t = enter_holding(sh2, 0)
+    t += 10
+    healthy(sh2, t, fw.AXIS_CLOSED_LOOP)
+    sh2.command(t, True, False)
+    assert sh2.update(t) == 2
+    t_after = t + timeout
+    healthy(sh2, t_after, fw.AXIS_CLOSED_LOOP)
+    sh2.command(t_after, True, True)
+    assert sh2.update(t_after) == 2, "NEON-R24-2: onCommand() resumed Holding at exact COMMAND_TIMEOUT_MS without intermediate update()"
+    # Fresh resume: false -> true still resumes cleanly.
+    sh2.command(t_after + 10, True, False)
+    assert sh2.update(t_after + 10) == 2
+    sh2.command(t_after + 20, True, True)
+    assert sh2.update(t_after + 20) == 1
+
+    # (3c) Immediately after Active -> Holding timeout, a lone {enable=True, resume=True} must stay Holding.
+    sh3 = fw.Supervisor(timeout, feedback)
+    t = enter_holding(sh3, 0)
+    t += 10
+    healthy(sh3, t, fw.AXIS_CLOSED_LOOP)
+    sh3.command(t, True, True)
+    assert sh3.update(t) == 2, "NEON-R24-2: lone resume=True right after entering Holding must stay Holding"
+
+

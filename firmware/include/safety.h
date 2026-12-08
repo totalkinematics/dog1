@@ -92,12 +92,12 @@ class Supervisor {
   bool clear_requested_ = false;  // latched by requestClearFault, done in update()
   uint32_t last_command_ms_ = 0;
   bool command_seen_ = false;
-  // Starts as if enable were already on: a reset Teensy arms only on an off-to-on edge it saw, never on the
-  // first enabled command after boot, which a still-armed app keeps sending (Neon re-check 2026-12-02,
-  // dog1-code-4 F3).
+  // Starts as if enable were already on (and re-latches high on >= COMMAND_TIMEOUT_MS command
+  // silence): a reset Teensy or returning link arms only on an off-to-on edge seen within
+  // COMMAND_TIMEOUT_MS, never on a lone returning enabled command (dog1-code-4 F3, NEON-R24-2, CARBON-R23-1).
   bool enable_ = true;
   bool arm_request_ = false;
-  bool resume_ = true;  // starts high like enable_ so a stuck resume bit never auto-resumes Holding
+  bool resume_ = true;  // starts high and re-latches on command timeout so a lone resume bit never leaves Holding
   bool resume_request_ = false;
   bool pose_ok_ = true;
   float tilt_max_rad_ = 0.0f;

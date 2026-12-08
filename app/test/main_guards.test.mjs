@@ -1725,3 +1725,134 @@ test("NEON-R23-3: gamepaddisconnected and gamepadconnected zero drive and latch 
     pollPad();
   }
 });
+
+test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry outage and stale arming/resuming preludes abort cleanly", () => {
+  // (a) Complete telemetry/UART outage after first enable:true: currentCommand() expires armConfirm
+  // at arm_confirm_ms and immediately emits enable:false instead of streaming enable:true forever.
+  nowMs = 40000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  sentControl.length = 0;
+
+  el("arm").click();
+  for (let i = 0; i < 3; i += 1) {
+    nowMs += 50;
+    tickCommands(1);
+  }
+  const confirmAt = nowMs;  // 40150
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmAt);
+
+  // Zero further telemetry arrives. Stay armed while elapsed < arm_confirm_ms (500 ms).
+  sentControl.length = 0;
+  for (let dt = 50; dt < LIMITS.arm_confirm_ms; dt += 50) {
+    nowMs = confirmAt + dt;
+    tickCommands(1);
+    assert.equal(window.dog1.arm.state, "on", `premature silent disarm at +${dt} ms`);
+    assert.equal(sentControl[sentControl.length - 1].enable, true);
+  }
+
+  // At +arm_confirm_ms (500 ms) with stale telemetry: VERY FIRST command tick disarms & sends enable:false!
+  sentControl.length = 0;
+  nowMs = confirmAt + LIMITS.arm_confirm_ms;
+  tickCommands(1);
+  tickUi();
+  assert.equal(window.dog1.arm.state, "off", "NEON-R24-1: silent Arm must disarm at arm_confirm_ms");
+  assert.equal(window.dog1.state.armConfirm, null);
+  assert.equal(sentControl.length, 1);
+  assert.equal(sentControl[0].enable, false, "NEON-R24-1: first tick past arm_confirm_ms must send enable:false");
+  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: telemetry lost/);
+  assert.equal(el("arm").disabled, true, "Arm must remain disabled while telemetry is still stale");
+  tickCommands(4);
+  assert.ok(sentControl.every((c) => c.enable === false),
+    `NEON-R24-1: kept sending enable:true after outage expiry: ${JSON.stringify(sentControl.map((c) => c.enable))}`);
+
+  // Once fresh idle telemetry returns, Arm re-enables and produces a fresh rising edge.
+  nowMs += 50;
+  sendTelemetry(ws, "idle");
+  assert.equal(el("arm").disabled, false);
+  sentControl.length = 0;
+  el("arm").click();
+  tickCommands(3);
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+
+  // (b) everyTenth() (tickUi) alone also expires silent armConfirm even before the next command tick.
+  nowMs += LIMITS.arm_confirm_ms + 50;
+  tickUi();
+  assert.equal(window.dog1.arm.state, "off", "NEON-R24-1: everyTenth() must expire silent armConfirm");
+  assert.equal(window.dog1.state.armConfirm, null);
+  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: telemetry lost/);
+  sentControl.length = 0;
+  tickCommands(1);
+  assert.equal(sentControl[0].enable, false);
+
+  // (c1) Telemetry goes stale during the 2-tick "arming" prelude (clicked at age 450 ms -> stale at 500 ms):
+  // aborts cleanly BEFORE ever sending enable:true!
+  nowMs = 45000;
+  sendTelemetry(ws, "idle");
+  nowMs = 45450;  // age 450 ms < 500 ms TELEMETRY_STALE_MS
+  sentControl.length = 0;
+  el("arm").click();
+  assert.equal(window.dog1.arm.state, "arming");
+  for (let i = 0; i < 4; i += 1) {
+    nowMs += 50;  // 45500 (age 500 ms -> stale), 45550, 45600, 45650
+    tickCommands(1);
+  }
+  assert.equal(window.dog1.arm.state, "off", "NEON-R24-1: stale arming prelude must abort");
+  assert.ok(sentControl.every((c) => c.enable === false),
+    `NEON-R24-1: stale arming prelude emitted enable:true: ${JSON.stringify(sentControl.map((c) => c.enable))}`);
+  assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: telemetry lost/);
+
+  // (c2) Telemetry stays fresh for ticks 1 & 2 (flipping arm.state to "on" with enable:false),
+  // then turns stale right BEFORE tick 3: must still abort and NEVER emit enable:true!
+  nowMs = 47000;
+  sendTelemetry(ws, "idle");
+  nowMs = 47390;  // age 390 ms
+  sentControl.length = 0;
+  el("arm").click();
+  nowMs = 47440; tickCommands(1);  // tick 1 (age 440 ms, fresh) -> enable:false
+  nowMs = 47490; tickCommands(1);  // tick 2 (age 490 ms, fresh) -> enable:false, arm.state === "on"
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(window.dog1.state.armConfirm, null);
+  nowMs = 47540; tickCommands(1);  // tick 3 (age 540 ms, STALE!) -> must abort before enable:true!
+  tickCommands(2);
+  assert.equal(window.dog1.arm.state, "off", "NEON-R24-1: stale before first enable:true must abort");
+  assert.ok(sentControl.every((c) => c.enable === false),
+    `NEON-R24-1: emitted enable:true after tick-2 flip on stale link: ${JSON.stringify(sentControl.map((c) => c.enable))}`);
+
+  // (d1) Holding resume prelude while allowDisarmSend === true: stale telemetry cancels resume
+  // WITHOUT sending resume:true AND WITHOUT sending enable:false (never collapses Holding to Idle).
+  nowMs = 49000;
+  sendTelemetry(ws, "holding");
+  assert.equal(window.dog1.state.allowDisarmSend, true);
+  nowMs = 49450;
+  sentControl.length = 0;
+  el("arm").click();
+  assert.equal(window.dog1.arm.state, "resuming");
+  for (let i = 0; i < 4; i += 1) {
+    nowMs += 50;  // 49500 -> stale
+    tickCommands(1);
+  }
+  assert.equal(window.dog1.arm.state, "on");
+  assert.ok(sentControl.every((c) => c.enable === true && c.resume === false),
+    `NEON-R24-1: stale Holding resume emitted resume:true or enable:false: ${JSON.stringify(sentControl)}`);
+
+  // (d2) Freshly reconnected to Holding (allowDisarmSend === false): stale telemetry aborts resuming
+  // cleanly and sends NOTHING (neither resume:true nor enable:false).
+  nowMs = 51000;
+  const wsHold = connectAsDriver();
+  sendTelemetry(wsHold, "holding");
+  assert.equal(window.dog1.state.allowDisarmSend, false);
+  nowMs = 51450;
+  sentControl.length = 0;
+  el("arm").click();
+  assert.equal(window.dog1.arm.state, "resuming");
+  for (let i = 0; i < 4; i += 1) {
+    nowMs += 50;  // 51500 -> stale
+    tickCommands(1);
+  }
+  assert.equal(window.dog1.arm.state, "off");
+  assert.equal(sentControl.length, 0,
+    `NEON-R24-1: stale reconnected Holding resume emitted commands: ${JSON.stringify(sentControl)}`);
+});

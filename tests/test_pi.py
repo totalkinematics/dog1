@@ -1366,3 +1366,206 @@ def test_r19_ping_flood_from_non_reading_client_aborts_cleanly_on_control_and_vi
     with caplog.at_level(logging.WARNING, logger="asyncio"):
         asyncio.run(body())
     assert not any("socket.send() raised exception" in r.getMessage() for r in caplog.records), caplog.records
+
+
+def test_r25_video_direct_task_cancellation_leaks_zero_tasks():
+    """NEON-R24-3: directly cancelling Bridge._video() while parked at asyncio.wait({nxt, rx})
+    or while draining ws inside _close_and_drain() (video=False 1011 or read-only 1008) must
+    cancel and await all child tasks (LatestFrame.next(), ws.recv(), ws.close()) with zero leaks."""
+
+    class ParkedVideoWS:
+        def __init__(self, first_recv=None):
+            self.transport = None
+            self.paused = False
+            self.first_recv = first_recv
+            self.recv_gate = asyncio.Event()
+            self.close_gate = asyncio.Event()
+            self.close_cancelled = False
+            self.recv_cancelled = False
+            self._returned_first = False
+
+        async def recv(self):
+            if self.first_recv is not None and not self._returned_first:
+                self._returned_first = True
+                return self.first_recv
+            try:
+                await self.recv_gate.wait()
+            except asyncio.CancelledError:
+                self.recv_cancelled = True
+                raise
+            return b""
+
+        async def close(self, code: int = 1000, reason: str = ""):
+            try:
+                await self.close_gate.wait()
+            except asyncio.CancelledError:
+                self.close_cancelled = True
+                raise
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await self.recv_gate.wait()
+            raise StopAsyncIteration
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        current = asyncio.current_task()
+
+        def leaked_tasks():
+            return [t for t in asyncio.all_tasks(loop) if t is not current and not t.done()]
+
+        # (1) Direct cancel while parked at await asyncio.wait({nxt, rx})
+        frames = LatestFrame(loop)
+        br = Bridge(frames, None, {"robot": "dog1", "video": True})
+        ws1 = ParkedVideoWS()
+        t1 = asyncio.create_task(br._video(ws1))
+        await asyncio.sleep(0.02)
+        pending_while_parked = leaked_tasks()
+        assert any("LatestFrame.next" in repr(t.get_coro()) for t in pending_while_parked), pending_while_parked
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(t1, 1.0)
+        assert ws1.recv_cancelled is True
+        assert leaked_tasks() == [], f"NEON-R24-3: leaked tasks after parked _video cancel: {leaked_tasks()}"
+
+        # (2) Direct cancel while parked inside _close_and_drain() on video=False (1011 path)
+        br_off = Bridge(frames, None, {"robot": "dog1", "video": False})
+        ws2 = ParkedVideoWS()
+        t2 = asyncio.create_task(br_off._video(ws2))
+        await asyncio.sleep(0.02)
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(t2, 1.0)
+        assert ws2.close_cancelled is True
+        assert leaked_tasks() == [], f"NEON-R24-3: leaked closer task on video=False cancel: {leaked_tasks()}"
+
+        # (3) Direct cancel while parked inside _close_and_drain() on read-only violation (1008 path)
+        ws3 = ParkedVideoWS(first_recv=b"client_msg")
+        t3 = asyncio.create_task(br._video(ws3))
+        await asyncio.sleep(0.02)
+        t3.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(t3, 1.0)
+        assert ws3.close_cancelled is True
+        assert leaked_tasks() == [], f"NEON-R24-3: leaked tasks on 1008 drain cancel: {leaked_tasks()}"
+
+    asyncio.run(body())
+
+
+def test_r25_camera_validation_and_fps_zero_mode(monkeypatch):
+    """CARBON-R23-3:
+    (1) parse() rejects width<=0, height<=0, fps<0, fps=nan/inf with SystemExit(2) and accepts --fps 0.
+    (2) SyntheticSource and PiCameraSource validate width>0, height>0 (rejecting bool), and finite fps>0.
+    (3) SyntheticSource.start() builds the initial base image synchronously so PIL errors surface in
+        start() (and degrade amain() to video=False) instead of dying in a daemon thread after video=True.
+    (4) amain() with --fps 0 skips camera startup cleanly with hello.video==False and /video closing 1011."""
+    from PIL import Image as PILImage
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    from dog1_pi import __main__ as pi_main
+    from dog1_pi.camera import PiCameraSource
+
+    # (1) CLI validation in parse()
+    for bad_argv in (
+        ["--width", "0"],
+        ["--width", "-320"],
+        ["--height", "0"],
+        ["--height", "-240"],
+        ["--fps", "-1"],
+        ["--fps", "-0.1"],
+        ["--fps", "nan"],
+        ["--fps", "inf"],
+        ["--fps", "-inf"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            pi_main.parse(bad_argv)
+        assert exc_info.value.code == 2, (bad_argv, exc_info.value.code)
+
+    ok_zero = pi_main.parse(["--source", "synthetic", "--serial", "none", "--host", "127.0.0.1", "--port", "0", "--fps", "0"])
+    assert ok_zero.fps == 0.0
+
+    # (2) Source constructor validation
+    for cls in (SyntheticSource, PiCameraSource):
+        for w, h, fps in (
+            (0, 240, 15),
+            (-1, 240, 15),
+            (True, 240, 15),
+            (320, 0, 15),
+            (320, -240, 15),
+            (320, False, 15),
+            (320, 240, 0),
+            (320, 240, -5),
+            (320, 240, float("nan")),
+            (320, 240, float("inf")),
+            (320, 240, float("-inf")),
+            (320, 240, True),
+        ):
+            with pytest.raises(ValueError):
+                cls(lambda _: None, width=w, height=h, fps=fps)
+
+    # (3) Synchronous PIL failure in SyntheticSource.start()
+    def boom(*_a, **_kw):
+        raise RuntimeError("pil base init failed")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(PILImage, "linear_gradient", boom)
+        src = SyntheticSource(lambda _: None, width=64, height=48, fps=10)
+        with pytest.raises(RuntimeError, match="pil base init failed"):
+            src.start()
+        assert src._thread is None
+
+    # (4) amain() with --fps 0: never starts camera, hello.video is False, /video closes 1011
+    async def body():
+        started_servers = []
+        created_sources = []
+        real_start_server = pi_main.start_server
+
+        async def spy_start_server(*a, **kw):
+            srv_obj = await real_start_server(*a, **kw)
+            started_servers.append(srv_obj)
+            return srv_obj
+
+        class MustNotConstruct:
+            def __init__(self, *a, **kw):
+                created_sources.append((a, kw))
+                raise AssertionError("camera source must not be constructed when --fps 0")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(pi_main, "start_server", spy_start_server)
+            mp.setattr(pi_main, "SyntheticSource", MustNotConstruct)
+            args = pi_main.parse([
+                "--source", "synthetic", "--serial", "none",
+                "--host", "127.0.0.1", "--port", "0", "--fps", "0",
+            ])
+            task = asyncio.create_task(pi_main.amain(args))
+            try:
+                deadline = time.monotonic() + 2.0
+                while not started_servers and not task.done() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.01)
+                assert not task.done() and started_servers
+                port = started_servers[0].sockets[0].getsockname()[1]
+                assert created_sources == []
+
+                async with connect(f"ws://127.0.0.1:{port}/control") as ctrl_ws:
+                    hello = json.loads(await asyncio.wait_for(ctrl_ws.recv(), 2.0))
+                    assert hello["type"] == "hello" and hello["driver"] is True
+                    assert hello["video"] is False, hello
+
+                async with connect(f"ws://127.0.0.1:{port}/video") as vid_ws:
+                    with pytest.raises(ConnectionClosed) as exc_info:
+                        await asyncio.wait_for(vid_ws.recv(), 2.0)
+                    assert exc_info.value.rcvd is not None
+                    assert exc_info.value.rcvd.code == 1011
+                    assert "camera" in exc_info.value.rcvd.reason.lower()
+            finally:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+    asyncio.run(body())
+

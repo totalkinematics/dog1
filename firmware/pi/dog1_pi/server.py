@@ -325,19 +325,32 @@ class Bridge:
         except ConnectionClosed:
             pass
 
-    async def _video(self, ws: ServerConnection) -> None:
-        if self.info.get("video") is False:
-            t = getattr(ws, "transport", None)
-            if t is not None and getattr(ws, "paused", False):
-                t.abort()
-                return
-            closer = asyncio.ensure_future(ws.close(1011, "camera unavailable"))
+    async def _close_and_drain(self, ws: ServerConnection, code: int, reason: str) -> None:
+        t = getattr(ws, "transport", None)
+        if t is not None and getattr(ws, "paused", False):
+            t.abort()
+            return
+        closer = asyncio.ensure_future(ws.close(code, reason))
+        try:
             try:
                 async for _ in ws:
                     pass
             except ConnectionClosed:
                 pass
             await closer
+        finally:
+            if not closer.done():
+                closer.cancel()
+                try:
+                    await closer
+                except BaseException:
+                    pass
+            elif not closer.cancelled():
+                closer.exception()
+
+    async def _video(self, ws: ServerConnection) -> None:
+        if self.info.get("video") is False:
+            await self._close_and_drain(ws, 1011, "camera unavailable")
             return
         # Wait for the next frame or an incoming message / disconnect, whichever comes first.
         # Keep draining ws.recv() — including while closing on a read-only violation — so a burst of
@@ -353,27 +366,20 @@ class Bridge:
             if cur_high < VIDEO_WRITE_BUFFER_MIN:
                 t.set_write_buffer_limits(high=VIDEO_WRITE_BUFFER_MIN)
         rx = asyncio.ensure_future(ws.recv())
+        nxt: asyncio.Future | None = None
         seq = 0
         try:
             while True:
                 nxt = asyncio.ensure_future(self.frames.next(seq))
                 done, _ = await asyncio.wait({nxt, rx}, return_when=asyncio.FIRST_COMPLETED)
                 if rx in done:
-                    nxt.cancel()
+                    if not nxt.done():
+                        nxt.cancel()
                     if not rx.cancelled() and rx.exception() is None:
-                        t = getattr(ws, "transport", None)
-                        if t is not None and getattr(ws, "paused", False):
-                            t.abort()
-                            return
-                        closer = asyncio.ensure_future(ws.close(1008, "video is read-only"))
-                        try:
-                            async for _ in ws:
-                                pass
-                        except ConnectionClosed:
-                            pass
-                        await closer
+                        await self._close_and_drain(ws, 1008, "video is read-only")
                     return
                 seq, frame = nxt.result()
+                nxt = None
                 t = getattr(ws, "transport", None)
                 if t is not None:
                     if getattr(ws, "paused", False):
@@ -388,9 +394,16 @@ class Bridge:
                             t.set_write_buffer_limits(high=need_high)
                 broadcast([ws], frame)
         finally:
-            rx.cancel()
-            if rx.done() and not rx.cancelled():
-                rx.exception()
+            tasks = [task for task in (nxt, rx) if task is not None]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            pending = [task for task in tasks if not task.done()]
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            for task in tasks:
+                if task.done() and not task.cancelled():
+                    task.exception()
 
     def _hello(self, driver: bool, has_driver: bool) -> str:
         return json.dumps({"type": "hello", **self.info, "driver": driver, "has_driver": has_driver})

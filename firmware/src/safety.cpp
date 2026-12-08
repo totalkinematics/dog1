@@ -11,8 +11,19 @@ Supervisor::Supervisor(uint32_t command_timeout_ms, uint32_t feedback_timeout_ms
     : command_timeout_ms_(command_timeout_ms), feedback_timeout_ms_(feedback_timeout_ms) {}
 
 void Supervisor::onCommand(uint32_t now_ms, bool enable, bool resume) {
+  const bool was_fresh = commandsFresh(now_ms);
   last_command_ms_ = now_ms;
   command_seen_ = true;
+  // After >= COMMAND_TIMEOUT_MS without commands (or before the first command), re-latch
+  // enable_ and resume_ high (matching boot) so a single returning enable=true in Idle or
+  // resume=true in Holding cannot arm/resume without a fresh false -> true edge within
+  // COMMAND_TIMEOUT_MS (NEON-R24-2, CARBON-R23-1).
+  if (!was_fresh) {
+    arm_request_ = false;
+    resume_request_ = false;
+    enable_ = true;
+    resume_ = true;
+  }
   if (enable && !enable_) arm_request_ = true;  // rising edge arms from Idle
   if (!enable) {
     arm_request_ = false;
@@ -186,7 +197,13 @@ Mode Supervisor::update(uint32_t now_ms) {
   switch (mode_) {
     case Mode::Idle:
       resume_request_ = false;  // resume only leaves Holding; Idle strictly requires enable rising edge
-      if (!(fresh && enable_ && arm_request_)) break;
+      if (!fresh) {
+        enable_ = true;
+        resume_ = true;
+        arm_request_ = false;
+        break;
+      }
+      if (!(enable_ && arm_request_)) break;
       // After a clear, wait for every driver's first heartbeat since it: that word, not the
       // one the clear wiped, says whether its errors really cleared (C26). A driver that
       // stays quiet goes stale and refuses the arm as silent.
@@ -220,6 +237,8 @@ Mode Supervisor::update(uint32_t now_ms) {
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (!fresh) {
+        enable_ = true;
+        resume_ = true;
         arm_request_ = false;
         mode_ = Mode::Holding;
       } else if (!enable_) {
@@ -237,6 +256,8 @@ Mode Supervisor::update(uint32_t now_ms) {
       } else if (followOverMs() > 0u && followOverMs() >= follow_hold_ms_) {
         enterFault(FaultCode::Following, follow_node_);
       } else if (!fresh) {
+        enable_ = true;
+        resume_ = true;
         arm_request_ = false;
         resume_request_ = false;
       } else if (!enable_) {
@@ -251,6 +272,11 @@ Mode Supervisor::update(uint32_t now_ms) {
       break;
     case Mode::Fault:
       resume_request_ = false;
+      if (!fresh) {
+        enable_ = true;
+        resume_ = true;
+        arm_request_ = false;
+      }
       if (clear_requested_) {
         clear_requested_ = false;  // one tick's request; the app repeats it
         // Answering is enough: the e-stop Fault sends latches an error in every driver

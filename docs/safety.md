@@ -30,9 +30,13 @@ In order of preference:
 2. **Stop sending commands** (close the app, lose Wi-Fi, pull the Pi's
    power). After **300 ms** without a valid command the firmware goes to
    **Holding**: the drivers stay in closed loop and hold the last targets, and
-   the gait stops. A returning link does **not** restart motion; the operator
-   must press **Arm** to send a rising `resume` edge (leaving `Holding` directly
-   without dropping to limp `Idle`) or press **Disarm** to drop to `Idle` (D22).
+   the gait stops. A returning link does **not** restart motion; command
+   silence of 300 ms or more in either `Idle` or `Holding` re-latches the
+   firmware's rising-edge guards so a lone returning `enable: true` or
+   `resume: true` frame is ignored, and the operator must send a fresh
+   `false -> true` edge within 300 ms — pressing **Arm** to send a rising
+   `resume` edge (leaving `Holding` directly without dropping to limp `Idle`)
+   or pressing **Disarm** to drop to `Idle` (D22).
 3. **Main switch** (the XT90-S loop key after the 40 A fuse, D42). Pull the
    key straight up with one hand: it removes all power. Its fixed half is
    tied to the cradle's +X wall (D53). The ties hold by friction, so the

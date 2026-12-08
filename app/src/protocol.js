@@ -385,6 +385,12 @@ export class ArmSequencer {
     this.count = 0;
     this.resumeHigh = 0;
   }
+  cancelResume() {
+    if (this.state !== "resuming") return;
+    this.state = "on";
+    this.count = 0;
+    this.resumeHigh = 0;
+  }
   get armed() {
     return this.state !== "off";
   }

@@ -1025,7 +1025,12 @@ intermediate target between two allowed poses is allowed too.
   transitions directly `Holding -> Active` without dropping closed-loop torque
   to limp `Idle` (Audit 2026-12-07, NEON-R5-1). Explicit **Disarm** (`enable`
   off) drops `Holding -> Idle` immediately, and arming from `Idle` still
-  strictly requires an `enable` rising edge (`false -> true`).
+  strictly requires an `enable` rising edge (`false -> true`). Whenever valid
+  commands stop for `COMMAND_TIMEOUT_MS` (300 ms) in `Idle` or `Holding` (or
+  `Fault`), the supervisor re-latches `enable` and `resume` high just as at
+  boot, so a single returning `enable: true` or `resume: true` frame after a
+  link or UART outage can never arm or resume without a fresh `false -> true`
+  edge within `COMMAND_TIMEOUT_MS` (NEON-R24-2, CARBON-R23-1).
 - **Holding lasts.** It keeps standing until the operator acts or the power
   key is pulled. Sitting down without a link would itself be motion nobody
   commanded.
@@ -1482,12 +1487,19 @@ losing the link stops the commands, so the robot holds (D22).
   enable edge the supervisor needs to leave `Idle`. Once arming or armed (`on`),
   repeated Arm presses are idempotent (never dropping `enable` back to false in
   the telemetry-lag window while telemetry still reports `Idle`; OPUS-R21-2); if
-  at least one `Idle` telemetry frame still arrives at or past `arm_confirm_ms`
-  (500 ms = `COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS`, exported into
-  `app/src/limits.json`) after the first `enable: true` command (e.g. after a
-  Teensy reset mid-arm or lost rising edge), the app disarms locally, shows
-  `"Arm not confirmed: robot still Idle"`, and re-enables **Arm** for a fresh
-  rising edge (OPUS-R22-2, NEON-R23-1, OPUS-R23-1). After a local
+  the robot has not left `Idle` by `arm_confirm_ms` (500 ms =
+  `COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS`, exported into
+  `app/src/limits.json`) after the first `enable: true` command — whether
+  `Idle` telemetry keeps arriving (`"Arm not confirmed: robot still Idle"`) OR
+  telemetry stops/goes stale during a Pi–Teensy UART outage (`"Arm not
+  confirmed: telemetry lost"`) — the app disarms locally on the command, UI,
+  and telemetry ticks so `enable: true` immediately stops streaming, and
+  re-enables **Arm** once fresh `Idle` telemetry is present (OPUS-R22-2,
+  NEON-R23-1, OPUS-R23-1, NEON-R24-1, CARBON-R23-1). Likewise, if telemetry
+  turns stale during the `"arming"` prelude before `enable: true` is emitted
+  (or during `"resuming"`), the app aborts the pending rising edge cleanly
+  without streaming `enable: true` or `resume: true` into a stale link (and
+  without sending `enable: false` while standing in `Holding`). After a local
   Disarm, Arm waits for `Idle` telemetry confirmation before re-enabling.
   Pressing **Arm** while in
   `Holding` keeps `enable` true and sends a rising `resume` edge (`resume: false`

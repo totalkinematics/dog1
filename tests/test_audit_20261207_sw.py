@@ -6103,6 +6103,144 @@ def test_r16_docs_and_xdrive_cs_pin_contracts():
     assert f"docs/decisions.md` (D1-D{max(d_nums)})" in readme, (max(d_nums), readme.splitlines()[:20])
 
 
+def test_r25_bridge_uart_reopen_with_supervisor_cannot_spontaneously_arm():
+    """NEON-R24-2 / CARBON-R23-1 end-to-end defense-in-depth proof:
+    Drive a real dog1_pi.server.Bridge over a pty feeding a real host-compiled C++ dog1::Supervisor.
+    After seeing enable=False in Idle, drop the serial pty (Bridge._lost), advance past
+    COMMAND_TIMEOUT_MS while a client keeps streaming enable=True, then reopen the pty via
+    Bridge._try_reopen(). The Supervisor MUST stay Idle on the returning enable=True stream until
+    a fresh enable=False -> enable=True edge arrives."""
+    import asyncio
+    import json
+    import time
+    import tty
+
+    from websockets.asyncio.client import connect
+
+    from cad import parameters as P
+    from dog1_pi.camera import LatestFrame
+    from dog1_pi.link import Command, FLAG_ENABLE, SlipDecoder
+    from dog1_pi.serial_port import open_serial
+    from dog1_pi.server import Bridge, start_server
+    from sim import firmware_lib as fw
+
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def make_pty():
+        m, s = os.openpty()
+        tty.setraw(s)
+        os.set_blocking(m, False)
+        return m, s, open_serial(os.ttyname(s), P.LINK_BAUD)
+
+    def read_cmds(master_fd, dec):
+        out = []
+        while True:
+            try:
+                chunk = os.read(master_fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            for pkt in dec.feed(chunk):
+                c = Command.decode(pkt)
+                if c is not None:
+                    out.append(c)
+        return out
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        m1, s1, fd1 = make_pty()
+        reopened = []
+        dec = SlipDecoder()
+        sup = fw.Supervisor(timeout, feedback)
+
+        def healthy(t):
+            for n in range(1, 13):
+                sup.heartbeat(n, t, 0, fw.AXIS_IDLE)
+                sup.encoder(n, t)
+            sup.motion(t, 0.0, 0.0, 0)
+
+        def reopen():
+            p = make_pty()
+            reopened.append(p)
+            return p[2]
+
+        bridge = Bridge(LatestFrame(loop), fd1, {"robot": "dog1", "source": "synthetic"}, reopen=reopen)
+        bridge.reconnect_s = 0.05
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with connect(f"ws://127.0.0.1:{port}/control") as ws:
+                hello = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                assert hello["driver"] is True
+
+                # 1. Establish Idle with enable=False over UART.
+                await ws.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.05)
+                cmds = read_cmds(m1, dec)
+                assert len(cmds) == 1 and (cmds[0].flags & FLAG_ENABLE) == 0
+                healthy(0)
+                sup.command(0, False, False)
+                assert sup.update(0) == 0
+
+                # 2. Simulate UART drop (eof -> Bridge._lost while /control WS stays open).
+                os.close(m1)
+                os.close(s1)
+                m1 = s1 = -1
+                deadline = time.monotonic() + 2.0
+                while not reopened and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+                assert reopened and bridge.fd == reopened[0][2], "Bridge failed to reopen serial link"
+                dec2 = SlipDecoder()
+
+                # 3. Advance Teensy clock past COMMAND_TIMEOUT_MS during the outage, then deliver
+                # returning enable=True frames after UART reopen: Supervisor MUST remain Idle!
+                t = 0
+                for _ in range(timeout // 10 + 10):
+                    t += 10
+                    healthy(t)
+                    assert sup.update(t) == 0
+
+                for _ in range(3):
+                    await ws.send(json.dumps({"type": "command", "enable": True, "gait": "stand"}))
+                    await asyncio.sleep(0.03)
+                got_after = read_cmds(reopened[0][0], dec2)
+                assert got_after and all(c.flags & FLAG_ENABLE for c in got_after), got_after
+                for c in got_after:
+                    t += 50
+                    healthy(t)
+                    sup.command(t, bool(c.flags & FLAG_ENABLE), False)
+                    assert sup.update(t) == 0, "NEON-R24-2: returning enable=True after UART reopen spontaneously armed!"
+
+                # 4. A fresh explicit false -> true edge after reopen cleanly arms Idle -> Active.
+                await ws.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.03)
+                await ws.send(json.dumps({"type": "command", "enable": True, "gait": "stand"}))
+                await asyncio.sleep(0.05)
+                fresh_cmds = read_cmds(reopened[0][0], dec2)
+                assert len(fresh_cmds) >= 2
+                for c in fresh_cmds:
+                    t += 20
+                    healthy(t)
+                    sup.command(t, bool(c.flags & FLAG_ENABLE), False)
+                    mode = sup.update(t)
+                assert mode == 1, f"expected fresh false->true after reopen to arm, got mode={mode}"
+        finally:
+            server.close()
+            await asyncio.wait_for(server.wait_closed(), 2.0)
+            bridge.detach(loop)
+            for f in (m1, s1):
+                if f >= 0:
+                    os.close(f)
+            for p in reopened:
+                for f in p[:2]:
+                    os.close(f)
+
+    asyncio.run(body())
+
+
+
 
 
 
