@@ -126,6 +126,40 @@ test("OPUS-R21-2: second Arm press in telemetry-lag window while mode is still i
   assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
 });
 
+test("CARBON-R25-2 / NEON-R25-2: adoptActive and adoptHolding abort unstarted arming prelude without enable:false; cancelResume removed", () => {
+  assert.equal("cancelResume" in ArmSequencer.prototype, false, "unused cancelResume() workaround must be removed");
+
+  // adoptActive() from "arming" skips enable:false ticks and emits enable:true immediately.
+  const a1 = new ArmSequencer(2);
+  a1.arm("idle");
+  assert.equal(a1.state, "arming");
+  a1.adoptActive();
+  assert.equal(a1.state, "on");
+  assert.equal(a1.count, 0);
+  assert.equal(a1.resumeHigh, 0);
+  assert.deepEqual([a1.step(), a1.step()], [
+    { enable: true, resume: false },
+    { enable: true, resume: false },
+  ]);
+  // No-op when not in "arming".
+  const aOff = new ArmSequencer(2);
+  aOff.adoptActive();
+  assert.equal(aOff.state, "off");
+
+  // adoptHolding() from "arming" switches straight to "resuming" (enable:true + rising resume edge).
+  const a2 = new ArmSequencer(2);
+  a2.arm("idle");
+  assert.equal(a2.state, "arming");
+  a2.adoptHolding();
+  assert.equal(a2.state, "resuming");
+  const seq = Array.from({ length: 5 }, () => a2.step());
+  assert.ok(seq.every((s) => s.enable === true), `adoptHolding emitted enable:false: ${JSON.stringify(seq)}`);
+  assert.deepEqual(seq.map((s) => s.resume), [false, false, true, true, false]);
+  assert.equal(a2.state, "on");
+  aOff.adoptHolding();
+  assert.equal(aOff.state, "off");
+});
+
 test("keyboard and gamepad driving", () => {
   const d = driveFromKeys(new Set(["w", "q"]), L, 0.5);
   assert.equal(d.vx, 0.5 * L.speed_max_mm_s);

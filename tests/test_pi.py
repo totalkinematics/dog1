@@ -1479,6 +1479,8 @@ def test_r25_camera_validation_and_fps_zero_mode(monkeypatch):
         ["--fps", "nan"],
         ["--fps", "inf"],
         ["--fps", "-inf"],
+        ["--fps", "1e-320"],
+        ["--fps", "1e-310"],
     ):
         with pytest.raises(SystemExit) as exc_info:
             pi_main.parse(bad_argv)
@@ -1502,6 +1504,9 @@ def test_r25_camera_validation_and_fps_zero_mode(monkeypatch):
             (320, 240, float("inf")),
             (320, 240, float("-inf")),
             (320, 240, True),
+            (320, 240, 1e-320),
+            (320, 240, 1e-310),
+            (320, 240, 10**400),
         ):
             with pytest.raises(ValueError):
                 cls(lambda _: None, width=w, height=h, fps=fps)
@@ -1568,4 +1573,38 @@ def test_r25_camera_validation_and_fps_zero_mode(monkeypatch):
                     pass
 
     asyncio.run(body())
+
+
+def test_r26_camera_subnormal_and_ultra_low_fps_handling():
+    """Council R26 (NEON-R25-3 / OPUS-R25 P5): _validate_stream() rejects subnormal fps whose
+    reciprocal 1/fps overflows to inf, and SyntheticSource handles ultra-low finite fps (1e-10)
+    whose delay exceeds threading.TIMEOUT_MAX without crashing with OverflowError."""
+    import threading
+
+    from dog1_pi.camera import _validate_stream
+
+    for bad_fps in (1e-320, 1e-310, 1e-309):
+        assert 1.0 / bad_fps == float("inf")
+        with pytest.raises(ValueError):
+            _validate_stream(64, 48, bad_fps)
+
+    published: list[bytes] = []
+    got_frame = threading.Event()
+
+    def _pub(jpeg: bytes) -> None:
+        published.append(jpeg)
+        got_frame.set()
+
+    src = SyntheticSource(_pub, width=64, height=48, fps=1e-10)
+    src.start()
+    try:
+        assert got_frame.wait(timeout=2.0), "ultra-low fps SyntheticSource did not emit first frame"
+        time.sleep(0.05)
+        assert src._thread is not None and src._thread.is_alive(), "ultra-low fps thread crashed (OverflowError)"
+    finally:
+        t0 = time.monotonic()
+        src.stop()
+        assert time.monotonic() - t0 < 1.0
+        assert src._thread is None or not src._thread.is_alive()
+    assert len(published) >= 1 and published[0][:2] == b"\xff\xd8"
 

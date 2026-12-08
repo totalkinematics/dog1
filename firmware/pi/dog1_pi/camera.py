@@ -26,9 +26,12 @@ def _validate_stream(width: int, height: int, fps: float) -> tuple[int, int, flo
         raise ValueError(f"height must be a positive integer, got {height!r}")
     if isinstance(fps, bool) or not isinstance(fps, (int, float)):
         raise ValueError(f"fps must be a finite positive number, got {fps!r}")
-    fps_f = float(fps)
-    if not math.isfinite(fps_f) or fps_f <= 0.0:
-        raise ValueError(f"fps must be a finite positive number, got {fps!r}")
+    try:
+        fps_f = float(fps)
+    except OverflowError as exc:
+        raise ValueError(f"fps must be a finite positive number, got {fps!r}") from exc
+    if not math.isfinite(fps_f) or fps_f <= 0.0 or not math.isfinite(1.0 / fps_f):
+        raise ValueError(f"fps must be a finite positive number with finite frame period, got {fps!r}")
     return width, height, fps_f
 
 
@@ -128,7 +131,9 @@ class SyntheticSource:
             due += self._period
             delay = due - time.monotonic()
             if delay > 0:
-                self._stop.wait(delay)
+                while delay > 0 and not self._stop.is_set():
+                    self._stop.wait(min(delay, threading.TIMEOUT_MAX))
+                    delay = due - time.monotonic()
             else:
                 due = time.monotonic()
 

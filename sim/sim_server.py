@@ -59,8 +59,35 @@ def body_tilt_rad(roll: float, pitch_up: float) -> float:
     return fw.body_tilt_rad(True, roll, pitch_up)
 
 
+def _validate_fps(fps: float) -> float:
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)):
+        raise ValueError(f"fps must be a finite number >= 0, got {fps!r}")
+    try:
+        fps_f = float(fps)
+    except OverflowError as exc:
+        raise ValueError(f"fps must be a finite number >= 0, got {fps!r}") from exc
+    if not math.isfinite(fps_f) or fps_f < 0.0 or (fps_f > 0.0 and not math.isfinite(1.0 / fps_f)):
+        raise ValueError(f"fps must be a finite number >= 0 with finite frame period, got {fps!r}")
+    return fps_f
+
+
+def _validate_obstacle_mm(obstacle_mm: float | None) -> float | None:
+    if obstacle_mm is None:
+        return None
+    if isinstance(obstacle_mm, bool) or not isinstance(obstacle_mm, (int, float)):
+        raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}")
+    try:
+        val = float(obstacle_mm)
+    except OverflowError as exc:
+        raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}")
+    return val
+
+
 def model_xml(obstacle_mm: float | None = None) -> str:
     """The D27 model, optionally with a box whose near face is obstacle_mm ahead of the start."""
+    obstacle_mm = _validate_obstacle_mm(obstacle_mm)
     xml = M.mjcf()
     if obstacle_mm is None:
         return xml
@@ -79,9 +106,11 @@ class SimRobot(threading.Thread):
 
     def __init__(self, link: socket.socket, publish, fps: float = DEFAULT_FPS, obstacle_mm: float | None = None):
         super().__init__(name="dog1-sim", daemon=True)
+        fps_f = _validate_fps(fps)
+        obstacle_mm = _validate_obstacle_mm(obstacle_mm)
         self.link = link
         self.publish = publish
-        self.frame_period = 1.0 / fps if fps > 0 else None
+        self.frame_period = 1.0 / fps_f if fps_f > 0.0 else None
         self.xml = model_xml(obstacle_mm)
         self.stop_event = threading.Event()
         self.ready = threading.Event()
@@ -116,7 +145,7 @@ class SimRobot(threading.Thread):
         self.sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
         self.sup.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD,
                         int(P.FOLLOW_ERROR_MS), int(P.FOLLOW_ERROR_WINDOW_MS))
-        self.cam = CameraRenderer(self.model) if self.frame_period else None
+        self.cam = CameraRenderer(self.model) if self.frame_period is not None else None
         self.dec = SlipDecoder()
         self.cmd = Command()
         self.mode = MODE_IDLE
@@ -270,7 +299,9 @@ class SimServer:
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0, fps: float = DEFAULT_FPS,
                  obstacle_mm: float | None = None) -> None:
-        self.host, self.port, self.fps, self.obstacle_mm = host, port, fps, obstacle_mm
+        self.host, self.port = host, port
+        self.fps = _validate_fps(fps)
+        self.obstacle_mm = _validate_obstacle_mm(obstacle_mm)
         self.server = None
         self.robot: SimRobot | None = None
         self.bridge: Bridge | None = None
@@ -332,13 +363,26 @@ async def amain(args: argparse.Namespace) -> None:
         await srv.stop()
 
 
-def main(argv=None) -> int:
+def parse(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--fps", type=float, default=DEFAULT_FPS, help="camera frames per second (0: none)")
     ap.add_argument("--obstacle", type=float, help="place a box this many mm ahead of the start")
     args = ap.parse_args(argv)
+    try:
+        args.fps = _validate_fps(args.fps)
+    except ValueError as exc:
+        ap.error(f"--fps: {exc}")
+    try:
+        args.obstacle = _validate_obstacle_mm(args.obstacle)
+    except ValueError as exc:
+        ap.error(f"--obstacle: {exc}")
+    return args
+
+
+def main(argv=None) -> int:
+    args = parse(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         asyncio.run(amain(args))

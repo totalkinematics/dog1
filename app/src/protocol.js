@@ -385,11 +385,21 @@ export class ArmSequencer {
     this.count = 0;
     this.resumeHigh = 0;
   }
-  cancelResume() {
-    if (this.state !== "resuming") return;
+  // Adopt an already-Active robot when telemetry confirms Active before the first enable:false
+  // tick of an "arming" prelude, skipping enable:false so closed-loop torque is never dropped (CARBON-R25-2).
+  adoptActive() {
+    if (this.state !== "arming") return;
     this.state = "on";
     this.count = 0;
     this.resumeHigh = 0;
+  }
+  // Switch an unstarted "arming" prelude straight into a non-disarming Holding resume
+  // (enable:true with rising resume edge) when telemetry reports Holding (CARBON-R25-2).
+  adoptHolding() {
+    if (this.state !== "arming") return;
+    this.state = "resuming";
+    this.count = this.low;
+    this.resumeHigh = this.low;
   }
   get armed() {
     return this.state !== "off";

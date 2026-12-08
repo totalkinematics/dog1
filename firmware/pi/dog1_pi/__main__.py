@@ -32,8 +32,13 @@ def parse(argv=None) -> argparse.Namespace:
         ap.error(f"--width must be a positive integer, got {args.width!r}")
     if isinstance(args.height, bool) or not isinstance(args.height, int) or args.height <= 0:
         ap.error(f"--height must be a positive integer, got {args.height!r}")
-    if isinstance(args.fps, bool) or not math.isfinite(args.fps) or args.fps < 0:
-        ap.error(f"--fps must be a finite number >= 0, got {args.fps!r}")
+    if (
+        isinstance(args.fps, bool)
+        or not math.isfinite(args.fps)
+        or args.fps < 0
+        or (args.fps > 0 and not math.isfinite(1.0 / args.fps))
+    ):
+        ap.error(f"--fps must be a finite number >= 0 with finite frame period, got {args.fps!r}")
     return args
 
 

@@ -687,3 +687,62 @@ def test_sim_server_hello_video_flag_and_zero_fps_closes_video_with_1011():
             await asyncio.wait_for(srv5.stop(), 6.0)
 
     asyncio.run(body())
+
+
+def test_r26_sim_server_validates_fps_and_obstacle_inputs():
+    """Council R26 (NEON-R25-3 / CARBON-R25-3): sim_server.py must reject non-finite, negative,
+    boolean, or subnormal-reciprocal --fps and non-finite/boolean --obstacle across CLI parse(),
+    SimServer.__init__(), SimRobot.__init__(), and model_xml() before advertising hello.video=True."""
+    import socket
+
+    from sim import sim_server as SS
+
+    # (1) CLI parse() rejects bad --fps and --obstacle with SystemExit(2)
+    for bad_argv in (
+        ["--fps", "-1"],
+        ["--fps", "-0.01"],
+        ["--fps", "nan"],
+        ["--fps", "inf"],
+        ["--fps", "-inf"],
+        ["--fps", "1e-320"],
+        ["--fps", "1e-310"],
+        ["--obstacle", "nan"],
+        ["--obstacle", "inf"],
+        ["--obstacle", "-inf"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            SS.parse(bad_argv)
+        assert exc_info.value.code == 2, (bad_argv, exc_info.value.code)
+
+    ok_zero = SS.parse(["--fps", "0", "--obstacle", "1500"])
+    assert ok_zero.fps == 0.0 and ok_zero.obstacle == 1500.0
+    ok_none = SS.parse(["--fps", "15"])
+    assert ok_none.fps == 15.0 and ok_none.obstacle is None
+
+    # (2) SimServer and SimRobot reject invalid fps and obstacle_mm with ValueError
+    a, b = socket.socketpair()
+    try:
+        for bad_fps in (-5.0, -0.001, float("nan"), float("inf"), float("-inf"), True, False, 1e-320, 1e-310, 10**400):
+            with pytest.raises(ValueError):
+                SS.SimServer(fps=bad_fps)
+            with pytest.raises(ValueError):
+                SS.SimRobot(b, lambda _: None, fps=bad_fps)
+
+        for bad_obs in (float("nan"), float("inf"), float("-inf"), True, False, 10**400):
+            with pytest.raises(ValueError):
+                SS.model_xml(bad_obs)
+            with pytest.raises(ValueError):
+                SS.SimServer(fps=0.0, obstacle_mm=bad_obs)
+            with pytest.raises(ValueError):
+                SS.SimRobot(b, lambda _: None, fps=0.0, obstacle_mm=bad_obs)
+
+        # Valid boundaries succeed cleanly
+        assert "<geom name=\"obstacle\"" in SS.model_xml(1500.0)
+        assert "<geom name=\"obstacle\"" not in SS.model_xml(None)
+        bot0 = SS.SimRobot(b, lambda _: None, fps=0.0)
+        assert bot0.frame_period is None
+        bot10 = SS.SimRobot(b, lambda _: None, fps=10.0)
+        assert bot10.frame_period == pytest.approx(0.1)
+    finally:
+        a.close()
+        b.close()
