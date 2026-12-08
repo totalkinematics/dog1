@@ -101,6 +101,10 @@ function seqNum(v) {
   return Number.isSafeInteger(v) && v > 0 ? v : null;
 }
 
+function driverDisarmPending() {
+  return state.localDisarmPending && (Boolean(state.link?.driver) || state.localDisarmSeq !== null);
+}
+
 function backgroundDisarmBlocked() {
   // Structural safety invariant (D22, D32, NEON-R5-1, OPUS-R24-1, CARBON-R26-2): NEVER emit an
   // automatic background enable:false keepalive while waiting for first telemetry, while paused
@@ -266,6 +270,7 @@ function connect() {
     state.hello = e.detail;
     if (e.detail.driver !== true) {
       arm.disarm();  // another client took over with a stop
+      state.allowDisarmSend = false;
       state.armConfirm = null;
       state.awaitingSync = null;
       state.armUnconfirmed = false;
@@ -281,7 +286,9 @@ function connect() {
     if (e.detail.video === false && !state.frames) {
       $("video-status").textContent = "no video (camera unavailable)";
     }
+    syncJointsFromTelemetry();
     updateActionButtons();
+    renderDriveReadout();
   });
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
@@ -300,9 +307,8 @@ function connect() {
       state.localDisarmPending &&
       (mode === "fault" ||
         (mode === "idle" &&
-          state.localDisarmSeq !== null &&
-          ack !== null &&
-          ack >= state.localDisarmSeq));
+          ((state.localDisarmSeq !== null && ack !== null && ack >= state.localDisarmSeq) ||
+            (!state.link?.driver && state.localDisarmSeq === null))));
     if (disarmConfirmed) {
       state.localDisarmPending = false;
       state.localDisarmSeq = null;
@@ -310,7 +316,17 @@ function connect() {
       state.armConfirmedAck = false;
     }
 
+    // FIFO UART/WS guarantee: Idle(ack: null) arriving after confirmed Active/Holding (outside
+    // awaitingSync) is unambiguously a Teensy brownout/reset, never a pre-resume frame (CARBON-R29-3).
+    const isRebootIdleFromArmed = Boolean(
+      mode === "idle" &&
+      ack === null &&
+      !state.awaitingSync &&
+      prevConfirmedMode &&
+      !DISARMED_MODES.has(prevConfirmedMode),
+    );
     const isPreArmFrame =
+      !isRebootIdleFromArmed &&
       state.armStartSeq !== null &&
       mode !== "fault" &&
       (ack !== null ? ack < state.armStartSeq : !state.armConfirmedAck);
@@ -359,6 +375,9 @@ function connect() {
           state.armConfirmedAck = true;
           state.armNotice = "";
         } else if (mode === "idle" || mode === "holding") {
+          const resetResumeEdits = mode === "idle" && (
+            pendingMode === "holding" || (prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode))
+          );
           arm.disarm();
           state.armConfirm = null;
           state.awaitingSync = null;
@@ -369,6 +388,7 @@ function connect() {
           state.armNotice = mode === "holding"
             ? "Arm not confirmed: robot still Holding"
             : "Arm not confirmed: robot still Idle";
+          if (resetResumeEdits && !wasLocalDisarmPending) resetArmedJointEdits(true);
         }
       }
     }
@@ -400,6 +420,9 @@ function connect() {
         state.armNotice = mode === "holding"
           ? "Arm not confirmed: robot still Holding"
           : "Arm not confirmed: robot still Idle";
+        if (mode === "idle" && prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode) && !wasLocalDisarmPending) {
+          resetArmedJointEdits(true);
+        }
       } else {
         state.allowDisarmSend = false;
         state.armNotice = "Arm not confirmed: waiting for robot state";
@@ -472,8 +495,13 @@ function connect() {
       state.armUnconfirmed = false;
       state.armStartSeq = null;
       state.armConfirmedAck = false;
-      state.armNotice = "";
-      if (!wasLocalDisarmPending) resetArmedJointEdits();
+      if (mode === "idle" && !state.localDisarmPending) {
+        state.allowDisarmSend = true;
+      }
+      state.armNotice = hadArmConfirm && mode === "idle"
+        ? "Arm not confirmed: robot still Idle"
+        : "";
+      if (!wasLocalDisarmPending) resetArmedJointEdits(true);
     } else if (
       prevConfirmedMode &&
       !DISARMED_MODES.has(prevConfirmedMode) &&
@@ -501,6 +529,7 @@ function connect() {
     if (state.link !== link) return;
     if (!e.detail.control || !e.detail.driver) {
       arm.disarm();  // a dropped link never re-enables on its own
+      state.allowDisarmSend = false;
       state.armConfirm = null;
       state.awaitingSync = null;
       state.armUnconfirmed = false;
@@ -512,7 +541,9 @@ function connect() {
       state.clearFault = 0;
     }
     renderStatus(e.detail);
+    syncJointsFromTelemetry();
     updateActionButtons();
+    renderDriveReadout();
   });
   state.link = link;
   try {
@@ -675,7 +706,7 @@ function legTelemetry(l) {
 
 function legWarningText(l, forceDisarmed = false) {
   if (state.gait !== "joint") return "";
-  const disarmed = forceDisarmed || state.localDisarmPending || DISARMED_MODES.has(state.telemetry?.mode);
+  const disarmed = forceDisarmed || driverDisarmPending() || DISARMED_MODES.has(state.telemetry?.mode);
   const raw = disarmed ? legTelemetry(l) : null;
   // While disarmed, a physical leg outside the D44 arming band always faults pose on Arm regardless
   // of slider edits or coupled-slider blocks (CARBON-R14-2 / OPUS-R14-1). Account for the +-0.5 mrad
@@ -751,7 +782,7 @@ function resetArmedJointEdits(forceDisarmed = false) {
 
 function syncJointsFromTelemetry(forceDisarmed = false) {
   if (state.gait !== "joint") return;
-  const disarmed = forceDisarmed || state.localDisarmPending || DISARMED_MODES.has(state.telemetry?.mode);
+  const disarmed = forceDisarmed || driverDisarmPending() || DISARMED_MODES.has(state.telemetry?.mode);
   for (let l = 0; l < LEGS.length; l += 1) {
     if (disarmed && !state.legEdited[l]) {
       const raw = legTelemetry(l);
@@ -832,7 +863,7 @@ function typingIn(target) {
 // Every stop: disarm, drop held drive inputs and any stale fault-clear request, resync armed sliders, and send enable off now.
 function disarmNow() {
   const wasArmedView = Boolean(state.telemetry && !DISARMED_MODES.has(state.telemetry.mode));
-  const wasPending = state.localDisarmPending;
+  const wasPending = driverDisarmPending();
   const prevDisarmSeq = state.localDisarmSeq;
   const needsCausalDisarm = Boolean(
     wasArmedView ||
@@ -843,7 +874,7 @@ function disarmNow() {
     state.armUnconfirmed ||
     state.armStartSeq !== null,
   );
-  state.allowDisarmSend = true;
+  state.allowDisarmSend = Boolean(state.link?.connected);
   state.armUnconfirmed = false;
   arm.disarm();
   state.armConfirm = null;
@@ -1019,19 +1050,42 @@ function everySecond() {
 function renderDriveReadout() {
   const c = state.lastCommand;
   const mode = state.telemetry?.mode;
+  const powered = mode === "holding" || mode === "active";
+  const modeLabel = mode === "holding" ? "Holding" : "Active";
+  const connected = Boolean(state.link?.connected);
+  const driver = Boolean(state.link?.driver);
+  const fresh = telemetryFresh();
+  const pendingDriverDisarm = driverDisarmPending();
   const armText = arm.state === "off"
-    ? (!state.allowDisarmSend && (mode === "holding" || mode === "active")
+    ? (powered && (!connected || !driver || !pendingDriverDisarm)
       ? mode
       : "disarmed")
     : arm.state;
   let noticeText = state.armNotice;
+  if (noticeText && !fresh && noticeText.includes("press Arm")) {
+    noticeText = "robot state unknown: telemetry lost";
+  }
   if (!noticeText) {
-    if (state.localDisarmPending && (mode === "active" || mode === "holding")) {
-      noticeText = mode === "holding"
-        ? "Disarm not confirmed: robot still Holding"
-        : "Disarm not confirmed: robot still Active";
-    } else if (arm.state === "on" && mode === "holding" && !state.armConfirm) {
-      noticeText = "robot Holding: press Arm to resume";
+    if (!connected && powered) {
+      noticeText = `link lost: last robot state ${modeLabel} (may still be powered)`;
+    } else if (connected && !driver && powered) {
+      noticeText = fresh
+        ? `viewer only: robot ${modeLabel}`
+        : `viewer only: telemetry lost (last robot state ${modeLabel})`;
+    } else if (pendingDriverDisarm && powered) {
+      noticeText = fresh
+        ? (mode === "holding"
+          ? "Disarm not confirmed: robot still Holding"
+          : "Disarm not confirmed: robot still Active")
+        : "Disarm not confirmed: telemetry lost";
+    } else if (arm.state === "on" && powered && !state.armConfirm) {
+      if (!fresh) {
+        noticeText = "robot state unknown: telemetry lost";
+      } else if (mode === "holding") {
+        noticeText = "robot Holding: press Arm to resume";
+      }
+    } else if (arm.state === "off" && powered && !fresh) {
+      noticeText = "robot state unknown: telemetry lost";
     }
   }
   const notice = noticeText ? ` — ${noticeText}` : "";

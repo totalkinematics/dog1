@@ -3919,3 +3919,327 @@ test("R29 (OPUS-R28-2): #drive-readout honestly flags unconfirmed Disarm while r
     assert.doesNotMatch(el("drive-readout").textContent, /robot Holding/);
   }
 });
+
+test("R30 (NEON-R29-3 / OPUS-R29-3): #drive-readout warns honestly on disconnect, viewer demotion, and stale telemetry", () => {
+  // (1) NEON-R29-3 PROBE 3A: WebSocket drop while Active or Holding IMMEDIATELY surfaces powered link-lost warning!
+  for (const [idx, armedMode] of ["active", "holding"].entries()) {
+    nowMs = 1200000 + idx * 10000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const armSeq = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: armSeq });
+    if (armedMode === "holding") {
+      nowMs += 50;
+      sendTelemetry(ws, "holding", { ack: armSeq });
+    }
+    assert.equal(window.dog1.arm.state, "on");
+
+    // Control socket drops abruptly (Wi-Fi loss): hardware may still be powered in Active/Holding!
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+    const expectedLabel = armedMode === "holding" ? "Holding" : "Active";
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.allowDisarmSend, false, "disconnect must clear allowDisarmSend");
+    assert.match(
+      el("drive-readout").textContent,
+      new RegExp(`^${armedMode}.* — link lost: last robot state ${expectedLabel} \\(may still be powered\\)$`),
+      `NEON-R29-3 Probe 3A (${armedMode}) immediate readout: ${el("drive-readout").textContent}`,
+    );
+    nowMs += 100;
+    tickUi();
+    assert.match(
+      el("drive-readout").textContent,
+      new RegExp(`^${armedMode}.* — link lost: last robot state ${expectedLabel} \\(may still be powered\\)$`),
+    );
+  }
+
+  // (2) NEON-R29-3 PROBE 3B: Disarm clicked while Active, then Wi-Fi drops BEFORE Idle arrives -> MUST NOT show bare "disarmed"!
+  {
+    nowMs = 1220000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { ack: lastSentSeq() });
+    el("disarm").click();
+    assert.match(el("drive-readout").textContent, /^disarmed.* — Disarm not confirmed: robot still Active$/);
+
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.match(
+      el("drive-readout").textContent,
+      /^active.* — link lost: last robot state Active \(may still be powered\)$/,
+      `NEON-R29-3 Probe 3B readout: ${el("drive-readout").textContent}`,
+    );
+
+    // Clicking Disarm again while disconnected must keep allowDisarmSend=false and keep link-lost warning.
+    el("disarm").click();
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.match(
+      el("drive-readout").textContent,
+      /^active.* — link lost: last robot state Active \(may still be powered\)$/,
+    );
+  }
+
+  // (3) NEON-R29-3 PROBE 3C: Demoted to viewer while telemetry is still Active/Holding -> immediate viewer warning!
+  {
+    nowMs = 1230000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { ack: lastSentSeq() });
+
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.allowDisarmSend, false, "demotion must clear allowDisarmSend");
+    assert.match(
+      el("drive-readout").textContent,
+      /^active.* — viewer only: robot Active$/,
+      `NEON-R29-3 Probe 3C immediate readout: ${el("drive-readout").textContent}`,
+    );
+
+    // If telemetry goes stale while watching an Active robot, notice reflects telemetry loss.
+    nowMs += 1000;
+    tickUi();
+    assert.match(
+      el("drive-readout").textContent,
+      /^active.* — viewer only: telemetry lost \(last robot state Active\)$/,
+    );
+
+    // Once new driver's stop reaches Idle, readout cleanly becomes disarmed.
+    nowMs += 50;
+    sendTelemetry(ws, "idle", { ack: null });
+    assert.match(el("drive-readout").textContent, /^disarmed/);
+    assert.doesNotMatch(el("drive-readout").textContent, /viewer only|link lost/);
+  }
+
+  // (4) OPUS-R29-3 PROBE B1 & B2: stale telemetry gates BOTH readout notice branches (never tell operator to press disabled Arm!).
+  {
+    // Probe B1: 5 s without telemetry after Disarm -> "Disarm not confirmed: telemetry lost"
+    nowMs = 1240000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const armSeq = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: armSeq });
+    el("disarm").click();
+    assert.match(el("drive-readout").textContent, /Disarm not confirmed: robot still Active$/);
+
+    nowMs += 5000;
+    tickUi();
+    assert.match(
+      el("drive-readout").textContent,
+      /^disarmed.* — Disarm not confirmed: telemetry lost$/,
+      `OPUS-R29-3 Probe B1 stale disarm readout: ${el("drive-readout").textContent}`,
+    );
+    assert.doesNotMatch(el("drive-readout").textContent, /robot still Active/);
+
+    // Probe B2: 3 s without telemetry in Holding while arm.state === "on" -> "robot state unknown: telemetry lost"
+    nowMs = 1250000;
+    const ws2 = connectAsDriver();
+    sendTelemetry(ws2, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const armSeq2 = lastSentSeq();
+    sendTelemetry(ws2, "active", { ack: armSeq2 });
+    nowMs += 100;
+    sendTelemetry(ws2, "holding", { ack: armSeq2 });
+    assert.equal(el("arm").disabled, false);
+    assert.match(el("drive-readout").textContent, /^on.* — robot Holding: press Arm to resume$/);
+
+    nowMs += 3000;
+    tickUi();
+    assert.equal(el("arm").disabled, true);
+    assert.match(
+      el("drive-readout").textContent,
+      /^on.* — robot state unknown: telemetry lost$/,
+      `OPUS-R29-3 Probe B2 stale holding readout: ${el("drive-readout").textContent}`,
+    );
+    assert.doesNotMatch(el("drive-readout").textContent, /press Arm/);
+  }
+});
+
+test("R30 (NEON-R29-4 / CARBON-R29-2): demoted viewer pressing Disarm within grace never wedges localDisarmPending, readout, or slider reset", () => {
+  const allZero = new Array(12).fill(0);
+
+  // (1) Without server hello re-send: Idle telemetry clears non-driver localDisarmPending, readout never
+  //     falsely shows "Disarm not confirmed", and Joint mode never falsely treats Active as disarmed.
+  {
+    nowMs = 1260000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+
+    // Demoted by Client 2 takeover while telemetry still reports Active.
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.link.driver, false);
+
+    // Demoted viewer presses Disarm within DEMOTED_GRACE_S while telemetry still Active.
+    el("disarm").click();
+    assert.equal(window.dog1.state.localDisarmSeq, null);
+    assert.doesNotMatch(
+      el("drive-readout").textContent,
+      /Disarm not confirmed/,
+      `CARBON-R29-2: viewer readout falsely claimed Disarm not confirmed: ${el("drive-readout").textContent}`,
+    );
+    assert.match(el("drive-readout").textContent, /^active.* — viewer only: robot Active$/);
+
+    // Even if server didn't re-send hello, Idle telemetry clears localDisarmPending for non-driver!
+    nowMs += 40;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null });
+    assert.equal(window.dog1.state.localDisarmPending, false, "NEON-R29-4: Idle must clear viewer localDisarmPending");
+    assert.equal(window.dog1.state.lastConfirmedMode, "idle");
+
+    // Client 2 re-arms to Active: passive viewer sees clean viewer readout and armed Joint mode!
+    nowMs += 40;
+    sendTelemetry(ws, "active", { joints: allZero, ack: null });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(window.dog1.state.lastConfirmedMode, "active");
+    assert.match(el("drive-readout").textContent, /^active.* — viewer only: robot Active$/);
+  }
+
+  // (2) With server hello(driver:false) re-send AND CARBON-R29-2 slider reset on subsequent real takeover:
+  {
+    nowMs = 1270000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    el("disarm").click();
+    // Server echoes hello(driver:false) on demoted rejection -> clears localDisarmPending immediately!
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.localDisarmPending, false);
+
+    // Even if viewer had localDisarmPending set (pre-hello), editing j1 and then pressing Disarm to
+    // take over MUST NOT skip resetArmedJointEdits(true) via stale wasPending!
+    el("disarm").click();  // viewer stop while still Active (no hello yet -> localDisarmPending=true, driver=false)
+    el("j1").value = "20";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+    el("disarm").click();  // real takeover Disarm press
+    assert.equal(window.dog1.state.legEdited[0], false, "CARBON-R29-2: takeover Disarm skipped resetArmedJointEdits");
+    assert.equal(el("j1").value, "0.0");
+  }
+});
+
+test("R30 (CARBON-R29-3): brownout Idle(ack:null) during unconfirmed Holding->Active resume immediately disarms and resets sliders without breaking Idle->Arm pre-arm edits", () => {
+  const allZero = new Array(12).fill(0);
+
+  // (1) CARBON-R29-3: brownout Idle(ack:null) during unconfirmed Holding->Active resume disarms IMMEDIATELY on Frame #1!
+  {
+    nowMs = 1280000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+    el("j1").value = "20";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: lastSentSeq() });
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.state.armConfirm?.pendingMode, "holding");
+
+    // Frame #1: Teensy brownout/reboot Idle(ack: null)!
+    sentControl.length = 0;
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null });
+    assert.equal(window.dog1.arm.state, "off", "CARBON-R29-3: brownout Idle(ack:null) kept arm.state === 'on'");
+    assert.equal(window.dog1.state.armConfirm, null);
+    assert.equal(window.dog1.state.allowDisarmSend, true);
+    assert.equal(window.dog1.state.legEdited[0], false);
+    assert.equal(el("j1").value, "0.0");
+    assert.match(el("drive-readout").textContent, /^disarmed.* — Arm not confirmed: robot still Idle$/);
+
+    // Must NEVER keep streaming enable:true after brownout Idle!
+    nowMs += 50;
+    tickCommands(2);
+    assert.ok(sentControl.every((c) => c.enable === false), `streamed enable:true after brownout: ${JSON.stringify(sentControl)}`);
+  }
+
+  // (2) CARBON-R29-3 (preResume): slider edited after Idle(ack: resumeSeq-1) while arm.state==='on' is reset on causal Idle(ack: resumeSeq)!
+  {
+    nowMs = 1290000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: lastSentSeq() });
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const resumeSeq = window.dog1.state.armStartSeq;
+
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: resumeSeq - 1 });
+    assert.equal(window.dog1.arm.state, "on");
+    el("j1").value = "20";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: resumeSeq });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.legEdited[0], false, "CARBON-R29-3: slider edit during failed resume leaked into Idle");
+    assert.equal(el("j1").value, "0.0");
+  }
+
+  // (3) Guard: failed Arm from disarmed Idle MUST still preserve intentional disarmed pre-arm edits (D32)!
+  {
+    nowMs = 1300000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("j1").value = "15";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+
+    el("arm").click();
+    tickCommands(3);
+    const armSeq = lastSentSeq();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: armSeq });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.armNotice, "Arm not confirmed: robot still Idle");
+    assert.equal(window.dog1.state.legEdited[0], true, "failed Arm from Idle must preserve disarmed pre-arm edit");
+    assert.ok(window.dog1.state.sentJoints[1] > 0.25);
+  }
+});
