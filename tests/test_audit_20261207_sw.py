@@ -3838,6 +3838,8 @@ bool gNextTxSetsPltf = false;
 uint32_t gStuckWirePenaltyMs = 0;
 bool gNextReqTruncated = false;
 bool gNextReqBuggyFour = false;
+bool gNextReqPostFillPltf = false;
+bool gNextReqPostFillAlf = false;
 bool gDataReady = true;
 uint8_t gRangeStatus = 9u;     // RANGECOMPLETE
 uint8_t gStreamCount = 1u;
@@ -4010,16 +4012,26 @@ uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
     IMXRT_LPI2C1.MTDR = LPI2C_MTDR_CMD_STOP;
     return 0u;
   }
-  // Healthy completion: SDF=1, BBF=0, brief t_BUF MBF=1.
-  IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF);
-  IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_MBF);
+  // Healthy completion: SDF=1, BBF=0, brief t_BUF MBF=1 (unless post-fill PLTF/ALF fault injected).
   if (sim::gLastReg == VL53L1X::GPIO__TIO_HV_STATUS && qty == 1u) {
     rx_buf.push_back(sim::gDataReady ? 0x00u : 0x01u);  // active low bit0
+    if (sim::gNextReqPostFillPltf) {
+      sim::gNextReqPostFillPltf = false;
+      IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_SDF);
+      IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_MBF | LPI2C_MSR_BBF | LPI2C_MSR_PLTF);
+      IMXRT_LPI2C1.MCR |= LPI2C_MCR_RTF | LPI2C_MCR_RRF;
+      IMXRT_LPI2C1.MTDR = LPI2C_MTDR_CMD_STOP;
+      return 1u;  // Mirrors WireIMXRT::requestFrom returning rxBufferLength despite PLTF on STOP!
+    }
+    IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF);
+    IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_MBF);
     return 1u;
   }
   if (sim::gLastReg == VL53L1X::RESULT__RANGE_STATUS && qty == 17u) {
     if (sim::gNextReqTruncated) {
       // Carbon's exact 3-byte truncated read repro: range_status=9, report=0, stream_count=1!
+      IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF);
+      IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_MBF);
       rx_buf = {9u, 0u, 1u};
       return 3u;
     }
@@ -4031,9 +4043,20 @@ uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
     rx_buf[13] = static_cast<uint8_t>(sim::gRawRange >> 8);
     rx_buf[14] = static_cast<uint8_t>(sim::gRawRange & 0xFFu);
     rx_buf[15] = 0x02u; rx_buf[16] = 0x00u;  // peak signal
+    if (sim::gNextReqPostFillAlf) {
+      sim::gNextReqPostFillAlf = false;
+      IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF | LPI2C_MSR_MBF | LPI2C_MSR_SDF);
+      IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_ALF);
+      IMXRT_LPI2C1.MCR |= LPI2C_MCR_RTF | LPI2C_MCR_RRF;
+      return 17u;  // Mirrors WireIMXRT::requestFrom returning 17 despite ALF and SDF=0!
+    }
+    IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF);
+    IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_MBF);
     return 17u;
   }
   // Calibration registers (1-byte reads)
+  IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF);
+  IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_MBF);
   rx_buf.assign(qty, 0x05u);
   return qty;
 }
@@ -4411,6 +4434,41 @@ int main() {
         "begin() must run bounded bus clear + STOP for warm-reset stuck slave");
   CHECK(dog1::tofhw::errorCount() == 0u && dog1::tofhw::busClearCount() == 1u,
         "OPUS-R8-1: warm-reset bus clear during begin() must report errorCount==0, busClearCount==1");
+
+  // (14) CARBON-R9-1 subcase A: PLTF on GPIO__TIO_HV_STATUS requestFrom STOP (after MRDR filled 1 byte)
+  // must fail i2cReadBytes(), immediately increment errorCount, run recoverLpi2cNonBlocking(), and
+  // preserve the 100 ms 2nd consecutive error backoff (never resetting gConsecErrors to 0).
+  sim::gNextTxStatus = 2u;  // 1st consecutive error -> 50 ms backoff
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "1st error (NACK) must return false");
+  sim::gNextTxStatus = 0u;
+  CHECK(dog1::tofhw::errorCount() == 1u, "expected errorCount==1 after first NACK");
+  const uint32_t rstAfterFirst = IMXRT_LPI2C1.rst_pulses;
+  sim::advanceMs(50u);
+  sim::gDataReady = false;
+  sim::gNextReqPostFillPltf = true;  // 2nd consecutive error via post-fill PLTF on STOP
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "CARBON-R9-1: post-fill PLTF on HV_STATUS must return false");
+  CHECK(dog1::tofhw::errorCount() == 2u, "CARBON-R9-1: post-fill PLTF must immediately increment errorCount");
+  CHECK(IMXRT_LPI2C1.rst_pulses > rstAfterFirst, "CARBON-R9-1: post-fill PLTF must trigger recoverLpi2cNonBlocking");
+  sim::gDataReady = true;
+  sim::advanceMs(55u);  // Still inside 100 ms 2nd-error backoff!
+  const uint32_t txMidBackoff = sim::gEndTxCalls;
+  CHECK(!dog1::tofhw::poll(valid, range_mm) && sim::gEndTxCalls == txMidBackoff,
+        "CARBON-R9-1: 2nd-error 100 ms backoff must not be wiped by post-fill PLTF on HV_STATUS");
+  sim::advanceMs(50u);  // Past 100 ms backoff -> recovers cleanly
+  CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after 100 ms backoff");
+
+  // (15) CARBON-R9-1 subcase B: ALF (SDF=0, BBF=0) on 17-byte RESULT__RANGE_STATUS requestFrom
+  // (after all 17 bytes shifted into MRDR) must fail closed (valid==false) and increment errorCount.
+  sim::advanceMs(100u);
+  const uint32_t errBeforeAlf = dog1::tofhw::errorCount();
+  const uint32_t rstBeforeAlf = IMXRT_LPI2C1.rst_pulses;
+  sim::gNextReqPostFillAlf = true;
+  CHECK(!dog1::tofhw::poll(valid, range_mm) && !valid,
+        "CARBON-R9-1: post-fill ALF on 17B RESULT__RANGE_STATUS must fail closed");
+  CHECK(dog1::tofhw::errorCount() == errBeforeAlf + 1u && IMXRT_LPI2C1.rst_pulses > rstBeforeAlf,
+        "CARBON-R9-1: post-fill ALF must increment errorCount and recover LPI2C1");
+  sim::advanceMs(55u);
+  CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after ALF backoff");
 
   std::printf("OK\n");
   return 0;

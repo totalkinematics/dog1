@@ -83,21 +83,31 @@ void configureLpi2cTimeout() {
   IMXRT_LPI2C1.MSR = 0x00007F00u;
 }
 
+constexpr uint32_t kLpi2cErrorFlags = LPI2C_MSR_PLTF | LPI2C_MSR_ALF | LPI2C_MSR_NDF | LPI2C_MSR_FEF;
+
 // Poll-entry gate (called >= 4 ms after the previous poll or >= 50 ms after recovery):
-// Any busy or pin-low timeout flag (BBF, MBF, or PLTF -- including a static idle-bus SCL/SDA short
-// where PLTF=1 with BBF=0) rejects before touching Wire so a shorted bus makes 0 Wire calls
-// (NEON-R6-1, CARBON-R6-1, OPUS-R5-2).
+// Any busy or error flag (BBF, MBF, PLTF, ALF, NDF, FEF -- including a static idle-bus SCL/SDA
+// short where PLTF=1 with BBF=0) rejects before touching Wire so a shorted bus makes 0 Wire calls
+// (NEON-R6-1, CARBON-R6-1, OPUS-R5-2, CARBON-R9-1).
 bool busIdleForPoll() {
   const uint32_t msr = IMXRT_LPI2C1.MSR;
-  return (msr & (LPI2C_MSR_BBF | LPI2C_MSR_MBF | LPI2C_MSR_PLTF)) == 0u;
+  return (msr & (LPI2C_MSR_BBF | LPI2C_MSR_MBF | kLpi2cErrorFlags)) == 0u;
 }
 
 // Intra-poll transfer gate: back-to-back transactions inside the same poll() run ~30 ns after a
-// completed STOP (SDF=1, BBF=0), while MBF can stay 1 for ~0.75 us during t_BUF. Reject only
-// bus-busy or pin-low timeout here so healthy multi-register reads never spuriously abort.
+// completed STOP (SDF=1, BBF=0), while MBF can stay 1 for ~0.75 us during t_BUF. Reject bus-busy
+// or any LPI2C error flag here so healthy multi-register reads never spuriously abort (CARBON-R9-1).
 bool busReadyForTransfer() {
   const uint32_t msr = IMXRT_LPI2C1.MSR;
-  return (msr & (LPI2C_MSR_BBF | LPI2C_MSR_PLTF)) == 0u;
+  return (msr & (LPI2C_MSR_BBF | kLpi2cErrorFlags)) == 0u;
+}
+
+// Post-requestFrom() hardware status check (CARBON-R9-1): WireIMXRT::requestFrom() drains MRDR
+// into rxBuffer before testing ALF/NDF/PLTF and returns rxBufferLength even when the trailing
+// NACK/STOP failed without SDF. Require SDF=1 with BBF=0 and no error flags.
+bool requestCompletedCleanly() {
+  const uint32_t msr = IMXRT_LPI2C1.MSR;
+  return (msr & (LPI2C_MSR_BBF | kLpi2cErrorFlags)) == 0u && (msr & LPI2C_MSR_SDF) != 0u;
 }
 
 // Full non-blocking LPI2C1 master reset + bounded UM10204 sec 3.1.16 open-drain bus clear
@@ -155,6 +165,7 @@ void recoverLpi2cNonBlocking() {
 #else
 bool busIdleForPoll() { return true; }
 bool busReadyForTransfer() { return true; }
+bool requestCompletedCleanly() { return true; }
 void recoverLpi2cNonBlocking() { Wire.setClock(400000); }
 #endif
 
@@ -199,9 +210,9 @@ bool i2cReadBytes(uint16_t reg, uint8_t* out, uint8_t len) {
 
   drainWireRx();
   const uint8_t got = Wire.requestFrom(gAddr, len);
-  // Require exact count AND available() >= len: catches truncated transfers AND WireIMXRT.cpp:158's
-  // wait_idle() failure bug (which returns 4 instead of 0 with an empty rxBuffer; CARBON-R5-1).
-  if (got != len || Wire.available() < static_cast<int>(len)) {
+  // Require clean STOP + zero LPI2C error flags (CARBON-R9-1), exact count, and available() >= len
+  // (catches truncated transfers AND WireIMXRT.cpp:158's wait_idle() bug; CARBON-R5-1).
+  if (!requestCompletedCleanly() || got != len || Wire.available() < static_cast<int>(len)) {
     drainWireRx();
     tof.last_status = 4u;
     return false;
