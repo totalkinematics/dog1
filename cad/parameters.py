@@ -457,6 +457,11 @@ MOTOR_BOLT_CIRCLE = 25.0       # 4x M3 on the stator mount face
 MOTOR_BOLT_COUNT = 4
 MOTOR_SHAFT_D = 5.0
 MOTOR_SHAFT_LEN = 12.0
+MOTOR_SHAFT_FLAT_DEPTH = 0.65  # conservative unmeasured D-flat depth on 5 mm shaft (measure on D33/D35 samples; 0.50 mm flat has ~6% more modulus; I1)
+MOTOR_BEARING_SPACING_MM = 12.0  # nominal 5008 internal bearing spacing estimate (8..14 mm range; measure on D33/D35 samples; M3)
+MOTOR_SHAFT_SY_MIN_MPA = 800.0   # minimum verified yield for D36 path (a): 4140 HT (>=32 HRC) / 17-4PH H900 (1000 MPa) / 52100 H&G (>=1200 MPa); NEVER annealed drill rod (M5)
+MOTOR_SHAFT_HARDENED_SY_MPA = 1200.0  # conservative yield floor for 5 mm h6 hardened & ground 52100/GCr15 linear shaft (58-62 HRC; M1/M5)
+MOTOR_SHAFT_HARDENED_SE_MPA = 540.0   # Marin endurance limit Se for ground 5 mm 52100/GCr15 linear shaft (Se'=700 cap * ka * kb * ke(90%); M2)
 MOTOR_PILOT_D = 12.0           # clearance for the stator boss
 ENCODER_MAGNET_D = 8.0         # SPEC diametric magnet on rotor rear
 ENCODER_MAGNET_H = 2.5         # 8 x 2.5 mm magnet on the bell stub, beyond MOTOR_HEIGHT (D33)
@@ -465,12 +470,17 @@ ENCODER_MAGNET_H = 2.5         # 8 x 2.5 mm magnet on the bell stub, beyond MOTO
 # Bearings (standard sizes, see BOM)
 # --------------------------------------------------------------------------
 BEARING_693 = (3.0, 8.0, 4.0)       # idlers, small drum outboard support
+BEARING_693_C0_N = 150.0            # 693ZZ static radial load rating C0 (generic/SKF ~150 N; NSK 180 N; OPUS-R5-2)
+BEARING_685_C0_N = 281.0            # NSK 685ZZ (5x11x5) motor internal bearing static radial rating C0r (M3)
+BEARING_695_C0_N = 430.0            # NSK 695ZZ (5x13x4) motor internal bearing static radial rating C0r (M3)
 BEARING_MR106 = (6.0, 10.0, 3.0)    # link pins
 MR106_INNER_LAND_D = 7.0             # inner ring shoulder (Chenghui MR106ZZ sheet): a spacer wider than this rubs the shield
 KNEE_SPACER_OD = 7.0                 # K&S 9825 brass tube, 0.45 mm wall (Neon review M27, D58)
 KNEE_SPACER_ID = 6.1
 BEARING_6801 = (12.0, 21.0, 5.0)    # ab/ad axle
-BEARING_6801_INNER_LAND_D = 14.4    # 6801-2RS (SKF 61801-2RS1) inner ring shoulder d1 = 14.4 mm (D2 = 19.0 mm; CARBON-R5-2)
+BEARING_6801_INNER_LAND_D = 13.8    # SKF 61801-2RS1 max shaft abutment da_max = 13.8 mm (da_min = 13.6 mm; seal lip land d2 ~ 14.1 mm, Da_max = 19.0 mm; m5)
+BEARING_6801_C0_GENERIC_N = 670.0   # unbranded/FBJ 6801-2RS static rating C0 (fails D50 landing; M4)
+BEARING_6801_C0_BRANDED_N = 915.0   # branded SKF 61801-2RS1 static rating C0 (NSK 6801DDU = 1040 N; M4 / OPUS-R5-3)
 BEARING_6704 = (20.0, 27.0, 4.0)    # hip pitch coaxial drums
 BEARING_6705 = (25.0, 32.0, 4.0)    # hip pitch shaft in leg core
 
@@ -642,9 +652,14 @@ SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 6
 SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
 SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # blind 5 mm bore (drum A & ab/ad)
 SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # max open 5 mm ID depth inside 8x5 steel sleeve (1.05 mm inboard of cross hole); standard D36 path (a) 12 mm shaft engages SMALL_DRUM_SHAFT_ENGAGE = 7.0 mm (OPUS-R4-3)
-SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # pressed 8 mm OD x 5 mm ID seamless steel reinforcement sleeve (z = 0..35.5 mm, NEON-R4-4/CARBON-R4-2)
+SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # bonded 8 mm OD x 5 mm ID seamless 304 SS reinforcement sleeve (z = 0..35.5 mm, NEON-R4-4/CARBON-R4-2)
 SMALL_DRUM_B_SLEEVE_ID = 5.0
-SMALL_DRUM_B_BOSS_D = 12.0                                      # outboard boss OD on joint B (2.05 mm PET-CF wall around 7.90 mm sleeve press bore)
+SMALL_DRUM_B_SLEEVE_BORE_D = SMALL_DRUM_B_SLEEVE_OD             # 8.00 mm nominal bore (reamed 8.0 H7 slip/transition fit + epoxy / Loctite 638; avoids 55 MPa press-fit hoop stress, OPUS-R5-4)
+SMALL_DRUM_B_SLEEVE_MAX_INTERF_MM = 0.015                       # max residual diametral interference after 8.0 mm H7 reaming (<= 8.3 MPa hoop; 0.0 MPa nominal slip fit)
+SMALL_DRUM_B_BUSHING_CLEAR_MM = 0.02                            # 5x3 mm 304 SS dowel bushing lapped to 0.01-0.03 mm diametral slip fit inside 5.0 mm sleeve bore + retaining compound/epoxy (OPUS-R5-4)
+SMALL_DRUM_B_BOSS_D = 12.0                                      # outboard boss OD on joint B (2.00 mm PET-CF wall around 8.00 mm sleeve bore)
+JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                    # carrier Joint A 693 printed stiffness gate floor (FL live 532.3 N/mm; m13)
+JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM = 400.0                    # carrier Joint B 693 printed stiffness gate floor (FL/FR live 423.6/422.8 N/mm; coupled to small-drum beam gate, m13)
 SMALL_DRUM_B_HUB_STEP_Z = SMALL_DRUM_HUB_LEN + 1.0              # z = 5.0 mm: above set-screw boss & M3 bolt heads
 SMALL_DRUM_B_HUB_UPPER_D = 16.0                                 # stepped upper hub OD on joint B (clears M3 heads & 20.5 mm flange)
 SMALL_DRUM_SET_SCREW_Z = SMALL_DRUM_HUB_LEN / 2                  # from the motor end
@@ -813,7 +828,7 @@ ROPE_STRAND_MARGIN = 1.0          # hip block to the ab/ad rope strands
 # Leg carriers (decisions D17). Front end, left leg; side -1 builds the right
 # carriers, and the rear carriers are the front ones mirrored fore-aft.
 CARRIER_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + 0.5     # hub aft face, 0.5 mm ahead of the hip boss (applied for z <= CARRIER_HUB_TRIM_Z)
-CARRIER_6801_STEP_D = 14.0                        # integral inner-ring standoff boss OD <= 14.2 mm < BEARING_6801_INNER_LAND_D (CARBON-R5-2)
+CARRIER_6801_STEP_D = 13.7                        # integral inner-ring standoff boss OD in SKF 61801-2RS1 da [13.6, 13.8] mm (clears seal lip land d2 ~ 14.1 mm; m5)
 CARRIER_6801_STEP_L = CARRIER_X0 - (HIP_BLOCK_X0 + ABAD_BOSS_L)  # 0.5 mm axial standoff bearing only on front 6801 inner ring
 CARRIER_UPPER_X0 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T + 1.0  # 169.0 mm: >= 1.0 mm axial running gap to stationary hip end plate (x = 168.0 mm; NEON-R4-1 / CARBON-R4-1)
 CARRIER_M4_POCKET_X1 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T + M4_WASHER_T + M4_HEAD_H + 1.8  # 174.6 mm: clears upper M4x25 head + DIN 125 washer by >= 1.8 mm across +/-30 deg
@@ -844,7 +859,13 @@ PITCH_SPACER_INTERNAL_L = LARGE_DRUM_RIM_THICK - 2 * BEARING_6704[2]            
 PITCH_SPACER_CRANK_A_L = DRUM_B_Y0 - (PITCH_DRUM_INNER_Y + LARGE_DRUM_RIM_THICK)         # 9.0 mm: through Crank A
 PITCH_SPACER_CRANK_B_L = CRANK_B_Y0 + LINK_THICK + PITCH_COLLAR_CLEAR - (DRUM_B_Y0 + LARGE_DRUM_RIM_THICK)  # 8.5 mm: through Crank B to collar
 ABAD_SHAFT_CROSS_HOLE_D = ABAD_SHAFT_D + 0.2      # through the pitch shaft at the axis crossing
-ABAD_SHAFT_X0 = ABAD_BOSS_X0 - 2.0                # retaining E-clip behind the aft 6801 at x = 114 mm (100/110 mm shafts, OPUS-R4-4)
+ABAD_ECLIP_GROOVE_D = 9.0                         # DIN 6799-9 E-clip groove diameter (for 10-14 mm shafts; m6)
+ABAD_ECLIP_GROOVE_W = 1.15                        # DIN 6799-9 groove width m (clip thickness s = 1.1 mm)
+ABAD_ECLIP_OD = 18.8                              # DIN 6799-9 free outer diameter d3
+ABAD_ECLIP_LAND_MIN = 2.0                         # DIN 6799-9 minimum aft shaft end land n_min
+ABAD_AFT_WASHER_OD = 13.7                         # 12 x 13.7 x 0.5 mm inner-ring thrust washer (<= SKF da_max = 13.8 mm; keeps E-clip off 2RS1 seal)
+ABAD_AFT_WASHER_T = 0.5
+ABAD_SHAFT_X0 = ABAD_BOSS_X0 - 4.0                # 110.0 mm: 102/112 mm shafts, aft land = 4.0 - 0.5 - 1.15 = 2.35 mm >= 2.0 mm (DIN 6799-9 n_min; m6)
 ABAD_SHAFT_END_GAP = 3.0                          # shaft end to the ab/ad drum face
 ABAD_DRUM_MOTOR_CUT = 2.0                         # ab/ad drum web cut back around the pitch motors
 # Length of an ab/ad strand that still rides within margin of its own drum rim.

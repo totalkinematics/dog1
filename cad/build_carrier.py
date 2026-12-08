@@ -409,8 +409,9 @@ def carrier_front(side: int) -> cq.Workplane:
     body = body.cut(_box(x0 - 100.0, P.CARRIER_M4_POCKET_X1, m4_y0, m4_y1,
                          P.CARRIER_M4_POCKET_Z0, P.CARRIER_M4_POCKET_Z1))
 
-    # Integral 14.0 mm OD x 0.5 mm inner-ring standoff boss bearing strictly on the front 6801-2RS inner ring
-    # (d1 = 14.4 mm), positively locking CARRIER_X0 = 176.5 mm with zero inward axial play and zero seal/boss rub (CARBON-R5-2).
+    # Integral 13.7 mm OD x 0.5 mm inner-ring standoff boss bearing strictly on the front 6801-2RS1 inner ring
+    # (SKF da = 13.6-13.8 mm, clearing seal lip land d2 ~ 14.1 mm), positively locking CARRIER_X0 = 176.5 mm
+    # with zero inward axial play and zero seal/boss rub (CARBON-R5-2 / m5).
     body = body.union(_xcyl(x0 - P.CARRIER_6801_STEP_L, x0 + 0.5, ya, za, P.CARRIER_6801_STEP_D / 2))
 
     # Pitch shaft seat (press fit, open outboard) and the ab/ad shaft bore that crosses it.
@@ -1557,20 +1558,25 @@ if __name__ == "__main__":
         "pitch shaft wall beyond the cross hole >= 4 mm":
             P.ABAD_AXIS_Y - P.ABAD_SHAFT_CROSS_HOLE_D / 2 - P.PITCH_SHAFT_Y0 >= 4.0,
         "carrier wall aft of the pitch shaft >= 3 mm": XH - P.HIP_SHAFT_D / 2 - P.CARRIER_X0 >= 3.0,
-        "6801 seats and 57 mm bearing span fit the aft-extended boss":
-            P.ABAD_BOSS_TOTAL_L >= 2 * P.BEARING_6801[2] + 50.0 and P.ABAD_BEARING_SPAN >= 55.0,
+        "6801 seats, 57 mm bearing span & DIN 6799-9 aft E-clip land fit":
+            P.ABAD_BOSS_TOTAL_L >= 2 * P.BEARING_6801[2] + 50.0 and P.ABAD_BEARING_SPAN >= 55.0
+            and 13.6 <= P.CARRIER_6801_STEP_D <= P.BEARING_6801_INNER_LAND_D
+            and P.ABAD_AFT_WASHER_OD <= P.BEARING_6801_INNER_LAND_D
+            and (P.ABAD_BOSS_X0 - P.ABAD_SHAFT_X0 - P.ABAD_AFT_WASHER_T - P.ABAD_ECLIP_GROOVE_W) >= P.ABAD_ECLIP_LAND_MIN - 1e-9,
         "joint A 693 support passes exact-volume 3D Q6 FEA (pad-fixed, 0.75x printed)":
             abs(m_a["vox_vol_ratio"] - 1.0) <= 0.04 and m_a["odd_ray_cols"] == 0.0
-            and m_a["stiffness_n_per_mm"] >= 300.0 and m_a["stiffness_v_n_per_mm"] >= 300.0
-            and m_a["stiffness_printed_dir_min_n_per_mm"] >= 300.0
+            and m_a["stiffness_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_a["stiffness_v_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_a["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM
             and m_a["stress_preload_gp_mpa"] <= 15.0 and m_a["stress_working_gp_mpa"] <= 15.0
             and m_a["stress_landing_p995_gp_mpa"] <= 15.0 and m_a["stress_landing_gp_mpa"] <= 30.0,
         "joint B 693 support passes exact-volume 3D Q6 FEA (pad & combined A+B boss-fixed @ 0.75x)":
             m_b["bridge_base_supported_frac"] == 1.0 and m_b["min_brace_normal_dot_ub"] <= 0.05
             and abs(m_b["vox_vol_ratio"] - 1.0) <= 0.04 and m_b["odd_ray_cols"] == 0.0
-            and m_b["stiffness_n_per_mm"] >= 300.0 and m_b["stiffness_v_n_per_mm"] >= 300.0
-            and m_b["stiffness_dir_min_n_per_mm"] >= 300.0
-            and m_b["stiffness_printed_dir_min_n_per_mm"] >= 300.0
+            and m_b["stiffness_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_b["stiffness_v_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_b["stiffness_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
+            and m_b["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM
             and m_b["stress_preload_gp_mpa"] <= 15.0 and m_b["stress_working_gp_mpa"] <= 15.0
             and m_b["stress_landing_p995_gp_mpa"] <= 15.0 and m_b["stress_landing_gp_mpa"] <= 30.0
             and m_b["boss_drum_collapse_printed_preload_mm"] <= 0.45

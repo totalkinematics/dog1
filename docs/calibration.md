@@ -267,7 +267,7 @@ pytest suite before printing the affected parts:
 |---|---|---|
 | `CAM_LENS_DEPTH`, `CAM_LENS_OFFSET_Z` | Camera Module 3 Wide: PCB face to lens front, lens centre to hole pattern (D8) | camera bracket |
 | `BATTERY_ENVELOPE_X/Y/Z` | Kobalt pack plus Power Wheels adapter (D18, D29) | battery cradle |
-| `MOTOR_*` | the bought motor: diameter, height, bolt circle, shaft (D6, D20); also the thread depth of its mount holes, which sets the motor screw length (`docs/assembly.md` section 4) | hip blocks, carriers, small drums |
+| `MOTOR_*`, `MOTOR_SHAFT_FLAT_DEPTH`, `MOTOR_BEARING_SPACING_MM` | the bought motor: diameter, height, bolt circle, shaft diameter/D-flat depth, internal bearing type (685ZZ vs 695ZZ) and centre-to-centre spacing `s` (D6, D20, D36, D59); also the thread depth of its mount holes, which sets the motor screw length (`docs/assembly.md` section 4) | hip blocks, carriers, small drums |
 | `PI4_SOC_FROM_HOLE_END`, `PI4_SOC_FROM_SIDE` | SoC centre on your Pi 4 (D2) | fan position in the e-box lid |
 
 ---

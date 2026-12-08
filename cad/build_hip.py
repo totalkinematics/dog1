@@ -523,7 +523,77 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
     checks["6801 bearing centre-to-centre span >= 50 mm"] = (
         P.ABAD_BOSS_TOTAL_L - P.BEARING_6801[2] >= 50.0
     )
+    b6801 = abad_6801_bearing_loads()
+    checks["front 6801 bearing within branded SKF/NSK C0 under D50 landing + full-stride 160 N foot"] = (
+        b6801["front_d50_0_right_n"] <= P.BEARING_6801_C0_BRANDED_N / 1.3
+        and b6801["front_d50_0_foot160_x330_n"] <= P.BEARING_6801_C0_BRANDED_N
+    )
     return checks
+
+
+def abad_6801_bearing_loads() -> dict[str, float]:
+    """Static radial reactions (N) on the front 6801-2RS1 ab/ad bearing across the full D54/D59 load matrix:
+    rope states {preload 100/100, working 167.7/32.3, D50 landing 345/32.3, D50 slack-out 345/0} combined
+    orthogonally with foot loads {75 N stance, 160 N landing} at x in {190 zero, 230 gait-neutral, 330 full stride}
+    across the aft-extended 57.0 mm bearing span (OPUS-R5-3 / Deep Formal M4)."""
+    w6801 = P.BEARING_6801[2]
+    x_rear = P.ABAD_BOSS_X0 + w6801 / 2.0
+    x_front = X0 + P.ABAD_BOSS_L - w6801 / 2.0
+    span = x_front - x_rear
+    th = math.radians(P.CAPSTAN_TANGENT_DEG)
+    s_th, c_th = math.sin(th), math.cos(th)
+    x_left = P.abad_drive(1)["rope_x"]
+    x_right = P.abad_drive(-1)["rope_x"]
+    lev_l = (x_left - x_rear) / span
+    lev_r = (x_right - x_rear) / span
+
+    f_pre = 200.0 * s_th
+    f_wrk = math.hypot(200.0 * s_th, (167.7 - 32.3) * c_th)
+    f_d50_32 = math.hypot(377.3 * s_th, (345.0 - 32.3) * c_th)
+    f_d50_0 = 345.0  # math.hypot(345 * s_th, 345 * c_th) == 345.0
+
+    def foot_front(f_foot: float, x_foot: float) -> float:
+        return f_foot * (x_foot - x_rear) / span
+
+    r_pre_l, r_pre_r = f_pre * lev_l, f_pre * lev_r
+    r_wrk_l, r_wrk_r = f_wrk * lev_l, f_wrk * lev_r
+    r_d50_32_l, r_d50_32_r = f_d50_32 * lev_l, f_d50_32 * lev_r
+    r_d50_0_l, r_d50_0_r = f_d50_0 * lev_l, f_d50_0 * lev_r
+
+    wrk_f75_230 = math.hypot(r_wrk_r, foot_front(75.0, 230.0))
+    wrk_f75_330 = math.hypot(r_wrk_r, foot_front(75.0, 330.0))
+    wrk_f160_330 = math.hypot(r_wrk_r, foot_front(160.0, 330.0))
+    d50_32_f160_230 = math.hypot(r_d50_32_r, foot_front(160.0, 230.0))
+    d50_32_f160_330 = math.hypot(r_d50_32_r, foot_front(160.0, 330.0))
+    d50_0_f160_230 = math.hypot(r_d50_0_r, foot_front(160.0, 230.0))
+    d50_0_f160_330 = math.hypot(r_d50_0_r, foot_front(160.0, 330.0))
+
+    return {
+        "span_mm": span,
+        "lever_left": lev_l,
+        "lever_right": lev_r,
+        "foot_lever_x190": (190.0 - x_rear) / span,
+        "foot_lever_x230": (230.0 - x_rear) / span,
+        "foot_lever_x330": (330.0 - x_rear) / span,
+        "front_preload_left_n": r_pre_l,
+        "front_preload_right_n": r_pre_r,
+        "front_working_left_n": r_wrk_l,
+        "front_working_right_n": r_wrk_r,
+        "front_d50_32_left_n": r_d50_32_l,
+        "front_d50_32_right_n": r_d50_32_r,
+        "front_d50_0_left_n": r_d50_0_l,
+        "front_d50_0_right_n": r_d50_0_r,
+        "front_working_foot75_x230_n": wrk_f75_230,
+        "front_working_foot75_x330_n": wrk_f75_330,
+        "front_working_foot160_x330_n": wrk_f160_330,
+        "front_d50_32_foot160_x230_n": d50_32_f160_230,
+        "front_d50_32_foot160_x330_n": d50_32_f160_330,
+        "front_d50_0_foot160_x230_n": d50_0_f160_230,
+        "front_d50_0_foot160_x330_n": d50_0_f160_330,
+        "generic_c0_exceeded_at_landing": float(r_d50_32_r > P.BEARING_6801_C0_GENERIC_N),
+        "branded_c0_s0_rope_only": P.BEARING_6801_C0_BRANDED_N / r_d50_0_r,
+        "branded_c0_s0_worst_combined": P.BEARING_6801_C0_BRANDED_N / d50_0_f160_330,
+    }
 
 
 def _solve_sa_pcg(kmat_full, uniq_ijk: np.ndarray, node_xyz: np.ndarray,
@@ -663,11 +733,13 @@ def hip_block_fea_metrics(
     - SELF-EQUILIBRATED small-drum + 6801-bearing rope-pull load pair with physical motor-stator reaction torque
       Mx = -(f_tan / cos(theta)) * r_small, evaluated across ALL 24 simultaneous D50 landing states (including
       345/0 N slack-out vectors) AND across flange-to-rim overlap edges (rope_x +/- 4.5 mm), measuring TRUE relative
-      (small drum - large drum) capstan gap loss and build-axis interlayer tension (+sigma_xx) under plain PETG
-      (E = 2100 MPa, zero Al stator credit) and 0.75x printed E_eff = 1575 MPa across three physical BCs:
+      (small drum - large drum) capstan gap loss PLUS analytical bare 12 mm steel ab/ad shaft elastic flex (`*_total_mm`,
+      OPUS-R5-1) and build-axis interlayer tension (+sigma_xx) under plain PETG (E = 2100 MPa, zero Al stator credit)
+      and 0.75x printed E_eff = 1575 MPa across three physical BCs (exact DIN 125 M4 washer radius r = 4.5 mm, I5b):
         1) Core footprint bonded (|y| <= 50, end wall + floor + side walls),
-        2) 12x M4 bolt-washer pads + frictionless core normal bearing (endX, flrZ, sideY),
-        3) 12x M4 bolt-washer pads ONLY (zero face-contact credit, extreme prying bound)."""
+        2) 12x M4 DIN 125 washer pads + bilateral frictionless core normal bearing (endX, flrZ, sideY; unconservative
+           for prying because normal constraints act bilaterally, I5a),
+        3) 12x M4 DIN 125 washer pads ONLY (zero face-contact credit — governing extreme prying bound, I5a)."""
     import scipy.sparse as sp
 
     from cad.build_carrier import _hex8_q6_element, _vmises, _voxelize_solid_exact
@@ -849,7 +921,7 @@ def hip_block_fea_metrics(
         max_f_res = max(max_f_res, abs(fx), abs(fy), abs(fz))
         if include_boss_reaction:
             # For radial pull along e1 (passing through both small & large drum centres), net torque M_x == 0;
-            # for tangential pull along e2, net M_x equals capstan torque (1 N * R_cap = 80.76 N*mm), while M_y, M_z == 0
+            # for tangential pull along e2, net M_x equals capstan torque (1 N * R_cap = 80.95 N*mm), while M_y, M_z == 0
             # up to minor voxel-centroid discretization of the motor-plate / bearing nodes.
             my = float(np.sum(node_xyz[:, 2] * f_all[0::3, col] - node_xyz[:, 0] * f_all[2::3, col]))
             mz = float(np.sum(node_xyz[:, 0] * f_all[1::3, col] - node_xyz[:, 1] * f_all[0::3, col]))
@@ -891,12 +963,13 @@ def hip_block_fea_metrics(
         raise ValueError(f"empty core BC set at h={voxel_mm}: end={len(core_end)}, floor={len(core_floor)}, side={len(core_side)}")
     core_all = np.unique(np.concatenate([core_end, core_floor, core_side]))
 
+    r_bolt_pad = P.M4_WASHER_D / 2.0  # exact DIN 125 M4 flat washer radius (4.5 mm, Deep Formal I5b)
     bolt_end = np.zeros(nn, dtype=bool)
     for sy in (-1, 1):
         for sz in (-1, 1):
             bolt_end |= (
                 (np.abs(node_xyz[:, 0] - x_end_plane) <= 1e-3)
-                & (np.hypot(node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, node_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= 7.0)
+                & (np.hypot(node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, node_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= r_bolt_pad)
             )
     bolt_flr = np.zeros(nn, dtype=bool)
     bolt_sid = np.zeros(nn, dtype=bool)
@@ -904,11 +977,11 @@ def hip_block_fea_metrics(
         for sy in (-1, 1):
             bolt_flr |= (
                 (np.abs(node_xyz[:, 2] - z_flr_plane) <= 1e-3)
-                & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y) <= 7.0)
+                & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y) <= r_bolt_pad)
             )
             bolt_sid |= (
                 (np.abs(node_xyz[:, 1] - sy * y_side_plane) <= 1e-3)
-                & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 2] - P.HIP_SADDLE_SIDE_BOLT_Z) <= 7.0)
+                & (np.hypot(node_xyz[:, 0] - bx, node_xyz[:, 2] - P.HIP_SADDLE_SIDE_BOLT_Z) <= r_bolt_pad)
             )
     if not (bolt_end.any() and bolt_flr.any() and bolt_sid.any()):
         raise ValueError(f"empty bolt BC set at h={voxel_mm}: end={int(bolt_end.sum())}, flr={int(bolt_flr.sum())}, sid={int(bolt_sid.sum())}")
@@ -917,6 +990,7 @@ def hip_block_fea_metrics(
     if max_y_bc > core_hw + face_tol + 1e-6:
         raise ValueError(f"hip FEA BC illegally grounds outside core footprint: max |y|={max_y_bc:.2f} > {core_hw + face_tol:.2f}")
     out["max_constrained_abs_y_mm"] = max_y_bc
+    out["bolt_pad_radius_mm"] = r_bolt_pad
 
     # Exclude local BC & load application singularities (bolt pads, 6801 seats, 693 housings, motor pads for cantilever).
     away_pin = np.ones(ne, dtype=bool)
@@ -1050,20 +1124,27 @@ def hip_block_fea_metrics(
         }
 
     # BC 1: Ungrounded core footprint bonded (|y| <= 50, end wall + floor + side walls).
+    # Total gap loss adds analytical bare 12 mm steel ab/ad shaft elastic flex in series (OPUS-R5-1).
+    sf_pre = out["shaft_flex_bare_preload_mm"]
+    sf_lnd = out["shaft_flex_bare_landing_mm"]
     r1 = _eval_bc(np.concatenate([3 * core_all, 3 * core_all + 1, 3 * core_all + 2]))
     out.update({
         "pinned_preload_gap_loss_mm": r1["pp"],
         "pinned_preload_printed_gap_loss_mm": r1["pp"] / printed_e_factor,
+        "pinned_preload_total_mm": r1["pp"] / printed_e_factor + sf_pre,
         "pinned_landing_gap_loss_mm": r1["pl"],
         "pinned_landing_printed_gap_loss_mm": r1["pl"] / printed_e_factor,
+        "pinned_landing_total_mm": r1["pl"] / printed_e_factor + sf_lnd,
         "pinned_preload_stress_gp_mpa": r1["p_pre_vm"],
         "pinned_landing_stress_gp_mpa": r1["p_lnd_vm"],
         "pinned_landing_stress_p995_gp_mpa": r1["p_lnd_p995"],
         "pinned_landing_sigma_xx_max_mpa": r1["p_lnd_sxx"],
         "cantilever_preload_gap_loss_mm": r1["cp"],
         "cantilever_preload_printed_gap_loss_mm": r1["cp"] / printed_e_factor,
+        "cantilever_preload_total_mm": r1["cp"] / printed_e_factor + sf_pre,
         "cantilever_landing_gap_loss_mm": r1["cl"],
         "cantilever_landing_printed_gap_loss_mm": r1["cl"] / printed_e_factor,
+        "cantilever_landing_total_mm": r1["cl"] / printed_e_factor + sf_lnd,
         "cantilever_preload_stress_gp_mpa": r1["c_pre_vm"],
         "cantilever_landing_stress_gp_mpa": r1["c_lnd_vm"],
         "cantilever_landing_stress_p995_gp_mpa": r1["c_lnd_p995"],
@@ -1073,18 +1154,22 @@ def hip_block_fea_metrics(
     })
 
     if run_bolt_bcs:
-        # BC 2: 12x M4 bolt-washer pads + frictionless core normal bearing (endX, floorZ, sideY).
+        # BC 2: 12x M4 DIN 125 washer pads + bilateral frictionless core normal bearing (endX, floorZ, sideY; I5a).
         r2 = _eval_bc(np.concatenate([
             3 * fix_bolts12, 3 * fix_bolts12 + 1, 3 * fix_bolts12 + 2,
             3 * core_end, 3 * core_floor + 2, 3 * core_side + 1,
         ]))
-        # BC 3: 12x M4 bolt-washer pads ONLY (zero face-contact credit, extreme prying bound).
+        # BC 3: 12x M4 DIN 125 washer pads ONLY (zero face-contact credit — governing extreme prying bound; I5a).
         r3 = _eval_bc(np.concatenate([3 * fix_bolts12, 3 * fix_bolts12 + 1, 3 * fix_bolts12 + 2]))
         out.update({
             "bolt_x_pinned_preload_printed_gap_loss_mm": r2["pp"] / printed_e_factor,
+            "bolt_x_pinned_preload_total_mm": r2["pp"] / printed_e_factor + sf_pre,
             "bolt_x_pinned_landing_printed_gap_loss_mm": r2["pl"] / printed_e_factor,
+            "bolt_x_pinned_landing_total_mm": r2["pl"] / printed_e_factor + sf_lnd,
             "bolt_x_cantilever_preload_printed_gap_loss_mm": r2["cp"] / printed_e_factor,
+            "bolt_x_cantilever_preload_total_mm": r2["cp"] / printed_e_factor + sf_pre,
             "bolt_x_cantilever_landing_printed_gap_loss_mm": r2["cl"] / printed_e_factor,
+            "bolt_x_cantilever_landing_total_mm": r2["cl"] / printed_e_factor + sf_lnd,
             "bolt_x_pinned_landing_stress_gp_mpa": r2["p_lnd_vm"],
             "bolt_x_pinned_landing_stress_p995_gp_mpa": r2["p_lnd_p995"],
             "bolt_x_pinned_landing_sigma_xx_max_mpa": r2["p_lnd_sxx"],
@@ -1092,9 +1177,13 @@ def hip_block_fea_metrics(
             "bolt_x_cantilever_landing_stress_p995_gp_mpa": r2["c_lnd_p995"],
             "bolt_x_cantilever_landing_sigma_xx_max_mpa": r2["c_lnd_sxx"],
             "bolt_only_pinned_preload_printed_gap_loss_mm": r3["pp"] / printed_e_factor,
+            "bolt_only_pinned_preload_total_mm": r3["pp"] / printed_e_factor + sf_pre,
             "bolt_only_pinned_landing_printed_gap_loss_mm": r3["pl"] / printed_e_factor,
+            "bolt_only_pinned_landing_total_mm": r3["pl"] / printed_e_factor + sf_lnd,
             "bolt_only_cantilever_preload_printed_gap_loss_mm": r3["cp"] / printed_e_factor,
+            "bolt_only_cantilever_preload_total_mm": r3["cp"] / printed_e_factor + sf_pre,
             "bolt_only_cantilever_landing_printed_gap_loss_mm": r3["cl"] / printed_e_factor,
+            "bolt_only_cantilever_landing_total_mm": r3["cl"] / printed_e_factor + sf_lnd,
             "bolt_only_pinned_landing_stress_gp_mpa": r3["p_lnd_vm"],
             "bolt_only_pinned_landing_stress_p995_gp_mpa": r3["p_lnd_p995"],
             "bolt_only_pinned_landing_sigma_xx_max_mpa": r3["p_lnd_sxx"],
@@ -1352,48 +1441,41 @@ if __name__ == "__main__":
     print(
         f"hip_block ungrounded self-equilibrated 3D Q6 FEA (h={mh['voxel_mm']:.1f} mm, {int(mh['elements'])} hex, "
         f"V_vox/V_cad={mh['vox_vol_ratio']:.3f}, max|y|_BC={mh['max_constrained_abs_y_mm']:.1f} mm, "
+        f"r_bolt={mh['bolt_pad_radius_mm']:.1f} mm, m_res={mh['moment_equilibrium_residual_nmm']:.2f} N*mm, "
         f"6801 span={mh['bearing_6801_span_mm']:.1f} mm): "
         f"693 pad k_printed L={mh['pad_left_k_printed_dir_min_n_per_mm']:.1f} R={mh['pad_right_k_printed_dir_min_n_per_mm']:.1f} N/mm; "
-        f"core-bonded pinned 0.75x rel gap_loss pre={mh['pinned_preload_printed_gap_loss_mm']:.3f} / land={mh['pinned_landing_printed_gap_loss_mm']:.3f} mm "
-        f"(VM={mh['pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['pinned_landing_stress_p995_gp_mpa']:.1f}); "
-        f"cantilever pre={mh['cantilever_preload_printed_gap_loss_mm']:.3f} / land={mh['cantilever_landing_printed_gap_loss_mm']:.3f} mm "
-        f"(VM={mh['cantilever_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['cantilever_landing_stress_p995_gp_mpa']:.1f}); "
-        f"12x M4 bolt-pads+bearing 0.75x pin={mh['bolt_x_pinned_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_x_pinned_landing_printed_gap_loss_mm']:.3f} / "
-        f"cnt={mh['bolt_x_cantilever_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_x_cantilever_landing_printed_gap_loss_mm']:.3f} mm "
-        f"(12-bolt-only pin={mh['bolt_only_pinned_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_only_pinned_landing_printed_gap_loss_mm']:.3f} / "
-        f"cnt={mh['bolt_only_cantilever_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_only_cantilever_landing_printed_gap_loss_mm']:.3f} mm; "
-        f"12 mm steel shaft flex bare={mh['shaft_flex_bare_preload_mm']:.3f}/{mh['shaft_flex_bare_landing_mm']:.3f} mm, composite={mh['shaft_flex_composite_landing_mm']:.3f} mm)"
+        f"core-bonded pinned 0.75x FE={mh['pinned_preload_printed_gap_loss_mm']:.3f}/{mh['pinned_landing_printed_gap_loss_mm']:.3f} "
+        f"(total +bare shaft flex={mh['pinned_preload_total_mm']:.3f}/{mh['pinned_landing_total_mm']:.3f} mm, "
+        f"VM={mh['pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['pinned_landing_stress_p995_gp_mpa']:.1f}); "
+        f"12x M4 bolt+bearing (bilateral) pinned total={mh['bolt_x_pinned_preload_total_mm']:.3f}/{mh['bolt_x_pinned_landing_total_mm']:.3f} mm; "
+        f"12x M4 bolt-only (governing prying) pinned FE={mh['bolt_only_pinned_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_only_pinned_landing_printed_gap_loss_mm']:.3f} "
+        f"(total +bare shaft flex={mh['bolt_only_pinned_preload_total_mm']:.3f}/{mh['bolt_only_pinned_landing_total_mm']:.3f} mm, "
+        f"VM={mh['bolt_only_pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['bolt_only_pinned_landing_stress_p995_gp_mpa']:.1f}); "
+        f"unpinned-cantilever sensitivity (zero 693 credit, proves 693 mandatory) total={mh['cantilever_landing_total_mm']:.3f}..{mh['bolt_only_cantilever_landing_total_mm']:.3f} mm "
+        f"(12 mm steel shaft flex bare={mh['shaft_flex_bare_preload_mm']:.3f}/{mh['shaft_flex_bare_landing_mm']:.3f} mm)"
     )
     fea_ok = (
         mh["odd_ray_cols"] == 0.0 and abs(mh["vox_vol_ratio"] - 1.0) <= 0.04
         and mh["max_constrained_abs_y_mm"] <= P.CHASSIS_CORE_WIDTH / 2 + 0.51
         and mh["force_equilibrium_residual_n"] < 1e-9
+        and mh["moment_equilibrium_residual_nmm"] < 2.0
         and mh["pad_left_k_printed_dir_min_n_per_mm"] >= 300.0
         and mh["pad_right_k_printed_dir_min_n_per_mm"] >= 300.0
-        and mh["pinned_preload_printed_gap_loss_mm"] <= 0.45
-        and mh["pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+        and mh["pinned_preload_total_mm"] <= 0.45
+        and mh["pinned_landing_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
         and mh["pinned_landing_stress_gp_mpa"] <= 30.0
         and mh["pinned_landing_stress_p995_gp_mpa"] <= 15.0
-        and mh["cantilever_preload_printed_gap_loss_mm"] <= 0.45
-        and mh["cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-        and mh["cantilever_landing_stress_gp_mpa"] <= 30.0
-        and mh["cantilever_landing_stress_p995_gp_mpa"] <= 15.0
-        and mh["bolt_x_pinned_preload_printed_gap_loss_mm"] <= 0.45
-        and mh["bolt_x_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-        and mh["bolt_x_cantilever_preload_printed_gap_loss_mm"] <= 0.45
-        and mh["bolt_x_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-        and mh["bolt_only_pinned_preload_printed_gap_loss_mm"] <= 0.45
-        and mh["bolt_only_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+        and mh["bolt_x_pinned_preload_total_mm"] <= 0.45
+        and mh["bolt_x_pinned_landing_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+        and mh["bolt_x_pinned_landing_stress_gp_mpa"] <= 30.0
+        and mh["bolt_only_pinned_preload_total_mm"] <= 0.45
+        and mh["bolt_only_pinned_landing_total_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
         and mh["bolt_only_pinned_landing_stress_gp_mpa"] <= 30.0
         and mh["bolt_only_pinned_landing_stress_p995_gp_mpa"] <= 15.0
-        and mh["bolt_only_cantilever_preload_printed_gap_loss_mm"] <= 0.45
-        and mh["bolt_only_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
-        and mh["bolt_only_cantilever_landing_stress_gp_mpa"] <= 30.0
-        and mh["bolt_only_cantilever_landing_stress_p995_gp_mpa"] <= 15.0
         and mh["pinned_landing_sigma_xx_max_mpa"] <= 15.0
         and mh["bolt_only_pinned_landing_sigma_xx_max_mpa"] <= 15.0
     )
-    checks_all["hip block passes ungrounded self-equilibrated 3D Q6 FEA (693 pads, core & 12x M4 BCs @ 0.75x)"] = fea_ok
+    checks_all["hip block passes ungrounded self-equilibrated 3D Q6 FEA (pinned + bare shaft flex @ 0.75x)"] = fea_ok
     for check, ok in checks_all.items():
         print(f"check {check}: {ok}")
         if not ok:

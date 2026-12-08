@@ -176,11 +176,11 @@ TOF_MOUNT_Z = 30.0             # Range sensor height above ground (mm)
 ## 5. Downstream Repository Layout
 
 ```
-/Users/tarushvkosgi/.t3/projects/dog1/
+dog1/
 ├── README.md
 ├── cad/                       # parameters.py, build_chassis.py, build_leg.py, build_capstan.py, export_all.py
 ├── stl/                       # Generated watertight STLs (chassis, legs_left, legs_right, transmission)
-├── bom/                       # dog1_bom.csv: Sourcing BOM with Part, Qty, Supplier, Link, Prices
+├── bom/                       # bom.csv: Sourcing BOM with Part, Qty, Supplier, Link, Prices
 ├── firmware/                  # platformio.ini, src/ (main.cpp, can_bus.cpp, kinematics.cpp, sensors.cpp, gait.cpp)
 ├── app/                       # package.json, src/ (joint overrides, gait picker, drive mode, live WebRTC camera view)
 ├── sim/                       # dog1_sim.py (PyBullet/MuJoCo), virtual_camera.py (synthetic image stream), dog1.urdf
@@ -193,7 +193,7 @@ TOF_MOUNT_Z = 30.0             # Range sensor height above ground (mm)
 
 1. **CAD Parametric Generation:** `python cad/export_all.py` compiles cleanly, outputting STEP/STL files to `stl/` in < 180s.
 2. **STL Watertight & Volume:** Python mesh validator (`trimesh`) confirms every STL is watertight (`is_watertight == True`), has positive volume, and fits a 220x220x250 mm bed.
-3. **BOM Budget Compliance:** Script parsing `bom/dog1_bom.csv` verifies total cost <= $2,200.00 (raised from $1,500.00 by the owner, 2026-11-18; decisions D34) and confirms valid supplier URLs.
+3. **BOM Budget Compliance:** Script parsing `bom/bom.csv` verifies total cost <= $2,200.00 (raised from $1,500.00 by the owner, 2026-11-18; decisions D34) and confirms valid supplier URLs.
 4. **Firmware Compilation:** `pio run -d firmware/` compiles Teensy 4.1 codebase with 0 errors/warnings and flash usage < 60%.
 5. **App Control & Video Loopback:** Headless app test validates socket connection, joint command dispatch, telemetry receipt, and synthetic camera stream display.
 6. **Simulated Forward Locomotion:** `python sim/dog1_sim.py --steps 5000 --headless` trots forward >= 5.0m at >= 0.4 m/s with pitch/roll in +/- 10° and torso clearance > 150mm without falling.

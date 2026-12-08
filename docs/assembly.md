@@ -29,11 +29,14 @@ FL, FR, BL, BR (front/back, left/right).
   x 0.9 mm wall (20.2 mm ID) aluminum tube (per leg: 3x 1.0 mm, 1x 9.0 mm,
   1x 8.5 mm; D59), the collar outboard of crank B on each pitch shaft is a
   20 mm DIN 705 shaft collar (32 mm OD x 14 mm wide, M6 set screw), the clip
-  behind each ab/ad shaft is a 12 mm E-clip (groove the shaft), and each of
-  the four `capstan_small_drum_b` parts takes a full-length 35.5 mm seamless
-  8 mm OD x 5 mm ID stainless steel reinforcement sleeve plus a 6.5 mm
-  outboard 5 mm OD x 3 mm ID steel dowel bushing (D59). All are in the BOM
-  (D46, D58, D59).
+  behind each ab/ad shaft is a **DIN 6799-9 E-clip** (9.0 mm groove x 1.15 mm
+  wide for 10-14 mm shafts, paired with a **12 x 13.7 x 0.5 mm** steel inner-ring
+  thrust washer so the 18.8 mm OD clip clears the 6801-2RS1 rubber seal; groove
+  starts 0.5 mm aft of the bearing face leaving 2.35 mm >= 2.0 mm aft end land),
+  and each of the four `capstan_small_drum_b` parts takes a full-length 35.5 mm
+  seamless 8 mm OD x 5 mm ID 304 stainless steel reinforcement sleeve (bonded in
+  an H7-reamed 8.00 mm bore) plus a 6.5 mm outboard 5 mm OD x 3 mm ID 304 SS
+  dowel bushing (slip-fit bonded; D59). All are in the BOM (D46, D58, D59).
 - **Not in the BOM; buy only if needed:** an ST-Link V2 to recover a driver
   whose firmware was overwritten (`docs/calibration.md` section 1), and a 3 A
   inline fuse for the Pi's header fallback (`docs/wiring.md` section 1).
@@ -104,15 +107,20 @@ drums and four carriers are all different.
   bracket and e-box lips in the core halves, ToF bracket holes in the front
   end wall (2), and M2.5 inserts in the four Pi 4 standoffs.
 - **Bearings:** 16x 6704 (two per pitch drum), 24x MR106 (both seats of
-  each crank elbow and front distal knee, D46), 8x 6801 (two per hip boss), 12x 693 (small drum
-  outboard supports). Press them square with a vice and a socket on the outer
-  ring only.
+  each crank elbow and front distal knee, D46), 8x **branded SKF 61801-2RS1 or
+  NSK 6801DDU** (`C0 = 915-1040 N`, two per hip boss — never unbranded 670 N C0
+  bearings, D54/D59), 12x 693 (small drum outboard supports). Press them square
+  with a vice and a socket on the outer ring only.
 - **Shafts and pitch-shaft spacers:** cut four 20 mm pitch shafts to
   **80.0 mm** (includes the 0.5 mm running gap between rotating Crank B and
   the 14 mm wide DIN 705 shaft collar, D59) and cross-drill each **12.2 mm** through,
   centred **12 mm** from its inboard end. Cut the 12 mm ab/ad shafts to
-  **100 mm** (left legs) and **110 mm** (right legs; `ABAD_SHAFT_X0 = 112.0 mm`
-  for the aft-extended 57 mm 6801 bearing span, D59). From the 22 mm OD x
+  **102 mm** (left legs) and **112 mm** (right legs; `ABAD_SHAFT_X0 = 110.0 mm`
+  for the aft-extended 57 mm 6801 bearing span plus 0.5 mm thrust washer,
+  1.15 mm DIN 6799-9 E-clip groove and 2.35 mm >= 2.0 mm aft end land, D59).
+  Cut a **9.0 mm diameter x 1.15 mm wide** E-clip groove starting 0.5 mm aft of
+  the rear 6801 bearing face (`x = 112.35..113.50 mm`, leaving 2.35 mm to the
+  shaft end at `x = 110.0 mm`). From the 22 mm OD x
   0.9 mm wall (20.2 mm ID) aluminum tube, cut five inner-ring spacers per leg
   (square ends, deburred, sliding freely on the 20 mm shaft): **3x 1.0 mm**
   (carrier boss to Drum A, and between the two 6704s inside Drum A and
@@ -141,14 +149,27 @@ drums and four carriers are all different.
      polish all four internal 1.4 mm steel rope-hole edges glass-smooth with
      fine abrasive cord or a diamond needle file **before** fitting the bushing
      (confirm a 5.00 mm test shaft slides cleanly without binding).
-  4. Press the finished 35.5 mm 304 stainless sleeve flush through the 7.90 mm
-     PET-CF bore (using a 1.4 mm alignment pin through the rope hole and an M3
-     screw/2.5 mm pin in the `z = 2.0 mm` set-screw hole; retain with a thin
-     coat of epoxy if slip-fit), and lightly break the outer PET-CF rope-hole
+  4. Ream the printed **8.00 mm** PET-CF bore with an **8.0 mm H7 hand reamer**
+     to a clean slip / light-transition fit (`0.00 to +0.03 mm` clearance; max
+     `0.015 mm` interference — **never** force-press into an unreamed 7.90 mm
+     bore, which induces ~55 MPa hoop splitting stress at the cross hole, D59).
+     Degrease the sleeve OD, apply a thin even coat of **2-part epoxy or
+     Loctite 638 retaining compound**, slide the finished 35.5 mm 304 SS sleeve
+     flush into the PET-CF bore using a 1.4 mm alignment pin through the rope
+     hole and an M3 screw/2.5 mm pin in the `z = 2.0 mm` set-screw hole, wipe
+     squeeze-out, let cure fully, and lightly break the outer PET-CF rope-hole
      mouth.
-  5. **Last**, press the 6.5 mm length of 5 mm OD x 3 mm ID 304 stainless
-     bushing flush into the outboard end (`z = 29.0..35.5 mm`) and press the
-     3 x 12 mm hardened dowel 6.5 mm into the 3 mm bushing (D59).
+  5. **Last**, lap/polish the 6.5 mm length of 5 mm OD x 3 mm ID 304 stainless
+     bushing OD to a **0.01-0.03 mm diametral slip fit** inside the reamed
+     5.0 mm sleeve bore (zero steel-in-steel press interference that would yield
+     the 304 SS wall), bond it flush into the outboard end (`z = 29.0..35.5 mm`)
+     with 2-part epoxy or retaining compound, and press the 3 x 12 mm hardened
+     dowel 6.5 mm into the 3 mm bushing (D59).
+  *(If D36 path (a) is chosen after testing the two sample motors, replace the
+  internal motor shafts ONLY with 5 mm h6 hardened & ground 52100/GCr15 linear
+  shafting at 58-62 HRC [Sy >= 1200 MPa, abrasive cut-off & ground D-flat] or
+  pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 [Sy >= 800-1000 MPa] — NEVER
+  as-supplied annealed O1/4140/silver-steel drill rod; see D36/D59.)*
 
 ---
 
@@ -158,7 +179,11 @@ drums and four carriers are all different.
    **6x M4 x 20** ISO 4762 socket-head through-bolts, two **DIN 125 M4 flat
    washers** per bolt (under head and nut), and **DIN 985 M4 nylon-insert
    locknuts** inside (10.0 mm grip + 1.6 mm washers + 5.0 mm nylock = 16.6 mm
-   stack).
+   stack). Tighten all structural M4 printed-plastic joints to **0.5-0.7 N*m**
+   (snug onto the DIN 985 nylock: ~750 N clamp preload, keeping DIN 125 washer
+   bearing stress <= 16-18 MPa below PETG's ~20 MPa creep threshold while
+   exceeding the ~370-500 N peak single-bolt landing tension; never over-torque
+   and crush the printed walls).
 2. IMU: SparkFun BNO086 on the four standoffs in the front half, flat, x
    forward (D8).
 3. `tof_mount` on the front end wall with 2x M3 into the inserts; VL53L1X on
@@ -179,7 +204,8 @@ drums and four carriers are all different.
    the under-core saddle and core floor (`x = +/-121, +/-140 mm`, 12.0 mm grip
    -> 18.6 mm stack), and **4x M4 x 20** through the side-wall cheek flanges
    and core side walls (`x = +/-121, +/-140 mm`, `z = -12 mm`, 12.0 mm grip ->
-   18.6 mm stack; D59). The rear block is the front block mirrored fore-aft
+   18.6 mm stack; tighten to **0.5-0.7 N*m** per section 3 so DIN 125 washers do
+   not creep into PETG/PLA+; D59). The rear block is the front block mirrored fore-aft
    (D15); do not swap them.
 3. **Ab/ad motors and small drums (BLOCKED on D36/D47/D59 — do not print hip
    blocks yet):** the monolithic 693 housings create an assembly Catch-22
@@ -187,7 +213,9 @@ drums and four carriers are all different.
    the plate overlapping the M3 motor washers/heads, while bolting the motor
    first leaves only 11.0 mm past the 8.0 mm shaft for the 17.5 mm drum.
    Once the D36/D47 redraw adds removable 693 bearing caps or bell-mounted
-   drums, bolt each motor through the hip block's 6.0 mm coaxial M3 socket-head
+   drums, bolt each motor **before fitting the carriers in section 5** (the
+   Left `+X` corridors pass through the carrier envelope at `x = 209-309 mm`, so
+   carriers must be off when installing ab/ad motors) through the hip block's 6.0 mm coaxial M3 socket-head
    and 2.5 mm hex-key access corridors. Note that once `hip_block` is bolted to
    `chassis_core`, the core end wall (`x = +/-160 mm`) and floor (`z = -55 mm`)
    sit behind the two upper `-X` Right (`side = -1`) straight corridors, while
@@ -229,20 +257,24 @@ drums and four carriers are all different.
    against the monolithic 693 housings, while drum-first assembly blocks the
    M3 screws/washers behind the 20.5 mm flange (section 0). Settle with the
    D36/D47 redraw (removable 693 caps or path (b) bell-mounted drums).
-4. Offer the carrier to its hip boss so its integral **14.0 mm OD x 0.5 mm**
-   inner-ring standoff boss (`CARRIER_6801_STEP_D = 14.0 mm <= 14.2 mm`,
-   strictly inside the front 6801-2RS inner ring land `d1 = 14.4 mm`, clearing
-   the rubber seal, outer race and 20.9 mm hip-boss bore) seats squarely against
-   the front 6801 inner race. This positively locks the 32 mm carrier hub at
-   `CARRIER_X0 = 176.5 mm` with a permanent 0.50 mm axial running gap off the
-   stationary hip boss and 6801 seal (zero inward axial play, no loose shim
-   required) and keeps the upper carrier >= 0.90 mm (`CARRIER_UPPER_X0 =
-   169.0 mm`) off the stationary hip end plate. Slide the ab/ad shaft in from
-   the aft side through both 6801s, the pitch shaft's cross hole and into the
-   carrier hub (press fit) until the standoff boss is seated against the front
-   6801 inner ring, and fit the 12 mm retaining E-clip behind the aft bearing.
-   The ab/ad shaft now locks the pitch shaft and positively locates the carrier
-   axially in both directions (D59).
+4. Offer the carrier to its hip boss so its integral **13.7 mm OD x 0.5 mm**
+   inner-ring standoff boss (`CARRIER_6801_STEP_D = 13.7 mm`, inside SKF
+   61801-2RS1 shaft abutment `da = 13.6-13.8 mm`, strictly clearing the rubber
+   seal lip land `d2 ~ 14.1 mm`, outer race and 20.9 mm hip-boss bore) seats
+   squarely against the front 6801-2RS1 inner race. This positively locks the
+   32 mm carrier hub at `CARRIER_X0 = 176.5 mm` with a permanent 0.50 mm axial
+   running gap off the stationary hip boss and 6801 seal (zero inward axial
+   play, no loose shim required) and keeps the upper carrier **1.0 mm nominal**
+   (`CARRIER_UPPER_X0 = 169.0 mm`, `>= 0.90 mm` B-Rep / after print tolerance)
+   off the stationary hip end plate. Slide the ab/ad shaft in from the aft side
+   through both 6801s, the pitch shaft's cross hole and into the carrier hub
+   (press fit) until the standoff boss is seated against the front 6801 inner
+   ring, slip the **12 x 13.7 x 0.5 mm steel thrust washer** against the aft
+   6801 inner ring (keeping the clip off the rubber seal), and snap the **DIN
+   6799-9 E-clip** (9.0 mm groove x 1.15 mm wide, 2.35 mm >= 2.0 mm aft end
+   land) into the shaft groove behind the washer. The ab/ad shaft now locks the
+   pitch shaft and positively locates the carrier axially in both directions
+   (D59).
 5. Check that the carrier swings freely through +/-30 deg of ab/ad.
 
 ---
