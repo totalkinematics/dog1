@@ -1,13 +1,13 @@
 part,qty,material,volume_cm3,extents_mm,watertight,fits_bed_as,print_orientation
-chassis_core_front,1,PLA+,333.48,160.0 x 100.0 x 110.0,True,x-up rot 0 deg,standing on its splice face (D8); supports under the four IMU standoffs
-chassis_core_rear,1,PLA+,334.04,160.0 x 100.0 x 110.0,True,x-up rot 0 deg,standing on its splice face (D8)
+chassis_core_front,1,PLA+,332.97,160.0 x 100.0 x 110.0,True,x-up rot 0 deg,standing on its splice face (D8); supports under the four IMU standoffs
+chassis_core_rear,1,PLA+,333.53,160.0 x 100.0 x 110.0,True,x-up rot 0 deg,standing on its splice face (D8)
 cam_mount,1,PLA+,25.1,75.6 x 100.0 x 31.7,True,x-up rot 0 deg,any that fits
 tof_mount,1,PLA+,11.19,39.9 x 40.0 x 40.0,True,x-up rot 0 deg,any that fits
 ebox,1,PLA+,122.12,200.0 x 100.0 x 45.0,True,x-up rot 0 deg,any that fits
 ebox_lid,1,PLA+,57.93,200.0 x 100.0 x 3.0,True,x-up rot 0 deg,any that fits
 battery_cradle,1,PETG,294.94,195.2 x 143.0 x 108.0,True,y-up rot 0 deg,"on its closed +Y wall; supports under both rails' full length and the tie pads; the key's and the ties' pulls lie in the layers, the -Y strap ears' across them (D53)"
-hip_block_front,1,PETG,262.19,83.8 x 210.0 x 132.2,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
-hip_block_rear,1,PETG,262.19,83.8 x 210.0 x 132.2,True,x-up rot 0 deg,standing on its end plate; supports under the motor plates and housings (D16)
+hip_block_front,1,PETG,438.35,129.8 x 210.0 x 132.2,True,x-up rot 0 deg,"standing on its aft boss/saddle face (x = 114 mm); supports under the end plate, motor plates and housings (D16, D59)"
+hip_block_rear,1,PETG,438.35,129.8 x 210.0 x 132.2,True,x-up rot 0 deg,"standing on its aft boss/saddle face (x = -114 mm); supports under the end plate, motor plates and housings (D16, D59)"
 carrier_fl,1,PETG,309.62,120.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
 carrier_fr,1,PETG,309.07,120.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
 carrier_bl,1,PETG,309.62,120.7 x 125.4 x 193.1,True,y-up rot 0 deg,"not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
