@@ -13,7 +13,8 @@
 //   (bit0 obstacle stop, bits1-4 contact FL FR BL BR, bit5 self-test ok,
 //   bit6 battery low, bit7 IMU data stale)
 //   | 7 roll mrad i16 | 9 pitch mrad i16 | 11 range mm u16 | 13..36 12 x joint
-//   position mrad i16
+//   position mrad i16 (INT16_MIN = -32768 reserved as "no reading" for unheard/silent
+//   drivers or non-finite values; real readings clamp to [-32767, 32767]; OPUS-R8-2)
 #pragma once
 
 #include <stddef.h>
@@ -42,6 +43,14 @@ constexpr uint8_t kStatusContactFL = 0x02;  // FL, FR, BL, BR in bits 1-4
 constexpr uint8_t kStatusSelfTestOk = 0x20;
 constexpr uint8_t kStatusBatteryLow = 0x40;  // D45
 constexpr uint8_t kStatusImuStale = 0x80;    // D45
+
+// Reserved INT16_MIN sentinel for "no reading" in telemetry mrad fields (OPUS-R8-2, D23, D32).
+constexpr int16_t kNoReadingMrad = static_cast<int16_t>(-32768);
+constexpr int16_t kMradMin = -32767;
+constexpr int16_t kMradMax = 32767;
+
+// Encode radians to telemetry int16 mrad: NaN/inf -> kNoReadingMrad (-32768); finite -> [-32767, 32767].
+int16_t toMrad(float rad);
 
 enum class GaitMode : uint8_t { Stand = 0, Trot = 1, Joint = 2 };
 

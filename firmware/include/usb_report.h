@@ -20,6 +20,8 @@ struct UsbReport {
   uint32_t can_rx_dropped;
   bool imu_ready;
   bool tof_ready;
+  uint32_t tof_errors;
+  uint32_t tof_bus_clears;
   float follow_peak_rad;
   uint8_t follow_peak_node;
   uint16_t fsr_raw[4];

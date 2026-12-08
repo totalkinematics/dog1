@@ -83,6 +83,7 @@ bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t n
   if (!doubt_) {
     last_ = driver_turns;
     last_s_ = driver_turns_s;
+    reading_ms_ = now_ms;
     kept_ = true;
   }
   return !lost_;
@@ -123,7 +124,11 @@ bool DriverJoint::idleClearable(uint32_t now_ms) const {
   return mayClear(now_ms) && error_ != 0u && (error_ & ~(kWatchdogExpired | kEstopRequested)) == 0u;
 }
 
-float DriverJoint::joint() const { return seen_ ? jointRad(last_ + offset_, cal_) : 0.0f; }
+bool DriverJoint::fresh(uint32_t now_ms) const {
+  return seen_ && !doubt_ && !lost_ && (now_ms - reading_ms_) < param::DRIVER_FEEDBACK_TIMEOUT_MS;
+}
+
+float DriverJoint::joint() const { return seen_ ? jointRad(last_ + offset_, cal_) : NAN; }
 
 float DriverJoint::rate() const { return last_s_ * kTwoPi / (param::CAPSTAN_RATIO * cal_.direction); }
 

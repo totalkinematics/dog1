@@ -1050,7 +1050,11 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   joint targets in mrad (joint mode only).
 - **Telemetry, Teensy to Pi, 50 Hz:** mode, fault and fault node, gait, status
   bits (obstacle stop, four foot contacts, self-test), roll, pitch, range, and
-  12 joint positions.
+  12 joint positions in mrad (`int16`). `INT16_MIN` (`-32768`, `kNoReadingMrad`)
+  is reserved as **no reading** for any driver not yet heard, silent past
+  `DRIVER_FEEDBACK_TIMEOUT_MS`, or with a lost turn (and any non-finite angle);
+  real readings clamp to `[-32767, 32767]`, the Pi bridge emits `null`, and the
+  app shows `—` and refuses joint mode until all 12 drivers report (D32).
 
 Every valid command feeds the D22 watchdog, so a dropped Wi-Fi link or a dead
 app ends in Holding within 300 ms. The app, the Pi bridge and the simulator

@@ -1466,6 +1466,8 @@ def test_usb_report_is_non_blocking_and_fits_in_one_slot(tmp_path):
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
     report_block = main_src.split("lastReport = nowMs;", 1)[1]
     assert "writeUsbReportNonBlocking(Serial," in report_block
+    assert "dog1::tofhw::errorCount()" in report_block
+    assert "dog1::tofhw::busClearCount()" in report_block
 
     usb_h = ROOT / "firmware" / "include" / "usb_report.h"
     usb_cpp = ROOT / "firmware" / "src" / "usb_report.cpp"
@@ -1543,7 +1545,7 @@ struct Teensy4UsbStub {
 
 int main() {
   const dog1::UsbReport base{
-      true, "idle", 0u, 0u, 0u, true, true, 0.1234f, 5u, {100u, 200u, 300u, 400u}, 0u,
+      true, "idle", 0u, 0u, 0u, true, true, 0u, 0u, 0.1234f, 5u, {100u, 200u, 300u, 400u}, 0u,
   };
   char buf[dog1::kUsbReportBufSize];
   const size_t len = dog1::formatUsbReport(base, buf, sizeof(buf));
@@ -1552,16 +1554,24 @@ int main() {
   assert(line.find("dog1 self-test ok") != std::string::npos);
   assert(line.find(", mode idle") != std::string::npos);
   assert(line.find(", CAN rx dropped 0") != std::string::npos);
+  assert(line.find(", tof errors 0, tof bus clears 0") != std::string::npos);
   assert(line.find(", follow peak 0.123 rad node 5") != std::string::npos);
   assert(line.find(", fsr 100 200 300 400") != std::string::npos);
   assert(line.size() >= 2 && line[line.size() - 2] == '\r' && line[line.size() - 1] == '\n');
+
+  dog1::UsbReport with_tof = base;
+  with_tof.tof_errors = 7u;
+  with_tof.tof_bus_clears = 2u;
+  const size_t tlen = dog1::formatUsbReport(with_tof, buf, sizeof(buf));
+  assert(tlen > 0 && tlen < dog1::kUsbReportBufSize);
+  assert(std::string(buf, tlen).find(", tof errors 7, tof bus clears 2") != std::string::npos);
 
   // Worst-case lengths (all max counters, extreme/non-finite floats) must stay well within 2048 B.
   const float peaks[] = {0.0f, -0.0001f, 0.9999f, FLT_MAX, -FLT_MAX, NAN, INFINITY, -INFINITY};
   for (float p : peaks) {
     const dog1::UsbReport worst{
-        false, "holding", UINT32_MAX, UINT32_MAX, UINT32_MAX, false, false, p, UINT8_MAX,
-        {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX}, UINT32_MAX,
+        false, "holding", UINT32_MAX, UINT32_MAX, UINT32_MAX, false, false, UINT32_MAX, UINT32_MAX,
+        p, UINT8_MAX, {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX}, UINT32_MAX,
     };
     const size_t wlen = dog1::formatUsbReport(worst, buf, sizeof(buf));
     assert(wlen > 0 && wlen < dog1::kUsbReportBufSize && wlen <= dog1::kUsbTxSlotBytes);

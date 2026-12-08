@@ -202,7 +202,7 @@ function row(dl, label, value, attrs = {}) {
 function renderTelemetry() {
   const t = state.telemetry;
   if (!t) return;
-  const deg = (r) => (r * DEG_PER_RAD).toFixed(1);
+  const deg = (r) => (Number.isFinite(r) ? (r * DEG_PER_RAD).toFixed(1) : "—");
   const dl = document.createElement("dl");
   const age = performance.now() - state.telemetryAt;
   if (age >= TELEMETRY_STALE_MS) row(dl, "Telemetry", `STALE: nothing for ${(age / 1000).toFixed(1)} s`, { "data-stale": "1" });

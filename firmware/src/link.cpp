@@ -1,5 +1,7 @@
 #include "link.h"
 
+#include <math.h>
+
 namespace dog1 {
 namespace link {
 namespace {
@@ -44,6 +46,16 @@ size_t finish(uint8_t* raw, size_t n, uint8_t* out, size_t cap) {
 bool crcOk(const uint8_t* p, size_t n) { return n >= 3 && getU16(p + n - 2) == crc16(p, n - 2); }
 
 }  // namespace
+
+int16_t toMrad(float rad) {
+  if (!(rad - rad == 0.0f)) return kNoReadingMrad;
+  if (rad >= 32.767f) return kMradMax;
+  if (rad <= -32.767f) return kMradMin;
+  const long rounded = lroundf(rad * 1000.0f);
+  if (rounded > kMradMax) return kMradMax;
+  if (rounded < kMradMin) return kMradMin;
+  return static_cast<int16_t>(rounded);
+}
 
 uint16_t crc16(const uint8_t* p, size_t n) {
   uint16_t crc = 0xFFFFu;

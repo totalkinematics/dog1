@@ -37,7 +37,7 @@ from cad import parameters as P  # noqa: E402
 from dog1_pi.camera import LatestFrame  # noqa: E402
 from dog1_pi.link import (  # noqa: E402
     FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME, STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
-    Command, GaitMode, SlipDecoder, Telemetry, i16,
+    Command, GaitMode, SlipDecoder, Telemetry, to_mrad,
 )
 from dog1_pi.server import Bridge, start_server  # noqa: E402
 from sim import firmware_lib as fw  # noqa: E402
@@ -243,9 +243,9 @@ class SimRobot(threading.Thread):
             if d.sensordata[adr] > 0:
                 status |= STATUS_CONTACT_FL << i
         t = Telemetry(self.seq, self.mode, self.sup.fault(), self.sup.fault_node(), int(self.cmd.gait), status,
-                      i16(1000.0 * ctl.roll), i16(1000.0 * ctl.pitch_up),
+                      to_mrad(ctl.roll), to_mrad(ctl.pitch_up),
                       int(min(65535, max(0, round(ctl.range_mm)))),
-                      tuple(i16(1000.0 * float(d.qpos[a])) for a in self.qadr))
+                      tuple(to_mrad(float(d.qpos[a])) for a in self.qadr))
         self.seq = (self.seq + 1) & 0xFF
         try:
             self.link.send(t.encode())

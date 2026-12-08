@@ -19,6 +19,10 @@ namespace tofhw {
 bool begin(uint32_t timing_budget_us, uint32_t period_ms, uint8_t roi_spads);
 // True when a measurement completed; valid is the sensor's range status.
 bool poll(bool& valid, float& range_mm);
+// Cumulative runtime I2C poll/transfer errors (PLTF, BBF/MBF, NACK, truncated read) and
+// successful open-drain 9-clock bus-clear recoveries (SDA released HIGH + clean STOP).
+uint32_t errorCount();
+uint32_t busClearCount();
 
 }  // namespace tofhw
 }  // namespace dog1

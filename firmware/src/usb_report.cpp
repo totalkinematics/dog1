@@ -37,7 +37,8 @@ size_t formatUsbReport(const UsbReport& r, char* buf, size_t buf_size) {
   const int n = snprintf(
       buf, buf_size,
       "dog1 self-test %s, mode %s, rejected targets %lu, CAN frames dropped %lu, CAN rx dropped %lu, "
-      "imu %s, range sensor %s, follow peak %s rad node %u, fsr %u %u %u %u, usb dropped %lu\r\n",
+      "imu %s, range sensor %s, tof errors %lu, tof bus clears %lu, follow peak %s rad node %u"
+      ", fsr %u %u %u %u, usb dropped %lu\r\n",
       r.self_test_ok ? "ok" : "FAILED",
       r.mode ? r.mode : "?",
       static_cast<unsigned long>(r.rejected_targets),
@@ -45,6 +46,8 @@ size_t formatUsbReport(const UsbReport& r, char* buf, size_t buf_size) {
       static_cast<unsigned long>(r.can_rx_dropped),
       r.imu_ready ? "ok" : "missing",
       r.tof_ready ? "ok" : "missing",
+      static_cast<unsigned long>(r.tof_errors),
+      static_cast<unsigned long>(r.tof_bus_clears),
       peak,
       static_cast<unsigned int>(r.follow_peak_node),
       static_cast<unsigned int>(r.fsr_raw[0]),

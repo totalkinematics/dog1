@@ -53,10 +53,13 @@ class DriverJoint {
   // the driver's turn is lost (D51).
   bool onReading(float driver_turns, float driver_turns_s, uint32_t now_ms);
   bool onHeartbeat(uint32_t axis_error, uint32_t now_ms);
-  float joint() const;                   // the joint angle of the last reading (rad)
+  float joint() const;                   // the joint angle of the last reading (rad), or NaN if not yet heard
   float rate() const;                    // the joint speed of the last reading (rad/s)
   float command(float joint_rad) const;  // Set_Input_Pos turns that put the joint there
   bool seen() const { return seen_; }
+  // True when a kept encoder reading arrived within DRIVER_FEEDBACK_TIMEOUT_MS, not awaiting
+  // post-silence heartbeat judgement, and the turn is not lost (OPUS-R8-2, D51).
+  bool fresh(uint32_t now_ms) const;
   bool turnLost() const { return lost_; }
   // The last onReading() kept its count: false for a non-finite one or one held back after a silence, which
   // must not count as a fresh encoder either (Neon re-check 2026-12-02, dog1-code-1 F3).
@@ -76,9 +79,10 @@ class DriverJoint {
   float offset_ = 0.0f;  // whole turns added to the driver's count
   void heard(uint32_t now_ms);
 
-  float last_ = 0.0f;    // the driver's last count
-  float last_s_ = 0.0f;  // and its speed (turn/s)
+  float last_ = 0.0f;      // the driver's last count
+  float last_s_ = 0.0f;    // and its speed (turn/s)
   uint32_t heard_ms_ = 0;  // the driver's last frame of either kind
+  uint32_t reading_ms_ = 0;  // timestamp of the last kept encoder reading
   bool seen_ = false;
   bool kept_ = false;
   bool doubt_ = false;     // heard again after a silence, its next heartbeat not yet judged

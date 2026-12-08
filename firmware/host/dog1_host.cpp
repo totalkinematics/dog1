@@ -78,6 +78,10 @@ int dog1_dj_idle_clearable(void* d, unsigned int now_ms) {
 }
 int dog1_dj_lost(void* d) { return static_cast<dog1::DriverJoint*>(d)->turnLost() ? 1 : 0; }
 int dog1_dj_kept(void* d) { return static_cast<dog1::DriverJoint*>(d)->kept() ? 1 : 0; }
+int dog1_dj_seen(void* d) { return static_cast<dog1::DriverJoint*>(d)->seen() ? 1 : 0; }
+int dog1_dj_fresh(void* d, unsigned int now_ms) {
+  return static_cast<dog1::DriverJoint*>(d)->fresh(now_ms) ? 1 : 0;
+}
 
 float dog1_follow_error(float target, float measured, float rate) {
   return dog1::countedFollowError(target, measured, rate);

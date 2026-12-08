@@ -14,7 +14,6 @@ from conftest import ROOT
 
 SH2_LIB_SUBPATH = Path("teensy41") / "SparkFun BNO08x Cortex Based IMU" / "src"
 SH2_REQUIRED_FILES = ("sh2.c", "shtp.c", "sh2_SensorValue.c", "sh2_util.c")
-SH2_SRC_DIR = ROOT / "firmware" / ".pio" / "libdeps" / SH2_LIB_SUBPATH
 
 
 def _find_pio() -> str | None:
@@ -1530,18 +1529,199 @@ def test_fault_clear_ignores_in_flight_pre_clear_heartbeats():
     assert s.update(170) == 3 and (s.fault(), s.fault_node()) == (2, 1)
 
 
-def test_driver_joint_reports_zero_before_first_reading_with_nonzero_zero_turns():
-    """DOG1-FIRMWARE-PI-SIM-APP-13 (2): DriverJoint::joint() must return 0.0 before the first
-    encoder frame arrives, even when bench calibration sets zero_turns != 0."""
+def test_unheard_or_silent_driver_reports_no_reading_sentinel_end_to_end(tmp_path):
+    """OPUS-R8-2 (supersedes DOG1-FIRMWARE-PI-SIM-APP-13 (2)):
+    (1) DriverJoint::joint() must return NaN (never 0.0 calibrated zero!) before the first
+        encoder frame arrives, even when bench calibration sets zero_turns != 0.
+    (2) DriverJoint::fresh(now_ms) must be false when unheard, silent >= DRIVER_FEEDBACK_TIMEOUT_MS,
+        in doubt after a silence, or after turn_lost; true only on fresh kept readings.
+    (3) dog1::link::toMrad encodes NaN/+inf/-inf to kNoReadingMrad (-32768) and clamps real
+        finite angles to [-32767, 32767] so no real reading collides with the sentinel.
+    (4) Pi bridge dog1_pi.link.Telemetry.to_json() decodes -32768 to None (JSON null) while
+        preserving 0.0 for a real reading at calibrated zero and [-32.767, 32.767] extremes.
+    (5) main.cpp sendTelemetry wires gJoint[i].fresh(now_ms) + lk::toMrad + lk::kNoReadingMrad,
+        Supervisor arming still refuses unheard drivers with DriverSilent (safety.cpp:89), and
+        D23 + calibration.md section 2 step 5 / section 3 document the sentinel and dash."""
+    import json
+    import math
+
+    from cad import parameters as P
+    from dog1_pi.link import NO_READING_MRAD, SlipDecoder, Telemetry, to_mrad
     from sim import firmware_lib as fw
 
-    for zero in (0.4, -0.45, 3.3, -1.9):
+    assert NO_READING_MRAD == -32768
+    assert to_mrad(None) == -32768
+    assert to_mrad(float("nan")) == -32768
+    assert to_mrad(float("inf")) == -32768
+    assert to_mrad(float("-inf")) == -32768
+    assert to_mrad(-32.768) == -32767
+    assert to_mrad(-100.0) == -32767
+    assert to_mrad(32.768) == 32767
+    assert to_mrad(0.0) == 0
+
+    timeout_ms = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+    for zero in (0.0, 0.4, -0.45, 3.3, -1.9):
         for direction in (1.0, -1.0):
             dj = fw.DriverJoint(zero, direction)
-            assert dj.joint() == 0.0, (zero, direction, dj.joint())
-            # After first reading at calibrated zero, joint() still returns ~0.0.
-            assert dj.reading(zero % 1.0, 0)
+            assert not dj.seen(), (zero, direction)
+            assert not dj.fresh(0), (zero, direction)
+            assert math.isnan(dj.joint()), f"OPUS-R8-2: unheard joint must be NaN, got {dj.joint()!r}"
+            # Heartbeat alone without an encoder reading still has no joint reading.
+            assert dj.heartbeat(0, 10)
+            assert not dj.seen() and not dj.fresh(10) and math.isnan(dj.joint())
+            # After first reading at calibrated zero, joint() returns ~0.0 and fresh() is true.
+            assert dj.reading(zero % 1.0, 20)
+            assert dj.seen() and dj.fresh(20) and dj.fresh(20 + timeout_ms - 1)
             assert dj.joint() == pytest.approx(0.0, abs=1e-4)
+            # Silent past DRIVER_FEEDBACK_TIMEOUT_MS -> fresh() turns false.
+            assert not dj.fresh(20 + timeout_ms)
+
+    # Restarted driver -> turn_lost -> fresh() stays false permanently even with new readings.
+    dj_lost = fw.DriverJoint(0.4, 1.0)
+    assert dj_lost.heartbeat(0, 0) and dj_lost.reading(0.4, 0)
+    assert dj_lost.fresh(50)
+    gap = timeout_ms + 50
+    assert dj_lost.reading(0.4, gap)
+    assert not dj_lost.fresh(gap)  # in doubt until heartbeat judges silence
+    assert not dj_lost.heartbeat(0, gap + 10)  # no watchdog -> restarted -> turn_lost
+    assert dj_lost.lost() and not dj_lost.fresh(gap + 10)
+    assert not dj_lost.reading(0.4, gap + 20)
+    assert not dj_lost.fresh(gap + 20)
+
+    # Supervisor still refuses arming on unheard drivers with FaultCode::DriverSilent (1) + node.
+    sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), timeout_ms)
+    sup.arm_pose(False, 1)  # mirrors checkArmPose() seeing NaN from unheard DriverJoint
+    sup.command(0, False)
+    sup.command(10, True)
+    assert sup.update(10) == 3  # Mode::Fault
+    assert (sup.fault(), sup.fault_node()) == (1, 1)  # FaultCode::DriverSilent, node 1
+
+    # C++ firmware DriverJoint + link::toMrad + encodeTelemetry -> Python SlipDecoder + to_json().
+    gp = _load_module("dog1_gen_params_r8_sentinel", ROOT / "firmware" / "gen_params.py")
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "dog1_params.h").write_text(gp.render(P))
+    harness = tmp_path / "r8_sentinel.cpp"
+    harness.write_text(
+        r"""#include <cmath>
+#include <cstdio>
+#include <limits>
+#include "dog1_params.h"
+#include "joints.h"
+#include "link.h"
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
+
+int main() {
+  using namespace dog1;
+  using namespace dog1::link;
+
+  CHECK(kNoReadingMrad == static_cast<int16_t>(-32768), "kNoReadingMrad must be INT16_MIN");
+  CHECK(toMrad(NAN) == kNoReadingMrad, "toMrad(NAN) must return kNoReadingMrad");
+  CHECK(toMrad(std::numeric_limits<float>::infinity()) == kNoReadingMrad, "toMrad(+inf) must return kNoReadingMrad");
+  CHECK(toMrad(-std::numeric_limits<float>::infinity()) == kNoReadingMrad, "toMrad(-inf) must return kNoReadingMrad");
+  CHECK(toMrad(-32.768f) == -32767, "toMrad(-32.768) must clamp to -32767, never collide with sentinel");
+  CHECK(toMrad(-100.0f) == -32767, "toMrad(-100) must clamp to -32767");
+  CHECK(toMrad(-1e38f) == -32767, "toMrad(-1e38) must clamp to -32767");
+  CHECK(toMrad(32.768f) == 32767, "toMrad(+32.768) must clamp to 32767");
+  CHECK(toMrad(1e38f) == 32767, "toMrad(+1e38) must clamp to 32767");
+  CHECK(toMrad(0.0f) == 0, "toMrad(0) must return 0");
+
+  DriverJoint unheard({1.0f, 0.4f});
+  CHECK(!unheard.seen() && !unheard.fresh(100u), "unheard driver must not be seen or fresh");
+  CHECK(std::isnan(unheard.joint()), "unheard DriverJoint::joint() must be NaN");
+  CHECK(!armPoseAllowed(Leg::FL, {unheard.joint(), 0.0f, 0.0f}), "unheard NaN joint must fail armPoseAllowed");
+  CHECK(toMrad(unheard.joint()) == kNoReadingMrad, "unheard DriverJoint must encode to -32768");
+
+  DriverJoint at_zero({1.0f, 0.4f});
+  CHECK(at_zero.onReading(0.4f, 0.0f, 100u), "at_zero onReading failed");
+  CHECK(at_zero.seen() && at_zero.fresh(100u), "at_zero must be seen and fresh");
+  CHECK(toMrad(at_zero.joint()) == 0, "real reading at calibrated zero must encode to 0");
+
+  DriverJoint stale({1.0f, 0.4f});
+  CHECK(stale.onReading(0.4f, 0.0f, 100u), "stale onReading failed");
+  CHECK(!stale.fresh(100u + param::DRIVER_FEEDBACK_TIMEOUT_MS), "stale driver must not be fresh");
+
+  Telemetry t{};
+  t.seq = 42;
+  t.mode = 0;
+  t.fault = 0;
+  t.fault_node = 0;
+  t.gait = 0;
+  t.status = kStatusSelfTestOk;
+  t.roll_mrad = toMrad(0.0f);
+  t.pitch_mrad = toMrad(NAN);
+  t.range_mm = 800;
+  for (size_t i = 0; i < kJointCount; ++i) t.joint_mrad[i] = kNoReadingMrad;
+  t.joint_mrad[0] = toMrad(unheard.joint());                       // -32768 (unheard -> null)
+  t.joint_mrad[1] = toMrad(at_zero.joint());                       // 0 (calibrated zero -> 0.0)
+  t.joint_mrad[2] = toMrad(-32.768f);                              // -32767 (clamped extreme -> -32.767)
+  t.joint_mrad[3] = toMrad(32.768f);                               // 32767 (clamped extreme -> 32.767)
+  t.joint_mrad[4] = stale.fresh(400u) ? toMrad(stale.joint()) : kNoReadingMrad;  // -32768 (silent -> null)
+
+  uint8_t buf[128];
+  const size_t n = encodeTelemetry(t, buf, sizeof(buf));
+  CHECK(n > 0, "encodeTelemetry failed");
+  for (size_t i = 0; i < n; ++i) std::printf("%02x", buf[i]);
+  std::printf("\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "r8_sentinel"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(ROOT / "firmware" / "src" / "joints.cpp"),
+            str(ROOT / "firmware" / "src" / "kinematics.cpp"),
+            str(ROOT / "firmware" / "src" / "link.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0, (res.stdout, res.stderr)
+    raw_hex = res.stdout.strip()
+    packets = SlipDecoder().feed(bytes.fromhex(raw_hex))
+    assert len(packets) == 1
+    decoded = Telemetry.decode(packets[0])
+    assert decoded is not None
+    assert decoded.joint_mrad[0] == -32768
+    assert decoded.joint_mrad[1] == 0
+    assert decoded.joint_mrad[2] == -32767
+    assert decoded.joint_mrad[3] == 32767
+    assert decoded.joint_mrad[4] == -32768
+
+    js = decoded.to_json()
+    assert js["roll"] == 0.0 and js["pitch"] is None
+    assert js["joints"][0] is None, "OPUS-R8-2: unheard joint must decode to None (JSON null)"
+    assert js["joints"][1] == 0.0, "calibrated zero reading must decode to 0.0"
+    assert js["joints"][2] == -32.767, "clamped negative extreme must stay finite, not None"
+    assert js["joints"][3] == 32.767
+    assert js["joints"][4] is None, "stale driver joint must decode to None (JSON null)"
+    assert all(j is None for j in js["joints"][5:])
+    # JSON round-trip preserves null cleanly.
+    rt = json.loads(json.dumps(js))
+    assert rt["joints"][0] is None and rt["joints"][1] == 0.0 and rt["joints"][2] == -32.767
+
+    # Wiring check in main.cpp and docs parity in D23 + calibration.md.
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    send_tel = main_src.split("void sendTelemetry", 1)[1].split("\n}\n", 1)[0]
+    assert "lk::toMrad(" in send_tel and "lk::kNoReadingMrad" in send_tel and ".fresh(now_ms)" in send_tel
+
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
+    d23 = decisions.split("## D23.", 1)[1].split("## D24.", 1)[0]
+    assert "-32768" in d23 and ("no reading" in d23.lower() or "unheard" in d23.lower()), d23
+
+    cal = (ROOT / "docs" / "calibration.md").read_text()
+    sec2 = cal.split("## 2. First power on the stand", 1)[1].split("## 3.", 1)[0]
+    sec3 = cal.split("## 3. Joint zeros", 1)[1].split("## 4.", 1)[0]
+    assert "dash" in sec2.lower() and "not been heard" in sec2.lower(), sec2
+    assert "dash" in sec3.lower() and "not been heard" in sec3.lower(), sec3
 
 
 # ---------------------------------------------------------------------------
@@ -3408,6 +3588,7 @@ struct IMXRT_LPI2C_t {
   uint32_t slave_release_edges = 9u;
   uint32_t slave_scl_falling_edges = 0u;
   uint32_t gpio_scl_falling_edges = 0u;
+  uint32_t gpio_scl_drive_low_attempts = 0u;
   bool bus_clear_stop_seen = false;
   bool push_pull_violation = false;
   uint32_t rst_pulses = 0;
@@ -3663,6 +3844,9 @@ void updateBusEdges() {
       (!IMXRT_LPI2C1.pins_muxed_to_lpi2c && gSclMode == OUTPUT_OPENDRAIN && gSclDr == LOW);
   const bool gpio_drove_sda_low =
       (!IMXRT_LPI2C1.pins_muxed_to_lpi2c && gSdaMode == OUTPUT_OPENDRAIN && gSdaDr == LOW);
+  if (gpio_drove_scl_low) {
+    ++IMXRT_LPI2C1.gpio_scl_drive_low_attempts;
+  }
   if (gPrevSclBus && !scl && gpio_drove_scl_low &&
       !IMXRT_LPI2C1.ext_scl_low && !IMXRT_LPI2C1.master_holding_scl_low) {
     ++IMXRT_LPI2C1.gpio_scl_falling_edges;
@@ -3840,6 +4024,8 @@ int main() {
         "begin must fail when timeoutOccurred() is true");
   sim::gInitTimeout = false;
   CHECK(dog1::tofhw::begin(dog1::param::TOF_TIMING_BUDGET_US, dog1::param::TOF_PERIOD_MS, 8u), "begin failed");
+  CHECK(dog1::tofhw::errorCount() == 0u && dog1::tofhw::busClearCount() == 0u,
+        "OPUS-R8-1: healthy begin() must start with 0 tof_errors and 0 tof_bus_clears");
 
   // (1) LPI2C1 hardware timeout must monitor both SCL and SDA (TIMECFG) and be sub-millisecond (< 1 ms),
   // with pins muxed to LPI2C1 and 400 kHz bus clock configured.
@@ -3863,6 +4049,8 @@ int main() {
   CHECK(dog1::tofhw::poll(valid, range_mm), "healthy poll returned false");
   CHECK(valid && std::fabs(range_mm - 800.0f) < 1.5f, "healthy poll range mismatch");
   CHECK(sim::gDssWrites == 1u && sim::gIntClearWrites == 1u, "DSS and interrupt clear must run on healthy read");
+  CHECK(dog1::tofhw::errorCount() == 0u && dog1::tofhw::busClearCount() == 0u,
+        "OPUS-R8-1: healthy poll must keep errorCount==0 and busClearCount==0");
 
   const uint32_t tx_after_ok = sim::gEndTxCalls;
   for (uint32_t dt = 1u; dt <= 30u; ++dt) {
@@ -3883,6 +4071,8 @@ int main() {
   CHECK(sim::gDssWrites == dss_before && sim::gIntClearWrites == clr_before,
         "truncated read must abort before DSS / interrupt clear");
   CHECK(checkLpi2cConfigured(), "LPI2C1 config must stay valid after truncated-read recovery");
+  CHECK(dog1::tofhw::errorCount() == 1u && dog1::tofhw::busClearCount() == 0u,
+        "OPUS-R8-1: truncated read must increment tof_errors to 1 without incrementing tof_bus_clears");
   sim::gNextReqTruncated = false;
 
   // Error backoff: polling during the 50 ms backoff must do 0 I2C transactions!
@@ -3911,6 +4101,8 @@ int main() {
   CHECK(checkLpi2cConfigured(), "NEON-R6-1/CARBON-R6-1: recovery must restore 400 kHz + TIMECFG + PINLOW");
   CHECK(IMXRT_LPI2C1.stop_flushed_while_busy == 0u,
         "NEON-R6-1/CARBON-R6-1: must NOT flush CMD_STOP via RTF while MBF=1 without MCR_RST");
+  CHECK(dog1::tofhw::errorCount() == 2u && dog1::tofhw::busClearCount() == 0u,
+        "OPUS-R8-1: NACK with SDA high must increment tof_errors and keep tof_bus_clears==0");
   sim::gNextTxStatus = 0u;
   const uint32_t tx_after_nack = sim::gEndTxCalls;
   for (uint32_t dt = 1u; dt <= 90u; ++dt) {
@@ -3999,6 +4191,8 @@ int main() {
   // Bus remains physically held low (SDA shorted to GND) across 125 loop() passes (250 ms at 2 ms cadence).
   // Even though MCR_RST clears BBF/MBF, PINLOW+TIMECFG re-asserts PLTF within 501 us so 0 Wire calls occur,
   // and each bounded open-drain recovery pass stays <= 100 us at most once per 50/100 ms backoff!
+  const uint32_t errBeforeShort = dog1::tofhw::errorCount();
+  const uint32_t clrBeforeShort = dog1::tofhw::busClearCount();
   const uint32_t txAfterShort = sim::gEndTxCalls;
   const uint32_t rxAfterShort = sim::gReqFromCalls;
   const uint32_t delayUsBeforeShortLoop = sim::gDelayUsTotal;
@@ -4032,6 +4226,8 @@ int main() {
   }
   CHECK(recovered && range_mm > 595.0f && range_mm < 605.0f,
         "NEON-R6-1/CARBON-R6-1: ToF failed to recover automatically after persistent SDA short cleared");
+  CHECK(dog1::tofhw::errorCount() > errBeforeShort && dog1::tofhw::busClearCount() == clrBeforeShort,
+        "OPUS-R8-1: external SDA-to-GND short must increment tof_errors while keeping tof_bus_clears unchanged");
 
   // (10) NEON-R6-1 secondary gap: static external SCL-only short on an IDLE bus (BBF=0, MBF=0)!
   // PINLOW sets PLTF=1 with BBF=0; busIdleForPoll() must NOT clear PLTF and fall into a 501 us Wire stall.
@@ -4077,6 +4273,8 @@ int main() {
   sim::advanceMs(50u);  // PINLOW + TIMECFG sets PLTF=1 while slave holds SDA low
   CHECK((IMXRT_LPI2C1.MSR & LPI2C_MSR_PLTF) != 0u, "desynced slave holding SDA low must assert PLTF");
   const uint32_t beginBeforeClear = Wire.begin_calls;
+  const uint32_t errBeforeSlaveClear = dog1::tofhw::errorCount();
+  const uint32_t clrBeforeSlaveClear = dog1::tofhw::busClearCount();
   const uint32_t t0SlaveStuck = sim::gNowMs;
   uint32_t maxSlaveClearPassUs = 0u;
   bool slaveRecovered = false;
@@ -4103,10 +4301,15 @@ int main() {
         "OPUS-R7-1: bus clear must restore LPI2C1 pin mux via Wire.begin() + setClock(400000) + timeout");
   CHECK(!IMXRT_LPI2C1.push_pull_violation,
         "OPUS-R7-1: bus clear must NEVER configure SDA/SCL as push-pull OUTPUT");
+  CHECK(dog1::tofhw::errorCount() == errBeforeSlaveClear + 1u &&
+            dog1::tofhw::busClearCount() == clrBeforeSlaveClear + 1u,
+        "OPUS-R8-1: desynced-slave 9-clock recovery must increment both tof_errors and tof_bus_clears by 1");
 
   // (11b) Second stuck-slave recovery with early release (3 SCL falling edges, mid-transfer fault):
   // Proves early exit as soon as SDA reads HIGH and verifies subsequent recovery when GPIO DR=1.
   sim::advanceMs(45u);
+  const uint32_t errBeforeEarlyClear = dog1::tofhw::errorCount();
+  const uint32_t clrBeforeEarlyClear = dog1::tofhw::busClearCount();
   IMXRT_LPI2C1.slave_holding_sda = true;
   IMXRT_LPI2C1.slave_release_edges = 3u;
   IMXRT_LPI2C1.slave_scl_falling_edges = 0u;
@@ -4121,9 +4324,65 @@ int main() {
         "OPUS-R7-1: 3-pulse early-exit bus clear must stay <= 50 us");
   CHECK(checkLpi2cConfigured(),
         "OPUS-R7-1: LPI2C1 mux/clock/timeout must be restored after early-exit bus clear");
+  CHECK(dog1::tofhw::errorCount() == errBeforeEarlyClear + 1u &&
+            dog1::tofhw::busClearCount() == clrBeforeEarlyClear + 1u,
+        "OPUS-R8-1: early-exit 3-pulse bus clear must increment both tof_errors and tof_bus_clears by 1");
   sim::advanceMs(55u);  // 1 backoff period (50 ms)
   CHECK(dog1::tofhw::poll(valid, range_mm) && valid && range_mm > 595.0f && range_mm < 605.0f,
         "OPUS-R7-1: ToF must recover cleanly on the next poll after 1 backoff period");
+
+  // (12) OPUS-R8-1 (kills bus-clear mutant M5: dropping digitalRead(SCL)==HIGH from guard):
+  // Simultaneous SDA + SCL external short (both lines LOW) must NOT enter the 9-pulse loop
+  // (0 GPIO SCL drive-low attempts, <= 10 us pass delay), must increment tof_errors while keeping
+  // tof_bus_clears unchanged, and must recover cleanly once both lines release.
+  IMXRT_LPI2C1.ext_sda_low = true;
+  IMXRT_LPI2C1.ext_scl_low = true;
+  sim::advanceMs(50u);  // PINLOW trips PLTF=1
+  const uint32_t txBeforeBothShort = sim::gEndTxCalls;
+  const uint32_t rxBeforeBothShort = sim::gReqFromCalls;
+  const uint32_t sclDriveBeforeBothShort = IMXRT_LPI2C1.gpio_scl_drive_low_attempts;
+  const uint32_t errBeforeBothShort = dog1::tofhw::errorCount();
+  const uint32_t clrBeforeBothShort = dog1::tofhw::busClearCount();
+  for (uint32_t pass = 0u; pass < 60u; ++pass) {
+    sim::advanceMs(2u);
+    const uint32_t beforeMs = sim::gNowMs;
+    sim::gDelayUsPass = 0u;
+    CHECK(!dog1::tofhw::poll(valid, range_mm), "poll must return false during simultaneous SDA+SCL short");
+    CHECK((sim::gNowMs - beforeMs) == 0u, "simultaneous SDA+SCL short must add 0 ms blocking time");
+    CHECK(sim::gDelayUsPass <= 10u,
+          "OPUS-R8-1 (M5): simultaneous SDA+SCL low must NOT run 9-pulse loop when SCL is LOW");
+  }
+  CHECK(sim::gEndTxCalls == txBeforeBothShort && sim::gReqFromCalls == rxBeforeBothShort,
+        "simultaneous SDA+SCL short must perform 0 Wire calls");
+  CHECK(IMXRT_LPI2C1.gpio_scl_drive_low_attempts == sclDriveBeforeBothShort,
+        "OPUS-R8-1 (M5): must NEVER drive SCL low when SCL already reads LOW (even with SDA LOW)");
+  CHECK(dog1::tofhw::errorCount() > errBeforeBothShort && dog1::tofhw::busClearCount() == clrBeforeBothShort,
+        "OPUS-R8-1: simultaneous SDA+SCL short must increment tof_errors without incrementing tof_bus_clears");
+  IMXRT_LPI2C1.ext_sda_low = false;
+  IMXRT_LPI2C1.ext_scl_low = false;
+  bool bothRecovered = false;
+  for (uint32_t pass = 0u; pass < 150u && !bothRecovered; ++pass) {
+    sim::advanceMs(2u);
+    if (dog1::tofhw::poll(valid, range_mm) && valid) {
+      bothRecovered = true;
+    }
+  }
+  CHECK(bothRecovered && range_mm > 595.0f && range_mm < 605.0f,
+        "ToF failed to recover after simultaneous SDA+SCL short cleared");
+
+  // (13) OPUS-R8-1: Warm-reset stuck-slave recovery in begin() resets errorCount to 0 and counts
+  // the boot-time bus clear in busClearCount().
+  IMXRT_LPI2C1.slave_holding_sda = true;
+  IMXRT_LPI2C1.slave_release_edges = 5u;
+  IMXRT_LPI2C1.slave_scl_falling_edges = 0u;
+  IMXRT_LPI2C1.bus_clear_stop_seen = false;
+  CHECK(dog1::tofhw::begin(dog1::param::TOF_TIMING_BUDGET_US, dog1::param::TOF_PERIOD_MS, 8u),
+        "begin() must recover a slave left holding SDA low across warm reset");
+  CHECK(!IMXRT_LPI2C1.slave_holding_sda && IMXRT_LPI2C1.slave_scl_falling_edges == 5u &&
+            IMXRT_LPI2C1.bus_clear_stop_seen,
+        "begin() must run bounded bus clear + STOP for warm-reset stuck slave");
+  CHECK(dog1::tofhw::errorCount() == 0u && dog1::tofhw::busClearCount() == 1u,
+        "OPUS-R8-1: warm-reset bus clear during begin() must report errorCount==0, busClearCount==1");
 
   std::printf("OK\n");
   return 0;
@@ -4231,9 +4490,9 @@ def test_docs_r5_sync_imu_rst_token_viewer_flexcan_and_usb_report():
     assert "without calling `events()`" in d48 or "without `events()`" in d48, d48
     assert "can_hw.cpp" in d48
 
-    # (5) NEON-R5-4 (4): calibration.md matches usb_report.cpp 1 Hz USB serial line & FSR readout
+    # (5) NEON-R5-4 (4) / OPUS-R8-1: calibration.md matches usb_report.cpp 1 Hz USB serial line & FSR readout
     sec2 = cal.split("## 2. First power on the stand", 1)[1].split("## 3.", 1)[0]
-    for field in ("CAN rx dropped", "follow peak", "fsr", "usb dropped"):
+    for field in ("CAN rx dropped", "tof errors", "tof bus clears", "follow peak", "fsr", "usb dropped"):
         assert field in sec2, f"calibration.md sec 2 missing {field!r} from 1 Hz USB serial line"
     sec5 = cal.split("## 5. Foot contact sensors", 1)[1].split("## 6.", 1)[0]
     assert "fsr <FL> <FR> <BL> <BR>" in sec5, "calibration.md sec 5 must point to USB serial fsr readout"
@@ -4291,9 +4550,20 @@ def test_docs_and_code_qualify_tof_short_mode_range_and_bench_check():
     sec6 = cal.split("## 6. Range sensor", 1)[1].split("## 7.", 1)[0]
     for token in ("100 ms", "88%", "dark", "sunlight", "10 s", "RangeValid", "obstacle stop: no", "TOF_RANGE_MAX_MM"):
         assert token in sec6, f"calibration.md section 6 missing {token!r}:\n{sec6}"
-    # OPUS-R7-1: mid-run SDA (pin 18) short bus-clear recovery bench check mirroring IMU section 4
-    for token in ("SDA", "pin 18", "10 ms", "0.3 s", "CAN watchdog"):
-        assert token.lower() in sec6.lower(), f"calibration.md section 6 missing OPUS-R7-1 bench check token {token!r}:\n{sec6}"
+    # OPUS-R8-1: section 6 step 5 must honestly separate the momentary SDA external-short check
+    # (PINLOW/PLTF reset + backoff, tof errors climbs) from real-silicon desynced-slave 9-clock
+    # bus-clear verification (tof bus clears increments + logic-analyzer/oscilloscope capture).
+    assert "within ~0.3 s via the firmware's non-blocking LPI2C1 reset + bounded" not in sec6, (
+        "OPUS-R8-1: calibration.md sec 6 still falsely claims a momentary SDA short validates the 9-clock bus clear"
+    )
+    for token in (
+        "SDA", "pin 18", "pin 19", "10 ms", "0.3 s", "CAN watchdog",
+        "PINLOW", "PLTF", "tof errors", "tof bus clears", "desync", "START", "STOP",
+    ):
+        assert token.lower() in sec6.lower(), f"calibration.md section 6 missing OPUS-R8-1 bench check token {token!r}:\n{sec6}"
+    assert "logic analyzer" in sec6.lower() or "oscilloscope" in sec6.lower(), (
+        f"OPUS-R8-1: calibration.md section 6 must require logic-analyzer/oscilloscope verification:\n{sec6}"
+    )
 
     # 4. Code comments in cad/parameters.py, tof_hw.cpp, and sim/dog1_sim.py
     params_src = (ROOT / "cad" / "parameters.py").read_text()

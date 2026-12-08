@@ -145,14 +145,6 @@ void idleClearAll(uint32_t now_ms) {
   }
 }
 
-int16_t toMrad(float rad) {
-  const float v = rad * 1000.0f;
-  if (!(v == v)) return 0;
-  if (v > 32767.0f) return 32767;
-  if (v < -32768.0f) return -32768;
-  return static_cast<int16_t>(lroundf(v));
-}
-
 // From arming until every leg has reached its first request: slow, and the
 // gait waits (D44).
 bool gSettling = false;
@@ -387,10 +379,12 @@ void sendTelemetry(uint32_t now_ms) {
   if (gVbusSeen && gVbus < pr::BATTERY_LOW_V) status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
   if (!imuFresh(now_ms)) status = static_cast<uint8_t>(status | lk::kStatusImuStale);
   t.status = status;
-  t.roll_mrad = toMrad(gRoll);
-  t.pitch_mrad = toMrad(gPitchUp);
+  t.roll_mrad = lk::toMrad(gRoll);
+  t.pitch_mrad = lk::toMrad(gPitchUp);
   t.range_mm = static_cast<uint16_t>(lroundf(fminf(fmaxf(gRangeMm, 0.0f), 65535.0f)));
-  for (uint8_t i = 0; i < dog1::kNodeCount; ++i) t.joint_mrad[i] = toMrad(gJoint[i].joint());
+  for (uint8_t i = 0; i < dog1::kNodeCount; ++i) {
+    t.joint_mrad[i] = gJoint[i].fresh(now_ms) ? lk::toMrad(gJoint[i].joint()) : lk::kNoReadingMrad;
+  }
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeTelemetry(t, buf, sizeof(buf));
   if (n > 0) Serial1.write(buf, n);
@@ -490,7 +484,8 @@ bool linkSelfTest() {
   for (size_t i = 0; i < n; ++i) {
     if (d.feed(buf[i]) && lk::decodeCommand(d.data(), d.size(), o)) got = true;
   }
-  return got && o.seq == 7 && o.gait == lk::GaitMode::Trot && o.vx_mm_s == -300 && o.joint_mrad[11] == -1234;
+  return got && o.seq == 7 && o.gait == lk::GaitMode::Trot && o.vx_mm_s == -300 && o.joint_mrad[11] == -1234 &&
+         lk::toMrad(NAN) == lk::kNoReadingMrad && lk::toMrad(-100.0f) == lk::kMradMin;
 }
 
 bool gaitSelfTest() {
@@ -607,6 +602,8 @@ void loop() {
         dog1::canhw::rxDropped(),
         gImuReady,
         gTofReady,
+        dog1::tofhw::errorCount(),
+        dog1::tofhw::busClearCount(),
         gSupervisor.followPeak(),
         gSupervisor.followPeakNode(),
         {gFsrRaw[0], gFsrRaw[1], gFsrRaw[2], gFsrRaw[3]},

@@ -30,6 +30,9 @@ STATUS_CONTACT_FL = 0x02  # FL, FR, BL, BR in bits 1-4
 STATUS_SELF_TEST_OK = 0x20
 STATUS_BATTERY_LOW = 0x40  # D45
 STATUS_IMU_STALE = 0x80
+NO_READING_MRAD = -32768  # INT16_MIN sentinel for unheard/silent driver or non-finite angle (OPUS-R8-2, D23, D32)
+MRAD_MIN = -32767
+MRAD_MAX = 32767
 LEGS = ("FL", "FR", "BL", "BR")
 
 _COMMAND = struct.Struct("<4B3h12h")
@@ -97,6 +100,18 @@ def i16(value: float) -> int:
     if not math.isfinite(value):
         raise ValueError("non-finite value")
     return max(-32768, min(32767, int(round(value))))
+
+
+def to_mrad(rad: float | None) -> int:
+    """Encode radians to telemetry int16 mrad: None/non-finite -> NO_READING_MRAD (-32768);
+    finite values clamp to [-32767, 32767] so real readings never collide with the sentinel."""
+    if rad is None or not math.isfinite(rad):
+        return NO_READING_MRAD
+    if rad >= 32.767:
+        return MRAD_MAX
+    if rad <= -32.767:
+        return MRAD_MIN
+    return max(MRAD_MIN, min(MRAD_MAX, int(round(rad * 1000.0))))
 
 
 def _name(enum, value: int) -> str:
@@ -171,10 +186,10 @@ class Telemetry:
             "self_test_ok": bool(self.status & STATUS_SELF_TEST_OK),
             "battery_low": bool(self.status & STATUS_BATTERY_LOW),
             "imu_ok": not self.status & STATUS_IMU_STALE,
-            "roll": self.roll_mrad / 1000.0,
-            "pitch": self.pitch_mrad / 1000.0,
+            "roll": None if self.roll_mrad == NO_READING_MRAD else self.roll_mrad / 1000.0,
+            "pitch": None if self.pitch_mrad == NO_READING_MRAD else self.pitch_mrad / 1000.0,
             "range_mm": self.range_mm,
-            "joints": [m / 1000.0 for m in self.joint_mrad],
+            "joints": [None if m == NO_READING_MRAD else m / 1000.0 for m in self.joint_mrad],
         }
 
 

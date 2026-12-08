@@ -351,3 +351,77 @@ test("NEON-R6-3: connect() clears state.lastCommand so reconnecting to Holding s
   assert.equal(el("drive-readout").textContent, "holding",
     `NEON-R6-3: #drive-readout showed stale gait/velocity in Holding: ${el("drive-readout").textContent}`);
 });
+
+test("OPUS-R8-2: null joint telemetry renders dash and refuses joint mode", () => {
+  nowMs = 10000;
+  const ws = connectAsDriver();
+
+  // Helper to collect the 12 rendered joint cells (4 rows x 3 joints) from #telemetry.
+  function renderedJointCells() {
+    const dl = el("telemetry").children[0];
+    assert.ok(dl, "#telemetry should render a <dl>");
+    const table = dl.children
+      .flatMap((n) => n.children || [])
+      .find((n) => n.tagName === "TABLE" && n.className === "joint-readings");
+    assert.ok(table, "#telemetry missing joint-readings table");
+    assert.equal(table.children.length, 4);
+    const cells = [];
+    for (const tr of table.children) {
+      assert.equal(tr.children.length, 4);
+      for (let j = 1; j <= 3; j += 1) cells.push(tr.children[j].textContent);
+    }
+    return cells;
+  }
+
+  // Case 1: All 12 drivers unheard -> bridge emits 12 nulls -> all 12 cells show "—" and joint mode is refused.
+  sendTelemetry(ws, "idle", { joints: new Array(12).fill(null) });
+  tickUi();
+  assert.deepEqual(renderedJointCells(), new Array(12).fill("—"),
+    "OPUS-R8-2: unheard null joints must render '—', never '0.0'");
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(window.dog1.state.gait, "stand", "OPUS-R8-2: joint mode must be refused when all joints are null");
+  assert.equal(el("gait").value, "stand");
+  assert.equal(el("leg-FL").disabled, true);
+
+  // Case 2: Mixed heard + unheard joints -> only null joints show "—", valid zero shows "0.0", joint mode still refused.
+  const mixed = [0, null, 0.1, 0, 0, 0, null, 0, 0, 0, 0, 0];
+  sendTelemetry(ws, "idle", { joints: mixed });
+  tickUi();
+  const cells = renderedJointCells();
+  assert.equal(cells[0], "0.0", "heard joint at calibrated zero must render '0.0'");
+  assert.equal(cells[1], "—", "unheard null joint #1 must render '—'");
+  assert.equal(cells[2], "5.7", "heard joint at 0.1 rad must render '5.7'");
+  assert.equal(cells[6], "—", "unheard null joint #6 must render '—'");
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(window.dog1.state.gait, "stand", "OPUS-R8-2: joint mode must be refused if ANY joint is null");
+  assert.equal(el("leg-FL").disabled, true);
+
+  // Case 3: Once all 12 joints are finite, joint mode succeeds; if a joint later becomes null,
+  // re-entering joint mode falls back to stand.
+  sendTelemetry(ws, "idle", { joints: new Array(12).fill(0) });
+  tickUi();
+  assert.deepEqual(renderedJointCells(), new Array(12).fill("0.0"));
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(window.dog1.state.gait, "joint", "joint mode should succeed when all 12 joints are finite");
+  assert.equal(el("leg-FL").disabled, false);
+
+  sendTelemetry(ws, "idle", { joints: mixed });
+  tickUi();
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(window.dog1.state.gait, "stand",
+    "OPUS-R8-2: setGait('joint') with a null joint while already in joint mode must fall back to 'stand'");
+  assert.equal(el("gait").value, "stand");
+  assert.equal(el("leg-FL").disabled, true);
+
+  // Case 4: null roll/pitch with imu_ok=true must render "—" rather than coercing null to 0.0.
+  sendTelemetry(ws, "idle", { imu_ok: true, roll: null, pitch: null, joints: new Array(12).fill(0) });
+  tickUi();
+  const dl = el("telemetry").children[0];
+  const rpIdx = dl.children.findIndex((n) => n.tagName === "DT" && n.textContent === "Roll / pitch");
+  assert.ok(rpIdx >= 0);
+  assert.equal(dl.children[rpIdx + 1].textContent, "—° / —°");
+});

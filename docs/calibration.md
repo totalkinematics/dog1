@@ -106,9 +106,9 @@ within +/-15 deg of the zero pose when the switch goes on.
 
 1. Logic only (`docs/wiring.md` section 7). USB serial on the Teensy prints
    once a second: `dog1 self-test ok, mode idle, rejected targets 0, CAN
-   frames dropped 0, CAN rx dropped 0, imu ok, range sensor ok, follow peak
-   0.000 rad node 0, fsr <FL> <FR> <BL> <BR>, usb dropped 0`
-   (`firmware/src/usb_report.cpp`). A `FAILED` self-test or a
+   frames dropped 0, CAN rx dropped 0, imu ok, range sensor ok, tof errors 0,
+   tof bus clears 0, follow peak 0.000 rad node 0, fsr <FL> <FR> <BL> <BR>,
+   usb dropped 0` (`firmware/src/usb_report.cpp`). A `FAILED` self-test or a
    missing sensor stops here. The TX dropped count climbs while no driver is on
    the bus: nothing acknowledges the frames.
 2. Start the app (`README.md`), connect to the robot. Telemetry shows mode
@@ -147,7 +147,8 @@ within +/-15 deg of the zero pose when the switch goes on.
    its watchdog off: stop, and redo section 1 step 4 on that board. Plug the
    lead back: every node shows `turn_lost` (the gap was over a second).
    Put the robot in the zero pose, reset the Teensy, and check every joint
-   reads zero.
+   reads zero. A dash (`—`) means that driver has not been heard since the
+   Teensy started (or has gone silent / lost its turn): fix it before going on.
 6. Arming from a moved pose. Disarmed, move one leg by hand about 10 deg
    (inside the power-up rule's 15 deg), then arm: the leg must settle slowly
    from where it is, with no jerk toward where it was last held. The
@@ -180,7 +181,9 @@ With the drivers **idle** (limp), for each leg:
    **degrees**). With the default calibration, **motor turns = value_deg x
    9.6 / 360** (if reading the raw JSON telemetry field `joints`, which is
    in radians in CAN node order, use **motor turns = value_rad x 9.6 /
-   (2 pi)**). Record that as the joint's **zero_turns**.
+   (2 pi)**). A dash (`—`) means that driver has not been heard since the
+   Teensy started: fix it before going on. Record that as the joint's
+   **zero_turns**.
 3. Move each joint by hand in its positive direction: ab/ad swinging the foot
    **outward**, joints A and B turning their crank **forward** (D21). If the
    reading falls, the joint's **direction** is -1.
@@ -269,14 +272,31 @@ stands on the floor.
      `TOF_PERIOD_MS` by at least budget + 4 ms) or widen `TOF_ROI_SPADS`,
      re-check D24's flat-ground geometry, and update `TOF_RANGE_MAX_MM` in
      `cad/parameters.py` from the measured reliable range.
-5. **Mid-run I2C bus-clear recovery check (mirroring the IMU check in section 4).**
-   With the robot running on the stand (drivers idle or armed on stand, live
-   telemetry running, **obstacle stop: no**), momentarily short the VL53L1X
-   `SDA` line (Teensy pin 18) to `GND` for ~10 ms while the Teensy is running
-   and confirm that ranging resumes and **obstacle stop** returns to **no**
-   within ~0.3 s via the firmware's non-blocking LPI2C1 reset + bounded
-   open-drain 9-clock bus clear (`firmware/lib/sensors_hw/src/tof_hw.cpp`)
-   without rebooting the Teensy or tripping CAN watchdogs.
+5. **Mid-run I2C bus-fault and bus-clear recovery checks (mirroring the IMU check in section 4).**
+   - **Momentary external SDA short (PINLOW/PLTF reset + backoff):** With the
+     robot running on the stand (drivers idle or armed on stand, live telemetry
+     running, **obstacle stop: no**), momentarily short the VL53L1X `SDA` line
+     (Teensy pin 18) to `GND` for ~10 ms while the Teensy is running. Because an
+     idle-bus short looks like START then STOP to the slave (~98% of wall time),
+     this checks the **PINLOW/PLTF -> `MCR_RST` -> 50/100 ms backoff** path
+     rather than a stuck-low slave: confirm ranging resumes and **obstacle stop**
+     returns to **no** within ~0.3 s without rebooting the Teensy or tripping
+     CAN watchdogs, and on the 1 Hz USB serial line confirm `tof errors`
+     increments (while `tof bus clears` stays unchanged unless the short landed
+     during a slave-transmit bit).
+   - **Mid-transaction desynced-slave 9-clock bus clear (real silicon sign-off):**
+     To verify on real VL53L1X silicon that the bounded open-drain 9-clock clear
+     (`firmware/lib/sensors_hw/src/tof_hw.cpp`) actually releases a slave holding
+     `SDA` low and that `SCL` rises cleanly through the Qwiic board's external
+     pull-ups within the 5 us half-period, trigger a mid-transaction slave desync
+     (for example, resetting the Teensy or interrupting `SCL` mid-read with no
+     STOP so the VL53L1X stalls on a 0 data bit) while capturing Teensy pin 18
+     (`SDA`) and pin 19 (`SCL`) on a logic analyzer or oscilloscope. Confirm:
+     (a) `tof bus clears` increments by 1 on the 1 Hz USB serial line, (b) the
+     capture shows at most 9 open-drain `SCL` pulses stopping as soon as `SDA`
+     rises HIGH followed by a clean START+STOP with `SCL` reaching HIGH inside
+     the 5 us half-period, and (c) ranging and **obstacle stop: no** resume
+     automatically without power-cycling the sensor.
 
 ---
 

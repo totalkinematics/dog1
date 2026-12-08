@@ -59,6 +59,8 @@ _SIGNATURES = {
     "dog1_dj_command": (_f, [_v, _f]),
     "dog1_dj_lost": (_i, [_v]),
     "dog1_dj_kept": (_i, [_v]),
+    "dog1_dj_seen": (_i, [_v]),
+    "dog1_dj_fresh": (_i, [_v, _u]),
     "dog1_arm_pose_allowed": (_i, [_i, _fp]),
     "dog1_follow_error": (_f, [_f, _f, _f]),
     "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, _i, ctypes.POINTER(_u)]),
@@ -263,6 +265,12 @@ class DriverJoint(_Handle):
 
     def kept(self) -> bool:
         return bool(self._lib.dog1_dj_kept(self._h))
+
+    def seen(self) -> bool:
+        return bool(self._lib.dog1_dj_seen(self._h))
+
+    def fresh(self, now_ms: int) -> bool:
+        return bool(self._lib.dog1_dj_fresh(self._h, now_ms & 0xFFFFFFFF))
 
 
 class Gait(_Handle):

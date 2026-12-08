@@ -64,6 +64,8 @@ uint8_t gAddr = 0x29u;
 uint32_t gPeriodMs = param::TOF_PERIOD_MS;
 uint32_t gNextPollMs = 0u;
 uint8_t gConsecErrors = 0u;
+uint32_t gErrorCount = 0u;
+uint32_t gBusClearCount = 0u;
 
 #if defined(__IMXRT1062__) || defined(DOG1_TOF_HOST_LPI2C_MOCK)
 // Teensy 4.1 WireIMXRT::setClock(400000) leaves TIMECFG=0 (monitors SCL only, missing shorted SDA)
@@ -141,6 +143,7 @@ void recoverLpi2cNonBlocking() {
       digitalWrite(pins::kI2cSda, HIGH);
       delayMicroseconds(kBusClearSettleUs);
       pinMode(pins::kI2cSda, INPUT_PULLUP);
+      ++gBusClearCount;
     }
     pinMode(pins::kI2cScl, INPUT_PULLUP);
   }
@@ -218,6 +221,7 @@ bool i2cReadBytes(uint16_t reg, uint8_t* out, uint8_t len) {
 bool i2cReadReg8(uint16_t reg, uint8_t& val) { return i2cReadBytes(reg, &val, 1u); }
 
 void onI2cError(uint32_t now_ms) {
+  ++gErrorCount;
   recoverLpi2cNonBlocking();
   if (gConsecErrors < 255u) ++gConsecErrors;
   const uint32_t backoff = gConsecErrors <= 1u ? kErrorBackoffInitialMs : kErrorBackoffMaxMs;
@@ -271,6 +275,8 @@ bool begin(uint32_t timing_budget_us, uint32_t period_ms, uint8_t roi_spads) {
   gReady = false;
   gCalibrated = false;
   gConsecErrors = 0u;
+  gErrorCount = 0u;
+  gBusClearCount = 0u;
 
   // Enable the LPI2C1 clock gate via Wire.begin() before touching IMXRT_LPI2C1 registers, then
   // run recoverLpi2cNonBlocking() to clear any slave left holding SDA low across a warm reset
@@ -366,6 +372,9 @@ bool poll(bool& valid, float& range_mm) {
   gNextPollMs = now_ms + wait_ms;
   return true;
 }
+
+uint32_t errorCount() { return gErrorCount; }
+uint32_t busClearCount() { return gBusClearCount; }
 
 }  // namespace tofhw
 }  // namespace dog1
