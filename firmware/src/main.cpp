@@ -80,8 +80,7 @@ uint16_t gFsrRaw[dog1::kLegCount] = {};
 float gRoll = 0.0f;
 float gPitchUp = 0.0f;
 float gRangeMm = 0.0f;
-uint32_t gImuMs = 0;
-bool gImuSeen = false;
+dog1::ImuFreshness gImuTrack;
 bool gImuReady = false;
 float gVbus = 0.0f;  // V, from node 1 (D45)
 bool gVbusSeen = false;
@@ -258,15 +257,15 @@ void readLink(uint32_t now_ms) {
 void pollImu(uint32_t now_ms) {
   float roll = 0.0f;
   float pitch = 0.0f;
-  if (gImuReady && dog1::imuhw::poll(roll, pitch)) {
+  const bool ok = gImuReady && dog1::imuhw::poll(roll, pitch);
+  if (ok) {
     gRoll = dog1::pins::kImuRollSign * roll;
     gPitchUp = dog1::pins::kImuPitchUpSign * pitch;
-    gImuMs = now_ms;
-    gImuSeen = true;
   }
+  gImuTrack.onPoll(ok, now_ms);
 }
 
-bool imuFresh(uint32_t now_ms) { return dog1::imuSampleFresh(gImuReady, gImuSeen, gImuMs, now_ms); }
+bool imuFresh(uint32_t now_ms) { return gImuTrack.fresh(gImuReady, now_ms); }
 
 // Every control tick, before the supervisor: body tilt and the largest joint
 // following error, which it turns into a fault (D45).

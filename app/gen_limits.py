@@ -33,6 +33,7 @@ def data() -> dict:
         "spread_max_deg": P.JOINT_SPREAD_MAX_DEG,
         "direction_max_deg": P.LEG_DIRECTION_MAX_DEG,
         "toward_centre_max_deg": P.LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG,
+        "arm_pose_scale": P.ARM_POSE_SCALE,
         "speed_max_mm_s": P.GAIT_SPEED_MAX_MM_S,
         "yaw_rate_max_rad_s": P.GAIT_YAW_RATE_MAX_RAD_S,
         "command_period_ms": P.APP_COMMAND_PERIOD_MS,

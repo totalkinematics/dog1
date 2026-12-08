@@ -505,4 +505,34 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   const autofillEv = new Event("keydown", { cancelable: true });
   Object.defineProperty(autofillEv, "target", { value: el("robot-url") });
   assert.doesNotThrow(() => globalThis.window.dispatchEvent(autofillEv));
+
+  // 6. OPUS-R12-1: Entry outside D44 arming band warns about pose fault (D44), entry inside D44
+  // band warns that arming moves it, live telemetry returning inside limits clears the warning,
+  // and leaving joint mode clears remaining warnings.
+  const d44FarJoints = [
+    0, -35 * Math.PI / 180, -35 * Math.PI / 180,  // FL: outside D44 arming band -> pose fault
+    36 * Math.PI / 180, 0, 0,                      // FR: outside D44 arming band -> pose fault
+    30.4 * Math.PI / 180, 0, 0,                    // BL: inside D44 arming band -> arming moves it
+    0, 0, 0,                                       // BR: inside running limits -> no warning
+  ];
+  sendTelemetry(ws2, "idle", { joints: d44FarJoints });
+  tickUi();
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\).*move the leg back by hand \(D44\)/);
+  assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\).*move the leg back by hand \(D44\)/);
+  assert.match(el("leg-BL-warn").textContent, /outside the joint limits.*arming moves it to the nearest allowed pose/);
+  assert.equal(el("leg-BR-warn").textContent, "");
+  // Live telemetry moving FL back inside running limits clears leg-FL-warn automatically.
+  const flFixed = [...d44FarJoints];
+  flFixed[0] = 0; flFixed[1] = 0; flFixed[2] = 0;
+  sendTelemetry(ws2, "idle", { joints: flFixed });
+  tickUi();
+  assert.equal(el("leg-FL-warn").textContent, "");
+  assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\)/);
+  // Leaving joint mode clears remaining warnings.
+  el("gait").value = "stand";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(el("leg-FR-warn").textContent, "");
+  assert.equal(el("leg-BL-warn").textContent, "");
 });

@@ -3766,6 +3766,7 @@ extern IMXRT_LPI2C_t IMXRT_LPI2C1;
 
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
+void digitalWriteFast(uint8_t pin, uint8_t val);
 uint8_t digitalRead(uint8_t pin);
 void delayMicroseconds(uint32_t us);
 uint32_t millis();
@@ -3891,8 +3892,9 @@ uint32_t gDelayUsPass = 0;
 uint32_t gDelayUsTotal = 0;
 uint8_t gSdaMode = INPUT;
 uint8_t gSclMode = INPUT;
-uint8_t gSdaDr = LOW;   // i.MX RT1062 GPIO_DR power-up reset value is 0
-uint8_t gSclDr = LOW;
+uint8_t gSdaDr = HIGH;  // Worst-case non-POR latch (NEON-R12-1 / CARBON-R11-1)
+uint8_t gSclDr = HIGH;
+uint32_t gOpenDrainHighEntryGlitches = 0;
 bool gPrevSdaBus = true;
 bool gPrevSclBus = true;
 bool gPrevSdaDrivenLowByGpio = false;
@@ -3911,6 +3913,7 @@ bool gNextReqPostFillPltf = false;
 bool gNextReqPostFillAlf = false;
 bool gNextReqNoSdfCleanMsr = false;
 bool gNextReqSdfWithAlf = false;
+bool gNextReqSdfWithFef = false;
 bool gDataReady = true;
 uint8_t gRangeStatus = 9u;     // RANGECOMPLETE
 uint8_t gStreamCount = 1u;
@@ -3972,8 +3975,23 @@ void pinMode(uint8_t pin, uint8_t mode) {
   if (pin != 18u && pin != 19u) return;
   if (mode == OUTPUT) IMXRT_LPI2C1.push_pull_violation = true;
   IMXRT_LPI2C1.pins_muxed_to_lpi2c = false;
-  if (pin == 18u) sim::gSdaMode = mode;
-  if (pin == 19u) sim::gSclMode = mode;
+  if (pin == 18u) {
+    const bool wasInput = (sim::gSdaMode != OUTPUT && sim::gSdaMode != OUTPUT_OPENDRAIN);
+    if (mode == OUTPUT_OPENDRAIN && wasInput && sim::gSdaDr == HIGH) ++sim::gOpenDrainHighEntryGlitches;
+    sim::gSdaMode = mode;
+  }
+  if (pin == 19u) {
+    const bool wasInput = (sim::gSclMode != OUTPUT && sim::gSclMode != OUTPUT_OPENDRAIN);
+    if (mode == OUTPUT_OPENDRAIN && wasInput && sim::gSclDr == HIGH) ++sim::gOpenDrainHighEntryGlitches;
+    sim::gSclMode = mode;
+  }
+  sim::updateBusEdges();
+}
+
+void digitalWriteFast(uint8_t pin, uint8_t val) {
+  // Mirrors Teensy 4.1 GPIO6_DR_SET/CLEAR: updates GPIO_DR unconditionally even when GDIR == 0.
+  if (pin == 18u) sim::gSdaDr = val ? HIGH : LOW;
+  if (pin == 19u) sim::gSclDr = val ? HIGH : LOW;
   sim::updateBusEdges();
 }
 
@@ -4133,6 +4151,13 @@ uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
       // OPUS-R10-3 (kills M3 alone): SDF=1, BBF=0, MBF=0 with ONLY ALF set!
       IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF | LPI2C_MSR_MBF | LPI2C_MSR_PLTF | LPI2C_MSR_NDF | LPI2C_MSR_FEF);
       IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_ALF);
+      return 17u;
+    }
+    if (sim::gNextReqSdfWithFef) {
+      sim::gNextReqSdfWithFef = false;
+      // Pins FEF alone: SDF=1, BBF=0, MBF=0 with ONLY FEF set!
+      IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF | LPI2C_MSR_MBF | LPI2C_MSR_PLTF | LPI2C_MSR_ALF | LPI2C_MSR_NDF);
+      IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_SDF | LPI2C_MSR_FEF);
       return 17u;
     }
     IMXRT_LPI2C1.hwClearMsrBits(LPI2C_MSR_BBF);
@@ -4586,29 +4611,48 @@ int main() {
   sim::advanceMs(55u);
   CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after ALF-only backoff");
 
+  // (18) Pins FEF alone: SDF=1, BBF=0, MBF=0, ONLY FEF set.
+  sim::advanceMs(100u);
+  const uint32_t errBeforeFefOnly = dog1::tofhw::errorCount();
+  const uint32_t rstBeforeFefOnly = IMXRT_LPI2C1.rst_pulses;
+  sim::gNextReqSdfWithFef = true;
+  CHECK(!dog1::tofhw::poll(valid, range_mm) && !valid,
+        "SDF=1 with FEF-only on 17B RESULT__RANGE_STATUS must fail closed");
+  CHECK(dog1::tofhw::errorCount() == errBeforeFefOnly + 1u && IMXRT_LPI2C1.rst_pulses > rstBeforeFefOnly,
+        "FEF-only must increment errorCount and recover LPI2C1");
+  sim::advanceMs(55u);
+  CHECK(dog1::tofhw::poll(valid, range_mm) && valid, "ToF should recover after FEF-only backoff");
+
+#if defined(TEENSYDUINO)
+  CHECK(sim::gOpenDrainHighEntryGlitches == 0u,
+        "NEON-R12-1 / CARBON-R11-1: digitalWriteFast(LOW) must pre-clear GPIO_DR before OUTPUT_OPENDRAIN on SCL & SDA");
+#endif
+
   std::printf("OK\n");
   return 0;
 }
 """
     )
-    exe = tmp_path / "tof_r5_test"
     cxx = os.environ.get("CXX", "c++")
-    subprocess.run(
-        [
-            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
-            "-DDOG1_TOF_HOST_LPI2C_MOCK",
-            f"-I{inc}",
-            f"-I{ROOT / 'firmware' / 'include'}",
-            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
-            str(ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"),
-            str(ROOT / "firmware" / "src" / "sensing.cpp"),
-            str(harness),
-            "-o", str(exe),
-        ],
-        check=True,
-    )
-    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
-    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+    for label, extra_flags in (("generic", []), ("teensy", ["-DTEENSYDUINO"])):
+        exe_i = tmp_path / f"tof_r5_test_{label}"
+        subprocess.run(
+            [
+                cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+                "-DDOG1_TOF_HOST_LPI2C_MOCK",
+                *extra_flags,
+                f"-I{inc}",
+                f"-I{ROOT / 'firmware' / 'include'}",
+                f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+                str(ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "tof_hw.cpp"),
+                str(ROOT / "firmware" / "src" / "sensing.cpp"),
+                str(harness),
+                "-o", str(exe_i),
+            ],
+            check=True,
+        )
+        res = subprocess.run([str(exe_i)], capture_output=True, text=True, timeout=5)
+        assert res.returncode == 0 and res.stdout.strip() == "OK", (label, res.stdout, res.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -4824,23 +4868,50 @@ int main() {
   CHECK(telemetryRangeMm(obs, 965.0f, 100u + param::TOF_STALE_MS) == 0u, "stale ToF must drop to 0 mm");
   CHECK(telemetryRangeMm(obs, NAN, 100u) == 0u && telemetryRangeMm(obs, -5.0f, 100u) == 0u, "invalid range -> 0");
 
-  // uint32 wraparound across 0xFFFFFFFF -> 0x00000000
-  const uint32_t t0 = 0xFFFFFF60u;
+  // OPUS-R12-2: Compile-time-verified uint32 wraparound straddle for ObstacleStop::fresh (kills F6).
+  constexpr uint32_t kTofS = param::TOF_STALE_MS;
+  constexpr uint32_t t0 = 0xFFFFFFFFu - kTofS / 2u;  // t0 + kTofS wraps; t0 does not
+  static_assert(static_cast<uint32_t>(t0 + kTofS) < t0, "ToF wrap probe must straddle 2^32");
   obs.onReading(t0, true, 820.0f, 0.0f);
-  CHECK(obs.fresh(t0 + param::TOF_STALE_MS - 1u), "ToF wraparound fresh check failed");
-  CHECK(telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS - 1u) == 820u, "wraparound fresh range failed");
-  CHECK(!obs.fresh(t0 + param::TOF_STALE_MS), "ToF wraparound stale check failed");
-  CHECK(telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS) == 0u, "wraparound stale range must drop to 0");
+  CHECK(obs.fresh(t0), "ToF age 0 before wrap must be fresh");
+  CHECK(obs.fresh(t0 + 1u), "ToF age 1 before wrap must be fresh");
+  CHECK(obs.fresh(t0 + kTofS - 1u), "ToF wraparound fresh check failed");
+  CHECK(telemetryRangeMm(obs, 820.0f, t0 + kTofS - 1u) == 820u, "wraparound fresh range failed");
+  CHECK(!obs.fresh(t0 + kTofS), "ToF wraparound stale check failed");
+  CHECK(telemetryRangeMm(obs, 820.0f, t0 + kTofS) == 0u, "wraparound stale range must drop to 0");
+  constexpr uint32_t tb_tof = 0xFFFFFFFFu - kTofS - 10u;  // tb_tof + kTofS does not wrap; now does
+  ObstacleStop obs_hung;
+  obs_hung.onReading(tb_tof, true, 820.0f, 0.0f);
+  CHECK(!obs_hung.fresh(tb_tof + 2u * kTofS), "hung ToF must stay stale across 2^32 wrap");
 
-  // OPUS-R11-1: Host-test imuSampleFresh() boundaries (incl. uint32 wraparound) and chain into
-  // fillSensorTelemetry() + Supervisor::onMotion() (kills never-stale & < -> <= mutants).
+  // OPUS-R11-1 & OPUS-R12-2: Host-test imuSampleFresh() boundaries + straddling uint32 wrap (kills F5).
   CHECK(!imuSampleFresh(false, true, 100u, 100u), "unready IMU must not be fresh");
   CHECK(!imuSampleFresh(true, false, 100u, 100u), "unseen IMU must not be fresh");
   CHECK(imuSampleFresh(true, true, 100u, 100u + param::IMU_STALE_MS - 1u), "IMU fresh before IMU_STALE_MS");
   CHECK(!imuSampleFresh(true, true, 100u, 100u + param::IMU_STALE_MS), "IMU stale at IMU_STALE_MS");
-  const uint32_t ti = 0xFFFFFF60u;
-  CHECK(imuSampleFresh(true, true, ti, ti + param::IMU_STALE_MS - 1u), "IMU wraparound fresh check failed");
-  CHECK(!imuSampleFresh(true, true, ti, ti + param::IMU_STALE_MS), "IMU wraparound stale check failed");
+  constexpr uint32_t kImuS = param::IMU_STALE_MS;
+  constexpr uint32_t ti = 0xFFFFFFFFu - kImuS / 2u;  // ti + kImuS wraps; ti does not
+  static_assert(static_cast<uint32_t>(ti + kImuS) < ti, "IMU wrap probe must straddle 2^32");
+  CHECK(imuSampleFresh(true, true, ti, ti), "IMU age 0 before wrap must be fresh");
+  CHECK(imuSampleFresh(true, true, ti, ti + 1u), "IMU age 1 before wrap must be fresh");
+  CHECK(imuSampleFresh(true, true, ti, ti + kImuS - 1u), "IMU wraparound fresh check failed");
+  CHECK(!imuSampleFresh(true, true, ti, ti + kImuS), "IMU wraparound stale check failed");
+  constexpr uint32_t tb_imu = 0xFFFFFFFFu - kImuS - 10u;
+  CHECK(!imuSampleFresh(true, true, tb_imu, tb_imu + 2u * kImuS), "hung IMU must stay stale across 2^32 wrap");
+
+  // OPUS-R12-3: Host-test ImuFreshness tracker (onPoll(false, ...) must NEVER refresh timestamp).
+  ImuFreshness track;
+  CHECK(!track.fresh(true, 100u), "unseen ImuFreshness must not be fresh");
+  track.onPoll(false, 100u);
+  CHECK(!track.fresh(true, 100u), "failed poll must not mark IMU seen");
+  track.onPoll(true, 500u);
+  for (uint32_t k = 1u; k < kImuS; ++k) {
+    track.onPoll(false, 500u + k);
+    CHECK(track.fresh(true, 500u + k), "ImuFreshness should remain fresh before IMU_STALE_MS");
+  }
+  track.onPoll(false, 500u + kImuS);
+  CHECK(!track.fresh(true, 500u + kImuS), "OPUS-R12-3: failed polls must never refresh ImuFreshness past IMU_STALE_MS");
+  CHECK(!track.fresh(false, 500u), "ImuFreshness must be false when !ready");
 
   // Chained: sample at t_s, then stale at t_s + IMU_STALE_MS -> kStatusImuStale + null attitude + ImuStale arm refusal.
   const uint32_t t_s = 1000u;
@@ -4930,20 +5001,22 @@ int main() {
     js = Telemetry.decode(p_stale[0]).to_json()
     assert js["imu_ok"] is False and js["roll"] is None and js["pitch"] is None and js["range_mm"] == 0, js
 
-    # OPUS-R10-1 & OPUS-R11-1: Pin exact single calls in main.cpp and forbid any inline bypass.
+    # OPUS-R10-1, OPUS-R11-1, OPUS-R12-3: Pin exact single calls in main.cpp and forbid any inline bypass.
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
-    assert (
-        "bool imuFresh(uint32_t now_ms) { return dog1::imuSampleFresh(gImuReady, gImuSeen, gImuMs, now_ms); }"
-        in main_src
-    ), "OPUS-R11-1: main.cpp::imuFresh must delegate directly to dog1::imuSampleFresh"
+    poll_imu = main_src.split("void pollImu", 1)[1].split("\n}\n", 1)[0]
+    assert "const bool ok = gImuReady && dog1::imuhw::poll(roll, pitch);" in poll_imu, poll_imu
+    assert "gImuTrack.onPoll(ok, now_ms);" in poll_imu, poll_imu
+    assert "bool imuFresh(uint32_t now_ms) { return gImuTrack.fresh(gImuReady, now_ms); }" in main_src, main_src
+    sense_tick = main_src.split("void senseTick", 1)[1].split("\n}\n", 1)[0]
+    assert "gBalance.update(kDt, imuFresh(now_ms), gRoll, gPitchUp);" in sense_tick, sense_tick
     send_tel = main_src.split("void sendTelemetry", 1)[1].split("\n}\n", 1)[0]
     assert "dog1::fillSensorTelemetry(t, status, imuFresh(now_ms), gRoll, gPitchUp, gObstacle, gRangeMm, now_ms);" in send_tel, send_tel
     for forbidden in ("t.status", "t.roll_mrad", "t.pitch_mrad", "t.range_mm", "kStatusImuStale"):
         assert forbidden not in send_tel, f"OPUS-R10-1: sendTelemetry must not bypass fillSensorTelemetry ({forbidden!r})"
 
-    # OPUS-R11-3: D32 documents joint-mode entry projection + operator warning.
-    d32 = (ROOT / "docs" / "decisions.md").read_text().split("## D32.", 1)[1].split("## D33.", 1)[0]
-    assert "projects that" in d32 and "warning" in d32 and "nearest allowed pose" in d32, d32
+    # OPUS-R11-3 & OPUS-R12-1: D32 documents both D44-armable projection and D44 pose-fault warnings.
+    d32 = " ".join((ROOT / "docs" / "decisions.md").read_text().split("## D32.", 1)[1].split("## D33.", 1)[0].split())
+    assert "projects that" in d32 and "nearest allowed pose" in d32 and "D44" in d32 and "pose" in d32, d32
 
 
 def test_app_joint_quantization_and_projection_match_cpp_guard_across_slider_grid():
@@ -4963,11 +5036,19 @@ def test_app_joint_quantization_and_projection_match_cpp_guard_across_slider_gri
     assert node is not None, "node required for JS/C++ quantization parity test"
     script = (
         f"import {{ readFileSync }} from 'node:fs';"
-        f"import {{ jointPoseAllowed, quantizeAllowedLegPose, clampLegPoseToAllowed }} from '{(ROOT / 'app/src/protocol.js').as_uri()}';"
+        f"import {{ armPoseAllowed, jointPoseAllowed, quantizeAllowedLegPose, clampLegPoseToAllowed }} from '{(ROOT / 'app/src/protocol.js').as_uri()}';"
         f"const L = JSON.parse(readFileSync('{ROOT / 'app/src/limits.json'}', 'utf8'));"
         "const rad = (d) => d * Math.PI / 180;"
-        "const out = { grid: [], clamped: [] };"
+        "const out = { grid: [], clamped: [], armGrid: [] };"
         "for (const end of ['front', 'rear']) {"
+        "  for (const ab of [-35, -33.3, -30, 0, 30, 33.3, 35]) {"
+        "    for (let qa = -68; qa <= 68; qa += 8) {"
+        "      for (let qb = -68; qb <= 68; qb += 8) {"
+        "        const q = [rad(ab), rad(qa), rad(qb)];"
+        "        out.armGrid.push([end, q, armPoseAllowed(L, end, q)]);"
+        "      }"
+        "    }"
+        "  }"
         "  for (const ab of [-30, 0, 30]) {"
         "    for (let qa = -60; qa <= 60; qa += 0.5) {"
         "      for (let qb = -60; qb <= 60; qb += 0.5) {"
@@ -4990,6 +5071,10 @@ def test_app_joint_quantization_and_projection_match_cpp_guard_across_slider_gri
     res = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
     data = json.loads(res.stdout)
     assert len(data["grid"]) > 500
+    assert len(data["armGrid"]) > 4000
+    for end, q, js_arm_ok in data["armGrid"]:
+        leg = 0 if end == "front" else 2
+        assert js_arm_ok is bool(fw.arm_pose_allowed(leg, q)), (end, q, js_arm_ok)
     for end, sq in data["grid"] + data["clamped"]:
         leg = 0 if end == "front" else 2
         cmd = command_from_json({"type": "command", "gait": "joint", "joints": sq + [0.0] * 9}, seq=1)

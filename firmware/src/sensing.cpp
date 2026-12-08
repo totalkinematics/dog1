@@ -74,6 +74,16 @@ bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms) {
   return ready && seen && (now_ms - last_ms) < param::IMU_STALE_MS;
 }
 
+void ImuFreshness::onPoll(bool ok, uint32_t now_ms) {
+  if (!ok) return;
+  last_ms_ = now_ms;
+  seen_ = true;
+}
+
+bool ImuFreshness::fresh(bool ready, uint32_t now_ms) const {
+  return imuSampleFresh(ready, seen_, last_ms_, now_ms);
+}
+
 float jointTorqueFromIq(float iq_a) {
   if (!(iq_a - iq_a == 0.0f)) return 0.0f;  // NaN or infinite: no torque, no contact (dog1-code-5 R3)
   // Through the rope at its efficiency, as the driver gains and D39 count it (Neon review 2026-12-02, M24).

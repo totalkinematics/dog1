@@ -2,8 +2,8 @@
 // and gamepad driving, per-joint sliders, live camera and telemetry.
 import {
   ArmSequencer, DEG_PER_RAD, JOINTS, LEGS, MODIFIER_KEYS, applyDriveKeyDown, applyDriveKeyUp,
-  buildCommand, clampLegPoseToAllowed, driveFromGamepad, driveFromKeys, gamepadActive,
-  isModifierEvent, jointPoseAllowed, legEnd, quantizeAllowedLegPose,
+  armPoseAllowed, buildCommand, clampLegPoseToAllowed, driveFromGamepad, driveFromKeys,
+  gamepadActive, isModifierEvent, jointPoseAllowed, legEnd, quantizeAllowedLegPose,
 } from "./protocol.js";
 import { RobotLink } from "./robot.js";
 
@@ -33,6 +33,7 @@ const state = {
   joints: new Array(12).fill(0),
   sentJoints: new Array(12).fill(0),
   blocked: [false, false, false, false],
+  entryWarn: [false, false, false, false],
   clearFault: 0,
   allowDisarmSend: false,  // stays false on connect until telemetry shows idle/fault or operator Disarms (NEON-R5-1)
   token: "",  // the Pi's access token, from ?token= (D41)
@@ -99,6 +100,7 @@ function connect() {
   state.joints.fill(0);
   state.sentJoints.fill(0);
   state.blocked.fill(false);
+  state.entryWarn.fill(false);
   for (let i = 0; i < state.joints.length; i += 1) showJoint(i);
   for (const leg of LEGS) $(`leg-${leg}-warn`).textContent = "";
   $("telemetry").replaceChildren();  // no readings from the last link left on screen without a STALE mark
@@ -240,6 +242,7 @@ function renderTelemetry() {
       }
     });
     row(dl, "Joints (deg: ab/ad, A, B)", table);
+    refreshEntryWarnings(t.joints);
   }
   $("telemetry").replaceChildren(dl);
 }
@@ -301,7 +304,28 @@ function checkLeg(l) {
     for (let k = 0; k < 3; k++) state.sentJoints[3 * l + k] = safe[k];
   }
   state.blocked[l] = !ok;
+  state.entryWarn[l] = false;
   $(`leg-${LEGS[l]}-warn`).textContent = ok ? "" : "outside the joint limits: holding the last allowed pose";
+}
+
+function entryWarningForPose(l, raw) {
+  if (jointPoseAllowed(state.limits, legEnd(l), raw)) return "";
+  if (armPoseAllowed(state.limits, legEnd(l), raw)) {
+    return "reading outside the joint limits: arming moves it to the nearest allowed pose";
+  }
+  return "reading far outside the joint limits: arming will fault (pose); move the leg back by hand (D44)";
+}
+
+function refreshEntryWarnings(joints) {
+  if (state.gait !== "joint" || !Array.isArray(joints) || joints.length < 12) return;
+  for (let l = 0; l < LEGS.length; l += 1) {
+    if (!state.entryWarn[l] || state.blocked[l]) continue;
+    const raw = joints.slice(3 * l, 3 * l + 3);
+    if (!raw.every(Number.isFinite)) continue;
+    const msg = entryWarningForPose(l, raw);
+    state.entryWarn[l] = Boolean(msg);
+    $(`leg-${LEGS[l]}-warn`).textContent = msg;
+  }
 }
 
 function loadJointsFromTelemetry() {
@@ -309,7 +333,6 @@ function loadJointsFromTelemetry() {
   if (!t || !Array.isArray(t.joints)) return;
   for (let l = 0; l < LEGS.length; l += 1) {
     const raw = t.joints.slice(3 * l, 3 * l + 3);
-    const inLimits = jointPoseAllowed(state.limits, legEnd(l), raw);
     const safe = clampLegPoseToAllowed(state.limits, legEnd(l), raw);
     for (let k = 0; k < 3; k += 1) {
       const i = 3 * l + k;
@@ -318,10 +341,9 @@ function loadJointsFromTelemetry() {
       showJoint(i);
     }
     checkLeg(l);
-    if (!inLimits) {
-      $(`leg-${LEGS[l]}-warn`).textContent =
-        "reading outside the joint limits: arming moves it to the nearest allowed pose";
-    }
+    const msg = entryWarningForPose(l, raw);
+    state.entryWarn[l] = Boolean(msg);
+    if (msg) $(`leg-${LEGS[l]}-warn`).textContent = msg;
   }
 }
 
@@ -355,7 +377,13 @@ function setGait(g) {
   if (g === "joint" && !freshJoints()) g = state.gait === "joint" ? "stand" : state.gait;
   state.gait = g;
   $("gait").value = g;
-  if (g === "joint") loadJointsFromTelemetry();
+  if (g === "joint") {
+    loadJointsFromTelemetry();
+  } else {
+    state.entryWarn.fill(false);
+    state.blocked.fill(false);
+    for (const leg of LEGS) $(`leg-${leg}-warn`).textContent = "";
+  }
   setJointsEnabled(g === "joint");
 }
 

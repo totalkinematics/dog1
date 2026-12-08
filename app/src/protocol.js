@@ -49,6 +49,25 @@ export function mradPoseAllowedF32(limits, end, mAb, mA, mB) {
     : direction <= Math.fround(limits.toward_centre_max_deg);
 }
 
+// Exact IEEE-754 float32 mirror of firmware/src/joints.cpp::armPoseAllowed (D44, OPUS-R12-1).
+export function armPoseAllowed(limits, end, q) {
+  if (!Array.isArray(q) || q.length !== 3 || !q.every(Number.isFinite)) return false;
+  const s = Math.fround(limits.arm_pose_scale);
+  const ab = Math.fround(Math.fround(s * Math.fround(q[0])) / K_DEG_F32);
+  const qa = Math.fround(Math.fround(s * Math.fround(q[1])) / K_DEG_F32);
+  const qb = Math.fround(Math.fround(s * Math.fround(q[2])) / K_DEG_F32);
+  const spread = Math.fround(Math.fround(Math.fround(2.0 * Math.fround(limits.zero_half_deg)) + qa) - qb);
+  const direction = Math.fround(0.5 * Math.fround(qa + qb));
+  if (!(Math.abs(ab) <= Math.fround(limits.abad_range_deg))) return false;
+  if (!(Math.abs(qa) <= Math.fround(limits.joint_a_range_deg))) return false;
+  if (!(Math.abs(qb) <= Math.fround(limits.joint_b_range_deg))) return false;
+  if (!(spread >= Math.fround(limits.spread_min_deg) && spread <= Math.fround(limits.spread_max_deg))) return false;
+  if (!(Math.abs(direction) <= Math.fround(limits.direction_max_deg))) return false;
+  return end === "front"
+    ? direction >= -Math.fround(limits.toward_centre_max_deg)
+    : direction <= Math.fround(limits.toward_centre_max_deg);
+}
+
 function projectLegDeg(limits, end, abDeg, qaDeg, qbDeg) {
   const ab = clamp(finite(abDeg), -limits.abad_range_deg, limits.abad_range_deg);
   let qa = finite(qaDeg);

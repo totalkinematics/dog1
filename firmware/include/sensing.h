@@ -60,6 +60,17 @@ uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_
 // IMU freshness predicate (D45 / C31 / OPUS-R11-1): uint32 wrap-safe and host-tested.
 bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms);
 
+// Host-tested IMU sample timestamp tracker (OPUS-R12-3): stamps last_ms_ only on a successful poll.
+class ImuFreshness {
+ public:
+  void onPoll(bool ok, uint32_t now_ms);
+  bool fresh(bool ready, uint32_t now_ms) const;
+
+ private:
+  uint32_t last_ms_ = 0;
+  bool seen_ = false;
+};
+
 // Populate IMU stale status bit, roll/pitch mrad, and range_mm on Telemetry (NEON-R9-1, OPUS-R10-1).
 // Inline header helper so sensing.cpp stays link-independent of link.cpp for standalone ToF tests
 // while main.cpp::sendTelemetry() routes all sensor telemetry through one host-tested call.
