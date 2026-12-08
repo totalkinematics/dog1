@@ -5,7 +5,7 @@ Client -> robot, on /control:
     {"type": "command", "enable": bool, "clear_fault": bool, "resume": bool,
      "gait": "stand" | "trot" | "joint", "vx": mm/s, "vy": mm/s, "wz": rad/s,
      "joints": [12 joint targets in rad, CAN node order FL ab A B, FR, BL, BR]}
-Robot -> client: {"type": "hello", "robot": "dog1", "source": ..., "driver": bool}
+Robot -> client: {"type": "hello", "robot": "dog1", "source": ..., "driver": bool, "has_driver": bool, "video": bool}
 then Telemetry.to_json() messages. Missing fields take their defaults.
 """
 

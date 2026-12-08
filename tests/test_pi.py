@@ -639,10 +639,11 @@ def test_r16_protocol_strict_bool_flags_and_server_hardening():
     asyncio.run(body())
 
 
-def test_r17_pi_bridge_startup_cleanup_keepalive_demoted_and_serial_hardening(monkeypatch):
-    """Council R17 (NEON-R16-5, PI-MAJ-1, PI-MIN-3, PI-MIN-4):
-    (1) __main__.amain() cleans up serial fd, server, and camera source on bind failure, camera
-        startup failure, and normal shutdown (no leaked fd or unstopped Picamera2).
+def test_r17_pi_bridge_startup_cleanup_keepalive_demoted_and_serial_hardening(monkeypatch, caplog):
+    """Council R17 + R22 (NEON-R16-5, PI-MAJ-1, PI-MIN-3, PI-MIN-4, OPUS-R21-1):
+    (1) __main__.amain() cleans up serial fd on bind failure, degrades gracefully on camera startup
+        failure (keeping /control serving telemetry & disarm with video=False), and cleans up server
+        & serial fd on shutdown without calling stop() on an unstarted source.
     (2) WRITE_BUFFER_MAX == 16 KiB (< websockets' 32 KiB write_limit) and default keepalive
         (ping_interval=5, ping_timeout=5, close_timeout=2) reap a vanished non-reading driver
         even under continuous telemetry flood.
@@ -757,10 +758,24 @@ def test_r17_pi_bridge_startup_cleanup_keepalive_demoted_and_serial_hardening(mo
             os.close(m1)
             os.close(s1)
 
-        # (1b) NEON-R16-5: source.start() failure closes server AND serial fd cleanly
+        # (1b) OPUS-R21-1 (replaces NEON-R16-5 fail-exit): source.start() failure degrades gracefully —
+        # logs a warning, keeps /control serving telemetry & commands (including Disarm) with video=False
+        # in hello, closes /video cleanly with camera-unavailable status, and still cleans up server &
+        # serial fd on shutdown without calling stop() on the unstarted source.
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import ConnectionClosed
+
         m2, s2 = os.openpty()
         tty.setraw(s2)
+        os.set_blocking(m2, False)
         opened_fds.clear()
+        started_servers = []
+        real_start_server = pi_main.start_server
+
+        async def spy_start_server(*a, **kw):
+            srv_obj = await real_start_server(*a, **kw)
+            started_servers.append(srv_obj)
+            return srv_obj
 
         class FailingSource:
             def __init__(self, *args):
@@ -773,18 +788,66 @@ def test_r17_pi_bridge_startup_cleanup_keepalive_demoted_and_serial_hardening(mo
                 events.append("unexpected_stop")
 
         monkeypatch.setattr(pi_main, "SyntheticSource", FailingSource)
+        monkeypatch.setattr(pi_main, "start_server", spy_start_server)
+        task2 = None
         try:
             args2 = pi_main.parse([
                 "--source", "synthetic", "--serial", os.ttyname(s2),
                 "--host", "127.0.0.1", "--port", "0",
             ])
-            with pytest.raises(RuntimeError, match="camera missing"):
-                await pi_main.amain(args2)
+            task2 = asyncio.create_task(pi_main.amain(args2))
+            deadline = time.monotonic() + 2.0
+            while not started_servers and not task2.done() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            assert not task2.done(), f"OPUS-R21-1: amain() exited on camera failure: {task2.exception()!r}"
+            assert started_servers, "server never bound"
+            port2 = started_servers[0].sockets[0].getsockname()[1]
+            # Give amain() a turn past source.start() to confirm it stays alive serving /control.
+            await asyncio.sleep(0.05)
+            assert not task2.done(), f"OPUS-R21-1: amain() exited after source.start() failure: {task2.exception()!r}"
+            assert any(
+                "camera failed to start" in rec.getMessage() and "camera missing" in rec.getMessage()
+                for rec in caplog.records
+            ), [rec.getMessage() for rec in caplog.records]
+
+            # /control must stay fully operational: hello reports driver=True & video=False,
+            # commands (including Disarm) reach the serial pty, and telemetry returns to clients.
+            async with connect(f"ws://127.0.0.1:{port2}/control") as ctrl_ws:
+                hello = json.loads(await asyncio.wait_for(ctrl_ws.recv(), 2.0))
+                assert hello["type"] == "hello" and hello["driver"] is True, hello
+                assert hello.get("video") is False, f"expected video=False in hello: {hello}"
+                await ctrl_ws.send(json.dumps({"type": "command", "enable": False, "gait": "stand"}))
+                await asyncio.sleep(0.05)
+                raw_cmd = os.read(m2, 4096)
+                cmds = [Command.decode(p) for p in SlipDecoder().feed(raw_cmd)]
+                assert len(cmds) == 1 and cmds[0] is not None and (cmds[0].flags & 1) == 0, cmds
+                os.write(m2, Telemetry(7, 1, 0, 0, 1, 0x01, 0, 0, 650, tuple(0 for _ in range(12))).encode())
+                tel = json.loads(await asyncio.wait_for(ctrl_ws.recv(), 2.0))
+                assert tel["type"] == "telemetry" and tel["mode"] == "active" and tel["range_mm"] == 650
+
+            # /video closes cleanly with camera-unavailable status instead of crashing or hanging.
+            async with connect(f"ws://127.0.0.1:{port2}/video") as vid_ws:
+                with pytest.raises(ConnectionClosed) as exc_info:
+                    await asyncio.wait_for(vid_ws.recv(), 2.0)
+                assert exc_info.value.rcvd is not None
+                assert exc_info.value.rcvd.code == 1011
+                assert "camera" in exc_info.value.rcvd.reason.lower()
+
+            # Clean shutdown still closes the server & serial fd and never calls stop() on unstarted source.
+            task2.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task2
             assert len(opened_fds) == 1
             with pytest.raises(OSError):
-                os.fstat(opened_fds[0])  # serial fd closed on camera failure
+                os.fstat(opened_fds[0])  # serial fd closed on shutdown
             assert "unexpected_stop" not in events
         finally:
+            if task2 is not None and not task2.done():
+                task2.cancel()
+                try:
+                    await task2
+                except BaseException:
+                    pass
             os.close(m2)
             os.close(s2)
 
@@ -892,7 +955,10 @@ def test_r17_pi_bridge_startup_cleanup_keepalive_demoted_and_serial_hardening(mo
             sa.close()
             sb.close()
 
-    asyncio.run(body())
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="dog1_pi"):
+        asyncio.run(body())
 
 
 def test_bridge_detach_closes_owned_and_reopened_fds_without_closing_borrowed_fds():

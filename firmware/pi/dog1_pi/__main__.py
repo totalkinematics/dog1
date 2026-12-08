@@ -50,7 +50,7 @@ async def amain(args: argparse.Namespace) -> None:
     loop = asyncio.get_running_loop()
     frames = LatestFrame(loop)
     cls = PiCameraSource if args.source == "pi" else SyntheticSource
-    source = cls(frames.publish, args.width, args.height, args.fps)
+    source = None
     fd = None
     reopen = None
     bridge = None
@@ -65,12 +65,21 @@ async def amain(args: argparse.Namespace) -> None:
             def reopen() -> int:  # after the link is lost (a USB lead out, a Teensy reset)
                 return open_serial(find_uart3() if args.serial == "auto" else args.serial, config.LINK_BAUD)
 
-        bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source}, token, reopen=reopen)
+        bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source, "video": False}, token, reopen=reopen)
         server = await start_server(bridge, args.host, args.port)
-        source.start()
-        source_started = True
-        log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
-                 args.host, args.port, args.width, args.height, args.fps)
+        try:
+            source = cls(frames.publish, args.width, args.height, args.fps)
+            source.start()
+            source_started = True
+            bridge.info["video"] = True
+        except Exception as exc:
+            # Degrade gracefully when the camera fails to start so /control, telemetry, and Disarm stay up (OPUS-R21-1).
+            log.warning("camera failed to start (%s); serving /control without video", exc)
+        if source_started:
+            log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
+                     args.host, args.port, args.width, args.height, args.fps)
+        else:
+            log.info("serving ws://%s:%d/control only (camera unavailable)", args.host, args.port)
         await asyncio.Future()
     finally:
         if server is not None:
@@ -83,7 +92,7 @@ async def amain(args: argparse.Namespace) -> None:
                 os.close(fd)
             except OSError:
                 pass
-        if source_started:
+        if source_started and source is not None:
             source.stop()
 
 

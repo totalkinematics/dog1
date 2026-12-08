@@ -12,6 +12,8 @@ let nextTimerId = 1;
 const intervals = new Map();
 const fakeSockets = [];
 const sentControl = [];
+let padRaf = null;
+let fakeDoc = null;
 
 class FakeNode extends EventTarget {
   constructor(tagName = "DIV", id = "") {
@@ -22,10 +24,26 @@ class FakeNode extends EventTarget {
     this.value = "";
     this.textContent = "";
     this.className = "";
-    this.disabled = false;
+    this._disabled = false;
     this.children = [];
     this.attrs = {};
     if (id) this.id = id;
+  }
+  get disabled() { return this._disabled; }
+  set disabled(v) {
+    this._disabled = Boolean(v);
+    if (this._disabled && fakeDoc && fakeDoc.activeElement === this) {
+      fakeDoc.activeElement = fakeDoc.body;
+    }
+  }
+  focus() {
+    if (this.disabled || !fakeDoc) return;
+    fakeDoc.activeElement = this;
+  }
+  blur() {
+    if (fakeDoc && fakeDoc.activeElement === this) {
+      fakeDoc.activeElement = fakeDoc.body;
+    }
   }
   get id() { return this._id; }
   set id(v) {
@@ -58,6 +76,37 @@ class FakeNode extends EventTarget {
     if (this.disabled) return;
     this.dispatchEvent(new Event("click"));
   }
+}
+
+// Simulates a real Chromium mouse click: focuses the button, then dispatches click with detail=1.
+function pointerClick(node) {
+  if (node.disabled) return;
+  node.focus();
+  const ev = new Event("click", { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, "detail", { value: 1 });
+  node.dispatchEvent(ev);
+}
+
+function dispatchKey(key, code, target = fakeDoc.activeElement, extra = {}) {
+  const ev = new Event("keydown", { cancelable: true });
+  Object.defineProperties(ev, {
+    key: { value: key },
+    code: { value: code },
+    repeat: { value: Boolean(extra.repeat) },
+    target: { value: target },
+    ctrlKey: { value: Boolean(extra.ctrlKey) },
+    metaKey: { value: Boolean(extra.metaKey) },
+    altKey: { value: Boolean(extra.altKey) },
+  });
+  globalThis.window.dispatchEvent(ev);
+  return ev;
+}
+
+function pollPad() {
+  assert.equal(typeof padRaf, "function", "pollGamepad rAF callback was not scheduled");
+  const fn = padRaf;
+  padRaf = null;
+  fn();
 }
 
 class FakeWS extends EventTarget {
@@ -162,8 +211,10 @@ before(async () => {
   doc.hidden = false;
   doc.body = body;
   doc.documentElement = docEl;
+  doc.activeElement = body;
   doc.getElementById = (id) => elements.get(id) ?? null;
   doc.createElement = (tag) => new FakeNode(tag);
+  fakeDoc = doc;
 
   for (const [id, tag] of [
     ["robot-url", "input"],
@@ -203,7 +254,9 @@ before(async () => {
   });
   Object.defineProperty(globalThis, "WebSocket", { configurable: true, writable: true, value: FakeWS });
   Object.defineProperty(globalThis, "Node", { configurable: true, writable: true, value: FakeNode });
-  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: () => 0 });
+  Object.defineProperty(globalThis, "requestAnimationFrame", {
+    configurable: true, writable: true, value: (fn) => { padRaf = fn; return 1; },
+  });
   Object.defineProperty(globalThis, "setInterval", {
     configurable: true,
     writable: true,
@@ -974,4 +1027,240 @@ test("OPUS-R18-1 (J3): window blur drops held drive keys while document remains 
   assert.equal(sentControl.length, 2);
   assert.ok(sentControl.every((c) => c.vx === 0 && c.vy === 0 && c.wz === 0),
     `OPUS-R18-1: commands after window blur kept nonzero velocity: ${JSON.stringify(sentControl)}`);
+});
+
+test("OPUS-R21-1: hello{video:false} reports no video / camera unavailable while control works normally", () => {
+  nowMs = 25000;
+  sentControl.length = 0;
+  el("connect").dispatchEvent(new Event("click"));
+  const ws = latestControlWS();
+  const vidWs = fakeSockets[fakeSockets.length - 1];
+  ws.readyState = FakeWS.OPEN;
+  vidWs.readyState = FakeWS.OPEN;
+  ws.dispatchEvent(new Event("open"));
+  vidWs.dispatchEvent(new Event("open"));
+  ws.dispatchEvent(new MessageEvent("message", {
+    data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "pi", video: false }),
+  }));
+  assert.equal(el("link-status").textContent, "driving (pi), no video");
+  window.dog1.state.frames = 0;
+  runIntervals(1000);
+  assert.match(el("video-status").textContent, /camera unavailable/i);
+});
+
+test("OPUS-R21-2: double Arm press in telemetry-lag window does not drop enable, and Disarm->Arm waits for idle", () => {
+  nowMs = 26000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  sentControl.length = 0;
+
+  // First Arm click, then 3 command ticks -> [false, false, true], arm.state === "on", telemetry still "idle".
+  el("arm").click();
+  tickCommands(3);
+  assert.equal(window.dog1.arm.state, "on");
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  assert.equal(el("arm").disabled, true, "OPUS-R21-2: Arm button must disable while arming/armed in idle");
+
+  // Second Arm attempt before first "active" telemetry arrives (via click, direct dispatch, and Enter):
+  // must NOT reset ArmSequencer or emit enable:false.
+  el("arm").dispatchEvent(new Event("click"));
+  dispatchBodyEnter();
+  tickCommands(2);
+  assert.equal(window.dog1.arm.state, "on");
+  assert.deepEqual(
+    sentControl.map((c) => c.enable),
+    [false, false, true, true, true],
+    `OPUS-R21-2: second Arm press dropped enable: ${JSON.stringify(sentControl.map((c) => c.enable))}`,
+  );
+
+  // Active telemetry arrives -> stays armed, Arm stays disabled while active.
+  sendTelemetry(ws, "active");
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(el("arm").disabled, true, "Arm button must remain disabled while active and armed");
+
+  // Disarm -> Arm race before "idle" telemetry arrives (OPUS-R21-2):
+  // Disarm sends enable:false immediately and locks Arm until idle confirms (no stale "resuming").
+  sentControl.length = 0;
+  el("disarm").click();
+  assert.equal(window.dog1.arm.state, "off");
+  assert.equal(window.dog1.state.localDisarmPending, true);
+  assert.equal(el("arm").disabled, true, "Arm must wait for idle confirmation after local Disarm");
+  assert.equal(sentControl.length, 1);
+  assert.equal(sentControl[0].enable, false);
+  el("arm").dispatchEvent(new Event("click"));
+  dispatchBodyEnter();
+  assert.equal(window.dog1.arm.state, "off", "Arm before idle telemetry must not enter stale resuming");
+
+  // Once "idle" telemetry arrives, Arm re-enables and emits a fresh rising edge.
+  sentControl.length = 0;
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.state.localDisarmPending, false);
+  assert.equal(el("arm").disabled, false);
+  el("arm").click();
+  tickCommands(3);
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+
+  // Holding re-enables Arm so operator can resume cleanly without dropping enable.
+  sendTelemetry(ws, "holding");
+  assert.equal(el("arm").disabled, false, "Arm must re-enable in Holding");
+  sentControl.length = 0;
+  el("arm").click();
+  tickCommands(5);
+  assert.ok(sentControl.every((c) => c.enable === true));
+  assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true, false]);
+});
+
+test("OPUS-R21-3: pointer clicks and gait picker blur focus so Space stands and drive keys work, while keyboard focus on Disarm still works", () => {
+  nowMs = 28000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  fakeDoc.activeElement = fakeDoc.body;
+
+  // 1. Pointer-clicking Arm in idle blurs Arm so Space stands even if robot later enters Holding.
+  pointerClick(el("arm"));
+  assert.equal(fakeDoc.activeElement, fakeDoc.body, "OPUS-R21-3: pointer click on Arm must blur it");
+  tickCommands(3);
+  sendTelemetry(ws, "active");
+
+  // 2. Picking Trot from the gait <select> blurs #gait so W/A/S/D and Space immediately work.
+  el("gait").focus();
+  assert.equal(fakeDoc.activeElement, el("gait"));
+  el("gait").value = "trot";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(window.dog1.state.gait, "trot");
+  assert.equal(fakeDoc.activeElement, fakeDoc.body, "OPUS-R21-3: gait change must blur #gait");
+
+  const wEv = dispatchKey("w", "KeyW");
+  assert.equal(wEv.defaultPrevented, true, "KeyW after gait pick must be handled as drive key");
+  assert.equal(window.dog1.state.keys.has("w"), true);
+  assert.ok(window.dog1.drive().vx > 0);
+  globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+  assert.equal(window.dog1.state.keys.size, 0);
+
+  // 3. Robot enters Holding while trotting; Space must stand (NOT resume trot via focused Arm!).
+  sendTelemetry(ws, "holding");
+  sentControl.length = 0;
+  const spEv = dispatchKey(" ", "Space");
+  assert.equal(spEv.defaultPrevented, true, "Space after pointer-clicked Arm must preventDefault and stand");
+  assert.equal(window.dog1.state.gait, "stand", "Space must switch gait to stand");
+  assert.equal(window.dog1.arm.state, "on", "Space must not start a Holding resume edge");
+  tickCommands(3);
+  assert.ok(sentControl.every((c) => c.resume === false && c.gait === "stand"),
+    `Space in Holding produced resume edge: ${JSON.stringify(sentControl)}`);
+
+  // 4. Even when pointer-clicking Arm in Holding fails the neutral check (W held), Arm still blurs
+  // so releasing W and pressing Space stands without resuming.
+  el("gait").value = "trot";
+  el("gait").dispatchEvent(new Event("change"));
+  window.dog1.state.keys.add("w");
+  pointerClick(el("arm"));
+  assert.equal(fakeDoc.activeElement, fakeDoc.body, "blocked pointer click on Arm must still blur it");
+  window.dog1.state.keys.clear();
+  const spEv2 = dispatchKey(" ", "Space");
+  assert.equal(spEv2.defaultPrevented, true);
+  assert.equal(window.dog1.state.gait, "stand");
+  assert.equal(window.dog1.arm.state, "on");
+
+  // 5. Pointer-clicking Disarm, Clear fault, and Connect also blur the button.
+  pointerClick(el("disarm"));
+  assert.equal(fakeDoc.activeElement, fakeDoc.body, "pointer click on Disarm must blur it");
+  sendTelemetry(ws, "fault");
+  pointerClick(el("clear-fault"));
+  assert.equal(fakeDoc.activeElement, fakeDoc.body, "pointer click on Clear fault must blur it");
+  pointerClick(el("connect"));
+  assert.equal(fakeDoc.activeElement, fakeDoc.body, "pointer click on Connect must blur it");
+
+  // 6. Keyboard-focused Disarm (Tab / .focus() with no pointer click) preserves C30: Space activates Disarm.
+  const ws2 = connectAsDriver();
+  sendTelemetry(ws2, "idle");
+  el("disarm").focus();
+  assert.equal(fakeDoc.activeElement, el("disarm"));
+  const kbSpace = dispatchKey(" ", "Space", el("disarm"));
+  assert.equal(kbSpace.defaultPrevented, false, "Space on keyboard-focused Disarm must let button activate (C30)");
+
+  // 7. Text input (#robot-url) still accepts typing Space/W while Escape still disarms.
+  el("robot-url").focus();
+  const urlSpace = dispatchKey(" ", "Space", el("robot-url"));
+  const urlW = dispatchKey("w", "KeyW", el("robot-url"));
+  assert.equal(urlSpace.defaultPrevented, false);
+  assert.equal(urlW.defaultPrevented, false);
+  assert.equal(window.dog1.state.keys.size, 0);
+  fakeDoc.activeElement = fakeDoc.body;
+});
+
+test("OPUS-R21-4: gamepad button held on initial connect, across dropout, or across pad switch requires release-before-press", () => {
+  nowMs = 30000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  const mkPad = (index, pressedBtns, id = "pad-a") => ({
+    index,
+    id,
+    connected: true,
+    axes: [0, 0, 0, 0],
+    buttons: pressedBtns.map((p) => ({ pressed: p })),
+  });
+  let currentPads = [];
+  globalThis.navigator.getGamepads = () => currentPads;
+  try {
+    // Ensure absent baseline.
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off");
+
+    // 1. Pad connects for the first time with A (btn 0) and Y (btn 3, trot) already held down:
+    // must latch prev and NOT arm or switch gait!
+    currentPads = [mkPad(0, [true, false, false, true])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "OPUS-R21-4: initial connect with A held must not arm");
+    assert.equal(window.dog1.state.gait, "stand", "OPUS-R21-4: initial connect with Y held must not trot");
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off");
+
+    // 2. Dropout during a command tick (readPad() sees no pad) followed by pad returning with A still held:
+    currentPads = [];
+    tickCommands(1);  // calls readPad() while pad is absent
+    currentPads = [mkPad(0, [true, false, false, true])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "OPUS-R21-4: held A across command-tick dropout must not arm");
+    assert.equal(window.dog1.state.gait, "stand");
+
+    // 3. Multi-frame Bluetooth dropout (pollPad sees no pad, then pad reconnects with A still held):
+    currentPads = [];
+    pollPad();
+    currentPads = [mkPad(0, [true, false, false, true])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "OPUS-R21-4: held A across rAF dropout must not arm");
+    assert.equal(window.dog1.state.gait, "stand");
+
+    // 4. Release A and Y, then press A -> cleanly arms!
+    currentPads = [mkPad(0, [false, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off");
+    currentPads = [mkPad(0, [true, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "arming", "fresh A press after release must arm");
+
+    // 5. Disarm cleanly, then verify a second pad appearing ahead with A already held does not arm.
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+    currentPads = [mkPad(1, [false, false, false, false], "pad-b")];
+    pollPad();
+    currentPads = [mkPad(0, [true, false, false, false], "pad-a"), mkPad(1, [false, false, false, false], "pad-b")];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "OPUS-R21-4: second pad appearing first with A held must not arm");
+
+    // 6. Tab hidden -> visible with A held must also latch and never arm.
+    currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
+    pollPad();
+    fakeDoc.hidden = true;
+    pollPad();
+    fakeDoc.hidden = false;
+    currentPads = [mkPad(0, [true, false, false, false], "pad-a")];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "OPUS-R21-4: held A across hidden tab must not arm");
+  } finally {
+    fakeDoc.hidden = false;
+    currentPads = [];
+    globalThis.navigator.getGamepads = () => [];
+    pollPad();
+  }
 });

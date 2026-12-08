@@ -361,18 +361,21 @@ export class ArmSequencer {
     this.count = 0;
     this.resumeHigh = 0;
   }
-  // mode is the robot's, from telemetry: with it active, pressing Arm again is a no-op, since a new edge
-  // would drop enable for two commands and the walking robot to Idle (Neon review 2026-12-02, minor).
-  // While an arm or resume sequence is already in flight, repeated calls are also a no-op (CARBON-R5-4).
+  // mode is the robot's, from telemetry:
+  // - While an arm or resume sequence is already in flight, repeated calls are a no-op (CARBON-R5-4).
+  // - From Holding (or when reconnecting with state "off" while the robot is still active), keep enable
+  //   true and emit a rising resume edge so closed-loop torque is never dropped (NEON-R5-1).
+  // - Once armed ("on"), Arm is idempotent: pressing Arm again while waiting for the first "active"
+  //   telemetry must NOT drop enable back to false (OPUS-R21-2); call disarm() first for a fresh edge.
   arm(mode) {
-    if (this.state === "arming" || this.state === "resuming") return;
-    if (mode === "active" && this.state !== "off") return;
+    if (mode === "fault" || this.state === "arming" || this.state === "resuming") return;
     if (mode === "holding" || (mode === "active" && this.state === "off")) {
       this.state = "resuming";
       this.count = this.low;
       this.resumeHigh = this.low;
       return;
     }
+    if (this.state !== "off") return;
     this.state = "arming";
     this.count = this.low;
     this.resumeHigh = 0;

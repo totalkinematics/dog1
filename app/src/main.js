@@ -30,6 +30,7 @@ const state = {
   speedFrac: 0.6,
   keys: new Set(),
   pad: { vx: 0, vy: 0, wz: 0, active: false },
+  padKey: null,
   padPrev: [],
   joints: new Array(12).fill(0),
   sentJoints: new Array(12).fill(0),
@@ -50,14 +51,17 @@ window.dog1 = { state, arm, drive: currentDrive };
 // on, and the last stick position was sent on. A hidden page drives nothing (Neon review 2026-12-02, M25).
 function readPad() {
   const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
-  const gp = pads.find((p) => p && p.connected);
+  const idx = pads.findIndex((p) => p && p.connected);
+  const gp = idx >= 0 ? pads[idx] : null;
   if (!gp) {
     state.pad = { ...NO_DRIVE };
-    state.padPrev = [];
+    state.padKey = null;  // do not clear padPrev; reconnect latches buttons (OPUS-R21-4)
     return null;
   }
+  const key = `${gp.index ?? idx}:${gp.id ?? ""}`;
+  if (state.padKey !== null && state.padKey !== key) state.padKey = null;
   state.pad = { ...driveFromGamepad(gp.axes, state.limits, state.speedFrac), active: gamepadActive(gp.axes) };
-  return gp;
+  return { gp, key };
 }
 
 function currentDrive() {
@@ -121,6 +125,9 @@ function connect() {
     if (e.detail.driver !== true) {
       arm.disarm();  // another client took over with a stop
       state.clearFault = 0;
+    }
+    if (e.detail.video === false && !state.frames) {
+      $("video-status").textContent = "no video (camera unavailable)";
     }
     updateActionButtons();
   });
@@ -187,7 +194,8 @@ function renderStatus(s) {
     pill.className = "pill warn";
   } else {
     const src = state.hello?.source ?? "robot";
-    pill.textContent = `driving (${src})${s.video ? "" : ", no video"}`;
+    const hasVideo = s.video && state.hello?.video !== false;
+    pill.textContent = `driving (${src})${hasVideo ? "" : ", no video"}`;
     pill.className = "pill ok";
   }
 }
@@ -423,9 +431,11 @@ function telemetryFresh() {
 }
 
 function canArm() {
-  return Boolean(
-    state.link?.connected && state.link?.driver && telemetryFresh() && ARMABLE_MODES.has(state.telemetry.mode),
-  );
+  if (!state.link?.connected || !state.link?.driver || !telemetryFresh() || state.localDisarmPending) return false;
+  const mode = state.telemetry.mode;
+  if (!ARMABLE_MODES.has(mode)) return false;
+  // Actionable only while disarmed, or when resuming from Holding (OPUS-R21-2).
+  return arm.state === "off" || (mode === "holding" && arm.state === "on");
 }
 
 function canClearFault() {
@@ -496,7 +506,13 @@ function armIfNeutral() {
   if (state.keys.size === 0 && !state.pad.active) {
     state.localDisarmPending = false;
     arm.arm(state.telemetry.mode);
+    updateActionButtons();
+    renderDriveReadout();
   }
+}
+
+function blurOnPointer(e) {
+  if (e && e.detail) e.currentTarget?.blur?.();
 }
 
 function dropDrive() {
@@ -537,13 +553,17 @@ function wireInput() {
   });
   window.addEventListener("blur", dropDrive);
   document.addEventListener("visibilitychange", () => { if (document.hidden) dropDrive(); });
-  $("connect").addEventListener("click", connect);
-  $("arm").addEventListener("click", armIfNeutral);
-  $("disarm").addEventListener("click", disarmNow);
-  $("clear-fault").addEventListener("click", () => {
+  $("connect").addEventListener("click", (e) => { blurOnPointer(e); connect(); });
+  $("arm").addEventListener("click", (e) => { blurOnPointer(e); armIfNeutral(); });
+  $("disarm").addEventListener("click", (e) => { blurOnPointer(e); disarmNow(); });
+  $("clear-fault").addEventListener("click", (e) => {
+    blurOnPointer(e);
     if (canClearFault()) state.clearFault = CLEAR_FAULT_CYCLES;
   });
-  $("gait").addEventListener("change", (e) => setGait(e.target.value));
+  $("gait").addEventListener("change", (e) => {
+    setGait(e.target.value);
+    e.target?.blur?.();
+  });
   $("speed").addEventListener("input", (e) => {
     state.speedFrac = Number(e.target.value);
     $("speed-value").textContent = `${Math.round(state.speedFrac * 100)}%`;
@@ -552,17 +572,25 @@ function wireInput() {
 }
 
 function pollGamepad() {
-  const gp = document.hidden ? null : readPad();
-  if (gp) {
-    const pressed = gp.buttons.map((b) => b.pressed);
-    const edge = (i) => pressed[i] && !state.padPrev[i];
-    if (edge(0)) armIfNeutral();
-    if (edge(1)) disarmNow();
-    if (edge(2)) setGait("stand");
-    if (edge(3)) setGait("trot");
-    state.padPrev = pressed;
+  const found = document.hidden ? null : readPad();
+  if (found) {
+    const pressed = Array.from(found.gp.buttons ?? [], (b) => Boolean(b?.pressed));
+    if (state.padKey !== found.key) {
+      // First appearance, reconnect after dropout, tab return, or pad switch: latch current buttons
+      // and require release-before-press so holding A never triggers a fresh Arm press (OPUS-R21-4).
+      state.padKey = found.key;
+      state.padPrev = pressed;
+    } else {
+      const edge = (i) => pressed[i] && !state.padPrev[i];
+      if (edge(0)) armIfNeutral();
+      if (edge(1)) disarmNow();
+      if (edge(2)) setGait("stand");
+      if (edge(3)) setGait("trot");
+      state.padPrev = pressed;
+    }
   } else {
-    state.pad = { vx: 0, vy: 0, wz: 0, active: false };
+    state.pad = { ...NO_DRIVE };
+    state.padKey = null;
   }
   requestAnimationFrame(pollGamepad);
 }
@@ -574,7 +602,7 @@ function everySecond() {
   framesAtLastTick = state.frames;
   $("video-status").textContent = state.frames
     ? `${state.frameSize[0]}x${state.frameSize[1]}, ${state.fps} fps, ${state.frames} frames`
-    : "no video";
+    : state.hello?.video === false ? "no video (camera unavailable)" : "no video";
 }
 
 function renderDriveReadout() {

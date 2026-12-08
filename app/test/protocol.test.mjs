@@ -88,10 +88,42 @@ test("arming produces a rising enable edge", () => {
   assert.deepEqual([a.next(), a.next()], [false, false]);
   a.arm();
   assert.deepEqual([a.next(), a.next(), a.next(), a.next()], [false, false, true, true]);
-  a.arm();  // re-arm from Holding needs a new edge
-  assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
+  a.arm();  // OPUS-R21-2: second Arm while already "on" is idempotent (must not drop enable)
+  assert.deepEqual([a.next(), a.next()], [true, true]);
   a.disarm();
   assert.equal(a.next(), false);
+  a.arm("idle");  // explicit Disarm resets cleanly for a fresh rising enable edge
+  assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
+});
+
+test("OPUS-R21-2: second Arm press in telemetry-lag window while mode is still idle never drops enable", () => {
+  const a = new ArmSequencer(2);
+  a.arm("idle");
+  // Two low cycles, then first enable:true transitions sequencer to "on" while telemetry still reports "idle".
+  const firstThree = [a.step(), a.step(), a.step()];
+  assert.deepEqual(firstThree.map((s) => s.enable), [false, false, true]);
+  assert.equal(a.state, "on");
+
+  // Pressing Arm again before the first "active" telemetry arrives must be a no-op (never re-edge enable off).
+  a.arm("idle");
+  assert.equal(a.state, "on");
+  const nextThree = [a.step(), a.step(), a.step()];
+  assert.deepEqual(nextThree.map((s) => s.enable), [true, true, true]);
+  assert.deepEqual(nextThree.map((s) => s.resume), [false, false, false]);
+
+  // Holding resume still works cleanly from "on" without dropping enable.
+  a.arm("holding");
+  assert.equal(a.state, "resuming");
+  const resumeSeq = Array.from({ length: 5 }, () => a.step());
+  assert.ok(resumeSeq.every((s) => s.enable === true));
+  assert.deepEqual(resumeSeq.map((s) => s.resume), [false, false, true, true, false]);
+
+  // Explicit disarm still disarms immediately and allows a fresh rising edge afterwards.
+  a.disarm();
+  assert.equal(a.state, "off");
+  assert.deepEqual(a.step(), { enable: false, resume: false });
+  a.arm("idle");
+  assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
 });
 
 test("keyboard and gamepad driving", () => {

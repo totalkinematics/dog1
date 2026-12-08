@@ -325,6 +325,19 @@ class Bridge:
             pass
 
     async def _video(self, ws: ServerConnection) -> None:
+        if self.info.get("video") is False:
+            t = getattr(ws, "transport", None)
+            if t is not None and getattr(ws, "paused", False):
+                t.abort()
+                return
+            closer = asyncio.ensure_future(ws.close(1011, "camera unavailable"))
+            try:
+                async for _ in ws:
+                    pass
+            except ConnectionClosed:
+                pass
+            await closer
+            return
         # Wait for the next frame or an incoming message / disconnect, whichever comes first.
         # Keep draining ws.recv() — including while closing on a read-only violation — so a burst of
         # >= max_queue client frames cannot leave transport.pause_reading() blocking the CLOSE reply
