@@ -488,6 +488,7 @@ BEARING_6705 = (25.0, 32.0, 4.0)    # hip pitch shaft in leg core
 LINK_PIN_D = BEARING_MR106[0]
 HIP_SHAFT_D = BEARING_6704[0]
 ABAD_SHAFT_D = BEARING_6801[0]
+ABAD_SHAFT_SY_MIN_MPA = 650.0  # minimum yield for 12 mm ab/ad shafts: pre-hardened 4140 HT (28-32 HRC, Sy >= 655 MPa) or hardened 52100/SUJ2/CF53 (Sy >= 700-1200 MPa) -> SF >= 2.0 at 316.1 MPa (NEON-R6-1)
 
 # --------------------------------------------------------------------------
 # Links
@@ -651,20 +652,20 @@ SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 6
 # Small drum shaft fit and outboard support (decisions D14). Built from the
 # motor end: hub (+ SMALL_DRUM_B_HUB_EXT on joint B), flange, core, flange, boss.
 SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
-SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # blind 5 mm bore (drum A & ab/ad)
+SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # historical blind 5 mm bore depth (all 12 drums now carry full-length 8.00 mm H7-reamed bonded 8x5 mm 304 SS sleeves; NEON-R6-3)
 SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # max open 5 mm ID depth inside 8x5 steel sleeve (1.05 mm inboard of cross hole); standard D36 path (a) 12 mm shaft engages SMALL_DRUM_SHAFT_ENGAGE = 7.0 mm (OPUS-R4-3)
-SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # bonded 8 mm OD x 5 mm ID seamless 304 SS reinforcement sleeve (z = 0..35.5 mm, NEON-R4-4/CARBON-R4-2)
+SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # bonded 8 mm OD x 5 mm ID seamless 304 SS reinforcement sleeve (17.5 mm on Drum A, 35.5 mm on Drum B; NEON-R4-4/CARBON-R4-2/NEON-R6-3)
 SMALL_DRUM_B_SLEEVE_ID = 5.0
 SMALL_DRUM_B_SLEEVE_BORE_D = SMALL_DRUM_B_SLEEVE_OD             # 8.00 mm nominal bore (reamed 8.0 H7 slip/transition fit + epoxy / Loctite 638; avoids 55 MPa press-fit hoop stress, OPUS-R5-4)
 SMALL_DRUM_B_SLEEVE_MAX_INTERF_MM = 0.015                       # max residual diametral interference after 8.0 mm H7 reaming (<= 8.3 MPa hoop; 0.0 MPa nominal slip fit)
 SMALL_DRUM_B_BUSHING_CLEAR_MM = 0.02                            # 5x3 mm 304 SS dowel bushing lapped to 0.01-0.03 mm diametral slip fit inside 5.0 mm sleeve bore + retaining compound/epoxy (OPUS-R5-4)
-SMALL_DRUM_B_BOSS_D = 12.0                                      # outboard boss OD on joint B (2.00 mm PET-CF wall around 8.00 mm sleeve bore)
+SMALL_DRUM_BOSS_D = 12.0                                        # outboard dowel boss OD on all 12 small drums (2.00 mm PET-CF wall around 8.00 mm sleeve bore; NEON-R6-3)
+SMALL_DRUM_B_BOSS_D = SMALL_DRUM_BOSS_D                         # 12.0 mm outboard boss OD on joint B
 JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                    # carrier Joint A 693 printed stiffness gate floor (FL live 532.3 N/mm; m13)
 JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM = 400.0                    # carrier Joint B 693 printed stiffness gate floor (FL/FR live 423.6/422.8 N/mm; coupled to small-drum beam gate, m13)
 SMALL_DRUM_B_HUB_STEP_Z = SMALL_DRUM_HUB_LEN + 1.0              # z = 5.0 mm: above set-screw boss & M3 bolt heads
 SMALL_DRUM_B_HUB_UPPER_D = 16.0                                 # stepped upper hub OD on joint B (clears M3 heads & 20.5 mm flange)
 SMALL_DRUM_SET_SCREW_Z = SMALL_DRUM_HUB_LEN / 2                  # from the motor end
-SMALL_DRUM_BOSS_D = 8.0                                          # outboard dowel boss
 SMALL_DRUM_BOSS_L = 3.0
 SMALL_DRUM_DOWEL_D = SMALL_DRUM_OUTBOARD_PIN_D                   # 3 mm hardened steel dowel
 SMALL_DRUM_DOWEL_L = 12.0

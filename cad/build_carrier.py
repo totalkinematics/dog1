@@ -1180,17 +1180,27 @@ def _carrier_ab_load_vectors() -> tuple[list[tuple[str, np.ndarray]], list[np.nd
     return ab_full, ab_vm
 
 
-def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0, side: int = 1) -> dict[str, float]:
+def joint_b_strut_metrics(
+    wp: cq.Workplane | None = None,
+    voxel_mm: float = 2.0,
+    side: int = 1,
+    include_stator_torque: bool = True,
+) -> dict[str, float]:
     """Exact-volume 3D Wilson Q6 solid linear-elasticity FEA of Joint B's 693 support and combined A+B carrier arm
-    directly on the built left (+1) or right (-1) carrier (Audit 2026-12-07 R1-R4; NEON-R3-2, CARBON-R3-1):
+    directly on the built left (+1) or right (-1) carrier (Audit 2026-12-07 R1-R6; NEON-R3-2, CARBON-R3-1, NEON-R6-5):
     - Exact centre-inside voxelizer aligned to PITCH_MOTOR_FACE_Y (exact 4.0 mm plate at h = 2.0 & 4/3 mm).
     - Full Q6 incompatible-mode Gauss-point von Mises stress recovery (peak and p99.5).
     - Full vector rope loads F = (T1+T2)*sin(theta)*(-u) + (T1-T2)*cos(theta)*v across preload (100/100 N),
-      D52 torque limit (167.7/32.3 N +/-), and D50 hard landings (345/32.3 N +/- and 345/0 N +/-).
+      D52 torque limit (167.7/32.3 N +/-), and D50 hard landings (345/32.3 N +/- and 345/0 N +/-), PLUS physical
+      motor-stator reaction torque M_y = -(f_tan / cos(theta)) * r_small on pad_a & pad_b (verified against exact
+      global pitch-axis moment equilibrium M_y(O) == -R_L / cos(theta)) and Small Drum B rigid-support mid-span
+      beam deflection at the outboard flange (z = 32.5 mm, clamped & pinned).
     - Physical pitch-boss-anchored FBD evaluates BOTH Joint B alone AND simultaneous Joint A + Joint B loads,
       exact geometric radial gap loss R - hypot(R - du, dv) at BOTH ROPE_PLANE_B_Y (131.0 mm) AND the outboard
       flange-to-rim overlap station (135.5 mm), and explicit 0.75x printed PETG E_eff = 1575 MPa."""
     import scipy.sparse.linalg as spla
+
+    from cad.build_capstan import small_drum_b_beam_analysis, small_drum_core_mid
 
     printed_e_factor = 0.75
     ctx = _carrier_fea_setup(wp, voxel_mm, side)
@@ -1229,20 +1239,54 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
     fb_flange = (y_flange_b - y_mot) / (y_brg_b - y_mot)
     fa_flange = (y_flange_a - y_mot) / (y_brg_a - y_mot)
 
+    r_small = P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0
+    r_large = P.CAPSTAN_LARGE_DRUM_D_EFF / 2.0
     f_boss = np.zeros((3 * nn, 4))
-    for col, (l_n, p_n, e, fb) in enumerate((
-        (load_b, pad_b, e1b, fb_rope),
-        (load_b, pad_b, e2b, fb_rope),
-        (load_a, pad_a, e1a, fa_rope),
-        (load_a, pad_a, e2a, fa_rope),
+    m_eq_res = 0.0
+    for col, (l_n, p_n, c_j, e, fb, is_v) in enumerate((
+        (load_b, pad_b, c_b, e1b, fb_rope, False),
+        (load_b, pad_b, c_b, e2b, fb_rope, True),
+        (load_a, pad_a, c_a, e1a, fa_rope, False),
+        (load_a, pad_a, c_a, e2a, fa_rope, True),
     )):
         fm = 1.0 - fb
         f_boss[3 * l_n, col] = e[0] * fb / len(l_n)
         f_boss[3 * l_n + 2, col] = e[1] * fb / len(l_n)
         f_boss[3 * p_n, col] = e[0] * fm / len(p_n)
         f_boss[3 * p_n + 2, col] = e[1] * fm / len(p_n)
+        if is_v and include_stator_torque:
+            # In right-handed 3D (X, Y, Z), u_j x v_j = -e_y and (r x F)_y = rz*fx - rx*fz.
+            # Unit f_2 = +1 along e2 = v_j corresponds to T_+ - T_- = +1/cos(theta), applying motor stator
+            # reaction torque M_y = -r_small / cos(theta) on pad_j so M_force(O) + M_stator == -R_L / cos(theta)
+            # (matches C*cos(theta) + r_small = R_L identically; NEON-R6-5).
+            rx = node_xyz[p_n, 0] - c_j[0]
+            rz = node_xyz[p_n, 2] - c_j[1]
+            rx_c, rz_c = rx - rx.mean(), rz - rz.mean()
+            r2_sum = float((rx_c ** 2 + rz_c ** 2).sum())
+            my_unit = -r_small / c_th
+            f_boss[3 * p_n, col] += my_unit * rz_c / r2_sum
+            f_boss[3 * p_n + 2, col] += -my_unit * rx_c / r2_sum
+            # Verify exact pitch-axis moment equilibrium about O = (XH, ZA) using true applied nodal forces:
+            all_n = np.concatenate([l_n, p_n])
+            m_y_o = float(np.sum(
+                (node_xyz[all_n, 2] - ZA) * f_boss[3 * all_n, col]
+                - (node_xyz[all_n, 0] - XH) * f_boss[3 * all_n + 2, col]
+            ))
+            m_eq_res = max(m_eq_res, abs(m_y_o - (-r_large / c_th)))
     u_boss = np.zeros((3 * nn, 4))
     u_boss[fr_boss] = spla.splu(kmat[fr_boss][:, fr_boss].tocsc(), permc_spec="MMD_AT_PLUS_A").solve(f_boss[fr_boss])
+
+    # Small Drum B rigid-support mid-span chord flex at outboard flange z = 32.5 mm under D50 landing (NEON-R6-5):
+    z_mid_b = small_drum_core_mid(P.SMALL_DRUM_B_HUB_EXT)
+    z_flange_b_local = P.small_drum_length(P.SMALL_DRUM_B_HUB_EXT) - P.SMALL_DRUM_BOSS_L  # 32.5 mm
+    sdb_flex_cl = small_drum_b_beam_analysis(
+        f_landing_n=340.5, z0=-5.0, z0_clamp=True, k_brg=1e12, gap_mm=0.0,
+        z_anchor=z_mid_b, z_eval_deflection_mm=z_flange_b_local,
+    )["w_eval_mm"]
+    sdb_flex_pn = small_drum_b_beam_analysis(
+        f_landing_n=340.5, z0=-5.0, z0_clamp=False, k_brg=1e12, gap_mm=0.05,
+        z_anchor=z_mid_b, z_eval_deflection_mm=z_flange_b_local,
+    )["w_eval_mm"]
 
     def _gap_loss_joint(u: np.ndarray, p_n, l_n, e1, e2, frac: float) -> float:
         dm1 = float(u[3 * p_n].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
@@ -1321,6 +1365,12 @@ def joint_b_strut_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0,
         "boss_flange_collapse_printed_landing_mm": collapse_flange_land / printed_e_factor,
         "boss_combined_ab_flange_landing_mm": collapse_ab_flange_land,
         "boss_combined_ab_flange_printed_landing_mm": collapse_ab_flange_land / printed_e_factor,
+        "small_drum_b_flex_clamped_mm": sdb_flex_cl,
+        "small_drum_b_flex_pinned_mm": sdb_flex_pn,
+        "boss_combined_ab_flange_total_clamped_mm": collapse_ab_flange_land / printed_e_factor + sdb_flex_cl,
+        "boss_combined_ab_flange_total_pinned_mm": collapse_ab_flange_land / printed_e_factor + sdb_flex_pn,
+        "stator_torque_included": float(include_stator_torque),
+        "moment_equilibrium_residual_nmm": m_eq_res,
         "boss_joint_a_flange_preload_mm": collapse_a_flange_pre,
         "boss_joint_a_flange_printed_preload_mm": collapse_a_flange_pre / printed_e_factor,
         "boss_joint_a_flange_landing_mm": collapse_a_flange_land,
@@ -1546,7 +1596,8 @@ if __name__ == "__main__":
           f"land={m_b['stress_landing_gp_mpa']:.1f} MPa (p99.5={m_b['stress_landing_p995_gp_mpa']:.1f}); "
           f"boss-fixed 0.75x collapse pre={m_b['boss_drum_collapse_printed_preload_mm']:.3f} / "
           f"B-land={m_b['boss_flange_collapse_printed_landing_mm']:.3f} / "
-          f"A+B-flange-land={m_b['boss_combined_ab_flange_printed_landing_mm']:.3f} / "
+          f"A+B-flange-land={m_b['boss_combined_ab_flange_printed_landing_mm']:.3f} "
+          f"(+DrumB flex={m_b['boss_combined_ab_flange_total_clamped_mm']:.3f}/{m_b['boss_combined_ab_flange_total_pinned_mm']:.3f}) / "
           f"JointA-pre={m_b['boss_joint_a_flange_printed_preload_mm']:.3f} / "
           f"JointA-land={m_b['boss_joint_a_flange_printed_landing_mm']:.3f} mm "
           f"(VM={m_b['boss_stress_landing_gp_mpa']:.1f} MPa, p99.5={m_b['boss_stress_landing_p995_gp_mpa']:.1f}, "
@@ -1580,7 +1631,10 @@ if __name__ == "__main__":
             and m_b["stress_preload_gp_mpa"] <= 15.0 and m_b["stress_working_gp_mpa"] <= 15.0
             and m_b["stress_landing_p995_gp_mpa"] <= 15.0 and m_b["stress_landing_gp_mpa"] <= 30.0
             and m_b["boss_drum_collapse_printed_preload_mm"] <= 0.45
+            and m_b["moment_equilibrium_residual_nmm"] < 1.0
             and m_b["boss_combined_ab_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+            and m_b["boss_combined_ab_flange_total_clamped_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+            and m_b["boss_combined_ab_flange_total_pinned_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
             and m_b["boss_joint_a_flange_printed_preload_mm"] <= 0.45
             and m_b["boss_joint_a_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
             and m_b["boss_stress_preload_gp_mpa"] <= 15.0

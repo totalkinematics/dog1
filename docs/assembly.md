@@ -33,10 +33,11 @@ FL, FR, BL, BR (front/back, left/right).
   wide for 10-14 mm shafts, paired with a **12 x 13.7 x 0.5 mm** steel inner-ring
   thrust washer so the 18.8 mm OD clip clears the 6801-2RS1 rubber seal; groove
   starts 0.5 mm aft of the bearing face leaving 2.35 mm >= 2.0 mm aft end land),
-  and each of the four `capstan_small_drum_b` parts takes a full-length 35.5 mm
-  seamless 8 mm OD x 5 mm ID 304 stainless steel reinforcement sleeve (bonded in
-  an H7-reamed 8.00 mm bore) plus a 6.5 mm outboard 5 mm OD x 3 mm ID 304 SS
-  dowel bushing (slip-fit bonded; D59). All are in the BOM (D46, D58, D59).
+  and all twelve small drums (8x `capstan_small_drum_a` at 17.5 mm and 4x
+  `capstan_small_drum_b` at 35.5 mm) take a full-length seamless 8 mm OD x 5 mm
+  ID 304 stainless steel reinforcement sleeve (bonded in an H7-reamed 8.00 mm
+  bore) plus a 6.5 mm outboard 5 mm OD x 3 mm ID 304 SS dowel bushing
+  (slip-fit bonded; D59). All are in the BOM (D46, D58, D59).
 - **Not in the BOM; buy only if needed:** an ST-Link V2 to recover a driver
   whose firmware was overwritten (`docs/calibration.md` section 1), and a 3 A
   inline fuse for the Pi's header fallback (`docs/wiring.md` section 1).
@@ -85,7 +86,7 @@ carriers (they carry the ab/ad drums), both hip blocks, both small drums and
 the eight pitch drums: even though the hip-block structural frame, straight
 coaxial M3 hex-key access corridors & 693 portals, carrier Joint A & B 693
 portals, M4-cleared wrapped bypass box & coaxial set-screw windows, steel-
-sleeved Small Drum B, and large-drum jackscrew spanner/6-flat hex-socket
+sleeved Small Drums A & B (all 12/12 small drums), and large-drum jackscrew spanner/6-flat hex-socket
 anti-rotation bugs are fixed in CAD (D59), the small drum's rope travel,
 its drive, where
 the XDrive boards go, and the 12-motor small-drum assembly Catch-22 remain
@@ -123,13 +124,16 @@ drums and four carriers are all different.
 - **Shafts and pitch-shaft spacers:** cut four 20 mm pitch shafts to
   **80.0 mm** (includes the 0.5 mm running gap between rotating Crank B and
   the 14 mm wide DIN 705 shaft collar, D59) and cross-drill each **12.2 mm** through,
-  centred **12 mm** from its inboard end. Cut the 12 mm ab/ad shafts to
+  centred **12 mm** from its inboard end. Cut the 12 mm h6 **pre-hardened
+  4140 HT (28-32 HRC, Sy >= 655 MPa)** or **hardened 52100/SUJ2/CF53 (Sy >=
+  700-1200 MPa)** ab/ad shafts (never unspecified mild steel; D59) to
   **102 mm** (left legs) and **112 mm** (right legs; `ABAD_SHAFT_X0 = 110.0 mm`
   for the aft-extended 57 mm 6801 bearing span plus 0.5 mm thrust washer,
   1.15 mm DIN 6799-9 E-clip groove and 2.35 mm >= 2.0 mm aft end land, D59).
   Cut a **9.0 mm diameter x 1.15 mm wide** E-clip groove starting 0.5 mm aft of
   the rear 6801 bearing face (`x = 112.35..113.50 mm`, leaving 2.35 mm to the
-  shaft end at `x = 110.0 mm`). From the 22 mm OD x
+  shaft end at `x = 110.0 mm`; carbide/HSS lathe grooving on 4140 HT or
+  carbide/abrasive grooving on 52100/CF53). From the 22 mm OD x
   0.9 mm wall (20.2 mm ID) aluminum tube, cut five inner-ring spacers per leg
   (square ends, deburred, sliding freely on the 20 mm shaft): **3x 1.0 mm**
   (carrier boss to Drum A, and between the two 6704s inside Drum A and
@@ -138,19 +142,19 @@ drums and four carriers are all different.
   inner-ring stack). Bought bar is rarely within the bearings' fit: slide a
   6704 and a 6801 on before cutting, and turn or lap to fit if they bind or
   rock. Drill the cross hole on a drill press with the shaft in a V-block.
-- **Small drums:** press a 3 x 12 mm hardened dowel 6.5 mm into each
-  `capstan_small_drum_a` boss (except where section 5 says to fit it later).
-  For each of the four `capstan_small_drum_b` parts, machine and deburr the
-  35.5 mm length of 8 mm OD x 5 mm ID seamless 304 stainless steel sleeve
-  **before** pressing it into the PET-CF drum and **before** pressing the
+- **Small drums:** for **all twelve small drums** (8x `capstan_small_drum_a` at
+  **17.5 mm** and 4x `capstan_small_drum_b` at **35.5 mm**), machine and deburr
+  the full-length 8 mm OD x 5 mm ID seamless 304 stainless steel sleeve
+  **before** bonding it into the PET-CF drum and **before** bonding the
   5 x 3 mm dowel bushing (D59):
-  1. Cut the 8 x 5 mm 304 stainless tube to **35.5 mm** and square/deburr both ends.
-  2. Clamp the sleeve in a V-block on a drill press: cross-drill the **1.4 mm**
-     rope hole through both walls at `z = 27.25 mm` (using cutting oil), then
-     drill a **2.5 mm** (`M3_TAP_D`) tap-drill hole through **one wall** at
-     `z = 2.0 mm` (clocked 90 deg from the rope hole to match the PET-CF hub
-     pilot) **before** tapping **M3 x 0.5** through that steel wall (never tap
-     undrilled 304 stainless).
+  1. Cut 8x **17.5 mm** (Drum A) and 4x **35.5 mm** (Drum B) lengths of 8 x 5 mm
+     304 stainless tube and square/deburr both ends.
+  2. Clamp each sleeve in a V-block on a drill press: cross-drill the **1.4 mm**
+     rope hole through both walls at `z = 9.25 mm` (Drum A) or `z = 27.25 mm`
+     (Drum B, using cutting oil), then drill a **2.5 mm** (`M3_TAP_D`) tap-drill
+     hole through **one wall** at `z = 2.0 mm` (clocked 90 deg from the rope
+     hole to match the PET-CF hub pilot) **before** tapping **M3 x 0.5** through
+     that steel wall (never tap undrilled 304 stainless).
   3. Chamfer and deburr all outer steel edges of the 1.4 mm and M3 holes with a
      countersink or deburring tool/needle file (never attempt to pass a 2 mm
      drill through the 1.4 mm PET-CF hole to deburr internal steel), then ream
@@ -158,22 +162,23 @@ drums and four carriers are all different.
      polish all four internal 1.4 mm steel rope-hole edges glass-smooth with
      fine abrasive cord or a diamond needle file **before** fitting the bushing
      (confirm a 5.00 mm test shaft slides cleanly without binding).
-  4. Ream the printed **8.00 mm** PET-CF bore with an **8.0 mm H7 hand reamer**
+  4. Ream each printed **8.00 mm** PET-CF bore with an **8.0 mm H7 hand reamer**
      to a clean slip / light-transition fit (`0.00 to +0.03 mm` clearance; max
      `0.015 mm` interference — **never** force-press into an unreamed 7.90 mm
      bore, which induces ~55 MPa hoop splitting stress at the cross hole, D59).
      Degrease the sleeve OD, apply a thin even coat of **2-part epoxy or
-     Loctite 638 retaining compound**, slide the finished 35.5 mm 304 SS sleeve
-     flush into the PET-CF bore using a 1.4 mm alignment pin through the rope
-     hole and an M3 screw/2.5 mm pin in the `z = 2.0 mm` set-screw hole, wipe
-     squeeze-out, let cure fully, and lightly break the outer PET-CF rope-hole
-     mouth.
-  5. **Last**, lap/polish the 6.5 mm length of 5 mm OD x 3 mm ID 304 stainless
+     Loctite 638 retaining compound**, slide the finished 17.5 / 35.5 mm 304 SS
+     sleeve flush into the PET-CF bore using a 1.4 mm alignment pin through the
+     rope hole and an M3 screw/2.5 mm pin in the `z = 2.0 mm` set-screw hole,
+     wipe squeeze-out, let cure fully, and lightly break the outer PET-CF
+     rope-hole mouth.
+  5. **Last**, lap/polish 12x 6.5 mm lengths of 5 mm OD x 3 mm ID 304 stainless
      bushing OD to a **0.01-0.03 mm diametral slip fit** inside the reamed
      5.0 mm sleeve bore (zero steel-in-steel press interference that would yield
-     the 304 SS wall), bond it flush into the outboard end (`z = 29.0..35.5 mm`)
-     with 2-part epoxy or retaining compound, and press the 3 x 12 mm hardened
-     dowel 6.5 mm into the 3 mm bushing (D59).
+     the 304 SS wall), bond each flush into the outboard end (`z = 11.0..17.5 mm`
+     on Drum A, `z = 29.0..35.5 mm` on Drum B) with 2-part epoxy or retaining
+     compound, and press the 3 x 12 mm hardened dowel 6.5 mm into the 3 mm
+     bushing (except where section 5 says to fit it later; D59).
   *(If D36 path (a) is chosen after testing the two sample motors, replace the
   internal motor shafts ONLY with 5 mm h6 hardened & ground 52100/GCr15 linear
   shafting at 58-62 HRC [Sy >= 1200 MPa, abrasive cut-off & ground D-flat] or

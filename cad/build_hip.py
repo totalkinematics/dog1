@@ -529,6 +529,10 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
         and b6801["front_working_foot160_x330_n"] <= P.BEARING_6801_C0_BRANDED_N
         and b6801["front_d50_0_foot160_x230_n"] <= P.BEARING_6801_C0_BRANDED_N
     )
+    checks["12 mm ab/ad shaft bending SF >= 2.0 on hardened/pre-hardened steel (4140 HT / 52100 / CF53, Sy >= 650 MPa)"] = (
+        b6801["shaft_sf_d50_0_foot160_x330"] >= 2.5
+        and b6801["shaft_sf_self_consistent_260n_x330"] >= 2.0
+    )
     return checks
 
 
@@ -617,6 +621,30 @@ def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
     d50_0_f160_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, 160.0, 330.0)
     d50_0_f160_330_opp = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, 160.0, 330.0, sense="opposite")
 
+    # Self-consistent vertical roll-equilibrium landings (T_rope * rl = F_z * FOOT_ABAD_OFFSET) and 12 mm shaft bending
+    # stress at x_front (NEON-R6-1): confirms 230.2 MPa (345/0 + 160 N @ x=330) to 316.1 MPa (self-consistent 259.6 N
+    # @ x=330) require hardened / pre-hardened high-strength steel (Sy >= 650 MPa -> SF >= 2.0), never generic mild steel.
+    t_eq_160 = 160.0 * P.FOOT_ABAD_OFFSET / rl
+    f_eq_345 = 345.0 * rl / P.FOOT_ABAD_OFFSET
+    sc_160_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, t_eq_160, 0.0, 160.0, 330.0, sense="resist")
+    sc_260_230 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, f_eq_345, 230.0, sense="resist")
+    sc_260_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, f_eq_345, 330.0, sense="resist")
+
+    a_rope_r = drive_stations(-1)["rope_x"] - x_front
+    s_shaft12 = math.pi * (P.ABAD_SHAFT_D ** 3) / 32.0
+
+    def _shaft_moment_nm(t_hi: float, t_lo: float, f_foot_z: float, x_foot: float) -> float:
+        tp, tn = (t_hi, t_lo) if sgn_r == 1 else (t_lo, t_hi)
+        fy = tp * rp[0] + tn * rn_v[0]
+        fz = tp * rp[1] + tn * rn_v[1]
+        a_foot = x_foot - x_front
+        return math.hypot(a_rope_r * fy, a_rope_r * fz + a_foot * f_foot_z) / 1000.0
+
+    m_160_330_nm = _shaft_moment_nm(345.0, 0.0, 160.0, 330.0)
+    sig_160_330_mpa = (m_160_330_nm * 1000.0) / s_shaft12
+    m_260_330_nm = _shaft_moment_nm(345.0, 0.0, f_eq_345, 330.0)
+    sig_260_330_mpa = (m_260_330_nm * 1000.0) / s_shaft12
+
     return {
         "span_mm": span,
         "lever_left": lev_l,
@@ -645,6 +673,15 @@ def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
         "front_d50_0_foot160_x230_n": d50_0_f160_230,
         "front_d50_0_foot160_x330_n": d50_0_f160_330,
         "front_d50_0_right_foot160_x330_opposite_sense_n": d50_0_f160_330_opp,
+        "front_self_consistent_160n_x330_n": sc_160_330,
+        "front_self_consistent_260n_x230_n": sc_260_230,
+        "front_self_consistent_260n_x330_n": sc_260_330,
+        "shaft_m_d50_0_foot160_x330_nm": m_160_330_nm,
+        "shaft_sigma_b_d50_0_foot160_x330_mpa": sig_160_330_mpa,
+        "shaft_m_self_consistent_260n_x330_nm": m_260_330_nm,
+        "shaft_sigma_b_self_consistent_260n_x330_mpa": sig_260_330_mpa,
+        "shaft_sf_d50_0_foot160_x330": P.ABAD_SHAFT_SY_MIN_MPA / sig_160_330_mpa,
+        "shaft_sf_self_consistent_260n_x330": P.ABAD_SHAFT_SY_MIN_MPA / sig_260_330_mpa,
         "generic_c0_exceeded_at_landing": float(r_d50_32_r > P.BEARING_6801_C0_GENERIC_N),
         "branded_c0_s0_rope_only": P.BEARING_6801_C0_BRANDED_N / r_d50_0_r,
         "branded_c0_s0_gait_neutral_x230": P.BEARING_6801_C0_BRANDED_N / d50_0_f160_230,
