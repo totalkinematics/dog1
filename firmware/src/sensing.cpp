@@ -74,8 +74,11 @@ bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms) {
   return ready && seen && (now_ms - last_ms) < param::IMU_STALE_MS;
 }
 
-void ImuFreshness::onPoll(bool ok, uint32_t now_ms) {
+void ImuFreshness::onPoll(bool ok, uint32_t now_ms, float raw_roll, float raw_pitch,
+                          float roll_sign, float pitch_sign, float& roll_out, float& pitch_out) {
   if (!ok) return;
+  roll_out = roll_sign * raw_roll;
+  pitch_out = pitch_sign * raw_pitch;
   last_ms_ = now_ms;
   seen_ = true;
 }

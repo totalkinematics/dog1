@@ -60,10 +60,12 @@ uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_
 // IMU freshness predicate (D45 / C31 / OPUS-R11-1): uint32 wrap-safe and host-tested.
 bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms);
 
-// Host-tested IMU sample timestamp tracker (OPUS-R12-3): stamps last_ms_ only on a successful poll.
+// Host-tested IMU poll tracker (OPUS-R12-3, OPUS-R13-1): latches signed attitude and stamps
+// last_ms_ strictly on a successful poll so alternating no-data ticks never overwrite roll/pitch.
 class ImuFreshness {
  public:
-  void onPoll(bool ok, uint32_t now_ms);
+  void onPoll(bool ok, uint32_t now_ms, float raw_roll, float raw_pitch,
+              float roll_sign, float pitch_sign, float& roll_out, float& pitch_out);
   bool fresh(bool ready, uint32_t now_ms) const;
 
  private:

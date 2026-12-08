@@ -451,11 +451,19 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
     true,
     `FL sentJoints must pass float32 mrad guard: ${flSent0}`,
   );
-  // Dragging sibling slider #j1 to 10 deg immediately updates sentJoints[1] and clears the FL warning.
+  // Dragging sibling slider #j1 to 10 deg updates sentJoints[1] while keeping the live telemetry
+  // pre-arm warning honest (now pointing to the slider pose) until telemetry returns inside limits
+  // or the robot arms (CARBON-R13-1).
   el("j1").value = "10";
   el("j1").dispatchEvent(new Event("input"));
   assert.ok(window.dog1.state.sentJoints[1] > 0.17, `sibling slider j1 locked out: ${window.dog1.state.sentJoints[1]}`);
+  assert.match(el("leg-FL-warn").textContent, /outside the joint limits.*slider pose/);
+  // Once live FL telemetry returns inside limits, the warning clears while preserving the edited slider.
+  const flInLimits = [...d44Joints];
+  flInLimits[0] = 0;
+  sendTelemetry(ws, "idle", { joints: flInLimits });
   assert.equal(el("leg-FL-warn").textContent, "");
+  assert.ok(window.dog1.state.sentJoints[1] > 0.17, "edited slider must not be overwritten by idle telemetry");
 
   // 2. CARBON-R10-1: Dragging slider #j0 to +30.0 deg and coupled boundary (-21.0, -19.0) passes
   // without warning and quantizes inward to float32-allowed mrad (never +-524 mrad).
@@ -506,9 +514,10 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   Object.defineProperty(autofillEv, "target", { value: el("robot-url") });
   assert.doesNotThrow(() => globalThis.window.dispatchEvent(autofillEv));
 
-  // 6. OPUS-R12-1: Entry outside D44 arming band warns about pose fault (D44), entry inside D44
-  // band warns that arming moves it, live telemetry returning inside limits clears the warning,
-  // and leaving joint mode clears remaining warnings.
+  // 6. OPUS-R12-1 / OPUS-R13-2 / CARBON-R13-1: Pre-arm D44 warnings derive purely from current
+  // state while disarmed, unedited legs re-sync sliders & sentJoints to live telemetry on hand
+  // repositioning, slider edits preserve D44 pose-fault warnings, hand overshoot re-warns, and
+  // already-active mode suppresses pre-arm warnings.
   const d44FarJoints = [
     0, -35 * Math.PI / 180, -35 * Math.PI / 180,  // FL: outside D44 arming band -> pose fault
     36 * Math.PI / 180, 0, 0,                      // FR: outside D44 arming band -> pose fault
@@ -523,16 +532,65 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\).*move the leg back by hand \(D44\)/);
   assert.match(el("leg-BL-warn").textContent, /outside the joint limits.*arming moves it to the nearest allowed pose/);
   assert.equal(el("leg-BR-warn").textContent, "");
-  // Live telemetry moving FL back inside running limits clears leg-FL-warn automatically.
+
+  // Case B (OPUS-R13-2): Moving unedited FL by hand from (0,-35,-35) to (0,0,0) in idle clears the
+  // warning AND re-syncs sentJoints + sliders to (0,0,0) immediately (no 20 deg jump on arming).
   const flFixed = [...d44FarJoints];
   flFixed[0] = 0; flFixed[1] = 0; flFixed[2] = 0;
   sendTelemetry(ws2, "idle", { joints: flFixed });
-  tickUi();
   assert.equal(el("leg-FL-warn").textContent, "");
+  for (let k = 0; k < 3; k += 1) {
+    assert.ok(Math.abs(window.dog1.state.sentJoints[k]) < 0.001, `FL sentJoints[${k}] stayed stale: ${window.dog1.state.sentJoints[k]}`);
+    assert.equal(el(`j${k}-value`).textContent, "0.0°");
+  }
   assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\)/);
-  // Leaving joint mode clears remaining warnings.
+
+  // Case C (OPUS-R13-2): Entering far outside at (35,-35,-35) and moving by hand into the D44 band
+  // at (31,0,0) re-syncs FL target to the nearest allowed pose of (31,0,0) (~29.97, 0, 0).
+  const flBandStart = [...d44FarJoints];
+  flBandStart[0] = 35 * Math.PI / 180; flBandStart[1] = -35 * Math.PI / 180; flBandStart[2] = -35 * Math.PI / 180;
+  sendTelemetry(ws2, "idle", { joints: flBandStart });
+  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\)/);
+  const flBandLive = [...d44FarJoints];
+  flBandLive[0] = 31 * Math.PI / 180; flBandLive[1] = 0; flBandLive[2] = 0;
+  sendTelemetry(ws2, "idle", { joints: flBandLive });
+  assert.match(el("leg-FL-warn").textContent, /outside the joint limits.*nearest allowed pose/);
+  assert.ok(Math.abs(window.dog1.state.sentJoints[0] - 0.523) < 0.002, `FL abad target wrong: ${window.dog1.state.sentJoints[0]}`);
+  assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001, `FL A target stayed stale: ${window.dog1.state.sentJoints[1]}`);
+  assert.ok(Math.abs(window.dog1.state.sentJoints[2]) < 0.001, `FL B target stayed stale: ${window.dog1.state.sentJoints[2]}`);
+
+  // Case CARBON-R13-1(b): Hand overshoot on unedited FL (+36 -> 0 -> -36 deg) clears at 0 and re-warns at -36.
+  const flPos36 = [...d44FarJoints]; flPos36[0] = 36 * Math.PI / 180; flPos36[1] = 0; flPos36[2] = 0;
+  const flZero = [...d44FarJoints]; flZero[0] = 0; flZero[1] = 0; flZero[2] = 0;
+  const flNeg36 = [...d44FarJoints]; flNeg36[0] = -36 * Math.PI / 180; flNeg36[1] = 0; flNeg36[2] = 0;
+  sendTelemetry(ws2, "idle", { joints: flPos36 });
+  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\)/);
+  sendTelemetry(ws2, "idle", { joints: flZero });
+  assert.equal(el("leg-FL-warn").textContent, "");
+  sendTelemetry(ws2, "idle", { joints: flNeg36 });
+  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\)/);
+
+  // Case CARBON-R13-1(a): Moving slider #j1 while live FL is still at -36 deg in idle preserves D44 pose warning
+  // and locks FL out of further idle telemetry overwrites.
+  el("j1").value = "10";
+  el("j1").dispatchEvent(new Event("input"));
+  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\)/);
+  sendTelemetry(ws2, "idle", { joints: flZero });
+  assert.equal(el("leg-FL-warn").textContent, "");
+  assert.ok(window.dog1.state.sentJoints[1] > 0.17, "edited FL j1 must survive idle hand move");
+
+  // Case CARBON-R13-1(c): Entering joint mode while already active suppresses pre-arm warnings.
   el("gait").value = "stand";
   el("gait").dispatchEvent(new Event("change"));
   assert.equal(el("leg-FR-warn").textContent, "");
   assert.equal(el("leg-BL-warn").textContent, "");
+  sendTelemetry(ws2, "active", { joints: d44FarJoints });
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(el("leg-FL-warn").textContent, "");
+  assert.equal(el("leg-FR-warn").textContent, "");
+  assert.equal(el("leg-BL-warn").textContent, "");
+  // Leaving joint mode clears remaining state.
+  el("gait").value = "stand";
+  el("gait").dispatchEvent(new Event("change"));
 });

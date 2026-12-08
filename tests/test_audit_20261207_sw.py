@@ -4899,19 +4899,68 @@ int main() {
   constexpr uint32_t tb_imu = 0xFFFFFFFFu - kImuS - 10u;
   CHECK(!imuSampleFresh(true, true, tb_imu, tb_imu + 2u * kImuS), "hung IMU must stay stale across 2^32 wrap");
 
-  // OPUS-R12-3: Host-test ImuFreshness tracker (onPoll(false, ...) must NEVER refresh timestamp).
+  // OPUS-R12-3 & OPUS-R13-1: Host-test ImuFreshness tracker (failed polls must NEVER mark seen,
+  // refresh timestamp, or overwrite latched roll/pitch; kills mutants R1, R2, R3, C8).
   ImuFreshness track;
-  CHECK(!track.fresh(true, 100u), "unseen ImuFreshness must not be fresh");
-  track.onPoll(false, 100u);
-  CHECK(!track.fresh(true, 100u), "failed poll must not mark IMU seen");
-  track.onPoll(true, 500u);
+  float latched_roll = NAN;
+  float latched_pitch = NAN;
+  CHECK(!track.fresh(true, 10u), "unseen ImuFreshness must not be fresh");
+  track.onPoll(false, 10u, 0.5f, -0.4f, 1.0f, -1.0f, latched_roll, latched_pitch);
+  CHECK(!track.fresh(true, 10u) && !(latched_roll == latched_roll) && !(latched_pitch == latched_pitch),
+        "OPUS-R13-1: failed poll at t<IMU_STALE_MS must not mark IMU seen or overwrite attitude");
+  track.onPoll(true, 500u, 0.3f, -0.2f, 1.0f, -1.0f, latched_roll, latched_pitch);
+  CHECK(latched_roll == 0.3f && latched_pitch == 0.2f,
+        "OPUS-R13-1: successful poll must latch signed roll and pitch");
   for (uint32_t k = 1u; k < kImuS; ++k) {
-    track.onPoll(false, 500u + k);
+    track.onPoll(false, 500u + k, 0.0f, 0.0f, 1.0f, -1.0f, latched_roll, latched_pitch);
     CHECK(track.fresh(true, 500u + k), "ImuFreshness should remain fresh before IMU_STALE_MS");
+    CHECK(latched_roll == 0.3f && latched_pitch == 0.2f,
+          "OPUS-R13-1: failed polls must never overwrite latched attitude with 0");
   }
-  track.onPoll(false, 500u + kImuS);
+  track.onPoll(false, 500u + kImuS, 0.0f, 0.0f, 1.0f, -1.0f, latched_roll, latched_pitch);
   CHECK(!track.fresh(true, 500u + kImuS), "OPUS-R12-3: failed polls must never refresh ImuFreshness past IMU_STALE_MS");
   CHECK(!track.fresh(false, 500u), "ImuFreshness must be false when !ready");
+
+  // OPUS-R13-1: End-to-end 1 kHz alternating ok/failed-poll tilt fault proof (BNO086 400 Hz on 1 kHz loop).
+  ImuFreshness tilt_track;
+  float tilt_roll = NAN;
+  float tilt_pitch = NAN;
+  Supervisor sup_tilt(param::COMMAND_TIMEOUT_MS, param::DRIVER_FEEDBACK_TIMEOUT_MS);
+  sup_tilt.setMotionLimits(param::TILT_FAULT_DEG * 0.017453292519943295f, param::TILT_FAULT_MS,
+                           param::FOLLOW_ERROR_MAX_RAD, param::FOLLOW_ERROR_MS, param::FOLLOW_ERROR_WINDOW_MS);
+  const uint32_t t_arm = 100u;
+  tilt_track.onPoll(true, t_arm, 0.0f, 0.0f, 1.0f, 1.0f, tilt_roll, tilt_pitch);
+  for (uint8_t node = 1u; node <= kNodeCount; ++node) {
+    sup_tilt.onHeartbeat(node, t_arm, 0u, 1u);
+    sup_tilt.onEncoder(node, t_arm);
+  }
+  sup_tilt.onCommand(t_arm, false);
+  sup_tilt.onMotion(t_arm, 0.0f, 0.0f, 0u);
+  (void)sup_tilt.update(t_arm);
+  sup_tilt.onCommand(t_arm, true);
+  CHECK(sup_tilt.update(t_arm) == Mode::Active, "tilt test robot must arm cleanly");
+  for (uint8_t node = 1u; node <= kNodeCount; ++node) sup_tilt.onHeartbeat(node, t_arm + 1u, 0u, 8u);
+  bool faulted_tilt = false;
+  for (uint32_t dt = 1u; dt <= param::TILT_FAULT_MS + 50u; ++dt) {
+    const uint32_t now = t_arm + dt;
+    const bool ok = (dt % 2u) == 1u;
+    tilt_track.onPoll(ok, now, ok ? 1.0f : 0.0f, 0.0f, 1.0f, 1.0f, tilt_roll, tilt_pitch);
+    const bool readable = tilt_track.fresh(true, now) && tilt_roll == tilt_roll && tilt_pitch == tilt_pitch;
+    const float tilt = readable ? fmaxf(fabsf(tilt_roll), fabsf(tilt_pitch)) : NAN;
+    if ((dt % 20u) == 0u) {
+      for (uint8_t node = 1u; node <= kNodeCount; ++node) {
+        sup_tilt.onHeartbeat(node, now, 0u, 8u);
+        sup_tilt.onEncoder(node, now);
+      }
+      sup_tilt.onCommand(now, true);
+    }
+    sup_tilt.onMotion(now, tilt, 0.0f, 0u);
+    if (sup_tilt.update(now) == Mode::Fault && sup_tilt.fault() == FaultCode::Tilt) {
+      faulted_tilt = true;
+      break;
+    }
+  }
+  CHECK(faulted_tilt, "OPUS-R13-1: alternating 1 kHz ok/failed IMU polls at 1 rad must trigger FaultCode::Tilt");
 
   // Chained: sample at t_s, then stale at t_s + IMU_STALE_MS -> kStatusImuStale + null attitude + ImuStale arm refusal.
   const uint32_t t_s = 1000u;
@@ -5001,11 +5050,16 @@ int main() {
     js = Telemetry.decode(p_stale[0]).to_json()
     assert js["imu_ok"] is False and js["roll"] is None and js["pitch"] is None and js["range_mm"] == 0, js
 
-    # OPUS-R10-1, OPUS-R11-1, OPUS-R12-3: Pin exact single calls in main.cpp and forbid any inline bypass.
+    # OPUS-R10-1, OPUS-R11-1, OPUS-R12-3, OPUS-R13-1: Pin exact single calls in main.cpp and forbid any inline bypass.
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
     poll_imu = main_src.split("void pollImu", 1)[1].split("\n}\n", 1)[0]
     assert "const bool ok = gImuReady && dog1::imuhw::poll(roll, pitch);" in poll_imu, poll_imu
-    assert "gImuTrack.onPoll(ok, now_ms);" in poll_imu, poll_imu
+    assert (
+        "gImuTrack.onPoll(ok, now_ms, roll, pitch, dog1::pins::kImuRollSign, dog1::pins::kImuPitchUpSign, gRoll, gPitchUp);"
+        in poll_imu
+    ), poll_imu
+    for forbidden in ("gRoll =", "gPitchUp ="):
+        assert forbidden not in poll_imu, f"OPUS-R13-1: pollImu must not bypass ImuFreshness::onPoll ({forbidden!r})"
     assert "bool imuFresh(uint32_t now_ms) { return gImuTrack.fresh(gImuReady, now_ms); }" in main_src, main_src
     sense_tick = main_src.split("void senseTick", 1)[1].split("\n}\n", 1)[0]
     assert "gBalance.update(kDt, imuFresh(now_ms), gRoll, gPitchUp);" in sense_tick, sense_tick

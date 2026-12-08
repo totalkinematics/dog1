@@ -1496,17 +1496,21 @@ losing the link stops the commands, so the robot holds (D22).
 - **Speed slider:** scales both inputs to a fraction of the gait limits.
 
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry
-joint readings. The app checks each leg against the same per-joint, D12 and
-D19 limits as the firmware. If a leg's measured reading on entry is outside
-the running limits, the app projects that leg's starting target to the nearest
-allowed pose and warns according to D44: within the D44 arming band
-(`ARM_POSE_SCALE`), arming will settle it to that allowed pose; outside the D44
-arming band, arming will refuse and fault `pose` so the leg must be moved back
-by hand first. The entry warning clears once telemetry returns inside the
-limits or the operator leaves joint mode. While adjusting sliders, a leg moved
-outside the limits keeps sending its last allowed pose, with a warning, instead
-of sending a pose the firmware guard would reject. The guard stays the
-authority.
+joint readings and, while disarmed (`idle` or `fault`), follow live readings on
+each leg until the operator edits that leg's sliders. The app checks each leg
+against the same per-joint, D12 and D19 limits as the firmware. If a leg's
+measured reading while disarmed is outside the running limits, the app projects
+that leg's starting target to the nearest allowed pose (unless the operator has
+edited its sliders) and warns according to D44: within the D44 arming band
+(`ARM_POSE_SCALE`), arming will settle it to that nearest allowed pose (or to
+the edited slider pose); outside the D44 arming band, arming will refuse and
+fault `pose` so the leg must be moved back by hand first. The pre-arm warning
+derives directly from live telemetry while disarmed, so moving a leg back inside
+the limits clears it (and re-syncs an unedited leg's sliders and target), moving
+it back outside re-warns, and arming or leaving joint mode clears it. While
+adjusting sliders, a leg moved outside the limits keeps sending its last allowed
+pose, with a warning, instead of sending a pose the firmware guard would reject.
+The guard stays the authority.
 
 - **Where the limits come from.** `app/src/limits.json` is generated from
   `cad/parameters.py` by `app/gen_limits.py`. Because the app has no build
@@ -1959,8 +1963,9 @@ was a driver undervoltage error that dropped the robot, and the app kept showing
 the IMU stopped.
 
 **Now.**
-- `Supervisor::onMotion` takes, every control tick, the body tilt (the larger of |roll| and |pitch|, 0 while the
-  IMU is stale) and the largest joint following error (|target - measured|, only in Active and Holding) with
+- `Supervisor::onMotion` takes, every control tick, the body tilt (the larger of |roll| and |pitch|, NaN/unknown
+  while the IMU is stale per C31 below) and the largest joint following error (|target - measured|, only in Active
+  and Holding) with
   its node. Tilt past `TILT_FAULT_DEG` (45) for `TILT_FAULT_MS` (200 ms) enters Fault `tilt` (4); a following
   error past `FOLLOW_ERROR_MAX_RAD` (0.25 rad) for `FOLLOW_ERROR_MS` (500 ms) enters Fault `following` (5) with
   the node. Fault e-stops every driver, so a fallen or jammed robot goes limp. The simulated trot at 500 mm/s

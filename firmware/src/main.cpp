@@ -77,8 +77,8 @@ dog1::ObstacleStop gObstacle;
 dog1::FootContact gContact[dog1::kLegCount];
 float gFsrZero[dog1::kLegCount];
 uint16_t gFsrRaw[dog1::kLegCount] = {};
-float gRoll = 0.0f;
-float gPitchUp = 0.0f;
+float gRoll = NAN;
+float gPitchUp = NAN;
 float gRangeMm = 0.0f;
 dog1::ImuFreshness gImuTrack;
 bool gImuReady = false;
@@ -258,11 +258,7 @@ void pollImu(uint32_t now_ms) {
   float roll = 0.0f;
   float pitch = 0.0f;
   const bool ok = gImuReady && dog1::imuhw::poll(roll, pitch);
-  if (ok) {
-    gRoll = dog1::pins::kImuRollSign * roll;
-    gPitchUp = dog1::pins::kImuPitchUpSign * pitch;
-  }
-  gImuTrack.onPoll(ok, now_ms);
+  gImuTrack.onPoll(ok, now_ms, roll, pitch, dog1::pins::kImuRollSign, dog1::pins::kImuPitchUpSign, gRoll, gPitchUp);
 }
 
 bool imuFresh(uint32_t now_ms) { return gImuTrack.fresh(gImuReady, now_ms); }
