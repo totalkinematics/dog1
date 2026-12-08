@@ -821,3 +821,19 @@ test("R16 (NEON-R15-2 / OPUS-R15-6 f2): idle->fault preserves pre-arm edits and 
   assert.equal(sentControl.length, 0, "viewer sendNow must not send clear_fault");
   window.dog1.state.clearFault = 0;
 });
+
+test("R16 M3: D44 boundary telemetry within +-0.5 mrad warns 'may fault' instead of false 'will fault'", () => {
+  nowMs = 18000;
+  const ws = connectAsDriver();
+  const q = new Array(12).fill(0);
+  q[0] = 0.582;  // FL: 582 mrad (33.346 deg) straddles 33.333 deg within +-0.5 mrad quantization band
+  q[3] = 0.583;  // FR: 583 mrad (33.403 deg) strictly outside even at -0.5 mrad -> guaranteed fault
+  q[6] = 0.581;  // BL: 581 mrad (33.289 deg) strictly inside D44 even at +0.5 mrad -> arming moves it
+  sendTelemetry(ws, "idle", { joints: q });
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.match(el("leg-FL-warn").textContent, /arming may fault \(pose\).*move the leg back by hand \(D44\)/);
+  assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\).*move the leg back by hand \(D44\)/);
+  assert.match(el("leg-BL-warn").textContent, /outside the joint limits.*nearest allowed pose/);
+  assert.equal(el("leg-BR-warn").textContent, "");
+});

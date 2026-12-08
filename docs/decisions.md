@@ -1075,7 +1075,7 @@ C++ side.
 | Stance | foot moves linearly from +s to -s |
 | Swing | cycloid from -s to +s, lifted 40 mm |
 | s | (v + w x r) x stance time / 2, clamped to 100 mm |
-| Command limits | 600 mm/s, 1.0 rad/s, filtered with a 0.25 s time constant |
+| Command limits | 600 mm/s planar speed norm (||(vx, vy)|| <= 600 mm/s, scaled proportionally), 1.0 rad/s, filtered with a 0.25 s time constant |
 | Stop | on a stand request it keeps stepping until the speed has decayed, then stops at the next half-cycle boundary, where all four feet are down |
 
 The yaw term w x r moves each foot along the tangent to the turn centre, which
@@ -1966,7 +1966,7 @@ was a driver undervoltage error that dropped the robot, and the app kept showing
 the IMU stopped.
 
 **Now.**
-- `Supervisor::onMotion` takes, every control tick, the body tilt (the larger of |roll| and |pitch|, NaN/unknown
+- `Supervisor::onMotion` takes, every control tick, the body tilt (true 3D inclination `acosf(cosf(roll) * cosf(pitch))`, NaN/unknown
   while the IMU is stale per C31 below) and the largest joint following error (|target - measured|, only in Active
   and Holding) with
   its node. Tilt past `TILT_FAULT_DEG` (45) for `TILT_FAULT_MS` (200 ms) enters Fault `tilt` (4); a following
@@ -1975,7 +1975,7 @@ the IMU stopped.
   the node. Fault e-stops every driver, so a fallen or jammed robot goes limp. The simulated trot at 600 mm/s
   peaks at 0.098 rad of counted following error (below 1 rad/s) and 2.5 deg of tilt.
 - The firmware requests `Get_Vbus_Voltage` (0x017) from node 1 at `VBUS_POLL_RATE_HZ` (2 Hz); every driver is
-  on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) and bit 7 while
+  on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) or if bus-voltage replies stop for 2 s once seen, and bit 7 while
   the IMU data is older than `IMU_STALE_MS`. The app shows "Battery LOW" and "IMU stale".
 - The simulator server feeds the same checks (`sim/sim_server.py`).
 - **No IMU, no arming (Neon review 2026-12-02, C31).** The tilt passed while the IMU is stale or missing is now

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, buildCommand, driveFromGamepad, driveFromKeys,
+  ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, armPoseBand, buildCommand, driveFromGamepad, driveFromKeys,
   gamepadActive, jointPoseAllowed, parseMessage,
 } from "../src/protocol.js";
 import { RobotLink } from "../src/robot.js";
@@ -29,12 +29,58 @@ test("commands are clamped and complete", () => {
   assert.equal(c.enable, true);
   assert.equal(c.clear_fault, false);
   assert.equal(c.gait, "trot");
-  assert.equal(c.vx, L.speed_max_mm_s);
-  assert.equal(c.vy, -L.speed_max_mm_s);
+  const expectedDiag = L.speed_max_mm_s / Math.SQRT2;
+  assert.ok(Math.abs(c.vx - expectedDiag) < 1e-9, `expected diag vx=${expectedDiag}, got ${c.vx}`);
+  assert.ok(Math.abs(c.vy + expectedDiag) < 1e-9, `expected diag vy=${-expectedDiag}, got ${c.vy}`);
+  assert.ok(Math.hypot(c.vx, c.vy) <= L.speed_max_mm_s + 1e-9);
   assert.equal(c.wz, 0);
   assert.deepEqual(c.joints, new Array(12).fill(0));
   assert.equal(buildCommand(L, { enable: "yes", gait: "fly" }).enable, false);
   assert.equal(buildCommand(L, { gait: "fly" }).gait, "stand");
+});
+
+test("R16 M1: buildCommand caps combined planar speed vector hypot(vx, vy) <= speed_max_mm_s", () => {
+  const vmax = L.speed_max_mm_s;
+  // Diagonal (600, 600, 1) scales proportionally onto the 600 mm/s disk.
+  const diag = buildCommand(L, { enable: true, gait: "trot", vx: vmax, vy: vmax, wz: L.yaw_rate_max_rad_s });
+  assert.ok(Math.hypot(diag.vx, diag.vy) <= vmax + 1e-9);
+  assert.ok(Math.abs(diag.vx - vmax / Math.SQRT2) < 1e-9);
+  assert.ok(Math.abs(diag.vy - vmax / Math.SQRT2) < 1e-9);
+  assert.equal(diag.wz, L.yaw_rate_max_rad_s);
+
+  // Axis-aligned clamping remains exact.
+  const ax = buildCommand(L, { gait: "trot", vx: 1e6, vy: 0 });
+  assert.equal(ax.vx, vmax);
+  assert.equal(ax.vy, 0);
+  const ay = buildCommand(L, { gait: "trot", vx: 0, vy: -1e6 });
+  assert.equal(ay.vx, 0);
+  assert.equal(ay.vy, -vmax);
+
+  // Asymmetric overspeed preserves direction ratio (vx : vy = 2 : 1).
+  const asym = buildCommand(L, { gait: "trot", vx: 600, vy: 300 });
+  assert.ok(Math.abs(Math.hypot(asym.vx, asym.vy) - vmax) < 1e-9);
+  assert.ok(Math.abs(asym.vx / asym.vy - 2.0) < 1e-9);
+
+  // Inside-disk speed passes through unchanged.
+  const inside = buildCommand(L, { gait: "trot", vx: 300, vy: -400 });
+  assert.equal(inside.vx, 300);
+  assert.equal(inside.vy, -400);
+
+  // Overflow-huge finite numbers still scale cleanly without NaN or Infinity.
+  const huge = buildCommand(L, { gait: "trot", vx: 1e308, vy: -1e308 });
+  assert.ok(Number.isFinite(huge.vx) && Number.isFinite(huge.vy));
+  assert.ok(Math.abs(Math.hypot(huge.vx, huge.vy) - vmax) < 1e-9);
+});
+
+test("R16 M3: armPoseBand accounts for +-0.5 mrad D23 telemetry quantization band", () => {
+  // 581 mrad (33.289 deg): even +0.5 mrad (33.318 deg) <= 33.333 deg -> definitely allowed.
+  assert.equal(armPoseBand(L, "front", [0.581, 0, 0]), "allowed");
+  // 582 mrad (33.346 deg): -0.5 mrad (33.318 deg) passes while +0.5 mrad (33.375 deg) fails -> borderline.
+  assert.equal(armPoseBand(L, "front", [0.582, 0, 0]), "borderline");
+  // 583 mrad (33.403 deg): even -0.5 mrad (33.375 deg) > 33.333 deg -> definitely faults.
+  assert.equal(armPoseBand(L, "front", [0.583, 0, 0]), "fault");
+  // Non-finite input is rejected as fault.
+  assert.equal(armPoseBand(L, "front", [NaN, 0, 0]), "fault");
 });
 
 test("arming produces a rising enable edge", () => {

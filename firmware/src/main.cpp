@@ -60,6 +60,7 @@ constexpr uint32_t kClosedLoopAfterUs = 4000u;
 constexpr uint16_t kCanReadsPerPass = 64;
 constexpr uint16_t kLinkBytesPerPass = 256;
 constexpr uint32_t kTofPollMs = 4u;
+constexpr uint32_t kVbusStaleMs = 2000u;  // 4 missed 2 Hz Get_Vbus replies -> fail-safe battery_low (D45)
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 // Teensy 4.1 Serial1 defaults to 64 B RX/TX rings, smaller than worst-case 74 B SLIP command
 // or 80 B SLIP telemetry frames (w4-dog1-fw-main M8). Expand both >= 256 B before begin().
@@ -89,6 +90,7 @@ dog1::ImuFreshness gImuTrack;
 bool gImuReady = false;
 float gVbus = 0.0f;  // V, from node 1 (D45)
 bool gVbusSeen = false;
+uint32_t gVbusMs = 0;
 bool gTofReady = false;
 
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
@@ -213,13 +215,16 @@ od::Frame pacedFrame(uint16_t due) {
 void handleFrame(const od::Frame& f, uint32_t now_ms) {
   const uint8_t node = od::nodeOf(f.id);
   if (node < 1u || node > dog1::kNodeCount) return;
+  // Judge D51 silence/restart gaps by ISR arrival time (clamped <= now_ms across uint32 wrap)
+  // so a loop() stall draining queued frames never causes false TurnLost (R16 M2).
+  const uint32_t rx_ms = dog1::canhw::clampRxMs(f.rx_ms, now_ms);
   switch (od::cmdOf(f.id)) {
     case od::kHeartbeat: {
       uint32_t err = 0;
       uint8_t state = 0;
       if (od::parseHeartbeat(f, err, state)) {
-        gSupervisor.onHeartbeat(node, now_ms, err, state);
-        if (!gJoint[indexOf(node)].onHeartbeat(err, now_ms)) gSupervisor.onTurnLost(node);
+        gSupervisor.onHeartbeat(node, rx_ms, err, state);
+        if (!gJoint[indexOf(node)].onHeartbeat(err, rx_ms)) gSupervisor.onTurnLost(node);
       }
       break;
     }
@@ -227,8 +232,8 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       float pos = 0.0f;
       float vel = 0.0f;
       if (od::parseEncoder(f, pos, vel)) {
-        if (!gJoint[indexOf(node)].onReading(pos, vel, now_ms)) gSupervisor.onTurnLost(node);
-        if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, now_ms);
+        if (!gJoint[indexOf(node)].onReading(pos, vel, rx_ms)) gSupervisor.onTurnLost(node);
+        if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, rx_ms);
       }
       break;
     }
@@ -239,7 +244,10 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       break;
     }
     case od::kGetVbus:
-      if (od::parseVbus(f, gVbus)) gVbusSeen = true;
+      if (od::parseVbus(f, gVbus)) {
+        gVbusSeen = true;
+        gVbusMs = rx_ms;
+      }
       break;
     default:
       break;
@@ -382,7 +390,8 @@ void sendTelemetry(uint32_t now_ms) {
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     if (gContact[l].inContact()) status = static_cast<uint8_t>(status | (lk::kStatusContactFL << l));
   }
-  if (gVbusSeen && gVbus < pr::BATTERY_LOW_V) status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
+  if (gVbusSeen && ((now_ms - gVbusMs) >= kVbusStaleMs || gVbus < pr::BATTERY_LOW_V))
+    status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
   dog1::fillSensorTelemetry(t, status, imuFresh(now_ms), gRoll, gPitchUp, gObstacle, gRangeMm, now_ms);
   dog1::fillJointTelemetry(gJoint, now_ms, t.joint_mrad);
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];

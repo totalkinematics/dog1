@@ -2,7 +2,7 @@
 // and gamepad driving, per-joint sliders, live camera and telemetry.
 import {
   ArmSequencer, DEG_PER_RAD, JOINTS, LEGS, MODIFIER_KEYS, applyDriveKeyDown, applyDriveKeyUp,
-  armPoseAllowed, buildCommand, clampLegPoseToAllowed, driveFromGamepad, driveFromKeys,
+  armPoseBand, buildCommand, clampLegPoseToAllowed, driveFromGamepad, driveFromKeys,
   gamepadActive, isModifierEvent, jointPoseAllowed, legEnd, quantizeAllowedLegPose,
 } from "./protocol.js";
 import { RobotLink } from "./robot.js";
@@ -322,9 +322,16 @@ function legWarningText(l, forceDisarmed = false) {
   const disarmed = forceDisarmed || state.localDisarmPending || DISARMED_MODES.has(state.telemetry?.mode);
   const raw = disarmed ? legTelemetry(l) : null;
   // While disarmed, a physical leg outside the D44 arming band always faults pose on Arm regardless
-  // of slider edits or coupled-slider blocks (CARBON-R14-2 / OPUS-R14-1).
-  if (raw && !armPoseAllowed(state.limits, legEnd(l), raw)) {
-    return "reading far outside the joint limits: arming will fault (pose); move the leg back by hand (D44)";
+  // of slider edits or coupled-slider blocks (CARBON-R14-2 / OPUS-R14-1). Account for the +-0.5 mrad
+  // D23 telemetry quantization band before declaring a definite fault (R16 M3).
+  if (raw) {
+    const band = armPoseBand(state.limits, legEnd(l), raw);
+    if (band === "fault") {
+      return "reading far outside the joint limits: arming will fault (pose); move the leg back by hand (D44)";
+    }
+    if (band === "borderline") {
+      return "reading near the D44 arming limit (±0.5 mrad telemetry band): arming may fault (pose); move the leg back by hand (D44)";
+    }
   }
   if (state.blocked[l]) return "outside the joint limits: holding the last allowed pose";
   if (!raw || jointPoseAllowed(state.limits, legEnd(l), raw)) return "";

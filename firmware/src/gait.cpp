@@ -45,8 +45,27 @@ void Gait::step(float dt_s, const GaitCommand& cmd_in, float shift_x, float shif
   shift_y = orZero(shift_y);
   const float vmax = param::GAIT_SPEED_MAX_MM_S;
   const float wmax = param::GAIT_YAW_RATE_MAX_RAD_S;
-  const float vx_t = cmd.trot ? clampf(cmd.vx_mm_s, -vmax, vmax) : 0.0f;
-  const float vy_t = cmd.trot ? clampf(cmd.vy_mm_s, -vmax, vmax) : 0.0f;
+  float vx_t = 0.0f;
+  float vy_t = 0.0f;
+  if (cmd.trot && vmax > 0.0f) {
+    // Limit the combined planar speed vector ||(vx, vy)||_2 <= vmax (scaling proportionally when
+    // exceeded) instead of clamping vx and vy independently: diagonal (600, 600, 1) otherwise
+    // overshoots the D12/D19 spread_max facet mid-swing on level ground (R16 M1).
+    const float m = fmaxf(fabsf(cmd.vx_mm_s), fabsf(cmd.vy_mm_s));
+    if (m > 0.0f) {
+      const float sx = cmd.vx_mm_s / m;
+      const float sy = cmd.vy_mm_s / m;
+      const float unit = sqrtf(sx * sx + sy * sy);
+      const float norm = m * unit;
+      if (!(norm <= vmax)) {
+        vx_t = (sx / unit) * vmax;
+        vy_t = (sy / unit) * vmax;
+      } else {
+        vx_t = cmd.vx_mm_s;
+        vy_t = cmd.vy_mm_s;
+      }
+    }
+  }
   const float wz_t = cmd.trot ? clampf(cmd.wz_rad_s, -wmax, wmax) : 0.0f;
   const float a = dt_s / (param::GAIT_SPEED_FILTER_S + dt_s);
   vx_ += a * (vx_t - vx_);

@@ -723,7 +723,7 @@ def test_held_back_readings_and_non_finite_inputs_count_as_nothing():
     dj.reading(float("nan"), 20 + int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
     assert not dj.kept()
     main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
-    assert "if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, now_ms);" in main
+    assert "if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, rx_ms);" in main
     assert fw.joint_torque_from_iq(float("inf")) == 0.0 and fw.joint_torque_from_iq(float("-inf")) == 0.0
     g = fw.Gait()
     g.step(1e38, 300.0, 0.0, 0.0, True)
@@ -1792,3 +1792,470 @@ int main() {
         check=True,
     )
     subprocess.run([str(exe)], check=True)
+
+
+def test_r16_m1_trot_planar_speed_cap_level_ground_grid_and_margin(tmp_path):
+    """R16 M1 (deep-w3-dog1-joints-safety-opus): Gait::step must cap the combined planar speed
+    norm hypot(vx, vy) <= GAIT_SPEED_MAX_MM_S (600 mm/s, scaled proportionally) instead of
+    clamping vx and vy independently. Diagonal (600, 600, 1) and the full 845-command level-ground
+    grid must pass with 0 IK failures, 0 limit rejections, and >= 0.80 deg worst facet margin."""
+    # Verify (600, 600, 1) through the host firmware_lib (sim path) produces 0 step_targets rejections.
+    for vx, vy, wz in ((600.0, 600.0, 1.0), (500.0, 600.0, 1.0), (-600.0, -600.0, -1.0), (1e6, -1e6, 1.0)):
+        g = fw.Gait()
+        targets = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)], dtype=float)
+        # Converge filtered speed to steady state, then sweep a full trot cycle at 1 ms ticks.
+        for _ in range(25):
+            g.step(0.5, vx, vy, wz, True)
+        rejected = 0
+        for _ in range(500):
+            feet = g.step(0.001, vx, vy, wz, True)
+            req = np.zeros((4, 3), dtype=float)
+            have = []
+            for leg in range(4):
+                q = fw.ik(leg, feet[leg])
+                assert q is not None and fw.allowed(leg, q), ((vx, vy, wz), leg, feet[leg])
+                req[leg] = q
+                have.append(True)
+            targets, _, rej = fw.step_targets(targets, req, have, 0.001, settling=False)
+            rejected += rej
+        assert rejected == 0, ((vx, vy, wz), rejected)
+
+    # Full 845-command level-ground sweep (vx, vy in -600..600 step 100; wz in {-1, -0.5, 0, 0.5, 1})
+    # at 1 ms ticks over a full steady-state cycle + overflow/proportionality checks in native C++.
+    harness = tmp_path / "m1_grid.cpp"
+    harness.write_text(
+        r"""#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include "dog1_params.h"
+#include "gait.h"
+#include "joints.h"
+#include "kinematics.h"
+
+static float minFacetMarginDeg(dog1::Leg leg, const dog1::LegJoints& q) {
+  constexpr float kDeg = 0.017453292519943295f;
+  const float ab = q.abad / kDeg;
+  const float qa = q.a / kDeg;
+  const float qb = q.b / kDeg;
+  const float spread = 2.0f * dog1::param::ZERO_HALF_DEG + qa - qb;
+  const float dir = 0.5f * (qa + qb);
+  float m = dog1::param::ABAD_RANGE_DEG - fabsf(ab);
+  m = fminf(m, dog1::param::JOINT_A_RANGE_DEG - fabsf(qa));
+  m = fminf(m, dog1::param::JOINT_B_RANGE_DEG - fabsf(qb));
+  m = fminf(m, spread - dog1::param::JOINT_SPREAD_MIN_DEG);
+  m = fminf(m, dog1::param::JOINT_SPREAD_MAX_DEG - spread);
+  m = fminf(m, dog1::param::LEG_DIRECTION_MAX_DEG - fabsf(dir));
+  if (dog1::legIsFront(leg)) {
+    m = fminf(m, dir + dog1::param::LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG);
+  } else {
+    m = fminf(m, dog1::param::LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG - dir);
+  }
+  return m;
+}
+
+int main() {
+  const float wzs[] = {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f};
+  int cmds = 0;
+  int ik_fail = 0;
+  int limit_fail = 0;
+  float worst_margin = 1e9f;
+  for (int ivx = -600; ivx <= 600; ivx += 100) {
+    for (int ivy = -600; ivy <= 600; ivy += 100) {
+      for (float wz : wzs) {
+        ++cmds;
+        dog1::Gait g;
+        dog1::Vec3 feet[dog1::kLegCount];
+        const dog1::GaitCommand cmd{static_cast<float>(ivx), static_cast<float>(ivy), wz, true};
+        for (int w = 0; w < 25; ++w) g.step(0.5f, cmd, 0.0f, 0.0f, feet);
+        for (int t = 0; t < 500; ++t) {
+          g.step(0.001f, cmd, 0.0f, 0.0f, feet);
+          for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+            const dog1::Leg leg = static_cast<dog1::Leg>(l);
+            dog1::LegJoints q{};
+            if (!dog1::inverseKinematics(leg, feet[l], q)) {
+              ++ik_fail;
+              continue;
+            }
+            const float m = minFacetMarginDeg(leg, q);
+            if (m < worst_margin) worst_margin = m;
+            if (!dog1::jointPoseAllowed(leg, q)) ++limit_fail;
+          }
+        }
+      }
+    }
+  }
+  if (cmds != 845) {
+    std::fprintf(stderr, "expected 845 commands, ran %d\n", cmds);
+    return 1;
+  }
+  if (ik_fail != 0 || limit_fail != 0) {
+    std::fprintf(stderr, "ik_fail=%d limit_fail=%d worst_margin=%.4f deg\n",
+                 ik_fail, limit_fail, static_cast<double>(worst_margin));
+    return 2;
+  }
+  if (!(worst_margin >= 0.80f)) {
+    std::fprintf(stderr, "worst_margin %.4f deg < 0.80 deg\n", static_cast<double>(worst_margin));
+    return 3;
+  }
+
+  // Proportionality & huge-finite-input safety (FLT_MAX must scale onto vmax circle without NaN/inf).
+  dog1::Gait gHuge, gDiag;
+  dog1::Vec3 fHuge[dog1::kLegCount], fDiag[dog1::kLegCount];
+  for (int w = 0; w < 25; ++w) {
+    gHuge.step(0.5f, {FLT_MAX, -FLT_MAX, 0.0f, true}, 0.0f, 0.0f, fHuge);
+    gDiag.step(0.5f, {600.0f, -600.0f, 0.0f, true}, 0.0f, 0.0f, fDiag);
+  }
+  gHuge.step(0.001f, {FLT_MAX, -FLT_MAX, 0.0f, true}, 0.0f, 0.0f, fHuge);
+  gDiag.step(0.001f, {600.0f, -600.0f, 0.0f, true}, 0.0f, 0.0f, fDiag);
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+    if (!std::isfinite(fHuge[l].x) || !std::isfinite(fHuge[l].y) || !std::isfinite(fHuge[l].z)) return 4;
+    if (fabsf(fHuge[l].x - fDiag[l].x) > 1e-3f || fabsf(fHuge[l].y - fDiag[l].y) > 1e-3f) return 5;
+  }
+  std::printf("OK %d %.4f\n", cmds, static_cast<double>(worst_margin));
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "m1_grid"
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(ROOT / "firmware" / "src" / "gait.cpp"),
+            str(ROOT / "firmware" / "src" / "kinematics.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    assert res.stdout.startswith("OK 845 "), res.stdout
+
+
+def test_r16_m2_can_rx_arrival_timestamp_prevents_false_turn_lost_and_keeps_bus_cut(tmp_path):
+    """R16 M2 (deep-w3-dog1-joints-safety-opus): can_hw::onRx must stamp millis() arrival time into
+    odrive::Frame::rx_ms, clampRxMs must clamp future timestamps safely across uint32 wrap so rxMs
+    is never ahead of nowMs, and main.cpp::handleFrame must pass rxMs to D51 DriverJoint and
+    Supervisor so a >=200 ms loop() stall never triggers false TurnLost while a genuine bus cut or
+    driver restart still latches TurnLost."""
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    hf = main.split("void handleFrame(", 1)[1].split("void readLink(", 1)[0]
+    assert "dog1::canhw::clampRxMs(f.rx_ms, now_ms)" in hf, hf
+    assert "gSupervisor.onHeartbeat(node, rx_ms, err, state);" in hf, hf
+    assert "gJoint[indexOf(node)].onHeartbeat(err, rx_ms)" in hf, hf
+    assert "gJoint[indexOf(node)].onReading(pos, vel, rx_ms)" in hf, hf
+    assert "gSupervisor.onEncoder(node, rx_ms);" in hf, hf
+    assert "gVbusMs = rx_ms;" in hf, hf
+    assert "(now_ms - gVbusMs) >= kVbusStaleMs" in main, "Vbus telemetry bit must expire fail-safe when replies stop"
+
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "Arduino.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+uint32_t millis();
+"""
+    )
+    (inc / "imxrt_flexcan.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+#define CAN3 0x401D8000u
+#define IRQ_CAN3 154
+#define FLEXCAN_MCR_AEN     (0x00001000u)
+#define FLEXCAN_MCR_FRZ_ACK (0x01000000u)
+#define FLEXCAN_MCR_HALT    (0x10000000u)
+#define FLEXCAN_MCR_FRZ     (0x40000000u)
+#define FLEXCAN_CTRL2_MRP   (1UL << 18)
+#define FLEXCAN_IFLAG1_BUF7I (0x00000080u)
+#define FLEXCAN_MB_CODE_RX_EMPTY    (4u)
+#define FLEXCAN_MB_CODE_RX_FULL     (2u)
+#define FLEXCAN_MB_CODE_RX_OVERRUN  (6u)
+#define FLEXCAN_MB_CODE_TX_INACTIVE (8u)
+#define FLEXCAN_MB_CODE_TX_ABORT    (9u)
+#define FLEXCAN_MB_CODE_TX_ONCE     (0x0Cu)
+#define FLEXCAN_MB_CS_CODE(x)       (((uint32_t)(x) & 0x0Fu) << 24)
+#define FLEXCAN_MB_CS_CODE_MASK     (0x0F000000u)
+#define FLEXCAN_get_code(cs)        (((cs) & FLEXCAN_MB_CS_CODE_MASK) >> 24)
+namespace m2_spy {
+struct FakeMcr {
+  uint32_t val = 15u;
+  operator uint32_t() const { return val; }
+  FakeMcr& operator|=(uint32_t m) {
+    val |= m;
+    if ((val & (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) == (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) val |= FLEXCAN_MCR_FRZ_ACK;
+    return *this;
+  }
+  FakeMcr& operator&=(uint32_t m) {
+    val &= m;
+    if ((val & FLEXCAN_MCR_HALT) == 0u) val &= ~FLEXCAN_MCR_FRZ_ACK;
+    return *this;
+  }
+};
+extern FakeMcr gMcr;
+extern uint32_t gCtrl2, gEsr1, gIflag1, gImask1, gTimer;
+extern uint32_t gRximr[16], gMbCs[16], gMbId[16], gMbW0[16], gMbW1[16];
+}
+extern "C" void (*volatile _VectorsRam[200])(void);
+#define NVIC_DISABLE_IRQ(irq) ((void)(irq))
+#define NVIC_ENABLE_IRQ(irq)  ((void)(irq))
+#define FLEXCANb_MCR(b)          (m2_spy::gMcr)
+#define FLEXCANb_CTRL2(b)        (m2_spy::gCtrl2)
+#define FLEXCANb_ESR1(b)         (m2_spy::gEsr1)
+#define FLEXCANb_IFLAG1(b)       (m2_spy::gIflag1)
+#define FLEXCANb_IMASK1(b)       (m2_spy::gImask1)
+#define FLEXCANb_TIMER(b)        (m2_spy::gTimer)
+#define FLEXCANb_RXIMR(b, n)     (m2_spy::gRximr[(n)])
+#define FLEXCANb_MBn_CS(b, n)    (m2_spy::gMbCs[(n)])
+#define FLEXCANb_MBn_ID(b, n)    (m2_spy::gMbId[(n)])
+#define FLEXCANb_MBn_WORD0(b, n) (m2_spy::gMbW0[(n)])
+#define FLEXCANb_MBn_WORD1(b, n) (m2_spy::gMbW1[(n)])
+#define FLEXCANb_MAXMB_SIZE(b)   ((static_cast<uint32_t>(m2_spy::gMcr) & 0x7Fu) + 1u)
+"""
+    )
+    (inc / "FlexCAN_T4.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+#include "imxrt_flexcan.h"
+enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_16 = 16, RX_SIZE_256 = 256 };
+enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_32 = 32 };
+enum FLEXCAN_MAILBOX { FIFO = 99 };
+struct CAN_message_t {
+  uint32_t id = 0;
+  struct { bool extended = false; bool remote = false; } flags;
+  uint8_t len = 8;
+  uint8_t buf[8] = {0};
+};
+typedef void (*_MB_ptr)(const CAN_message_t&);
+namespace m2_spy { extern _MB_ptr gRxHandler; }
+template<uint32_t _bus, FLEXCAN_RXQUEUE_TABLE _rx, FLEXCAN_TXQUEUE_TABLE _tx>
+class FlexCAN_T4 {
+ public:
+  void begin() {}
+  void setBaudRate(uint32_t) {}
+  void enableFIFO(bool = true) {}
+  void enableFIFOInterrupt(bool = true) {}
+  void onReceive(FLEXCAN_MAILBOX mb, _MB_ptr h) { if (mb == FIFO) m2_spy::gRxHandler = h; }
+  int write(const CAN_message_t&) { return 1; }
+};
+"""
+    )
+    harness = tmp_path / "m2_rx_ts.cpp"
+    harness.write_text(
+        r"""#include <cstdio>
+#include <cstring>
+#include "Arduino.h"
+#include "FlexCAN_T4.h"
+#include "can_hw.h"
+#include "dog1_params.h"
+#include "joints.h"
+#include "odrive_can.h"
+#include "safety.h"
+
+extern "C" void (*volatile _VectorsRam[200])(void) = {};
+
+namespace m2_spy {
+FakeMcr gMcr{};
+uint32_t gCtrl2 = 0, gEsr1 = 0, gIflag1 = 0, gImask1 = 0, gTimer = 0;
+uint32_t gRximr[16] = {}, gMbCs[16] = {}, gMbId[16] = {}, gMbW0[16] = {}, gMbW1[16] = {};
+_MB_ptr gRxHandler = nullptr;
+uint32_t gNowMs = 0;
+}
+
+uint32_t millis() { return m2_spy::gNowMs; }
+
+static void injectHeartbeat(uint8_t node, uint32_t err, uint8_t state, uint32_t at_ms) {
+  m2_spy::gNowMs = at_ms;
+  CAN_message_t m{};
+  m.id = dog1::odrive::arbitrationId(node, dog1::odrive::kHeartbeat);
+  m.len = 8;
+  std::memcpy(m.buf, &err, 4);
+  m.buf[4] = state;
+  m2_spy::gRxHandler(m);
+}
+
+static void injectEncoder(uint8_t node, float pos, float vel, uint32_t at_ms) {
+  m2_spy::gNowMs = at_ms;
+  CAN_message_t m{};
+  m.id = dog1::odrive::arbitrationId(node, dog1::odrive::kEncoderEstimates);
+  m.len = 8;
+  std::memcpy(m.buf, &pos, 4);
+  std::memcpy(m.buf + 4, &vel, 4);
+  m2_spy::gRxHandler(m);
+}
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
+
+int main() {
+  dog1::canhw::begin(1000000u);
+  CHECK(m2_spy::gRxHandler != nullptr, "onRx not installed");
+
+  // (1) clampRxMs wrap-safe behavior across normal & uint32 wrap boundaries.
+  CHECK(dog1::canhw::clampRxMs(1000u, 1000u) == 1000u, "equal timestamp unchanged");
+  CHECK(dog1::canhw::clampRxMs(950u, 1000u) == 950u, "past timestamp preserved");
+  CHECK(dog1::canhw::clampRxMs(1002u, 1000u) == 1000u, "future timestamp clamped to nowMs");
+  CHECK(dog1::canhw::clampRxMs(0x00000001u, 0xFFFFFFFFu) == 0xFFFFFFFFu, "post-wrap future rxMs clamped to pre-wrap nowMs");
+  CHECK(dog1::canhw::clampRxMs(0xFFFFFF00u, 0x00000064u) == 0xFFFFFF00u, "pre-wrap past rxMs preserved after wrap");
+
+  // (2) 250 ms and 1200 ms loop() stalls (both normal and straddling uint32 wrap):
+  // heartbeats arrive on time inside onRx (first pre-watchdog err=0, then err=0x800) and are
+  // drained after the stall. Arrival-time stamping must prevent false TurnLost!
+  const uint32_t bases[] = {1000u, 0xFFFFFF60u};
+  for (uint32_t base : bases) {
+    dog1::DriverJoint dj;
+    dog1::DriverJoint djNaive;  // contrast: processing-time stamping fails with false TurnLost!
+    injectEncoder(1, 0.0f, 0.0f, base);
+    injectHeartbeat(1, 0u, 1u, base);
+    dog1::odrive::Frame f{};
+    while (dog1::canhw::read(f)) {
+      const uint32_t rx = dog1::canhw::clampRxMs(f.rx_ms, base);
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) {
+        CHECK(dj.onHeartbeat(err, rx), "init hb");
+        CHECK(djNaive.onHeartbeat(err, base), "init naive hb");
+      } else if (dog1::odrive::parseEncoder(f, pos, vel)) {
+        CHECK(dj.onReading(pos, vel, rx), "init enc");
+        CHECK(djNaive.onReading(pos, vel, base), "init naive enc");
+      }
+    }
+
+    // Stall loop() for 300 ms while driver keeps sending 10 Hz heartbeats:
+    // t+50 (before 100 ms watchdog -> err=0), t+150 (watchdog expired -> 0x800), t+250 (0x800).
+    injectHeartbeat(1, 0u, 1u, base + 50u);
+    injectHeartbeat(1, 0x800u, 1u, base + 150u);
+    injectHeartbeat(1, 0x800u, 1u, base + 250u);
+    // Also inject a frame arriving 1 ms AFTER loop() sampled nowMs (must clamp to nowMs).
+    const uint32_t drainNow = base + 300u;
+    injectEncoder(1, 0.0f, 0.0f, drainNow + 1u);
+
+    int drained = 0;
+    while (dog1::canhw::read(f)) {
+      ++drained;
+      const uint32_t rx = dog1::canhw::clampRxMs(f.rx_ms, drainNow);
+      CHECK(static_cast<int32_t>(rx - drainNow) <= 0, "clamped rxMs must never exceed drainNow");
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) {
+        CHECK(dj.onHeartbeat(err, rx), "arrival-stamped delayed drain must NOT trigger false TurnLost");
+        (void)djNaive.onHeartbeat(err, drainNow);
+      } else if (dog1::odrive::parseEncoder(f, pos, vel)) {
+        CHECK(dj.onReading(pos, vel, rx), "arrival-stamped encoder must stay valid");
+        (void)djNaive.onReading(pos, vel, drainNow);
+      }
+    }
+    CHECK(drained == 4, "expected 4 queued frames");
+    CHECK(!dj.turnLost(), "DriverJoint must not lose turn on 300 ms loop() stall");
+    CHECK(dj.fresh(drainNow), "clamped future encoder must be fresh at drainNow (no uint32 wrap underflow)");
+    CHECK(djNaive.turnLost(), "control check: processing-time stamping WOULD have falsely tripped TurnLost");
+
+    // Extend to a 1200 ms stall (> DRIVER_RESTART_GAP_MS) with continuous 10 Hz heartbeats: still 0 false TurnLost.
+    for (uint32_t off = 350u; off <= 1450u; off += 100u) {
+      injectHeartbeat(1, 0x800u, 1u, base + off);
+    }
+    const uint32_t drainLong = base + 1500u;
+    while (dog1::canhw::read(f)) {
+      const uint32_t rx = dog1::canhw::clampRxMs(f.rx_ms, drainLong);
+      uint32_t err = 0; uint8_t st = 0;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) {
+        CHECK(dj.onHeartbeat(err, rx), "1200 ms stall with 100 ms heartbeats must NOT trigger false TurnLost");
+      }
+    }
+    CHECK(!dj.turnLost(), "long loop stall must preserve turn");
+  }
+
+  // (3) Genuine bus cuts / driver restarts MUST still trigger TurnLost!
+  // (3a) 250 ms silence + heartbeat with err=0 (driver restarted without watchdog bit).
+  {
+    dog1::DriverJoint dj;
+    injectEncoder(1, 0.0f, 0.0f, 5000u);
+    injectHeartbeat(1, 0u, 1u, 5000u);
+    dog1::odrive::Frame f{};
+    while (dog1::canhw::read(f)) {
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) CHECK(dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 5000u)), "3a init hb");
+      if (dog1::odrive::parseEncoder(f, pos, vel)) CHECK(dj.onReading(pos, vel, dog1::canhw::clampRxMs(f.rx_ms, 5000u)), "3a init enc");
+    }
+    injectHeartbeat(1, 0u, 1u, 5250u);  // genuine 250 ms bus cut, no 0x800 watchdog bit
+    CHECK(dog1::canhw::read(f), "3a post-cut hb");
+    uint32_t err = 0; uint8_t st = 0;
+    CHECK(dog1::odrive::parseHeartbeat(f, err, st), "3a parse");
+    CHECK(!dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 5250u)), "250 ms silence without 0x800 must trip TurnLost");
+    CHECK(dj.turnLost(), "3a turnLost must be latched");
+  }
+  // (3b) 1200 ms silence + heartbeat WITH err=0x800 (driver rebooted and re-latched watchdog).
+  {
+    dog1::DriverJoint dj;
+    injectEncoder(1, 0.0f, 0.0f, 8000u);
+    injectHeartbeat(1, 0u, 1u, 8000u);
+    dog1::odrive::Frame f{};
+    while (dog1::canhw::read(f)) {
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) CHECK(dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 8000u)), "3b init hb");
+      if (dog1::odrive::parseEncoder(f, pos, vel)) CHECK(dj.onReading(pos, vel, dog1::canhw::clampRxMs(f.rx_ms, 8000u)), "3b init enc");
+    }
+    injectHeartbeat(1, 0x800u, 1u, 9200u);  // genuine 1200 ms gap >= DRIVER_RESTART_GAP_MS
+    CHECK(dog1::canhw::read(f), "3b post-cut hb");
+    uint32_t err = 0; uint8_t st = 0;
+    CHECK(dog1::odrive::parseHeartbeat(f, err, st), "3b parse");
+    CHECK(!dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 9200u)), "1200 ms silence even with 0x800 must trip TurnLost");
+    CHECK(dj.turnLost(), "3b turnLost must be latched");
+  }
+
+  // (4) Pre-clear queued heartbeat (rx_ms < clear_ms_) must NOT underflow awaiting_clear_ in Supervisor!
+  {
+    dog1::Supervisor sup(dog1::param::COMMAND_TIMEOUT_MS, dog1::param::DRIVER_FEEDBACK_TIMEOUT_MS);
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+      sup.onHeartbeat(n, 100u, 0u, 8u);
+      sup.onEncoder(n, 100u);
+    }
+    sup.onCommand(100u, false, false);
+    sup.update(100u);
+    sup.onCommand(110u, true, false);
+    CHECK(sup.update(110u) == dog1::Mode::Active, "4 arm");
+    sup.onHeartbeat(1, 120u, 1u, 1u);
+    CHECK(sup.update(120u) == dog1::Mode::Fault, "4 fault");
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+      sup.onHeartbeat(n, 150u, 0x4000u, 1u);
+      sup.onEncoder(n, 150u);
+    }
+    sup.onCommand(150u, false, false);
+    sup.requestClearFault(150u);
+    CHECK(sup.update(150u) == dog1::Mode::Idle, "4 clear -> Idle at clear_ms_=150");
+    // A heartbeat that arrived at rx_ms=149 (1 ms BEFORE clear_ms_=150) is drained at t=151:
+    // must NOT underflow (149 - 150) to clear awaiting_clear_ and latch stale 0x4000 as post-clear!
+    sup.onHeartbeat(1, 149u, 0x4000u, 1u);
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) sup.onEncoder(n, 151u);
+    sup.onCommand(151u, true, false);
+    CHECK(sup.update(151u) == dog1::Mode::Idle, "pre-clear rx_ms=149 must not fault arm with stale 0x4000");
+    // Once real post-clear error-free heartbeats arrive at t=170 (>= clear_ms_ + 15), arm succeeds.
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+      sup.onHeartbeat(n, 170u, 0u, 1u);
+      sup.onEncoder(n, 170u);
+    }
+    CHECK(sup.update(170u) == dog1::Mode::Active, "post-clear clean heartbeats arm cleanly");
+  }
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "m2_rx_ts"
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'can_hw' / 'src'}",
+            str(ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp"),
+            str(ROOT / "firmware" / "src" / "odrive_can.cpp"),
+            str(ROOT / "firmware" / "src" / "joints.cpp"),
+            str(ROOT / "firmware" / "src" / "kinematics.cpp"),
+            str(ROOT / "firmware" / "src" / "link.cpp"),
+            str(ROOT / "firmware" / "src" / "safety.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    assert res.stdout.strip() == "OK", (res.stdout, res.stderr)
+

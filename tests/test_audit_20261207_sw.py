@@ -1849,6 +1849,12 @@ def test_can_hw_uses_rx_fifo_interrupt_and_checks_bus_off(tmp_path):
 
     inc = tmp_path / "inc"
     inc.mkdir()
+    (inc / "Arduino.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+uint32_t millis();
+"""
+    )
     (inc / "imxrt_flexcan.h").write_text(
         r"""#pragma once
 #include <stdint.h>
@@ -2039,6 +2045,7 @@ bool gFifoIntEnabled = false;
 uint32_t gBaud = 0;
 _MB_ptr gRxHandler = nullptr;
 int gWriteCalls = 0;
+uint32_t gNowMs = 1000u;
 
 FakeCtrl2& FakeCtrl2::operator|=(uint32_t m) {
   if ((static_cast<uint32_t>(gMcr) & FLEXCAN_MCR_FRZ_ACK) == 0u) modifiedOutsideFreeze = true;
@@ -2069,6 +2076,8 @@ void fakeOrigCan3Isr() {
 }
 }  // namespace can_spy
 
+uint32_t millis() { return can_spy::gNowMs; }
+
 #define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
 
 int main() {
@@ -2086,6 +2095,7 @@ int main() {
 
   // Inject a 64-frame standard burst + 4 extended frames.
   for (uint32_t i = 0; i < 64u; ++i) {
+    can_spy::gNowMs = 1000u + i;
     CAN_message_t m{};
     m.id = 0x100u + i;
     m.len = 8;
@@ -2103,6 +2113,7 @@ int main() {
   for (uint32_t i = 0; i < 64u; ++i) {
     CHECK(dog1::canhw::read(out), "dropped frame in 64-frame burst");
     CHECK(out.id == 0x100u + i && out.data[0] == static_cast<uint8_t>(i), "frame order/payload mismatch");
+    CHECK(out.rx_ms == 1000u + i, "onRx arrival timestamp mismatch");
   }
   CHECK(!dog1::canhw::read(out), "extended frames must be filtered out");
   CHECK(dog1::canhw::rxDropped() == 0u, "rxDropped must start at 0");

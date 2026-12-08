@@ -31,7 +31,8 @@ void Supervisor::onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error,
   const uint8_t i = static_cast<uint8_t>(node - 1u);
   heartbeat_ms_[i] = now_ms;
   heartbeat_seen_[i] = true;
-  if (awaiting_clear_ && (now_ms - clear_ms_) >= kClearDrainMs) awaiting_clear_ = false;
+  if (awaiting_clear_ && static_cast<int32_t>(now_ms - clear_ms_) >= static_cast<int32_t>(kClearDrainMs))
+    awaiting_clear_ = false;
   if (!awaiting_clear_) {
     beat_after_clear_[i] = true;
     axis_error_[i] = axis_error;

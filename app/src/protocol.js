@@ -9,6 +9,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const finite = (v) => (Number.isFinite(v) ? v : 0);
 const K_DEG_F32 = Math.fround(0.017453292519943295);
 const F32_001 = Math.fround(0.001);
+const TELEMETRY_HALF_MRAD = 0.0005;
 
 // Leg index 0..3 = FL, FR, BL, BR.
 export function legEnd(leg) {
@@ -49,23 +50,61 @@ export function mradPoseAllowedF32(limits, end, mAb, mA, mB) {
     : direction <= Math.fround(limits.toward_centre_max_deg);
 }
 
-// Exact IEEE-754 float32 mirror of firmware/src/joints.cpp::armPoseAllowed (D44, OPUS-R12-1).
-export function armPoseAllowed(limits, end, q) {
-  if (!Array.isArray(q) || q.length !== 3 || !q.every(Number.isFinite)) return false;
+function armFacetFailures(limits, end, q) {
   const s = Math.fround(limits.arm_pose_scale);
   const ab = Math.fround(Math.fround(s * Math.fround(q[0])) / K_DEG_F32);
   const qa = Math.fround(Math.fround(s * Math.fround(q[1])) / K_DEG_F32);
   const qb = Math.fround(Math.fround(s * Math.fround(q[2])) / K_DEG_F32);
   const spread = Math.fround(Math.fround(Math.fround(2.0 * Math.fround(limits.zero_half_deg)) + qa) - qb);
   const direction = Math.fround(0.5 * Math.fround(qa + qb));
-  if (!(Math.abs(ab) <= Math.fround(limits.abad_range_deg))) return false;
-  if (!(Math.abs(qa) <= Math.fround(limits.joint_a_range_deg))) return false;
-  if (!(Math.abs(qb) <= Math.fround(limits.joint_b_range_deg))) return false;
-  if (!(spread >= Math.fround(limits.spread_min_deg) && spread <= Math.fround(limits.spread_max_deg))) return false;
-  if (!(Math.abs(direction) <= Math.fround(limits.direction_max_deg))) return false;
-  return end === "front"
+  let mask = 0;
+  if (!(Math.abs(ab) <= Math.fround(limits.abad_range_deg))) mask |= 1;
+  if (!(Math.abs(qa) <= Math.fround(limits.joint_a_range_deg))) mask |= 2;
+  if (!(Math.abs(qb) <= Math.fround(limits.joint_b_range_deg))) mask |= 4;
+  if (!(spread >= Math.fround(limits.spread_min_deg))) mask |= 8;
+  if (!(spread <= Math.fround(limits.spread_max_deg))) mask |= 16;
+  if (!(Math.abs(direction) <= Math.fround(limits.direction_max_deg))) mask |= 32;
+  const towardOk = end === "front"
     ? direction >= -Math.fround(limits.toward_centre_max_deg)
     : direction <= Math.fround(limits.toward_centre_max_deg);
+  if (!towardOk) mask |= 64;
+  return mask;
+}
+
+// Exact IEEE-754 float32 mirror of firmware/src/joints.cpp::armPoseAllowed (D44, OPUS-R12-1).
+// Note: D23 telemetry arrives quantized to integer milliradians (+-0.5 mrad); use armPoseBand()
+// when classifying telemetry readings near a dilated facet (R16 M3).
+export function armPoseAllowed(limits, end, q) {
+  if (!Array.isArray(q) || q.length !== 3 || !q.every(Number.isFinite)) return false;
+  return armFacetFailures(limits, end, q) === 0;
+}
+
+// Classify a 1 mrad-quantized telemetry reading against firmware armPoseAllowed() across its
+// +-0.5 mrad quantization box (R16 M3):
+//   "allowed"    - every true pose that rounds to q passes firmware armPoseAllowed
+//   "fault"      - at least one single dilated facet fails at every corner (guaranteed Pose fault)
+//   "borderline" - the +-0.5 mrad box straddles a dilated D44 facet (arming may fault)
+export function armPoseBand(limits, end, q) {
+  if (!Array.isArray(q) || q.length !== 3 || !q.every(Number.isFinite)) return "fault";
+  const signs = [-1, 1];
+  let anyFail = armFacetFailures(limits, end, q);
+  let allFailMask = ~0;
+  for (const s0 of signs) {
+    for (const s1 of signs) {
+      for (const s2 of signs) {
+        const m = armFacetFailures(limits, end, [
+          q[0] + s0 * TELEMETRY_HALF_MRAD,
+          q[1] + s1 * TELEMETRY_HALF_MRAD,
+          q[2] + s2 * TELEMETRY_HALF_MRAD,
+        ]);
+        anyFail |= m;
+        allFailMask &= m;
+      }
+    }
+  }
+  if (anyFail === 0) return "allowed";
+  if (allFailMask !== 0) return "fault";
+  return "borderline";
 }
 
 function projectLegDeg(limits, end, abDeg, qaDeg, qbDeg) {
@@ -183,10 +222,29 @@ export function clampLegPoseToAllowed(limits, end, q) {
   return [0, 0, 0];
 }
 
+// Limit combined planar speed ||(vx, vy)||_2 <= vmax, scaling proportionally when exceeded,
+// mirroring firmware/src/gait.cpp so UI readouts match actual trot commands (R16 M1).
+function clampPlanarSpeed(vxIn, vyIn, vmax) {
+  const vx = finite(vxIn);
+  const vy = finite(vyIn);
+  if (!(vmax > 0)) return [0, 0];
+  const m = Math.max(Math.abs(vx), Math.abs(vy));
+  if (m === 0) return [0, 0];
+  const sx = vx / m;
+  const sy = vy / m;
+  const unit = Math.hypot(sx, sy);
+  const norm = m * unit;
+  if (!(norm <= vmax)) {
+    return [(sx / unit) * vmax, (sy / unit) * vmax];
+  }
+  return [vx, vy];
+}
+
 // A /control command message (D25), clamped to the gait limits.
 export function buildCommand(limits, c) {
   const vmax = limits.speed_max_mm_s;
   const wmax = limits.yaw_rate_max_rad_s;
+  const [vx, vy] = clampPlanarSpeed(c.vx, c.vy, vmax);
   const joints =
     Array.isArray(c.joints) && c.joints.length === JOINT_COUNT ? c.joints.map(finite) : new Array(JOINT_COUNT).fill(0);
   return {
@@ -195,8 +253,8 @@ export function buildCommand(limits, c) {
     resume: c.resume === true,
     clear_fault: c.clearFault === true,
     gait: GAITS.includes(c.gait) ? c.gait : "stand",
-    vx: clamp(finite(c.vx), -vmax, vmax),
-    vy: clamp(finite(c.vy), -vmax, vmax),
+    vx,
+    vy,
     wz: clamp(finite(c.wz), -wmax, wmax),
     joints,
   };

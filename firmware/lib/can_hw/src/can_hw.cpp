@@ -1,5 +1,6 @@
 #include "can_hw.h"
 
+#include <Arduino.h>
 #include <FlexCAN_T4.h>
 #include <imxrt_flexcan.h>
 #include <string.h>
@@ -83,6 +84,7 @@ void onRx(const CAN_message_t& m) {
   dst.len = m.len > 8u ? 8u : m.len;
   dst.rtr = m.flags.remote != 0;
   memcpy(dst.data, m.buf, sizeof(dst.data));
+  dst.rx_ms = millis();
   memoryBarrier();
   gRxHead = next;
 }

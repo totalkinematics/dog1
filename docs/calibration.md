@@ -148,7 +148,8 @@ within +/-15 deg of the zero pose when the switch goes on.
    lead at the Teensy for 2 s: every joint must go limp at once (about
    0.1 s) and the app shows `driver_silent`. A joint that holds its pose has
    its watchdog off: stop, and redo section 1 step 4 on that board. Plug the
-   lead back: every node shows `turn_lost` (the gap was over a second).
+   lead back: the app shows fault `turn_lost` naming the first node heard and
+   every joint reads `—` (the gap was over a second).
    Put the robot in the zero pose, reset the Teensy, and check every joint
    reads zero. A dash (`—`) means that driver has not been heard since the
    Teensy started (or has gone silent / lost its turn): fix it before going on.
