@@ -1482,10 +1482,12 @@ losing the link stops the commands, so the robot holds (D22).
   enable edge the supervisor needs to leave `Idle`. Once arming or armed (`on`),
   repeated Arm presses are idempotent (never dropping `enable` back to false in
   the telemetry-lag window while telemetry still reports `Idle`; OPUS-R21-2); if
-  telemetry still reports `Idle` past the confirmation window (3 `Idle` frames
-  or 300 ms after the first `enable: true` command, e.g. after a Teensy reset
-  mid-arm), the app disarms locally, shows `"Arm not confirmed: robot still Idle"`,
-  and re-enables **Arm** for a fresh rising edge (OPUS-R22-2). After a local
+  at least one `Idle` telemetry frame still arrives at or past `arm_confirm_ms`
+  (500 ms = `COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS`, exported into
+  `app/src/limits.json`) after the first `enable: true` command (e.g. after a
+  Teensy reset mid-arm or lost rising edge), the app disarms locally, shows
+  `"Arm not confirmed: robot still Idle"`, and re-enables **Arm** for a fresh
+  rising edge (OPUS-R22-2, NEON-R23-1, OPUS-R23-1). After a local
   Disarm, Arm waits for `Idle` telemetry confirmation before re-enabling.
   Pressing **Arm** while in
   `Holding` keeps `enable` true and sends a rising `resume` edge (`resume: false`
@@ -1518,11 +1520,15 @@ losing the link stops the commands, so the robot holds (D22).
   C30).
 - **Gamepad** (Gamepad API, standard mapping): left stick drives, right stick
   turns, and A/B/X/Y arm, disarm, stand and trot. The gamepad overrides the
-  keys while a stick is outside the 12% deadzone. Buttons latch on initial
-  connect, reconnect after a dropout, pad switch, tab return (`visibilitychange`),
-  window blur, or link reconnect so a button held across a dropout or focus
-  change requires release-before-press and never triggers a fresh Arm
-  (OPUS-R21-4, NEON-R22-1, OPUS-R22-1).
+  keys while a stick is outside the 12% deadzone. Drive commands and gamepad
+  polling are gated off while the page is hidden or the window is blurred
+  (`document.hidden || windowBlurred`), zeroing drive and clearing `padKey` so a
+  frozen pre-blur stick snapshot never resumes driving and unfocused button
+  presses cannot arm (NEON-R23-2). Buttons latch on initial connect, reconnect
+  after a dropout (`gamepaddisconnected` / `gamepadconnected`), pad switch, tab
+  return (`visibilitychange`), window blur/focus, or link reconnect so a button
+  held across a dropout or focus change requires release-before-press and never
+  triggers a fresh Arm (OPUS-R21-4, NEON-R22-1, OPUS-R22-1, NEON-R23-3).
 - **Speed slider:** scales both inputs to a fraction of the gait limits.
 
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry

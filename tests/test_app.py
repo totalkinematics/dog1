@@ -5,13 +5,17 @@ Two layers: the app's own connection code under Node, and the real app page in
 headless Chrome driven over the DevTools protocol.
 """
 
+import asyncio
 import glob
 import json
 from contextlib import contextmanager
 import os
 import shutil
+import socket
 import subprocess
+import threading
 import time
+from urllib.parse import urlparse
 import urllib.request
 from pathlib import Path
 
@@ -74,7 +78,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 35" in r.stdout, tail(r)
+    assert "# pass 37" in r.stdout, tail(r)
 
 
 class CDP:
@@ -381,3 +385,256 @@ def test_r23_real_browser_tab_return_gamepad_latch_and_gait_mouse_focus(sim_url,
                  " g.value = 'trot'; g.dispatchEvent(new Event('change')); })()")
         assert cdp.eval("window.dog1.state.gait") == "trot"
         assert cdp.eval("document.activeElement.id") == "gait", "keyboard change on #gait lost focus"
+
+
+class _TcpLatencyProxy:
+    """Order-preserving bidirectional TCP latency proxy (one_way_s each way => 2 * one_way_s RTT)."""
+
+    def __init__(self, target_host: str, target_port: int, one_way_s: float):
+        self.target_host = target_host
+        self.target_port = target_port
+        self.one_way_s = one_way_s
+        self.port = 0
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._stop_evt: asyncio.Event | None = None
+
+    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        q: asyncio.Queue[tuple[float, bytes | None]] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        async def _reader():
+            try:
+                while True:
+                    data = await reader.read(65536)
+                    if not data:
+                        break
+                    await q.put((loop.time() + self.one_way_s, data))
+            except Exception:
+                pass
+            finally:
+                await q.put((loop.time() + self.one_way_s, None))
+
+        async def _writer():
+            try:
+                while True:
+                    due, data = await q.get()
+                    rem = due - loop.time()
+                    if rem > 0:
+                        await asyncio.sleep(rem)
+                    if data is None:
+                        break
+                    writer.write(data)
+                    await writer.drain()
+            except Exception:
+                pass
+            finally:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+
+        await asyncio.gather(_reader(), _writer(), return_exceptions=True)
+
+    async def _handle(self, c_reader: asyncio.StreamReader, c_writer: asyncio.StreamWriter) -> None:
+        try:
+            u_reader, u_writer = await asyncio.open_connection(self.target_host, self.target_port)
+        except Exception:
+            c_writer.close()
+            return
+        for w in (c_writer, u_writer):
+            sock = w.get_extra_info("socket")
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+        try:
+            await asyncio.gather(
+                self._pipe(c_reader, u_writer),
+                self._pipe(u_reader, c_writer),
+                return_exceptions=True,
+            )
+        finally:
+            for w in (c_writer, u_writer):
+                try:
+                    w.close()
+                except Exception:
+                    pass
+
+    async def _serve(self) -> None:
+        self._stop_evt = asyncio.Event()
+        server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        self.port = server.sockets[0].getsockname()[1]
+        self._ready.set()
+        async with server:
+            await self._stop_evt.wait()
+
+    def __enter__(self):
+        def _run():
+            self._loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self._loop)
+            try:
+                self._loop.run_until_complete(self._serve())
+            finally:
+                pending = asyncio.all_tasks(self._loop)
+                for t in pending:
+                    t.cancel()
+                if pending:
+                    self._loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                self._loop.close()
+
+        self._thread = threading.Thread(target=_run, daemon=True)
+        self._thread.start()
+        assert self._ready.wait(timeout=5.0), "TCP latency proxy did not start"
+        return self
+
+    def __exit__(self, *_exc):
+        if self._loop is not None and self._stop_evt is not None:
+            self._loop.call_soon_threadsafe(self._stop_evt.set)
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_r24_arm_over_100ms_rtt_latency_proxy(sim_url, app_url, tmp_path):
+    """Council R24 (NEON-R23-1 / OPUS-R23-1): through an order-preserving 100 ms RTT
+    (50 ms one-way) TCP/WebSocket latency proxy, multiple Arm clicks must all succeed and
+    STAY active/on without falsely tripping armConfirm and collapsing back to limp Idle."""
+    parsed = urlparse(sim_url)
+    with _TcpLatencyProxy(parsed.hostname or "127.0.0.1", parsed.port, one_way_s=0.05) as proxy:
+        proxy_url = f"ws://127.0.0.1:{proxy.port}"
+        with _chrome_page(tmp_path) as cdp:
+            cdp.call("Page.navigate", url=f"{app_url}/?robot={proxy_url}")
+            cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+            cdp.until(
+                "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+                " && window.dog1.state.telemetryCount >= 3 && window.dog1.state.telemetry.mode === 'idle'",
+                20,
+                "connected as driver through 100 ms RTT proxy",
+            )
+            assert cdp.eval("window.dog1.state.limits.arm_confirm_ms") == 500
+            cdp.eval("""(() => {
+              window.__armWatch = { tracking: false, sawAbort: false, sawActive: false };
+              window.dog1.state.link.addEventListener('telemetry', (e) => {
+                if (!window.__armWatch.tracking) return;
+                if (e.detail.mode === 'active') window.__armWatch.sawActive = true;
+                if (window.dog1.arm.state === 'off' || window.dog1.state.armNotice) {
+                  window.__armWatch.sawAbort = true;
+                }
+              });
+            })()""")
+            try:
+                for trial in range(3):
+                    cdp.until("document.getElementById('arm').disabled === false", 5, f"trial {trial}: arm enabled")
+                    cdp.eval("window.__armWatch = { tracking: true, sawAbort: false, sawActive: false };"
+                             " document.getElementById('arm').click();")
+                    cdp.until("window.dog1.state.telemetry.mode === 'active'", 5, f"trial {trial}: active over 100ms RTT")
+                    time.sleep(0.45)  # verify robot stays active across many 50 Hz telemetry & 20 Hz command ticks
+                    snap = cdp.eval("""({
+                      arm: window.dog1.arm.state,
+                      mode: window.dog1.state.telemetry.mode,
+                      enable: window.dog1.state.lastCommand && window.dog1.state.lastCommand.enable,
+                      notice: window.dog1.state.armNotice,
+                      watch: window.__armWatch,
+                    })""")
+                    assert snap["arm"] == "on", f"trial {trial}: arm dropped to {snap}"
+                    assert snap["mode"] == "active", f"trial {trial}: mode collapsed to {snap}"
+                    assert snap["enable"] is True, f"trial {trial}: lastCommand.enable dropped: {snap}"
+                    assert snap["notice"] == "", f"trial {trial}: unexpected armNotice: {snap}"
+                    assert snap["watch"]["sawAbort"] is False, f"trial {trial}: false armConfirm abort: {snap}"
+                    assert snap["watch"]["sawActive"] is True, f"trial {trial}: never saw active: {snap}"
+
+                    cdp.eval("window.__armWatch.tracking = false; document.getElementById('disarm').click();")
+                    cdp.until("window.dog1.state.telemetry.mode === 'idle'", 5, f"trial {trial}: idle after disarm")
+            finally:
+                cdp.eval("window.__armWatch && (window.__armWatch.tracking = false);"
+                         " document.getElementById('disarm').click();")
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_r24_blurred_window_gates_gamepad_drive_and_arm(sim_url, app_url, tmp_path):
+    """Council R24 (NEON-R23-2): when a visible window loses focus (blur), a frozen pre-blur
+    gamepad stick must stay zeroed across >= 150 ms of 50 ms command ticks and 60 Hz rAF ticks,
+    pressing A while blurred must not arm, and returning focus with A held must require release
+    before a fresh press arms."""
+    with _chrome_page(tmp_path) as cdp:
+        cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
+        cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+        cdp.until(
+            "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+            " && !!window.dog1.state.telemetry && window.dog1.state.telemetry.mode === 'idle'",
+            15,
+            "connected as driver with idle telemetry",
+        )
+        cdp.call("Page.bringToFront")
+        cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        cdp.eval("""(() => {
+          window.__rafCount = 0;
+          const bump = () => { window.__rafCount += 1; requestAnimationFrame(bump); };
+          requestAnimationFrame(bump);
+          window.__pad = {index: 0, id: 'pad-blur', connected: true, axes: [0, 0, 0, 0],
+            buttons: Array.from({length: 4}, () => ({pressed: false}))};
+          Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => [window.__pad]});
+        })()""")
+        try:
+            cdp.until("window.dog1.state.padKey === '0:pad-blur' && window.__rafCount >= 3", 5, "pad latched")
+            cdp.eval("document.getElementById('arm').click()")
+            cdp.until("window.dog1.state.telemetry.mode === 'active'", 5, "active")
+            cdp.eval("(() => { const g = document.getElementById('gait'); g.value = 'trot'; g.dispatchEvent(new Event('change')); })()")
+            cdp.eval("window.__pad.axes = [0, -1, 0, 0]")
+            cdp.until("window.dog1.state.lastCommand && window.dog1.state.lastCommand.vx > 0 && window.dog1.state.pad.vx > 0",
+                      5, "driving forward with gamepad")
+
+            # Blur window while visible and stick remains frozen forward.
+            cdp.eval("window.dispatchEvent(new Event('blur'))")
+            raf_before = cdp.eval("window.__rafCount")
+            time.sleep(0.25)  # >= 150 ms: multiple 50 ms command ticks and 60 Hz rAF ticks
+            snap = cdp.eval("""({
+              hidden: document.hidden,
+              blurred: window.dog1.state.windowBlurred,
+              raf: window.__rafCount,
+              padVx: window.dog1.state.pad.vx,
+              driveVx: window.dog1.drive().vx,
+              cmdVx: window.dog1.state.lastCommand && window.dog1.state.lastCommand.vx,
+              padKey: window.dog1.state.padKey,
+            })""")
+            assert snap["hidden"] is False, snap
+            assert snap["blurred"] is True, snap
+            assert snap["raf"] > raf_before, f"expected visible blurred rAF to run: {raf_before} -> {snap['raf']}"
+            assert snap["padVx"] == 0, f"blurred pad.vx resumed: {snap}"
+            assert snap["driveVx"] == 0, f"blurred drive().vx resumed: {snap}"
+            assert snap["cmdVx"] == 0, f"blurred lastCommand.vx resumed: {snap}"
+            assert snap["padKey"] is None, f"blurred padKey re-latched: {snap}"
+
+            # Disarm, neutralize stick, and press A while still blurred: must NOT arm.
+            cdp.eval("document.getElementById('disarm').click(); window.__pad.axes = [0, 0, 0, 0];")
+            cdp.until("window.dog1.state.telemetry.mode === 'idle'", 5, "idle after disarm")
+            raf_blur = cdp.eval("window.__rafCount")
+            cdp.eval("window.__pad.buttons[0].pressed = true")
+            time.sleep(0.2)
+            assert cdp.eval("window.__rafCount") > raf_blur, "expected rAF ticks while blurred"
+            assert cdp.eval("window.dog1.state.windowBlurred") is True
+            assert cdp.eval("window.dog1.state.padKey") is None, "blurred A press latched padKey"
+            assert cdp.eval("window.dog1.arm.state") == "off", "pressing A while blurred armed the robot"
+            assert cdp.eval("window.dog1.state.telemetry.mode") == "idle"
+
+            # Return focus with A STILL held: must latch and NOT arm until released and pressed again.
+            cdp.eval("window.dispatchEvent(new Event('focus'))")
+            cdp.until("window.dog1.state.padKey === '0:pad-blur'", 5, "pad re-latched on focus")
+            time.sleep(0.15)
+            assert cdp.eval("window.dog1.state.windowBlurred") is False
+            assert cdp.eval("window.dog1.arm.state") == "off", "held A on focus return armed the robot"
+            assert cdp.eval("window.dog1.state.telemetry.mode") == "idle"
+
+            # Release A, then press A cleanly -> arms!
+            cdp.eval("window.__pad.buttons[0].pressed = false")
+            cdp.until("window.dog1.state.padPrev[0] === false", 5, "A release observed")
+            cdp.eval("window.__pad.buttons[0].pressed = true")
+            cdp.until("window.dog1.arm.state !== 'off' && window.dog1.state.telemetry.mode === 'active'",
+                      5, "fresh A press after focus release arms")
+        finally:
+            cdp.eval("Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => []})")
+            cdp.eval("window.dispatchEvent(new Event('focus'))")
+            cdp.eval("document.getElementById('disarm').click()")

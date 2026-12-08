@@ -1016,34 +1016,40 @@ test("OPUS-R18-1 (J3): window blur drops held drive keys while document remains 
   sendTelemetry(ws, "active");
   assert.equal(globalThis.document.hidden, false);
 
-  const keyDownW = new Event("keydown", { cancelable: true });
-  Object.defineProperties(keyDownW, {
-    key: { value: "w" },
-    code: { value: "KeyW" },
-    repeat: { value: false },
-    target: { value: globalThis.document.body },
-  });
-  globalThis.window.dispatchEvent(keyDownW);
-  assert.equal(window.dog1.state.keys.has("w"), true);
-  assert.ok(window.dog1.drive().vx > 0, "holding 'w' must produce positive forward velocity");
-  sentControl.length = 0;
-  tickCommands(1);
-  assert.ok(sentControl.length === 1 && sentControl[0].vx > 0);
+  try {
+    const keyDownW = new Event("keydown", { cancelable: true });
+    Object.defineProperties(keyDownW, {
+      key: { value: "w" },
+      code: { value: "KeyW" },
+      repeat: { value: false },
+      target: { value: globalThis.document.body },
+    });
+    globalThis.window.dispatchEvent(keyDownW);
+    assert.equal(window.dog1.state.keys.has("w"), true);
+    assert.ok(window.dog1.drive().vx > 0, "holding 'w' must produce positive forward velocity");
+    sentControl.length = 0;
+    tickCommands(1);
+    assert.ok(sentControl.length === 1 && sentControl[0].vx > 0);
 
-  // Window loses focus (alt-tab / click another window) while document.hidden stays false.
-  globalThis.window.dispatchEvent(new Event("blur"));
-  assert.equal(globalThis.document.hidden, false);
-  assert.equal(window.dog1.state.keys.size, 0, "OPUS-R18-1: window blur must clear held drive keys");
-  assert.deepEqual(
-    { vx: window.dog1.drive().vx, vy: window.dog1.drive().vy, wz: window.dog1.drive().wz },
-    { vx: 0, vy: 0, wz: 0 },
-    "OPUS-R18-1: window blur must zero currentDrive()",
-  );
-  sentControl.length = 0;
-  tickCommands(2);
-  assert.equal(sentControl.length, 2);
-  assert.ok(sentControl.every((c) => c.vx === 0 && c.vy === 0 && c.wz === 0),
-    `OPUS-R18-1: commands after window blur kept nonzero velocity: ${JSON.stringify(sentControl)}`);
+    // Window loses focus (alt-tab / click another window) while document.hidden stays false.
+    globalThis.window.dispatchEvent(new Event("blur"));
+    assert.equal(globalThis.document.hidden, false);
+    assert.equal(window.dog1.state.windowBlurred, true);
+    assert.equal(window.dog1.state.keys.size, 0, "OPUS-R18-1: window blur must clear held drive keys");
+    assert.deepEqual(
+      { vx: window.dog1.drive().vx, vy: window.dog1.drive().vy, wz: window.dog1.drive().wz },
+      { vx: 0, vy: 0, wz: 0 },
+      "OPUS-R18-1: window blur must zero currentDrive()",
+    );
+    sentControl.length = 0;
+    tickCommands(2);
+    assert.equal(sentControl.length, 2);
+    assert.ok(sentControl.every((c) => c.vx === 0 && c.vy === 0 && c.wz === 0),
+      `OPUS-R18-1: commands after window blur kept nonzero velocity: ${JSON.stringify(sentControl)}`);
+  } finally {
+    globalThis.window.dispatchEvent(new Event("focus"));
+    assert.equal(window.dog1.state.windowBlurred, false);
+  }
 });
 
 test("OPUS-R21-1 / NEON-R22-2 / CARBON-R22-2: connect() resets video state and canvas and guards in-flight decode across reconnect to video:false", async () => {
@@ -1212,14 +1218,41 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   tickCommands(1);  // emits first enable:true -> starts armConfirm window
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
 
-  // OPUS-R22-2 (A): Teensy reset / lost arm edge — 3 idle telemetry frames arrive after enable:true.
-  // App must disarm locally, re-enable Arm, report "Arm not confirmed: robot still Idle", and allow retry.
+  // NEON-R23-1 / OPUS-R23-1 (A): A burst of 6 Idle frames at the same nowMs (elapsedMs === 0)
+  // right after enable:true must NOT disarm (no frame-count-only OR trigger).
+  assert.equal(LIMITS.arm_confirm_ms, 500, "arm_confirm_ms must match COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS");
+  const confirmStart = nowMs;
+  for (let i = 0; i < 6; i += 1) sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "on", "burst of 6 Idle frames at elapsedMs === 0 must not disarm");
+  assert.equal(window.dog1.state.armNotice, "");
+  assert.equal(el("arm").disabled, true);
+
+  // NEON-R23-1 / OPUS-R23-1 (B): Teensy reset / lost arm edge — interleave 50 ms tickCommands()
+  // (emitting enable:true) WITH 50 Hz Idle telemetry across 0..520 ms. Must stay armed through
+  // 480 ms and NEVER re-stamp armConfirm on subsequent enable:true ticks (kills Opus mutant M7),
+  // then disarm once an Idle frame arrives at elapsedMs >= arm_confirm_ms (500 ms).
+  sentControl.length = 0;
+  for (let dt = 10; dt <= 480; dt += 10) {
+    nowMs = confirmStart + dt;
+    if (dt % 50 === 0) {
+      tickCommands(1);
+      assert.equal(sentControl[sentControl.length - 1].enable, true, `unexpected enable:false at +${dt} ms`);
+    }
+    if (dt % 20 === 0) {
+      sendTelemetry(ws, "idle");
+      assert.equal(window.dog1.arm.state, "on", `prematurely disarmed at +${dt} ms (< ${LIMITS.arm_confirm_ms} ms)`);
+      assert.equal(window.dog1.state.armNotice, "");
+    }
+  }
+  assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmStart,
+    "subsequent enable:true ticks must not re-stamp armConfirm.sinceAt (M7)");
+  nowMs = confirmStart + 500;
+  tickCommands(1);
+  assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmStart,
+    "500 ms enable:true tick must not re-stamp armConfirm.sinceAt (M7)");
+  nowMs = confirmStart + 520;
   sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "on", "1st idle frame after enable:true stays inside lag window");
-  sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "on", "2nd idle frame stays inside Wi-Fi/sim lag window");
-  sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "off", "OPUS-R22-2: 3 idle frames after enable:true must disarm locally");
+  assert.equal(window.dog1.arm.state, "off", "OPUS-R22-2 / OPUS-R23-1: Idle at >= arm_confirm_ms must disarm locally");
   assert.equal(el("arm").disabled, false, "OPUS-R22-2: Arm button must re-enable after unconfirmed idle");
   assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
 
@@ -1230,10 +1263,11 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   tickCommands(3);
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
 
-  // OPUS-R22-2 (B): Teensy brownout pauses telemetry >= 300 ms, then sends 1 post-reboot idle frame -> recovers!
-  nowMs += 350;
+  // OPUS-R22-2 / NEON-R23-1 (C): Teensy brownout pauses telemetry >= arm_confirm_ms (500 ms),
+  // then sends 1 post-reboot idle frame -> recovers cleanly!
+  nowMs += LIMITS.arm_confirm_ms + 50;
   sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "off", "OPUS-R22-2: idle frame >= 300 ms after enable:true must disarm");
+  assert.equal(window.dog1.arm.state, "off", "idle frame >= arm_confirm_ms after brownout pause must disarm");
   assert.equal(el("arm").disabled, false);
   assert.match(el("drive-readout").textContent, /Arm not confirmed: robot still Idle/);
 
@@ -1456,17 +1490,72 @@ test("OPUS-R21-4 / NEON-R22-1 / OPUS-R22-1: gamepad button held across connect, 
     pollPad();
     assert.equal(window.dog1.arm.state, "arming", "fresh A press after tab-return release must arm");
 
-    // 7. Window blur with NO intervening pollPad() while blurred: held A on return must latch, NOT arm!
+    // 7. NEON-R23-2: Window blur while document stays visible must keep drive zeroed and block
+    // blurred-window arming across multiple 50 ms command ticks and 60 Hz rAF pollPad() ticks,
+    // then require release-before-press when focus returns with A held!
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active");
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    const mkStickPad = (axes, pressedBtns, id = "pad-a") => ({
+      index: 0,
+      id,
+      connected: true,
+      axes,
+      buttons: pressedBtns.map((p) => ({ pressed: p })),
+    });
+    currentPads = [mkStickPad([0, -1, 0, 0], [false, false, false, false])];
+    pollPad();
+    tickCommands(1);
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    assert.ok(window.dog1.state.pad.vx > 0, "focused stick forward must drive");
+    assert.ok(window.dog1.state.lastCommand.vx > 0, "focused command must transmit forward vx");
+
+    // Window blurs while stick stays frozen forward (Chromium freezes getGamepads() on blur).
+    globalThis.window.dispatchEvent(new Event("blur"));
+    assert.equal(fakeDoc.hidden, false);
+    assert.equal(window.dog1.state.windowBlurred, true);
+    assert.equal(window.dog1.state.padKey, null, "NEON-R22-1: window blur must clear padKey");
+    assert.equal(window.dog1.state.pad.vx, 0);
+    sentControl.length = 0;
+    for (let i = 0; i < 4; i += 1) {
+      pollPad();
+      tickCommands(1);
+      assert.equal(window.dog1.state.pad.vx, 0, "NEON-R23-2: blurred pollPad/tickCommands resumed frozen stick");
+      assert.equal(window.dog1.state.lastCommand.vx, 0, "NEON-R23-2: blurred command sent nonzero vx");
+      assert.equal(window.dog1.state.padKey, null, "NEON-R23-2: blurred pollPad re-latched padKey");
+    }
+    assert.ok(sentControl.length === 4 && sentControl.every((c) => c.vx === 0 && c.vy === 0 && c.wz === 0));
+
+    // Disarm while blurred, release stick, press A while still blurred -> must NOT arm!
     el("disarm").click();
     sendTelemetry(ws, "idle");
-    currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
+    currentPads = [mkStickPad([0, 0, 0, 0], [true, false, false, false])];
+    for (let i = 0; i < 4; i += 1) {
+      pollPad();
+      tickCommands(1);
+      assert.equal(window.dog1.arm.state, "off", "NEON-R23-2: pressing A while blurred must not arm");
+      assert.equal(window.dog1.state.padKey, null);
+    }
+
+    // Focus returns with A still held -> latches and requires release before fresh press arms!
+    globalThis.window.dispatchEvent(new Event("focus"));
+    assert.equal(window.dog1.state.windowBlurred, false);
     pollPad();
     assert.equal(window.dog1.state.padKey, "0:pad-a");
-    globalThis.window.dispatchEvent(new Event("blur"));
-    assert.equal(window.dog1.state.padKey, null, "NEON-R22-1: window blur must clear padKey");
-    currentPads = [mkPad(0, [true, false, false, false], "pad-a")];
+    assert.equal(window.dog1.arm.state, "off", "NEON-R23-2: held A on window focus return must latch, not arm");
     pollPad();
-    assert.equal(window.dog1.arm.state, "off", "NEON-R22-1: held A after window blur must not arm");
+    assert.equal(window.dog1.arm.state, "off");
+    currentPads = [mkStickPad([0, 0, 0, 0], [false, false, false, false])];
+    pollPad();
+    currentPads = [mkStickPad([0, 0, 0, 0], [true, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "arming", "fresh A press after focus release must arm");
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+    el("gait").value = "stand";
+    el("gait").dispatchEvent(new Event("change"));
 
     // 8. Hidden currentDrive() without visibilitychange also clears padKey.
     currentPads = [mkPad(0, [false, false, false, false], "pad-a")];
@@ -1492,6 +1581,145 @@ test("OPUS-R21-4 / NEON-R22-1 / OPUS-R22-1: gamepad button held across connect, 
     assert.equal(window.dog1.arm.state, "off", "NEON-R22-1: held A across connect() must not arm");
   } finally {
     fakeDoc.hidden = false;
+    globalThis.window.dispatchEvent(new Event("focus"));
+    currentPads = [];
+    globalThis.navigator.getGamepads = () => [];
+    pollPad();
+  }
+});
+
+test("NEON-R23-1 / OPUS-R23-1: armConfirm survives 200 ms 50 Hz Idle lag and ~250 ms post-Clear-fault wait without false disarm", () => {
+  nowMs = 34000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  sentControl.length = 0;
+
+  // (a) 200 ms of 50 Hz Idle frames (10 frames advancing nowMs by 20 ms) after first enable:true,
+  // followed by active telemetry: must stay armed with zero notice and zero enable:false after enable:true.
+  el("arm").click();
+  tickCommands(2);
+  nowMs += 100;
+  tickCommands(1);  // first enable:true -> starts 500 ms armConfirm window
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  sentControl.length = 0;
+
+  const t0 = nowMs;
+  for (let dt = 20; dt <= 200; dt += 20) {
+    nowMs = t0 + dt;
+    if (dt % 50 === 0) tickCommands(1);
+    sendTelemetry(ws, "idle");
+    assert.equal(window.dog1.arm.state, "on", `false disarm at +${dt} ms of 200 ms lag`);
+    assert.equal(window.dog1.state.armNotice, "");
+  }
+  nowMs = t0 + 220;
+  sendTelemetry(ws, "active");
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(window.dog1.state.armNotice, "");
+  assert.equal(window.dog1.state.armConfirm, null);
+  assert.ok(sentControl.length > 0 && sentControl.every((c) => c.enable === true),
+    `unexpected enable:false during 200 ms arm lag: ${JSON.stringify(sentControl.map((c) => c.enable))}`);
+
+  // (d) Clear fault -> Arm (~260 ms of 50 Hz Idle frames during heardSinceClear driver heartbeats)
+  // followed by active telemetry: must arm cleanly without aborting.
+  sendTelemetry(ws, "fault", { fault: "tilt" });
+  assert.equal(window.dog1.arm.state, "off");
+  el("clear-fault").click();
+  tickCommands(2);
+  nowMs += 100;
+  sendTelemetry(ws, "idle");
+  assert.equal(el("arm").disabled, false);
+
+  sentControl.length = 0;
+  el("arm").click();
+  tickCommands(2);
+  nowMs += 100;
+  tickCommands(1);  // first enable:true
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  sentControl.length = 0;
+
+  const tClear = nowMs;
+  for (let dt = 20; dt <= 260; dt += 20) {
+    nowMs = tClear + dt;
+    if (dt % 50 === 0) tickCommands(1);
+    sendTelemetry(ws, "idle");
+    assert.equal(window.dog1.arm.state, "on", `post-Clear-fault Arm aborted at +${dt} ms`);
+    assert.equal(window.dog1.state.armNotice, "");
+  }
+  nowMs = tClear + 280;
+  sendTelemetry(ws, "active");
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(window.dog1.state.armNotice, "");
+  assert.ok(sentControl.length > 0 && sentControl.every((c) => c.enable === true),
+    `post-Clear-fault Arm emitted enable:false: ${JSON.stringify(sentControl.map((c) => c.enable))}`);
+});
+
+test("NEON-R23-3: gamepaddisconnected and gamepadconnected zero drive and latch sub-rAF reconnects", () => {
+  nowMs = 36000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  const mkPad = (axes, pressedBtns, id = "pad-a") => ({
+    index: 0,
+    id,
+    connected: true,
+    axes,
+    buttons: pressedBtns.map((p) => ({ pressed: p })),
+  });
+  let currentPads = [];
+  globalThis.navigator.getGamepads = () => currentPads;
+  try {
+    // 1. Connect pad driving forward with neutral buttons.
+    currentPads = [mkPad([0, -1, 0, 0], [false, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    assert.ok(window.dog1.state.pad.vx > 0);
+    assert.equal(window.dog1.state.pad.active, true);
+
+    // 2. gamepaddisconnected immediately zeroes drive and clears padKey WITHOUT an intervening absent pollPad().
+    globalThis.window.dispatchEvent(new Event("gamepaddisconnected"));
+    assert.equal(window.dog1.state.pad.vx, 0, "NEON-R23-3: gamepaddisconnected must zero state.pad.vx");
+    assert.equal(window.dog1.state.pad.active, false, "NEON-R23-3: gamepaddisconnected must clear state.pad.active");
+    assert.equal(window.dog1.state.padKey, null, "NEON-R23-3: gamepaddisconnected must clear state.padKey");
+
+    // Sub-rAF reconnect with SAME index:id and A already held -> must latch and NOT arm.
+    currentPads = [mkPad([0, 0, 0, 0], [true, false, false, false])];
+    globalThis.window.dispatchEvent(new Event("gamepadconnected"));
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "NEON-R23-3: held A across sub-rAF disconnect/reconnect must not arm");
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    // Release A then press A -> arms cleanly.
+    currentPads = [mkPad([0, 0, 0, 0], [false, false, false, false])];
+    pollPad();
+    currentPads = [mkPad([0, 0, 0, 0], [true, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "arming", "fresh A press after sub-rAF reconnect release must arm");
+
+    // 3. Disarm and verify gamepaddisconnected ALONE (no gamepadconnected) also latches sub-rAF reconnect.
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+    currentPads = [mkPad([0, 0, 0, 0], [false, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    globalThis.window.dispatchEvent(new Event("gamepaddisconnected"));
+    currentPads = [mkPad([0, 0, 0, 0], [true, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "NEON-R23-3: gamepaddisconnected alone must latch held A");
+
+    // 4. Verify gamepadconnected ALONE (missed disconnect) also clears padKey and latches held A.
+    currentPads = [mkPad([0, 0, 0, 0], [false, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-a");
+    globalThis.window.dispatchEvent(new Event("gamepadconnected"));
+    assert.equal(window.dog1.state.padKey, null, "NEON-R23-3: gamepadconnected must clear state.padKey");
+    currentPads = [mkPad([0, 0, 0, 0], [true, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "off", "NEON-R23-3: gamepadconnected alone must latch held A");
+    currentPads = [mkPad([0, 0, 0, 0], [false, false, false, false])];
+    pollPad();
+    currentPads = [mkPad([0, 0, 0, 0], [true, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "arming", "fresh A press after gamepadconnected release must arm");
+  } finally {
+    el("disarm").click();
     currentPads = [];
     globalThis.navigator.getGamepads = () => [];
     pollPad();

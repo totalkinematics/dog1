@@ -38,6 +38,7 @@ def data() -> dict:
         "yaw_rate_max_rad_s": P.GAIT_YAW_RATE_MAX_RAD_S,
         "command_period_ms": P.APP_COMMAND_PERIOD_MS,
         "command_timeout_ms": P.COMMAND_TIMEOUT_MS,
+        "arm_confirm_ms": P.COMMAND_TIMEOUT_MS + P.DRIVER_FEEDBACK_TIMEOUT_MS,
         "stream_port": P.STREAM_PORT,
     }
 

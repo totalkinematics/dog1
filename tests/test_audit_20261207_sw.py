@@ -3736,12 +3736,13 @@ def test_app_modifier_keys_guards_bad_url_and_token_scrub(tmp_path):
             assert cdp.eval("window.dog1.state.keys.size") == 0, "OPUS-R4-3: W stuck after Cmd sequence"
             assert cdp.eval("window.dog1.drive()") == {"vx": 0, "vy": 0, "wz": 0}
 
-            # (c) Window blur drops held drive keys.
+            # (c) Window blur drops held drive keys and gates drive to NO_DRIVE (NEON-R23-2).
             disp("keyDown", "w", "KeyW", 87, 0, "w")
             assert cdp.eval("window.dog1.state.keys.size") == 1
             cdp.eval("window.dispatchEvent(new Event('blur'))")
             assert cdp.eval("window.dog1.state.keys.size") == 0, "OPUS-R4-3: blur did not drop held drive keys"
-            assert cdp.eval("window.dog1.drive()") == {"vx": 0, "vy": 0, "wz": 0}
+            assert cdp.eval("window.dog1.drive()") == {"vx": 0, "vy": 0, "wz": 0, "active": False}
+            cdp.eval("window.dispatchEvent(new Event('focus'))")
 
             # Arm normally, then verify Meta+Escape still disarms immediately.
             cdp.eval("document.getElementById('arm').click()")

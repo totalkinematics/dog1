@@ -10,8 +10,7 @@ import { RobotLink } from "./robot.js";
 const $ = (id) => document.getElementById(id);
 const CLEAR_FAULT_CYCLES = 5;
 const TELEMETRY_STALE_MS = 500;
-const ARM_CONFIRM_IDLE_FRAMES = 3;
-const ARM_CONFIRM_MS = 300;
+const DEFAULT_ARM_CONFIRM_MS = 500;
 const ARMABLE_MODES = new Set(["idle", "holding", "active"]);
 const DISARMED_MODES = new Set(["idle", "fault"]);
 const NO_DRIVE = { vx: 0, vy: 0, wz: 0, active: false };
@@ -37,6 +36,7 @@ const state = {
   pad: { vx: 0, vy: 0, wz: 0, active: false },
   padKey: null,
   padPrev: [],
+  windowBlurred: false,
   joints: new Array(12).fill(0),
   sentJoints: new Array(12).fill(0),
   blocked: [false, false, false, false],
@@ -72,7 +72,7 @@ function readPad() {
 }
 
 function currentDrive() {
-  if (document.hidden) {
+  if (document.hidden || state.windowBlurred) {
     state.pad = { ...NO_DRIVE };
     state.padKey = null;
     return { ...NO_DRIVE };
@@ -91,7 +91,7 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   const drive = currentDrive();
   const wasEnable = Boolean(state.lastCommand?.enable);
   const { enable, resume } = arm.step();
-  if (enable && !wasEnable && state.telemetry?.mode === "idle") {
+  if (enable && !wasEnable && !state.armConfirm && arm.state === "on" && state.telemetry?.mode === "idle") {
     state.armConfirm = { sinceCount: state.telemetryCount, sinceAt: performance.now() };
     state.armNotice = "";
   }
@@ -194,13 +194,15 @@ function connect() {
       state.armConfirm = null;
       if (!wasLocalDisarmPending) resetArmedJointEdits();
     }
-    // Bound Arm idempotency to the telemetry-lag window: if the robot still reports Idle past
-    // ARM_CONFIRM_IDLE_FRAMES frames or ARM_CONFIRM_MS after the first enable:true (e.g. a lost
-    // rising edge or Teensy reset mid-arm), disarm locally and re-enable Arm (OPUS-R22-2).
+    // Bound Arm idempotency to the link/driver confirmation budget (limits.arm_confirm_ms =
+    // COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS): if at least one Idle telemetry frame
+    // still arrives at or past arm_confirm_ms after the first enable:true (e.g. a lost rising
+    // edge or Teensy reset mid-arm), disarm locally and re-enable Arm (OPUS-R22-2, NEON-R23-1, OPUS-R23-1).
     if (arm.state === "on" && e.detail.mode === "idle" && state.armConfirm) {
       const framesSince = state.telemetryCount - state.armConfirm.sinceCount;
       const elapsedMs = state.telemetryAt - state.armConfirm.sinceAt;
-      if (framesSince >= ARM_CONFIRM_IDLE_FRAMES || elapsedMs >= ARM_CONFIRM_MS) {
+      const confirmMs = state.limits?.arm_confirm_ms ?? DEFAULT_ARM_CONFIRM_MS;
+      if (framesSince >= 1 && elapsedMs >= confirmMs) {
         arm.disarm();
         state.armConfirm = null;
         state.armNotice = "Arm not confirmed: robot still Idle";
@@ -611,10 +613,21 @@ function wireInput() {
     applyDriveKeyUp(state.keys, e);
   });
   window.addEventListener("blur", () => {
+    state.windowBlurred = true;
     dropDrive();
     state.padKey = null;
   });
-  window.addEventListener("focus", () => { state.padKey = null; });
+  window.addEventListener("focus", () => {
+    state.windowBlurred = false;
+    state.padKey = null;
+  });
+  window.addEventListener("gamepaddisconnected", () => {
+    state.pad = { ...NO_DRIVE };
+    state.padKey = null;
+  });
+  window.addEventListener("gamepadconnected", () => {
+    state.padKey = null;
+  });
   document.addEventListener("visibilitychange", () => {
     state.padKey = null;
     if (document.hidden) dropDrive();
@@ -645,7 +658,7 @@ function wireInput() {
 }
 
 function pollGamepad() {
-  const found = document.hidden ? null : readPad();
+  const found = (document.hidden || state.windowBlurred) ? null : readPad();
   if (found) {
     const pressed = Array.from(found.gp.buttons ?? [], (b) => Boolean(b?.pressed));
     if (state.padKey !== found.key) {

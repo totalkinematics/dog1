@@ -24,5 +24,6 @@
   "yaw_rate_max_rad_s": 1.0,
   "command_period_ms": 50,
   "command_timeout_ms": 300,
+  "arm_confirm_ms": 500,
   "stream_port": 8765
 }
