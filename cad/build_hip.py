@@ -524,54 +524,104 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
         P.ABAD_BOSS_TOTAL_L - P.BEARING_6801[2] >= 50.0
     )
     b6801 = abad_6801_bearing_loads()
-    checks["front 6801 bearing within branded SKF/NSK C0 under D50 landing + full-stride 160 N foot"] = (
+    checks["front 6801 bearing within branded SKF C0 for D50 rope-only (s0>=1.3), working+160N@330, and D50+160N@230 (x=330 held per D54/D59)"] = (
         b6801["front_d50_0_right_n"] <= P.BEARING_6801_C0_BRANDED_N / 1.3
-        and b6801["front_d50_0_foot160_x330_n"] <= P.BEARING_6801_C0_BRANDED_N
+        and b6801["front_working_foot160_x330_n"] <= P.BEARING_6801_C0_BRANDED_N
+        and b6801["front_d50_0_foot160_x230_n"] <= P.BEARING_6801_C0_BRANDED_N
     )
     return checks
 
 
-def abad_6801_bearing_loads() -> dict[str, float]:
+def abad_6801_bearing_loads(f_foot_y_coeff: float = 0.0) -> dict[str, float]:
     """Static radial reactions (N) on the front 6801-2RS1 ab/ad bearing across the full D54/D59 load matrix:
-    rope states {preload 100/100, working 167.7/32.3, D50 landing 345/32.3, D50 slack-out 345/0} combined
-    orthogonally with foot loads {75 N stance, 160 N landing} at x in {190 zero, 230 gait-neutral, 330 full stride}
-    across the aft-extended 57.0 mm bearing span (OPUS-R5-3 / Deep Formal M4)."""
+    rope states {preload 100/100, working 167.7/32.3, D50 landing 345/32.3, D50 slack-out 345/0} combined via
+    EXACT 2D (Y, Z) vector addition (NEVER math.hypot) with upward foot loads {75 N stance, 160 N landing} at
+    x in {190 zero, 230 gait-neutral, 330 full stride} across the aft-extended 57.0 mm bearing span
+    (CARBON-R6-1 / OPUS-R6-1).
+
+    Resisting outward roll from an upward +Z foot reaction tightens the lower ab/ad capstan strand
+    (sgn = +1 on left, -1 on right), whose unit pull vector u_yz = (-/+0.840, +0.543) lies 57.1 deg from +Z
+    (not 90 deg), so its +Z component adds directly to the upward foot lever reaction."""
     w6801 = P.BEARING_6801[2]
     x_rear = P.ABAD_BOSS_X0 + w6801 / 2.0
     x_front = X0 + P.ABAD_BOSS_L - w6801 / 2.0
     span = x_front - x_rear
-    th = math.radians(P.CAPSTAN_TANGENT_DEG)
-    s_th, c_th = math.sin(th), math.cos(th)
-    x_left = P.abad_drive(1)["rope_x"]
-    x_right = P.abad_drive(-1)["rope_x"]
-    lev_l = (x_left - x_rear) / span
-    lev_r = (x_right - x_rear) / span
+    rl, rs = P.CAPSTAN_LARGE_DRUM_D_EFF / 2.0, P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0
 
-    f_pre = 200.0 * s_th
-    f_wrk = math.hypot(200.0 * s_th, (167.7 - 32.3) * c_th)
-    f_d50_32 = math.hypot(377.3 * s_th, (345.0 - 32.3) * c_th)
-    f_d50_0 = 345.0  # math.hypot(345 * s_th, 345 * c_th) == 345.0
+    def _side_strands(side: int):
+        v = drive_stations(side)
+        ya, za = axis_yz(side)
+        c = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
+        lev_rope = (v["rope_x"] - x_rear) / span
+        strands = {}
+        for sgn in (1, -1):
+            a = math.radians(c + sgn * P.CAPSTAN_TANGENT_DEG)
+            ly, lz = ya + rl * math.cos(a), za + rl * math.sin(a)
+            sy, sz = v["motor_y"] + rs * math.cos(a), v["motor_z"] + rs * math.sin(a)
+            dy, dz = sy - ly, sz - lz
+            ln = math.hypot(dy, dz)
+            uy, uz = dy / ln, dz / ln
+            tau_x = (ly - ya) * uz - (lz - za) * uy
+            strands[sgn] = (uy, uz, tau_x)
+        # Foot sits outboard (y_foot - y_a has sign == side), so +F_z creates sign(side)*M_x;
+        # resisting outward roll tightens the strand with opposite torque sign.
+        sgn_resist = 1 if strands[1][2] * side < 0.0 else -1
+        return lev_rope, strands[1], strands[-1], sgn_resist
 
-    def foot_front(f_foot: float, x_foot: float) -> float:
-        return f_foot * (x_foot - x_rear) / span
+    lev_l, lp, ln_v, sgn_l = _side_strands(1)
+    lev_r, rp, rn_v, sgn_r = _side_strands(-1)
+    u_res_r = rp if sgn_r == 1 else rn_v
+    strand_to_foot_deg = math.degrees(math.acos(max(-1.0, min(1.0, u_res_r[1]))))
 
-    r_pre_l, r_pre_r = f_pre * lev_l, f_pre * lev_r
-    r_wrk_l, r_wrk_r = f_wrk * lev_l, f_wrk * lev_r
-    r_d50_32_l, r_d50_32_r = f_d50_32 * lev_l, f_d50_32 * lev_r
-    r_d50_0_l, r_d50_0_r = f_d50_0 * lev_l, f_d50_0 * lev_r
+    def _vec_mag(
+        lev_rope: float, u_p, u_n, sgn_resist: int, t_hi: float, t_lo: float,
+        f_foot_z: float = 0.0, x_foot: float = 230.0, sense: str = "worst",
+    ) -> float:
+        lev_f = (x_foot - x_rear) / span
+        pairs = [
+            (t_hi, t_lo) if sgn_resist == 1 else (t_lo, t_hi),  # roll-resisting
+            (t_lo, t_hi) if sgn_resist == 1 else (t_hi, t_lo),  # opposite torque sense
+        ]
+        if sense == "resist":
+            pairs = pairs[:1]
+        elif sense == "opposite":
+            pairs = pairs[1:]
+        fy_opts = (0.0,) if f_foot_y_coeff == 0.0 else (-f_foot_y_coeff * f_foot_z, 0.0, f_foot_y_coeff * f_foot_z)
+        worst = 0.0
+        for tp, tn in pairs:
+            fy = tp * u_p[0] + tn * u_n[0]
+            fz = tp * u_p[1] + tn * u_n[1]
+            for f_fy in fy_opts:
+                worst = max(worst, math.hypot(lev_rope * fy + lev_f * f_fy, lev_rope * fz + lev_f * f_foot_z))
+        return worst
 
-    wrk_f75_230 = math.hypot(r_wrk_r, foot_front(75.0, 230.0))
-    wrk_f75_330 = math.hypot(r_wrk_r, foot_front(75.0, 330.0))
-    wrk_f160_330 = math.hypot(r_wrk_r, foot_front(160.0, 330.0))
-    d50_32_f160_230 = math.hypot(r_d50_32_r, foot_front(160.0, 230.0))
-    d50_32_f160_330 = math.hypot(r_d50_32_r, foot_front(160.0, 330.0))
-    d50_0_f160_230 = math.hypot(r_d50_0_r, foot_front(160.0, 230.0))
-    d50_0_f160_330 = math.hypot(r_d50_0_r, foot_front(160.0, 330.0))
+    r_pre_l = _vec_mag(lev_l, lp, ln_v, sgn_l, 100.0, 100.0)
+    r_pre_r = _vec_mag(lev_r, rp, rn_v, sgn_r, 100.0, 100.0)
+    r_wrk_l = _vec_mag(lev_l, lp, ln_v, sgn_l, 167.7, 32.3)
+    r_wrk_r = _vec_mag(lev_r, rp, rn_v, sgn_r, 167.7, 32.3)
+    r_d50_32_l = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 32.3)
+    r_d50_32_r = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 32.3)
+    r_d50_0_l = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 0.0)
+    r_d50_0_r = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0)
+
+    wrk_f75_230 = _vec_mag(lev_r, rp, rn_v, sgn_r, 167.7, 32.3, 75.0, 230.0)
+    wrk_f75_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, 167.7, 32.3, 75.0, 330.0)
+    wrk_f160_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, 167.7, 32.3, 160.0, 330.0)
+    d50_32_l_f160_230 = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 32.3, 160.0, 230.0)
+    d50_32_l_f160_330 = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 32.3, 160.0, 330.0)
+    d50_0_l_f160_230 = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 0.0, 160.0, 230.0)
+    d50_0_l_f160_330 = _vec_mag(lev_l, lp, ln_v, sgn_l, 345.0, 0.0, 160.0, 330.0)
+    d50_32_f160_230 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 32.3, 160.0, 230.0)
+    d50_32_f160_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 32.3, 160.0, 330.0)
+    d50_0_f160_230 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, 160.0, 230.0)
+    d50_0_f160_330 = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, 160.0, 330.0)
+    d50_0_f160_330_opp = _vec_mag(lev_r, rp, rn_v, sgn_r, 345.0, 0.0, 160.0, 330.0, sense="opposite")
 
     return {
         "span_mm": span,
         "lever_left": lev_l,
         "lever_right": lev_r,
+        "strand_to_foot_angle_deg": strand_to_foot_deg,
         "foot_lever_x190": (190.0 - x_rear) / span,
         "foot_lever_x230": (230.0 - x_rear) / span,
         "foot_lever_x330": (330.0 - x_rear) / span,
@@ -586,18 +636,29 @@ def abad_6801_bearing_loads() -> dict[str, float]:
         "front_working_foot75_x230_n": wrk_f75_230,
         "front_working_foot75_x330_n": wrk_f75_330,
         "front_working_foot160_x330_n": wrk_f160_330,
+        "front_d50_32_left_foot160_x230_n": d50_32_l_f160_230,
+        "front_d50_32_left_foot160_x330_n": d50_32_l_f160_330,
+        "front_d50_0_left_foot160_x230_n": d50_0_l_f160_230,
+        "front_d50_0_left_foot160_x330_n": d50_0_l_f160_330,
         "front_d50_32_foot160_x230_n": d50_32_f160_230,
         "front_d50_32_foot160_x330_n": d50_32_f160_330,
         "front_d50_0_foot160_x230_n": d50_0_f160_230,
         "front_d50_0_foot160_x330_n": d50_0_f160_330,
+        "front_d50_0_right_foot160_x330_opposite_sense_n": d50_0_f160_330_opp,
         "generic_c0_exceeded_at_landing": float(r_d50_32_r > P.BEARING_6801_C0_GENERIC_N),
         "branded_c0_s0_rope_only": P.BEARING_6801_C0_BRANDED_N / r_d50_0_r,
+        "branded_c0_s0_gait_neutral_x230": P.BEARING_6801_C0_BRANDED_N / d50_0_f160_230,
         "branded_c0_s0_worst_combined": P.BEARING_6801_C0_BRANDED_N / d50_0_f160_330,
+        "nsk_c0_s0_gait_neutral_x230": P.BEARING_6801_C0_NSK_N / d50_0_f160_230,
+        "nsk_c0_s0_worst_combined": P.BEARING_6801_C0_NSK_N / d50_0_f160_330,
     }
 
 
-def _solve_sa_pcg(kmat_full, uniq_ijk: np.ndarray, node_xyz: np.ndarray,
-                  fd_dofs: np.ndarray, f_rhs: np.ndarray, agg: int = 5, rtol: float = 1e-6) -> np.ndarray:
+def _solve_sa_pcg(
+    kmat_full, uniq_ijk: np.ndarray, node_xyz: np.ndarray,
+    fd_dofs: np.ndarray, f_rhs: np.ndarray, agg: int = 5, rtol: float = 1e-6,
+    body_id: np.ndarray | None = None, max_iter: int = 1000,
+) -> np.ndarray:
     """Exact 2-level 6-DOF rigid-body Smoothed-Aggregation PCG for large 3D Q6 elasticity meshes.
     Deterministically bounds lam_max(D^-1 K) via power iteration so the symmetric V-cycle preconditioner is
     strictly SPD, orthonormalizes each aggregate's 6 rigid-body modes via local QR, and solves all RHS columns
@@ -629,7 +690,8 @@ def _solve_sa_pcg(kmat_full, uniq_ijk: np.ndarray, node_xyz: np.ndarray,
 
     f_node, f_comp = fr // 3, fr % 3
     c_ijk = uniq_ijk // agg
-    _, agg_of_node = np.unique(c_ijk, axis=0, return_inverse=True)
+    c_key = np.column_stack([body_id, c_ijk]) if body_id is not None else c_ijk
+    _, agg_of_node = np.unique(c_key, axis=0, return_inverse=True)
     agg_of_dof = agg_of_node[f_node]
     order = np.argsort(agg_of_dof, kind="mergesort")
     agg_sorted = agg_of_dof[order]
@@ -692,7 +754,7 @@ def _solve_sa_pcg(kmat_full, uniq_ijk: np.ndarray, node_xyz: np.ndarray,
     z_vec = apply_m(r_vec)
     p_dir = z_vec.copy()
     rz = np.sum(r_vec * z_vec, axis=0)
-    for _ in range(1, 251):
+    for _ in range(1, max_iter + 1):
         ap = k_fr @ p_dir
         pap = np.sum(p_dir * ap, axis=0)
         active = (np.linalg.norm(r_vec, axis=0) / bnorm) > rtol
@@ -1197,14 +1259,24 @@ def hip_block_fea_metrics(
 def hip_block_elastic_core_fea_metrics(
     wp: cq.Workplane | None = None,
     voxel_mm: float = 2.5,
+    interface: str = "both",
+    max_iter: int = 1000,
 ) -> dict[str, float]:
     """Coupled multi-material 3D Wilson Q6 FEA of elastic chassis_core_front (4 mm PLA+, E = 3000 MPa) +
     hip_block_front (PETG, E = 2100 MPa), both scaled by 0.75x printed E_eff and anchored ONLY at the x = 0
-    central chassis splice face (NEON-R5-4). Includes 345/0 slack-out states, flange-edge rope_x +/- 4.5 mm,
-    physical motor-stator reaction torque, and bare 12 mm steel ab/ad shaft elastic flex."""
+    central chassis splice face (NEON-R5-4, OPUS-R6-3). Supports BOTH:
+      - interface='bonded': all shared hip/core lattice nodes merged (0.706-0.717 mm <= 0.800 mm),
+      - interface='bolt_pads': ONLY shared nodes within r = 4.5 mm (DIN 125 M4 washer radius) of the 12 bolt
+        axes merged with body-aware SA-PCG aggregation (zero face-contact credit prying bound: 0.858-0.882 mm),
+      - interface='both': evaluates both bounds on the same exact voxelization so true preloaded unilateral
+        contact is cleanly bracketed."""
     import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
 
     from cad.build_carrier import _hex8_q6_element, _vmises, _voxelize_solid_exact
+
+    if interface not in ("bonded", "bolt_pads", "both"):
+        raise ValueError(f"unsupported interface mode: {interface!r}")
 
     hip_sol = (hip_block_front() if wp is None else wp).val()
     core_sol = core_half(front=True).val()
@@ -1227,31 +1299,14 @@ def hip_block_elastic_core_fea_metrics(
     keep_c = np.array([tuple(row) not in h_keys for row in idx_c.tolist()], dtype=bool)
     idx_c = idx_c[keep_c]
     xyz_c = xyz_c[keep_c]
-    idx_all = np.vstack([idx_h, idx_c])
-    el_xyz = np.vstack([xyz_h, xyz_c])
-    nh = len(idx_h)
-    ne = len(idx_all)
+    nh, nc = len(idx_h), len(idx_c)
+    ne = nh + nc
     vol_ratio = (ne * (voxel_mm ** 3)) / cad_vol
 
     offs = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]])
-    uniq_ijk, inv = np.unique((idx_all[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
-    el_nodes = inv.reshape(-1, 8)
-    nn = len(uniq_ijk)
-    node_xyz = origin + uniq_ijk * voxel_mm
-
     e_petg, e_pla, printed_e_factor = 2100.0, 3000.0, 0.75
-    ke_h, _db0, db_gps_h = _hex8_q6_element(voxel_mm, e_mod=e_petg, nu=0.35)
+    ke_h, _db0, _db_gps_h = _hex8_q6_element(voxel_mm, e_mod=e_petg, nu=0.35)
     ke_c, _db0c, db_gps_c = _hex8_q6_element(voxel_mm, e_mod=e_pla, nu=0.35)
-    edofs = np.empty((ne, 24), dtype=np.int32)
-    for a in range(8):
-        edofs[:, 3 * a] = 3 * el_nodes[:, a]
-        edofs[:, 3 * a + 1] = 3 * el_nodes[:, a] + 1
-        edofs[:, 3 * a + 2] = 3 * el_nodes[:, a] + 2
-    vals = np.concatenate([np.tile(ke_h.ravel(), nh), np.tile(ke_c.ravel(), ne - nh)])
-    kmat = sp.coo_matrix(
-        (vals, (np.repeat(edofs, 24, axis=1).ravel(), np.tile(edofs, (1, 24)).ravel())),
-        shape=(3 * nn, 3 * nn),
-    ).tocsr()
 
     x_aft, x_boss1 = P.ABAD_BOSS_X0, X0 + P.ABAD_BOSS_L
     od6801, w6801 = P.BEARING_6801[1], P.BEARING_6801[2]
@@ -1260,69 +1315,6 @@ def hip_block_elastic_core_fea_metrics(
     s_th, c_th = math.sin(th), math.cos(th)
     r_cap, r_small = P.CAPSTAN_CENTRE_DIST, P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0
     st_d = {side: drive_stations(side) for side in SIDES}
-    nodes, boss_seats = {}, {}
-    for side, v in st_d.items():
-        ym, zm = v["motor_y"], v["motor_z"]
-        p0, p1 = sorted(v["plate"])
-        b0, b1 = sorted((v["brg0"], v["back"]))
-        d_yz = np.hypot(node_xyz[:, 1] - ym, node_xyz[:, 2] - zm)
-        l_n = np.where((d_yz <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 0] >= b0 - 1.0) & (node_xyz[:, 0] <= b1 + 1.0))[0]
-        p_n = np.where((d_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 3.5) & (node_xyz[:, 0] >= p0 - 0.5) & (node_xyz[:, 0] <= p1 + 0.5))[0]
-        ya, za = axis_yz(side)
-        dy, dz = ya - ym, za - zm
-        ln_yz = math.hypot(dy, dz)
-        e1 = np.array([dy / ln_yz, dz / ln_yz])
-        e2 = np.array([-e1[1], e1[0]])
-        x_mot, x_brg = 0.5 * (p0 + p1), 0.5 * (v["brg0"] + v["brg1"])
-        nodes[side] = (l_n, p_n, e1, e2, ym, zm, x_mot, x_brg)
-        da_yz = np.hypot(node_xyz[:, 1] - ya, node_xyz[:, 2] - za)
-        r_lo, r_hi = r6801 - 1.5, r6801 + max(2.0, voxel_mm)
-        s_rear = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (node_xyz[:, 0] >= x_aft - 0.5) & (node_xyz[:, 0] <= x_aft + w6801 + 0.5))[0]
-        s_front = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (node_xyz[:, 0] >= x_boss1 - w6801 - 0.5) & (node_xyz[:, 0] <= x_boss1 + 0.5))[0]
-        boss_seats[side] = (s_rear, s_front, float(node_xyz[s_rear, 0].mean()), float(node_xyz[s_front, 0].mean()))
-
-    f_all = np.zeros((3 * nn, 8))
-    for idx_s, side in enumerate(SIDES):
-        l_n, p_n, e1, e2, ym, zm, x_mot, x_brg = nodes[side]
-        s_rear, s_front, xr_m, xf_m = boss_seats[side]
-        frac_b = (st_d[side]["rope_x"] - x_mot) / (x_brg - x_mot)
-        frac_m = 1.0 - frac_b
-        dx_arm = st_d[side]["rope_x"] - x_mot
-        ry, rz = node_xyz[p_n, 1] - ym, node_xyz[p_n, 2] - zm
-        ry_c, rz_c = ry - ry.mean(), rz - rz.mean()
-        r2_sum = float((ry_c ** 2 + rz_c ** 2).sum())
-        span = xf_m - xr_m
-        fac_f = -(st_d[side]["rope_x"] - xr_m) / span
-        fac_r = +(st_d[side]["rope_x"] - xf_m) / span
-        for j2, e in enumerate((e1, e2)):
-            c_pin, c_cnt = 2 * idx_s + j2, 4 + 2 * idx_s + j2
-            f_all[3 * l_n + 1, c_pin] += e[0] * frac_b / len(l_n)
-            f_all[3 * l_n + 2, c_pin] += e[1] * frac_b / len(l_n)
-            f_all[3 * p_n + 1, c_pin] += e[0] * frac_m / len(p_n)
-            f_all[3 * p_n + 2, c_pin] += e[1] * frac_m / len(p_n)
-            f_all[3 * p_n + 1, c_cnt] += e[0] / len(p_n)
-            f_all[3 * p_n + 2, c_cnt] += e[1] / len(p_n)
-            re = ry * e[0] + rz * e[1]
-            re_c = re - re.mean()
-            f_all[3 * p_n, c_cnt] += -dx_arm * re_c / float((re_c ** 2).sum())
-            if j2 == 1:
-                mx_unit = -r_small / c_th
-                for col in (c_pin, c_cnt):
-                    f_all[3 * p_n + 1, col] += -mx_unit * rz_c / r2_sum
-                    f_all[3 * p_n + 2, col] += +mx_unit * ry_c / r2_sum
-            for col in (c_pin, c_cnt):
-                f_all[3 * s_front + 1, col] += e[0] * fac_f / len(s_front)
-                f_all[3 * s_front + 2, col] += e[1] * fac_f / len(s_front)
-                f_all[3 * s_rear + 1, col] += e[0] * fac_r / len(s_rear)
-                f_all[3 * s_rear + 2, col] += e[1] * fac_r / len(s_rear)
-
-    ux = np.unique(node_xyz[:, 0])
-    x_splice = float(ux[np.argmin(np.abs(ux - 0.0))])
-    fix_splice = np.where(np.abs(node_xyz[:, 0] - x_splice) <= 1e-3)[0]
-    fd = np.concatenate([3 * fix_splice, 3 * fix_splice + 1, 3 * fix_splice + 2])
-    u_el = _solve_sa_pcg(kmat, uniq_ijk, node_xyz, fd, f_all, agg=5, rtol=1e-6)
-    up, uc = u_el[:, :4], u_el[:, 4:]
-
     side_states = [
         (200.0 * s_th, 0.0),
         (377.3 * s_th, +312.7 * c_th),
@@ -1338,62 +1330,239 @@ def hip_block_elastic_core_fea_metrics(
     ]
     flange_offs = (-P.LARGE_DRUM_RIM_THICK / 2.0, 0.0, P.LARGE_DRUM_RIM_THICK / 2.0)
 
-    def _gl(u: np.ndarray, pinned: bool) -> float:
-        worst = 0.0
-        for side in SIDES:
-            l_n, p_n, e1, e2, ym, zm, x_mot, x_brg = nodes[side]
-            s_rear, s_front, xr_m, xf_m = boss_seats[side]
-            dr1 = float(u[3 * s_rear + 1].mean() * e1[0] + u[3 * s_rear + 2].mean() * e1[1])
-            df1 = float(u[3 * s_front + 1].mean() * e1[0] + u[3 * s_front + 2].mean() * e1[1])
-            dr2 = float(u[3 * s_rear + 1].mean() * e2[0] + u[3 * s_rear + 2].mean() * e2[1])
-            df2 = float(u[3 * s_front + 1].mean() * e2[0] + u[3 * s_front + 2].mean() * e2[1])
-            dm1 = float(u[3 * p_n + 1].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
-            dm2 = float(u[3 * p_n + 1].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
-            if pinned:
-                db1 = float(u[3 * l_n + 1].mean() * e1[0] + u[3 * l_n + 2].mean() * e1[1])
-                db2 = float(u[3 * l_n + 1].mean() * e2[0] + u[3 * l_n + 2].mean() * e2[1])
-            else:
-                ry, rz = node_xyz[p_n, 1] - ym, node_xyz[p_n, 2] - zm
-                t1 = -float(np.polyfit(ry * e1[0] + rz * e1[1], u[3 * p_n], 1)[0])
-                t2 = -float(np.polyfit(ry * e2[0] + rz * e2[1], u[3 * p_n], 1)[0])
-            for dx_off in flange_offs:
-                xq = st_d[side]["rope_x"] + dx_off
-                tl = (xq - xr_m) / (xf_m - xr_m)
-                du_l, dv_l = dr1 + tl * (df1 - dr1), dr2 + tl * (df2 - dr2)
-                if pinned:
-                    fb_q = (xq - x_mot) / (x_brg - x_mot)
-                    du_s, dv_s = dm1 + fb_q * (db1 - dm1), dm2 + fb_q * (db2 - dm2)
-                else:
-                    du_s, dv_s = dm1 + t1 * (xq - x_mot), dm2 + t2 * (xq - x_mot)
-                worst = max(worst, r_cap - math.hypot(r_cap - (du_s - du_l), dv_s - dv_l))
-        return worst
-
-    pin_lnd = max(_gl(up @ np.array(w), True) for w in land_vecs) / printed_e_factor
-    cnt_lnd = max(_gl(uc @ np.array(w), False) for w in land_vecs) / printed_e_factor
-    # Peak PLA+ core GP von Mises stress away (> 5 mm) from x = 0 splice BC.
-    edofs_c = edofs[nh:]
-    core_away = xyz_c[:, 0] > 5.0
-    sgp_c = [[up[edofs_c, jj] @ dbg.T for dbg in db_gps_c] for jj in range(4)]
-    core_vm = 0.0
-    for w in land_vecs:
-        vm = np.max([_vmises(sum(w[jj] * sgp_c[jj][g] for jj in range(4))) for g in range(8)], axis=0)
-        core_vm = max(core_vm, float(vm[core_away].max()))
-
     span_nom = P.ABAD_BOSS_TOTAL_L - w6801
     a_worst = max(st_d[side]["rope_x"] - (x_boss1 - w6801 / 2) for side in SIDES)
     ei_steel = 200_000.0 * math.pi * (P.ABAD_SHAFT_D ** 4) / 64.0
     shaft_bare_lnd = 377.3 * s_th * (a_worst ** 2) * (span_nom + a_worst) / (3.0 * ei_steel)
 
-    return {
+    def _solve_interface(mode: str) -> dict[str, float]:
+        merged_pads = 0
+        if mode == "bonded":
+            idx_all = np.vstack([idx_h, idx_c])
+            uniq_ijk, inv = np.unique((idx_all[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
+            el_nodes = inv.reshape(-1, 8)
+            nn = len(uniq_ijk)
+            node_xyz = origin + uniq_ijk * voxel_mm
+            hip_node_xyz = node_xyz
+            core_node_offset = 0
+            body_id = None
+        else:
+            uh_ijk, inv_h = np.unique((idx_h[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
+            uc_ijk, inv_c = np.unique((idx_c[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
+            el_h = inv_h.reshape(-1, 8)
+            el_c = inv_c.reshape(-1, 8)
+            nh_n, nc_n = len(uh_ijk), len(uc_ijk)
+            h_map = {tuple(row): i for i, row in enumerate(uh_ijk.tolist())}
+            shared_pairs = []
+            for ci, row in enumerate(uc_ijk.tolist()):
+                hi = h_map.get(tuple(row))
+                if hi is not None:
+                    shared_pairs.append((hi, ci, origin + np.array(row, dtype=float) * voxel_mm))
+            shared_xyz = np.array([p[2] for p in shared_pairs])
+            core_hw = P.CHASSIS_CORE_WIDTH / 2.0
+            z_core_bot = -P.BODY_HEIGHT / 2.0
+            ux_s = np.unique(shared_xyz[:, 0])
+            uz_s = np.unique(shared_xyz[:, 2])
+            uay_s = np.unique(np.abs(shared_xyz[:, 1]))
+            x_end = float(ux_s[np.argmin(np.abs(ux_s - X0))])
+            z_flr = float(uz_s[np.argmin(np.abs(uz_s - z_core_bot))])
+            y_sid = float(uay_s[np.argmin(np.abs(uay_s - core_hw))])
+            r_pad = P.M4_WASHER_D / 2.0
+            end_m = np.zeros(len(shared_pairs), dtype=bool)
+            flr_m = np.zeros(len(shared_pairs), dtype=bool)
+            sid_m = np.zeros(len(shared_pairs), dtype=bool)
+            for sy in (-1, 1):
+                for sz in (-1, 1):
+                    end_m |= (
+                        (np.abs(shared_xyz[:, 0] - x_end) <= 1e-3)
+                        & (np.hypot(shared_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, shared_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= r_pad)
+                    )
+            for bx in P.HIP_SADDLE_BOLT_X:
+                for sy in (-1, 1):
+                    flr_m |= (
+                        (np.abs(shared_xyz[:, 2] - z_flr) <= 1e-3)
+                        & (np.hypot(shared_xyz[:, 0] - bx, shared_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y) <= r_pad)
+                    )
+                    sid_m |= (
+                        (np.abs(shared_xyz[:, 1] - sy * y_sid) <= 1e-3)
+                        & (np.hypot(shared_xyz[:, 0] - bx, shared_xyz[:, 2] - P.HIP_SADDLE_SIDE_BOLT_Z) <= r_pad)
+                    )
+            if not (end_m.any() and flr_m.any() and sid_m.any()):
+                raise ValueError(
+                    f"empty elastic-core bolt pad set at h={voxel_mm}: end={int(end_m.sum())}, "
+                    f"flr={int(flr_m.sum())}, sid={int(sid_m.sum())}"
+                )
+            pad_mask = end_m | flr_m | sid_m
+            c_remap = np.full(nc_n, -1, dtype=np.int32)
+            for idx_sp, (hi, ci, _xyz) in enumerate(shared_pairs):
+                if pad_mask[idx_sp]:
+                    c_remap[ci] = hi
+                    merged_pads += 1
+            next_id = nh_n
+            c_keep = []
+            for ci in range(nc_n):
+                if c_remap[ci] < 0:
+                    c_remap[ci] = next_id
+                    next_id += 1
+                    c_keep.append(uc_ijk[ci])
+            uniq_ijk = np.vstack([uh_ijk, np.array(c_keep, dtype=uh_ijk.dtype)])
+            nn = len(uniq_ijk)
+            node_xyz = origin + uniq_ijk * voxel_mm
+            hip_node_xyz = node_xyz[:nh_n]
+            core_node_offset = nh_n
+            body_id = np.zeros(nn, dtype=np.int32)
+            body_id[nh_n:] = 1
+            el_nodes = np.vstack([el_h, c_remap[el_c]])
+
+        edofs = np.empty((ne, 24), dtype=np.int32)
+        for a in range(8):
+            edofs[:, 3 * a] = 3 * el_nodes[:, a]
+            edofs[:, 3 * a + 1] = 3 * el_nodes[:, a] + 1
+            edofs[:, 3 * a + 2] = 3 * el_nodes[:, a] + 2
+        vals = np.concatenate([np.tile(ke_h.ravel(), nh), np.tile(ke_c.ravel(), nc)])
+        kmat = sp.coo_matrix(
+            (vals, (np.repeat(edofs, 24, axis=1).ravel(), np.tile(edofs, (1, 24)).ravel())),
+            shape=(3 * nn, 3 * nn),
+        ).tocsr()
+        if mode == "bolt_pads":
+            n_comp, _ = connected_components(kmat[::3, ::3], directed=False)
+            if n_comp != 1:
+                raise RuntimeError(f"elastic-core bolt-pad mesh disconnected: {n_comp} components")
+
+        nodes, boss_seats = {}, {}
+        for side, v in st_d.items():
+            ym, zm = v["motor_y"], v["motor_z"]
+            p0, p1 = sorted(v["plate"])
+            b0, b1 = sorted((v["brg0"], v["back"]))
+            d_yz = np.hypot(hip_node_xyz[:, 1] - ym, hip_node_xyz[:, 2] - zm)
+            l_n = np.where((d_yz <= P.OUTBOARD_HOUSING_R + 1.0) & (hip_node_xyz[:, 0] >= b0 - 1.0) & (hip_node_xyz[:, 0] <= b1 + 1.0))[0]
+            p_n = np.where((d_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 3.5) & (hip_node_xyz[:, 0] >= p0 - 0.5) & (hip_node_xyz[:, 0] <= p1 + 0.5))[0]
+            ya, za = axis_yz(side)
+            dy, dz = ya - ym, za - zm
+            ln_yz = math.hypot(dy, dz)
+            e1 = np.array([dy / ln_yz, dz / ln_yz])
+            e2 = np.array([-e1[1], e1[0]])
+            x_mot, x_brg = 0.5 * (p0 + p1), 0.5 * (v["brg0"] + v["brg1"])
+            nodes[side] = (l_n, p_n, e1, e2, ym, zm, x_mot, x_brg)
+            da_yz = np.hypot(hip_node_xyz[:, 1] - ya, hip_node_xyz[:, 2] - za)
+            r_lo, r_hi = r6801 - 1.5, r6801 + max(2.0, voxel_mm)
+            s_rear = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (hip_node_xyz[:, 0] >= x_aft - 0.5) & (hip_node_xyz[:, 0] <= x_aft + w6801 + 0.5))[0]
+            s_front = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (hip_node_xyz[:, 0] >= x_boss1 - w6801 - 0.5) & (hip_node_xyz[:, 0] <= x_boss1 + 0.5))[0]
+            boss_seats[side] = (s_rear, s_front, float(hip_node_xyz[s_rear, 0].mean()), float(hip_node_xyz[s_front, 0].mean()))
+
+        n_cols = 8 if mode == "bonded" else 4
+        f_all = np.zeros((3 * nn, n_cols))
+        for idx_s, side in enumerate(SIDES):
+            l_n, p_n, e1, e2, ym, zm, x_mot, x_brg = nodes[side]
+            s_rear, s_front, xr_m, xf_m = boss_seats[side]
+            frac_b = (st_d[side]["rope_x"] - x_mot) / (x_brg - x_mot)
+            frac_m = 1.0 - frac_b
+            dx_arm = st_d[side]["rope_x"] - x_mot
+            ry, rz = hip_node_xyz[p_n, 1] - ym, hip_node_xyz[p_n, 2] - zm
+            ry_c, rz_c = ry - ry.mean(), rz - rz.mean()
+            r2_sum = float((ry_c ** 2 + rz_c ** 2).sum())
+            span = xf_m - xr_m
+            fac_f = -(st_d[side]["rope_x"] - xr_m) / span
+            fac_r = +(st_d[side]["rope_x"] - xf_m) / span
+            for j2, e in enumerate((e1, e2)):
+                c_pin = 2 * idx_s + j2
+                cols = (c_pin, 4 + 2 * idx_s + j2) if mode == "bonded" else (c_pin,)
+                f_all[3 * l_n + 1, c_pin] += e[0] * frac_b / len(l_n)
+                f_all[3 * l_n + 2, c_pin] += e[1] * frac_b / len(l_n)
+                f_all[3 * p_n + 1, c_pin] += e[0] * frac_m / len(p_n)
+                f_all[3 * p_n + 2, c_pin] += e[1] * frac_m / len(p_n)
+                if mode == "bonded":
+                    c_cnt = cols[1]
+                    f_all[3 * p_n + 1, c_cnt] += e[0] / len(p_n)
+                    f_all[3 * p_n + 2, c_cnt] += e[1] / len(p_n)
+                    re = ry * e[0] + rz * e[1]
+                    re_c = re - re.mean()
+                    f_all[3 * p_n, c_cnt] += -dx_arm * re_c / float((re_c ** 2).sum())
+                if j2 == 1:
+                    mx_unit = -r_small / c_th
+                    for col in cols:
+                        f_all[3 * p_n + 1, col] += -mx_unit * rz_c / r2_sum
+                        f_all[3 * p_n + 2, col] += +mx_unit * ry_c / r2_sum
+                for col in cols:
+                    f_all[3 * s_front + 1, col] += e[0] * fac_f / len(s_front)
+                    f_all[3 * s_front + 2, col] += e[1] * fac_f / len(s_front)
+                    f_all[3 * s_rear + 1, col] += e[0] * fac_r / len(s_rear)
+                    f_all[3 * s_rear + 2, col] += e[1] * fac_r / len(s_rear)
+
+        core_xyz_sub = node_xyz[core_node_offset:]
+        ux = np.unique(core_xyz_sub[:, 0])
+        x_splice = float(ux[np.argmin(np.abs(ux - 0.0))])
+        fix_splice = core_node_offset + np.where(np.abs(core_xyz_sub[:, 0] - x_splice) <= 1e-3)[0]
+        fd = np.concatenate([3 * fix_splice, 3 * fix_splice + 1, 3 * fix_splice + 2])
+        u_el = _solve_sa_pcg(kmat, uniq_ijk, node_xyz, fd, f_all, agg=5, rtol=1e-6, body_id=body_id, max_iter=max_iter)
+        up = u_el[:, :4]
+
+        def _gl(u: np.ndarray, pinned: bool) -> float:
+            worst = 0.0
+            for side in SIDES:
+                l_n, p_n, e1, e2, ym, zm, x_mot, x_brg = nodes[side]
+                s_rear, s_front, xr_m, xf_m = boss_seats[side]
+                dr1 = float(u[3 * s_rear + 1].mean() * e1[0] + u[3 * s_rear + 2].mean() * e1[1])
+                df1 = float(u[3 * s_front + 1].mean() * e1[0] + u[3 * s_front + 2].mean() * e1[1])
+                dr2 = float(u[3 * s_rear + 1].mean() * e2[0] + u[3 * s_rear + 2].mean() * e2[1])
+                df2 = float(u[3 * s_front + 1].mean() * e2[0] + u[3 * s_front + 2].mean() * e2[1])
+                dm1 = float(u[3 * p_n + 1].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
+                dm2 = float(u[3 * p_n + 1].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
+                if pinned:
+                    db1 = float(u[3 * l_n + 1].mean() * e1[0] + u[3 * l_n + 2].mean() * e1[1])
+                    db2 = float(u[3 * l_n + 1].mean() * e2[0] + u[3 * l_n + 2].mean() * e2[1])
+                else:
+                    ry, rz = hip_node_xyz[p_n, 1] - ym, hip_node_xyz[p_n, 2] - zm
+                    t1 = -float(np.polyfit(ry * e1[0] + rz * e1[1], u[3 * p_n], 1)[0])
+                    t2 = -float(np.polyfit(ry * e2[0] + rz * e2[1], u[3 * p_n], 1)[0])
+                for dx_off in flange_offs:
+                    xq = st_d[side]["rope_x"] + dx_off
+                    tl = (xq - xr_m) / (xf_m - xr_m)
+                    du_l, dv_l = dr1 + tl * (df1 - dr1), dr2 + tl * (df2 - dr2)
+                    if pinned:
+                        fb_q = (xq - x_mot) / (x_brg - x_mot)
+                        du_s, dv_s = dm1 + fb_q * (db1 - dm1), dm2 + fb_q * (db2 - dm2)
+                    else:
+                        du_s, dv_s = dm1 + t1 * (xq - x_mot), dm2 + t2 * (xq - x_mot)
+                    worst = max(worst, r_cap - math.hypot(r_cap - (du_s - du_l), dv_s - dv_l))
+            return worst
+
+        pin_lnd = max(_gl(up @ np.array(w), True) for w in land_vecs) / printed_e_factor
+        edofs_c = edofs[nh:]
+        core_away = xyz_c[:, 0] > 5.0
+        sgp_c = [[up[edofs_c, jj] @ dbg.T for dbg in db_gps_c] for jj in range(4)]
+        core_vm = 0.0
+        for w in land_vecs:
+            vm = np.max([_vmises(sum(w[jj] * sgp_c[jj][g] for jj in range(4))) for g in range(8)], axis=0)
+            core_vm = max(core_vm, float(vm[core_away].max()))
+
+        if mode == "bonded":
+            uc = u_el[:, 4:]
+            cnt_lnd = max(_gl(uc @ np.array(w), False) for w in land_vecs) / printed_e_factor
+            return {
+                "elastic_pinned_landing_printed_gap_loss_mm": pin_lnd,
+                "elastic_pinned_landing_total_with_bare_shaft_mm": pin_lnd + shaft_bare_lnd,
+                "elastic_cantilever_landing_printed_gap_loss_mm": cnt_lnd,
+                "elastic_core_landing_stress_gp_mpa": core_vm,
+            }
+        return {
+            "elastic_bolt_only_merged_pad_nodes": float(merged_pads),
+            "elastic_bolt_only_pinned_landing_printed_gap_loss_mm": pin_lnd,
+            "elastic_bolt_only_pinned_landing_total_with_bare_shaft_mm": pin_lnd + shaft_bare_lnd,
+            "elastic_bolt_only_core_landing_stress_gp_mpa": core_vm,
+        }
+
+    out: dict[str, float] = {
         "voxel_mm": voxel_mm,
         "elements": float(ne),
         "vox_vol_ratio": vol_ratio,
         "odd_ray_cols": float(odd_cols),
-        "elastic_pinned_landing_printed_gap_loss_mm": pin_lnd,
-        "elastic_pinned_landing_total_with_bare_shaft_mm": pin_lnd + shaft_bare_lnd,
-        "elastic_cantilever_landing_printed_gap_loss_mm": cnt_lnd,
-        "elastic_core_landing_stress_gp_mpa": core_vm,
     }
+    if interface in ("bonded", "both"):
+        out.update(_solve_interface("bonded"))
+    if interface in ("bolt_pads", "both"):
+        out.update(_solve_interface("bolt_pads"))
+    return out
 
 
 PART_QTY = {"hip_block_front": 1, "hip_block_rear": 1}

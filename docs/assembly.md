@@ -67,9 +67,16 @@ is checked watertight and fits a 220 x 220 x 250 mm bed.
 
 **Safe to print now** (after regenerating `stl/` from this revision and
 measuring the section 7 parts for `cam_mount` and `ebox_lid`):
-`chassis_core_front`, `chassis_core_rear`, `cam_mount`, `tof_mount`, `ebox`,
+`cam_mount`, `tof_mount`, `ebox`,
 `ebox_lid`, `leg_crank` (with counterbored M3 bolt holes and 25.5 mm seal
-clearance bore, D59), and `leg_foot_cup`. **Hold** the
+clearance bore, D59), and `leg_foot_cup`. **Hold** `chassis_core_front` and
+`chassis_core_rear` alongside the hip blocks: coupled multi-material elastic-core
+3D Q6 FEA (`cad/build_hip.py:hip_block_elastic_core_fea_metrics`) brackets D50
+landing capstan gap loss between `0.706-0.717 mm` (fully bonded interface,
+passes `<= 0.800 mm`) and `0.858-0.882 mm` (12x M4 DIN 125 washer pads only,
+zero face-contact credit, above `0.800 mm`); true preloaded unilateral contact
+lies in between, so hold printing the core halves until unilateral-contact
+verification or core interface stiffening clears with D59. **Hold** the
 distal links (`leg_distal_front`, `leg_distal_rear_left`, `leg_distal_rear_right`):
 the knee pin's edge pressure and the rear links' bending at the FSR groove are
 the owner's call (D58, decision 6), and either fix redraws them. **Hold**
@@ -109,7 +116,9 @@ drums and four carriers are all different.
 - **Bearings:** 16x 6704 (two per pitch drum), 24x MR106 (both seats of
   each crank elbow and front distal knee, D46), 8x **branded SKF 61801-2RS1 or
   NSK 6801DDU** (`C0 = 915-1040 N`, two per hip boss — never unbranded 670 N C0
-  bearings, D54/D59), 12x 693 (small drum outboard supports). Press them square
+  bearings; HELD from ordering with hip blocks/carriers until D54/D59 settles
+  the full-stride `x = 330 mm` `1,128 N` landing C0 margin), 12x 693 (small drum
+  outboard supports). Press them square
   with a vice and a socket on the outer ring only.
 - **Shafts and pitch-shaft spacers:** cut four 20 mm pitch shafts to
   **80.0 mm** (includes the 0.5 mm running gap between rotating Crank B and

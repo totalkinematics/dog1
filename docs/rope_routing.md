@@ -19,8 +19,8 @@ D13-D17. Numbers: `cad/parameters.py`.
 | Rope tangent angle on the large drum | 39.6 deg either side of the line to the small drum |
 | Free strand length (each of two) | 51.6 mm |
 | Wraps on the small drum | 5 turns, centred on the 1.4 mm cross hole |
-| Large drum sector | 229.3 deg (pitch), 169.3 deg (ab/ad) |
-| Rope in the drive (anchor to anchor) | about 489 mm (pitch), 416 mm (ab/ad) |
+| Large drum sector | 229.3 deg (pitch), 159.3 deg (ab/ad) |
+| Rope in the drive (anchor to anchor) | about 489 mm (pitch), 404 mm (ab/ad) |
 | Cut length per drive | 700 mm (leaves tails for both ends) |
 
 The drive is an **open** loop: both strands run on the same side of the line
@@ -118,20 +118,25 @@ of the bending moment in the sleeved core and boss sections (0% at the hub
 mouth `z = 0^-`, where the bare 5 mm shaft carries 100%) and cuts notched PET-CF
 `sigma_zz` to **0.7 to 7.0 MPa** across all clamped/pinned D56 and in-situ
 bounds (304 SS sleeve nominal net-section peak `53 to 75 MPa` at the rope cross
-hole and `103 to 183 MPa` across the `z = 2.0 mm` M3 tap hole with `SF = 1.52-1.56`
-in working-load fatigue at `Kt = 2.2`; bare 5 mm shaft D-flat at `z = 0^-` sees
-**`531.9 MPa` bending / `563.5 MPa` von Mises** at `z = 27.25 mm, k = 423.6 N/mm`
-and up to **`594.1 MPa` bending / `622.6 MPa` von Mises** [`582.2 MPa` root VM]
-at the outer groove `z = 29.85 mm` and `k = 400.0 N/mm` carrier floor, plus
-`220-288 MPa` fully-reversed working-load bending amplitude — confirming D36
-path (a) MUST use a **5 mm h6 hardened & ground 52100/GCr15 linear shaft
-[58-62 HRC, `Sy >= 1200 MPa`, static `SF >= 1.9`, elastic-bearing fatigue
-`SF = 1.64`]** or verified **pre-hardened 4140 HT >= 32 HRC / 17-4PH H900
-[`Sy >= 800-1000 MPa`, `SF >= 1.28-1.61`]** and NEVER as-supplied annealed
-O1/4140/silver-steel drill rod [`Sy ~ 350-500 MPa`, fatigue `SF = 0.60`];
-dowel stress `99 to 260 MPa`, while D36 path (a) still statically overloads the
-motor's internal 685ZZ/695ZZ bearings and pinned-693 C0 per D36/D59, decisively
-favoring D36 path (b)). Support the sleeved drum across its **real in-situ
+hole and `103 to 185 MPa` across the `z = 2.0 mm` M3 tap hole with physical
+one-sided slip-fit Goodman working-load fatigue `SF = 1.24` [peak `0.98`; `1.52`
+only at zero diametral clearance] at `Kt = 2.2`; bare 5 mm shaft D-flat at
+`z = 0^-` sees **`531.9 MPa` bending / `563.5 MPa` von Mises** at
+`z = 27.25 mm, k = 423.6 N/mm` and up to **`594.1 MPa` bending / `622.6 MPa`
+von Mises** [`582.2 MPa` root VM] at `345/32.3 N` — rising to **`636.0 MPa`
+von Mises** [`594.0 MPa` root VM] at `345/0 N` slack-out — at the outer groove
+`z = 29.85 mm` and `k = 400.0 N/mm` carrier floor, plus `220-288 MPa`
+fully-reversed working-load bending amplitude and `46.6-58.5 MPa` mean torsion —
+confirming D36 path (a) MUST use a **5 mm h6 hardened & ground 52100/GCr15
+linear shaft [58-62 HRC, `Sy >= 1200 MPa`, static `SF >= 1.89`, DE-Goodman
+elastic-bearing fatigue `SF = 1.49` with working mean torsion (`1.16` rigid
+clamp; `1.64` pure bending only)]** or verified **pre-hardened 4140 HT >= 32 HRC
+/ 17-4PH H900 [`Sy >= 800-1000 MPa`, `SF >= 1.26-1.57`]** and NEVER as-supplied
+annealed O1/4140/silver-steel drill rod [`Sy ~ 350-500 MPa`, DE-Goodman fatigue
+`SF = 0.56`]; dowel stress `99 to 264 MPa`, while D36 path (a) still statically
+overloads the motor's internal 685ZZ/695ZZ bearings and pinned/symmetric-gap
+693 C0 plus sub-`1.5` working fatigue per D36/D59, decisively favoring D36
+path (b)). Support the sleeved drum across its **real in-situ
 bearing span** (`z = 0` to `z = 38.0 mm`, **never** clamping the hub out to
 `z = 22 mm`, which would shorten the bending lever arm to 5.25 mm and test only
 22% of the real bending moment): press a 3 x 12 mm dowel 6.5 mm into the 5 x 3 mm
@@ -291,12 +296,22 @@ rope jumping out of the groove, no wraps riding over each other.
 **Ab/ad bearings (D54, amended by D59).** D59's aft-extended hip boss
 (`x = 114..176 mm`, 57 mm bearing span) reduces the front 6801 preload from
 D54's original 0.66-0.78 kN down to 231-253 N and torque-limit load to
-298-327 N (359 N with gait-neutral 75 N foot). Under a D50 hard landing,
-however, the rope pull alone reaches **615-684 N** (`345/32.3 N` to `345/0 N`
-slack-out) and **903-909 N** combined with a full-stride `160 N` foot load at
-`x = 330 mm`, exceeding generic 670 N C0 bearings (101-136%) and requiring the
-BOM's **branded SKF 61801-2RS1 (`C0 = 915 N`) or NSK 6801DDU (`C0 = 1040 N`)**
-bearings (`<= 99%` / `<= 87%` of C0 across the full landing envelope). After
+298-327 N (exact 2D YZ vector sum: 406 N with gait-neutral 75 N foot at
+`x = 230 mm`, 504 N at `x = 330 mm`, and 782 N with 160 N foot at `x = 330 mm`).
+Under a D50 hard landing, resisting outward roll tightens the lower ab/ad
+strand (`u_yz = (-/+0.840, +0.543)`, `57.1 deg` from `+Z`, not orthogonal), so
+its `+Z` pull adds directly to an upward `+160 N` foot reaction: rope pull alone
+reaches **615-684 N** (`345/32.3 N` to `345/0 N` slack-out), gait-neutral
+`x = 230 mm` combined reaches **813-898 N** (`<= 98.1%` SKF `915 N` C0 /
+`<= 86.3%` NSK `1,040 N` C0), and full forward stride `x = 330 mm` combined
+reaches **1,039-1,074 N** (left) and **1,090-1,128 N** (right) — exceeding
+generic 670 N C0 (`168%`) AND **both** branded SKF 61801-2RS1 (`C0 = 915 N`,
+**123% of C0**, `s0 = 0.81`) and NSK 6801DDU (`C0 = 1,040 N`, **108% of C0**,
+`s0 = 0.92`) static C0 ratings! Therefore 6801 bearings remain HELD with the
+hip blocks and carriers under D54/D59 pending owner choice of a drop-in
+full-complement `12x21x5` bearing (e.g., Enduro `6801 LLU MAX`, `C0 ~ 1,272 N`,
+pending `da` abutment check) or a CAD upgrade to `6901-2RS` (`12x24x6`,
+`C0 = 1,460-1,470 N`) / wider span / third bearing. After
 roping an ab/ad drive, before every session, and after any hard landing, turn
 the joint through +/-30 deg by hand: it must turn evenly, with no notch or
 rough spot. Then rock the carrier on its shaft up and down and side to side: no

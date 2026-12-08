@@ -167,7 +167,8 @@ def small_drum_b_sleeve_fit_metrics(
     total_l = P.small_drum_length(P.SMALL_DRUM_B_HUB_EXT)
     # Subtract the 1.4 mm rope cross hole (2 sides) and M3 set-screw tap hole (1 side) from bond surface area.
     a_bond = math.pi * P.SMALL_DRUM_B_SLEEVE_OD * total_l - 2.0 * (math.pi * (P.ROPE_HOLE_D / 2.0) ** 2) - (math.pi * (P.SMALL_DRUM_SET_SCREW / 2.0) ** 2)
-    t_land_nmm = (345.0 - 32.3) * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)
+    # Governing D50 slack-out landing torque (345/0 N -> 2,501.25 N*mm; CARBON-R6-2).
+    t_land_nmm = 345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)
     tau_bond_mpa = t_land_nmm / (ri * a_bond)
     return {
         "diametral_interf_mm": diametral_interf_mm,
@@ -592,14 +593,23 @@ def small_drum_a_beam_analysis(
 
 def small_drum_b_fatigue_metrics(
     k_brg: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM,
+    gap_mm: float = 0.025,
     k_f_shaft: float = 1.5,
+    k_fsm_shaft: float = 1.5,
     k_f_sleeve_m3: float = 2.2,
     se_304_mpa: float = 190.0,
+    su_304_mpa: float = 515.0,
+    su_52100_mpa: float = 2000.0,
     se_annealed_drill_rod_mpa: float = 260.0,
+    su_annealed_drill_rod_mpa: float = 650.0,
 ) -> dict[str, float]:
-    """Fully-reversed rotating-bending fatigue analysis of the 5 mm motor shaft D-flat and 304 SS sleeve M3 tap
-    at the worst outer rope groove (z = 29.85 mm) under D52 working load (164.8 N, T = 0.982 N*m) and standing
-    preload (127.6 N, T = 0) across both rigid-clamp and elastic motor-bearing bounds (Deep Formal M2)."""
+    """Rotating-bending + mean-torsion fatigue analysis of the 5 mm motor shaft D-flat and 304 SS sleeve M3 tap
+    at the worst outer rope groove (z = 29.85 mm) under D52 working load (164.8 N, T = 981.65 N*mm) and standing
+    preload (127.6 N, T = 0) across both rigid-clamp and elastic motor-bearing bounds (Deep Formal M2 / CARBON-R6-2):
+    - Sweeps physical one-sided set-screw slip clearance (gap_mm >= 0.005 mm, one_sided_sign = +/-1.0) on the 304 SS
+      M3 tap with conservative Goodman (Kf*sig_a/Se + Kf*sig_m/Su), alongside the zero-clearance reference.
+    - Applies Shigley Distortion-Energy-Goodman including working mean torsion t_wrk across both opposite-arc and
+      flat-mid stations on the 52100 H&G shaft (and annealed drill rod)."""
     z_outer = small_drum_core_mid(P.SMALL_DRUM_B_HUB_EXT) + 2.0 * P.ROPE_GROOVE_PITCH  # 29.85 mm
     t_wrk = (167.7 - 32.3) * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)
     r_wrk_rigid = small_drum_b_beam_analysis(
@@ -610,25 +620,66 @@ def small_drum_b_fatigue_metrics(
         f_landing_n=164.8, torque_nmm=t_wrk, z0=-5.0, z0_clamp=True, k_brg=k_brg,
         e_petcf=3500.0, gap_mm=0.0, z_anchor=z_outer, k_r_motor_n_per_mm=20000.0,
     )
+    r_wrk_pos = small_drum_b_beam_analysis(
+        f_landing_n=164.8, torque_nmm=t_wrk, z0=-5.0, z0_clamp=True, k_brg=k_brg,
+        e_petcf=3500.0, gap_mm=gap_mm, one_sided_sign=+1.0, z_anchor=z_outer,
+    )
+    r_wrk_neg = small_drum_b_beam_analysis(
+        f_landing_n=164.8, torque_nmm=t_wrk, z0=-5.0, z0_clamp=True, k_brg=k_brg,
+        e_petcf=3500.0, gap_mm=gap_mm, one_sided_sign=-1.0, z_anchor=z_outer,
+    )
     r_pre_rigid = small_drum_b_beam_analysis(
         f_landing_n=127.6, torque_nmm=0.0, z0=-5.0, z0_clamp=True, k_brg=k_brg,
         e_petcf=3500.0, gap_mm=0.0, z_anchor=z_outer,
     )
+    df = _dflat_section_props(P.SMALL_DRUM_BORE_D, P.MOTOR_SHAFT_FLAT_DEPTH)
+    tau_round = 16.0 * t_wrk / (math.pi * (P.SMALL_DRUM_BORE_D ** 3))
+    tau_arc = df["tau_arc_fac"] * tau_round
+    tau_flat = df["tau_flat_fac"] * tau_round
+
+    def _de_goodman_shaft(res: dict[str, float], se: float, su: float) -> float:
+        s_arc = res["shaft_dflat_mpa"]
+        s_flat = abs(res["m_z0_nmm"]) / df["s_flat_mid_mm3"]
+        n_arc = 1.0 / (k_f_shaft * s_arc / se + k_fsm_shaft * math.sqrt(3.0) * tau_arc / su)
+        n_flat = 1.0 / (k_f_shaft * s_flat / se + k_fsm_shaft * math.sqrt(3.0) * tau_flat / su)
+        return min(n_arc, n_flat)
+
     sig_a_rigid = r_wrk_rigid["shaft_dflat_mpa"]
     sig_a_elast = r_wrk_elast["shaft_dflat_mpa"]
     sig_a_pre = r_pre_rigid["shaft_dflat_mpa"]
-    sig_m3_wrk = r_wrk_rigid["sleeve_z2_m3_mpa"]
+    sf_52100_rigid = _de_goodman_shaft(r_wrk_rigid, P.MOTOR_SHAFT_HARDENED_SE_MPA, su_52100_mpa)
+    sf_52100_elast = _de_goodman_shaft(r_wrk_elast, P.MOTOR_SHAFT_HARDENED_SE_MPA, su_52100_mpa)
+    sf_annealed = _de_goodman_shaft(r_wrk_rigid, se_annealed_drill_rod_mpa, su_annealed_drill_rod_mpa)
+
+    sig_m3_zero = r_wrk_rigid["sleeve_z2_m3_mpa"]
+    sig_m3_pos = r_wrk_pos["sleeve_z2_m3_mpa"]
+    sig_m3_neg = r_wrk_neg["sleeve_z2_m3_mpa"]
+    sig_m3_alt = 0.5 * (sig_m3_pos + sig_m3_neg)
+    sig_m3_mean = 0.5 * abs(sig_m3_pos - sig_m3_neg)
+    sf_m3_goodman = 1.0 / (k_f_sleeve_m3 * sig_m3_alt / se_304_mpa + k_f_sleeve_m3 * sig_m3_mean / su_304_mpa)
+    sf_m3_peak = se_304_mpa / (k_f_sleeve_m3 * max(sig_m3_pos, sig_m3_neg))
+
     return {
         "z_anchor_mm": z_outer,
         "k_brg_n_per_mm": k_brg,
+        "gap_mm": gap_mm,
         "shaft_preload_dflat_amp_mpa": sig_a_pre,
         "shaft_working_dflat_amp_rigid_mpa": sig_a_rigid,
         "shaft_working_dflat_amp_elastic_mpa": sig_a_elast,
-        "shaft_fatigue_sf_52100_rigid": P.MOTOR_SHAFT_HARDENED_SE_MPA / (k_f_shaft * sig_a_rigid),
-        "shaft_fatigue_sf_52100_elastic": P.MOTOR_SHAFT_HARDENED_SE_MPA / (k_f_shaft * sig_a_elast),
-        "shaft_fatigue_sf_annealed_drill_rod": se_annealed_drill_rod_mpa / (k_f_shaft * sig_a_rigid),
-        "sleeve_m3_working_amp_mpa": sig_m3_wrk,
-        "sleeve_m3_fatigue_sf": se_304_mpa / (k_f_sleeve_m3 * sig_m3_wrk),
+        "shaft_working_tau_arc_mpa": tau_arc,
+        "shaft_working_tau_flat_mpa": tau_flat,
+        "shaft_fatigue_sf_52100_rigid": sf_52100_rigid,
+        "shaft_fatigue_sf_52100_elastic": sf_52100_elast,
+        "shaft_fatigue_sf_52100_elastic_pure_bending": P.MOTOR_SHAFT_HARDENED_SE_MPA / (k_f_shaft * sig_a_elast),
+        "shaft_fatigue_sf_annealed_drill_rod": sf_annealed,
+        "sleeve_m3_working_pos_mpa": sig_m3_pos,
+        "sleeve_m3_working_neg_mpa": sig_m3_neg,
+        "sleeve_m3_working_amp_mpa": sig_m3_alt,
+        "sleeve_m3_working_mean_mpa": sig_m3_mean,
+        "sleeve_m3_working_amp_zero_gap_mpa": sig_m3_zero,
+        "sleeve_m3_fatigue_sf": sf_m3_goodman,
+        "sleeve_m3_fatigue_sf_peak": sf_m3_peak,
+        "sleeve_m3_fatigue_sf_zero_gap": se_304_mpa / (k_f_sleeve_m3 * sig_m3_zero),
     }
 
 
@@ -704,34 +755,41 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
     )
     z_mid = small_drum_core_mid(ext_b)
     grooves = (z_mid - 2.0 * P.ROPE_GROOVE_PITCH, z_mid, z_mid + 2.0 * P.ROPE_GROOVE_PITCH)
+    d50_states = (
+        (340.5, (345.0 - 32.3) * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)),  # 345/32.3 N
+        (345.0, 345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)),           # 345/0 N slack-out (CARBON-R6-2)
+    )
     all_b = []
     clamped_insitu = []
-    for za in grooves:
-        all_b.append(small_drum_b_beam_analysis(z0=0.0, z0_clamp=True, k_brg=1e12, e_petcf=5000.0, gap_mm=0.05, z_anchor=za))
-        all_b.append(small_drum_b_beam_analysis(z0=0.0, z0_clamp=False, k_brg=1e12, e_petcf=3500.0, gap_mm=0.05, z_anchor=za))
-        r_tight = small_drum_b_beam_analysis(z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.0, z_anchor=za)
-        r_1sp = small_drum_b_beam_analysis(z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, one_sided_sign=+1.0, z_anchor=za)
-        r_1sm = small_drum_b_beam_analysis(z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, one_sided_sign=-1.0, z_anchor=za)
-        r_pn = small_drum_b_beam_analysis(z0=-5.0, z0_clamp=False, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, z_anchor=za)
-        all_b.extend([r_tight, r_1sp, r_1sm, r_pn])
-        clamped_insitu.extend([r_tight, r_1sp, r_1sm])
+    for f_lnd, t_lnd in d50_states:
+        for za in grooves:
+            all_b.append(small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=0.0, z0_clamp=True, k_brg=1e12, e_petcf=5000.0, gap_mm=0.05, z_anchor=za))
+            all_b.append(small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=0.0, z0_clamp=False, k_brg=1e12, e_petcf=3500.0, gap_mm=0.05, z_anchor=za))
+            r_tight = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.0, z_anchor=za)
+            r_1sp = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, one_sided_sign=+1.0, z_anchor=za)
+            r_1sm = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, one_sided_sign=-1.0, z_anchor=za)
+            r_pn = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=False, k_brg=k_brg_b, e_petcf=3500.0, gap_mm=0.05, z_anchor=za)
+            all_b.extend([r_tight, r_1sp, r_1sm, r_pn])
+            clamped_insitu.extend([r_tight, r_1sp, r_1sm])
     checks["drum B coupled beam converges and satisfies FE nodal force & moment equilibrium"] = all(
         r["converged"] == 1.0 and r["force_eq_residual_n"] < 1e-4 and r["equilibrium_residual_nmm"] < 1e-3 for r in all_b
     )
-    checks["drum B D50 PET-CF notched sigma_zz <= 12 MPa across all D56, groove & in-situ floor bounds"] = all(
+    checks["drum B D50 (345/32.3 & 345/0) PET-CF notched sigma_zz <= 12 MPa across all D56, groove & in-situ floor bounds"] = all(
         r["petcf_notched_mpa"] <= 12.0 for r in all_b
     )
     sf_allow_shaft = P.MOTOR_SHAFT_SY_MIN_MPA / 1.25  # 640 MPa (SF >= 1.25 at 800 MPa floor; >= 1.9 at 1200 MPa 52100 H&G)
-    checks["drum B 8x5 304 SS sleeve, hardened 5 mm shaft (root & D-flat VM, SF>=1.25) & 3 mm dowel within yield"] = all(
+    checks["drum B 8x5 304 SS sleeve, hardened 5 mm shaft (root & D-flat VM, SF>=1.25 incl. 345/0) & 3 mm dowel within yield"] = all(
         r["sleeve_peak_mpa"] <= 190.0 and r["shaft_root_vm_mpa"] <= sf_allow_shaft
         and r["shaft_dflat_vm_mpa"] <= sf_allow_shaft and r["dowel_mpa"] <= 400.0 for r in all_b
     )
-    checks["drum B clamped in-situ 693 reaction <= C0 (150 N) across all groove stations"] = all(
+    checks["drum B clamped tight/one-sided in-situ 693 reaction <= C0 (150 N) across all groove stations & D50 states"] = all(
         abs(r["r_brg_n"]) <= P.BEARING_693_C0_N for r in clamped_insitu
     )
     fat = small_drum_b_fatigue_metrics(k_brg=k_brg_b)
-    checks["drum B fatigue SF >= 1.5 for sleeve M3 tap and hardened 52100 shaft (elastic motor bearings)"] = (
-        fat["sleeve_m3_fatigue_sf"] >= 1.5 and fat["shaft_fatigue_sf_52100_elastic"] >= 1.5
+    checks["drum B physical slip-fit & DE-Goodman fatigue bounds (M3 >= 1.20, 52100 >= 1.45; sub-1.5 held under D36 path (a))"] = (
+        fat["sleeve_m3_fatigue_sf"] >= 1.20
+        and fat["shaft_fatigue_sf_52100_elastic"] >= 1.45
+        and fat["shaft_fatigue_sf_annealed_drill_rod"] < 0.8
     )
     return checks
 

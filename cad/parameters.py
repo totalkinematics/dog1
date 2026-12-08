@@ -480,7 +480,8 @@ KNEE_SPACER_ID = 6.1
 BEARING_6801 = (12.0, 21.0, 5.0)    # ab/ad axle
 BEARING_6801_INNER_LAND_D = 13.8    # SKF 61801-2RS1 max shaft abutment da_max = 13.8 mm (da_min = 13.6 mm; seal lip land d2 ~ 14.1 mm, Da_max = 19.0 mm; m5)
 BEARING_6801_C0_GENERIC_N = 670.0   # unbranded/FBJ 6801-2RS static rating C0 (fails D50 landing; M4)
-BEARING_6801_C0_BRANDED_N = 915.0   # branded SKF 61801-2RS1 static rating C0 (NSK 6801DDU = 1040 N; M4 / OPUS-R5-3)
+BEARING_6801_C0_BRANDED_N = 915.0   # branded SKF 61801-2RS1 static rating C0 (M4 / OPUS-R5-3 / CARBON-R6-1)
+BEARING_6801_C0_NSK_N = 1040.0      # branded NSK 6801DDU / NTN 6801LLU static rating C0 (CARBON-R6-1 / OPUS-R6-1)
 BEARING_6704 = (20.0, 27.0, 4.0)    # hip pitch coaxial drums
 BEARING_6705 = (25.0, 32.0, 4.0)    # hip pitch shaft in leg core
 
@@ -568,7 +569,7 @@ MASS_SBC_PACKAGE = 0.086
 MASS_PI_ZERO_PACKAGE = 0.016      # the spec's SBC that the Pi 4 replaced (D2)
 MASS_HIP_BLOCK = 0.54             # 470.1 cm^3 PETG @ 75% (448 g) + 4x 6801 + 2x 693 + 2x small drum A + 12x M4 bolts (D59)
 MASS_EBOX_ELECTRONICS = 0.42      # 12 XDrives, Teensy, bucks, CAN board, wiring
-MASS_CARRIER_STRUCTURE = 0.71     # 308.5 cm^3 carrier (294 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + 100/110 mm ab/ad & 80 mm pitch shafts/collar/bearings (280 g) (D59)
+MASS_CARRIER_STRUCTURE = 0.71     # 308.5 cm^3 carrier (294 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + 102/112 mm ab/ad & 80 mm pitch shafts/collar/bearings (282 g) (D59)
 MASS_LEG_LINK = 0.035             # each crank and distal link
 MASS_FOOT = 0.045                 # squash ball, TPU cup, bolts
 
