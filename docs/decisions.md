@@ -1497,9 +1497,12 @@ losing the link stops the commands, so the robot holds (D22).
 
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry
 joint readings. The app checks each leg against the same per-joint, D12 and
-D19 limits as the firmware. A leg outside them keeps sending its last allowed
-pose, with a warning, instead of sending a pose the firmware guard would
-reject. The guard stays the authority.
+D19 limits as the firmware. If a leg's measured reading on entry is already
+outside the running limits (such as a D44 arming pose), the app projects that
+leg's starting target to the nearest allowed pose and shows a warning that
+arming will move it there. While adjusting sliders, a leg moved outside the
+limits keeps sending its last allowed pose, with a warning, instead of sending
+a pose the firmware guard would reject. The guard stays the authority.
 
 - **Where the limits come from.** `app/src/limits.json` is generated from
   `cad/parameters.py` by `app/gen_limits.py`. Because the app has no build

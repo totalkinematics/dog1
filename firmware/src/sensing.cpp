@@ -70,6 +70,10 @@ uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_
   return static_cast<uint16_t>(lroundf(fminf(range_mm, 65535.0f)));
 }
 
+bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms) {
+  return ready && seen && (now_ms - last_ms) < param::IMU_STALE_MS;
+}
+
 float jointTorqueFromIq(float iq_a) {
   if (!(iq_a - iq_a == 0.0f)) return 0.0f;  // NaN or infinite: no torque, no contact (dog1-code-5 R3)
   // Through the rope at its efficiency, as the driver gains and D39 count it (Neon review 2026-12-02, M24).

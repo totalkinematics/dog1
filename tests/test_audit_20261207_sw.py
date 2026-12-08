@@ -4803,6 +4803,7 @@ def test_tof_and_imu_stale_telemetry_do_not_freeze_readings(tmp_path):
 #include <cstdio>
 #include "dog1_params.h"
 #include "link.h"
+#include "safety.h"
 #include "sensing.h"
 
 #define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); return 1; } } while (0)
@@ -4830,6 +4831,41 @@ int main() {
   CHECK(telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS - 1u) == 820u, "wraparound fresh range failed");
   CHECK(!obs.fresh(t0 + param::TOF_STALE_MS), "ToF wraparound stale check failed");
   CHECK(telemetryRangeMm(obs, 820.0f, t0 + param::TOF_STALE_MS) == 0u, "wraparound stale range must drop to 0");
+
+  // OPUS-R11-1: Host-test imuSampleFresh() boundaries (incl. uint32 wraparound) and chain into
+  // fillSensorTelemetry() + Supervisor::onMotion() (kills never-stale & < -> <= mutants).
+  CHECK(!imuSampleFresh(false, true, 100u, 100u), "unready IMU must not be fresh");
+  CHECK(!imuSampleFresh(true, false, 100u, 100u), "unseen IMU must not be fresh");
+  CHECK(imuSampleFresh(true, true, 100u, 100u + param::IMU_STALE_MS - 1u), "IMU fresh before IMU_STALE_MS");
+  CHECK(!imuSampleFresh(true, true, 100u, 100u + param::IMU_STALE_MS), "IMU stale at IMU_STALE_MS");
+  const uint32_t ti = 0xFFFFFF60u;
+  CHECK(imuSampleFresh(true, true, ti, ti + param::IMU_STALE_MS - 1u), "IMU wraparound fresh check failed");
+  CHECK(!imuSampleFresh(true, true, ti, ti + param::IMU_STALE_MS), "IMU wraparound stale check failed");
+
+  // Chained: sample at t_s, then stale at t_s + IMU_STALE_MS -> kStatusImuStale + null attitude + ImuStale arm refusal.
+  const uint32_t t_s = 1000u;
+  const uint32_t t_stale = t_s + param::IMU_STALE_MS;
+  const bool chain_fresh = imuSampleFresh(true, true, t_s, t_stale);
+  CHECK(!chain_fresh, "chained IMU sample must go stale at IMU_STALE_MS");
+  Telemetry t_chain{};
+  uint8_t st_chain = kStatusSelfTestOk;
+  fillSensorTelemetry(t_chain, st_chain, chain_fresh, 0.25f, -0.15f, obs, 820.0f, t_stale);
+  CHECK((t_chain.status & kStatusImuStale) != 0u && t_chain.roll_mrad == kNoReadingMrad &&
+            t_chain.pitch_mrad == kNoReadingMrad,
+        "chained stale IMU must set kStatusImuStale and kNoReadingMrad");
+  Supervisor sup(param::COMMAND_TIMEOUT_MS, param::DRIVER_FEEDBACK_TIMEOUT_MS);
+  sup.setMotionLimits(param::TILT_FAULT_DEG * 0.017453292519943295f, param::TILT_FAULT_MS,
+                      param::FOLLOW_ERROR_MAX_RAD, param::FOLLOW_ERROR_MS, param::FOLLOW_ERROR_WINDOW_MS);
+  for (uint8_t node = 1u; node <= kNodeCount; ++node) {
+    sup.onHeartbeat(node, t_stale, 0u, 1u);
+    sup.onEncoder(node, t_stale);
+  }
+  sup.onCommand(t_stale, false);
+  sup.onMotion(t_stale, chain_fresh ? 0.0f : NAN, 0.0f, 0u);
+  (void)sup.update(t_stale);
+  sup.onCommand(t_stale, true);  // rising enable edge with stale IMU -> must refuse arm with ImuStale
+  CHECK(sup.update(t_stale) == Mode::Fault && sup.fault() == FaultCode::ImuStale,
+        "OPUS-R11-1: stale IMU from imuSampleFresh must fault ImuStale on arm");
 
   // IMU freshness gating via toMradIfFresh()
   CHECK(toMradIfFresh(true, 0.25f) == 250, "fresh attitude should encode");
@@ -4876,6 +4912,7 @@ int main() {
             f"-I{ROOT / 'firmware' / 'include'}",
             str(ROOT / "firmware" / "src" / "sensing.cpp"),
             str(ROOT / "firmware" / "src" / "link.cpp"),
+            str(ROOT / "firmware" / "src" / "safety.cpp"),
             str(harness),
             "-o", str(exe),
         ],
@@ -4893,12 +4930,20 @@ int main() {
     js = Telemetry.decode(p_stale[0]).to_json()
     assert js["imu_ok"] is False and js["roll"] is None and js["pitch"] is None and js["range_mm"] == 0, js
 
-    # OPUS-R10-1: Pin exact single call in sendTelemetry and forbid any inline bypass (kills M5, M5b, M7, M11).
+    # OPUS-R10-1 & OPUS-R11-1: Pin exact single calls in main.cpp and forbid any inline bypass.
     main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    assert (
+        "bool imuFresh(uint32_t now_ms) { return dog1::imuSampleFresh(gImuReady, gImuSeen, gImuMs, now_ms); }"
+        in main_src
+    ), "OPUS-R11-1: main.cpp::imuFresh must delegate directly to dog1::imuSampleFresh"
     send_tel = main_src.split("void sendTelemetry", 1)[1].split("\n}\n", 1)[0]
     assert "dog1::fillSensorTelemetry(t, status, imuFresh(now_ms), gRoll, gPitchUp, gObstacle, gRangeMm, now_ms);" in send_tel, send_tel
     for forbidden in ("t.status", "t.roll_mrad", "t.pitch_mrad", "t.range_mm", "kStatusImuStale"):
         assert forbidden not in send_tel, f"OPUS-R10-1: sendTelemetry must not bypass fillSensorTelemetry ({forbidden!r})"
+
+    # OPUS-R11-3: D32 documents joint-mode entry projection + operator warning.
+    d32 = (ROOT / "docs" / "decisions.md").read_text().split("## D32.", 1)[1].split("## D33.", 1)[0]
+    assert "projects that" in d32 and "warning" in d32 and "nearest allowed pose" in d32, d32
 
 
 def test_app_joint_quantization_and_projection_match_cpp_guard_across_slider_grid():

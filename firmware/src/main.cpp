@@ -266,7 +266,7 @@ void pollImu(uint32_t now_ms) {
   }
 }
 
-bool imuFresh(uint32_t now_ms) { return gImuReady && gImuSeen && (now_ms - gImuMs) < pr::IMU_STALE_MS; }
+bool imuFresh(uint32_t now_ms) { return dog1::imuSampleFresh(gImuReady, gImuSeen, gImuMs, now_ms); }
 
 // Every control tick, before the supervisor: body tilt and the largest joint
 // following error, which it turns into a fault (D45).

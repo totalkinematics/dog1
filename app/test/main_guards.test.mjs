@@ -430,17 +430,20 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   const { mradPoseAllowedF32 } = await import("../src/protocol.js");
   const ws = connectAsDriver();
 
-  // 1. CARBON-R10-1: Entering joint mode with FL resting at 30.4 deg (legal to arm under D44,
-  // outside soft limit) projects FL into an allowed mrad pose so sentJoints is valid and sibling
-  // sliders (#j1) remain responsive instead of locked out.
+  // 1. CARBON-R10-1 / OPUS-R11-3: Entering joint mode with FL resting at 30.4 deg and FR at
+  // (-21.5, -21.5) deg (legal to arm under D44, outside running soft limits) projects them into
+  // allowed mrad poses so sentJoints is valid and sibling sliders (#j1) remain responsive, while
+  // warning the operator on FL/FR (and showing no warning on in-limit BL/BR) per D32.
   const d44Joints = [30.4 * Math.PI / 180, 0, 0, 0, -21.5 * Math.PI / 180, -21.5 * Math.PI / 180, 0, 0, 0, 0, 0, 0];
   sendTelemetry(ws, "idle", { joints: d44Joints });
   tickUi();
   el("gait").value = "joint";
   el("gait").dispatchEvent(new Event("change"));
   assert.equal(window.dog1.state.gait, "joint");
-  assert.equal(el("leg-FL-warn").textContent, "");
-  assert.equal(el("leg-FR-warn").textContent, "");
+  assert.match(el("leg-FL-warn").textContent, /outside the joint limits.*nearest allowed pose/);
+  assert.match(el("leg-FR-warn").textContent, /outside the joint limits.*nearest allowed pose/);
+  assert.equal(el("leg-BL-warn").textContent, "");
+  assert.equal(el("leg-BR-warn").textContent, "");
   assert.equal(window.dog1.state.blocked[0], false);
   const flSent0 = window.dog1.state.sentJoints.slice(0, 3);
   assert.equal(
@@ -448,10 +451,11 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
     true,
     `FL sentJoints must pass float32 mrad guard: ${flSent0}`,
   );
-  // Dragging sibling slider #j1 to 10 deg immediately updates sentJoints[1].
+  // Dragging sibling slider #j1 to 10 deg immediately updates sentJoints[1] and clears the FL warning.
   el("j1").value = "10";
   el("j1").dispatchEvent(new Event("input"));
   assert.ok(window.dog1.state.sentJoints[1] > 0.17, `sibling slider j1 locked out: ${window.dog1.state.sentJoints[1]}`);
+  assert.equal(el("leg-FL-warn").textContent, "");
 
   // 2. CARBON-R10-1: Dragging slider #j0 to +30.0 deg and coupled boundary (-21.0, -19.0) passes
   // without warning and quantizes inward to float32-allowed mrad (never +-524 mrad).

@@ -308,7 +308,9 @@ function loadJointsFromTelemetry() {
   const t = state.telemetry;
   if (!t || !Array.isArray(t.joints)) return;
   for (let l = 0; l < LEGS.length; l += 1) {
-    const safe = clampLegPoseToAllowed(state.limits, legEnd(l), t.joints.slice(3 * l, 3 * l + 3));
+    const raw = t.joints.slice(3 * l, 3 * l + 3);
+    const inLimits = jointPoseAllowed(state.limits, legEnd(l), raw);
+    const safe = clampLegPoseToAllowed(state.limits, legEnd(l), raw);
     for (let k = 0; k < 3; k += 1) {
       const i = 3 * l + k;
       state.joints[i] = safe[k];
@@ -316,6 +318,10 @@ function loadJointsFromTelemetry() {
       showJoint(i);
     }
     checkLeg(l);
+    if (!inLimits) {
+      $(`leg-${LEGS[l]}-warn`).textContent =
+        "reading outside the joint limits: arming moves it to the nearest allowed pose";
+    }
   }
 }
 
