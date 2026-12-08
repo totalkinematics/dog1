@@ -2,7 +2,8 @@
 // and gamepad driving, per-joint sliders, live camera and telemetry.
 import {
   ArmSequencer, DEG_PER_RAD, JOINTS, LEGS, MODIFIER_KEYS, applyDriveKeyDown, applyDriveKeyUp,
-  buildCommand, driveFromGamepad, driveFromKeys, gamepadActive, isModifierEvent, jointPoseAllowed, legEnd,
+  buildCommand, clampLegPoseToAllowed, driveFromGamepad, driveFromKeys, gamepadActive,
+  isModifierEvent, jointPoseAllowed, legEnd, quantizeAllowedLegPose,
 } from "./protocol.js";
 import { RobotLink } from "./robot.js";
 
@@ -95,6 +96,11 @@ function connect() {
   state.clearFault = 0;
   state.lastCommand = null;
   state.keys.clear();
+  state.joints.fill(0);
+  state.sentJoints.fill(0);
+  state.blocked.fill(false);
+  for (let i = 0; i < state.joints.length; i += 1) showJoint(i);
+  for (const leg of LEGS) $(`leg-${leg}-warn`).textContent = "";
   $("telemetry").replaceChildren();  // no readings from the last link left on screen without a STALE mark
   setGait("stand");
   renderStatus({ control: false, video: false, driver: false });
@@ -220,7 +226,7 @@ function renderTelemetry() {
   }
   row(dl, "Foot contact", contact);
   row(dl, "Roll / pitch", t.imu_ok === false ? "IMU stale" : `${deg(t.roll)}° / ${deg(t.pitch)}°`);
-  row(dl, "Range", `${t.range_mm} mm`);
+  row(dl, "Range", Number.isFinite(t.range_mm) && t.range_mm > 0 ? `${t.range_mm} mm` : "—");
   row(dl, "Self-test", t.self_test_ok ? "ok" : "FAILED");
   if (Array.isArray(t.joints)) {
     const table = document.createElement("table");
@@ -286,11 +292,14 @@ function setJoint(i, rad) {
   checkLeg(Math.floor(i / 3));
 }
 
-// A leg outside the limits keeps sending its last allowed pose (D32).
+// A leg outside the limits keeps sending its last allowed pose (D32, CARBON-R10-1).
 function checkLeg(l) {
   const q = state.joints.slice(3 * l, 3 * l + 3);
   const ok = jointPoseAllowed(state.limits, legEnd(l), q);
-  if (ok) for (let k = 0; k < 3; k++) state.sentJoints[3 * l + k] = q[k];
+  if (ok) {
+    const safe = quantizeAllowedLegPose(state.limits, legEnd(l), q);
+    for (let k = 0; k < 3; k++) state.sentJoints[3 * l + k] = safe[k];
+  }
   state.blocked[l] = !ok;
   $(`leg-${LEGS[l]}-warn`).textContent = ok ? "" : "outside the joint limits: holding the last allowed pose";
 }
@@ -298,12 +307,16 @@ function checkLeg(l) {
 function loadJointsFromTelemetry() {
   const t = state.telemetry;
   if (!t || !Array.isArray(t.joints)) return;
-  t.joints.forEach((rad, i) => {
-    state.joints[i] = rad;
-    state.sentJoints[i] = rad;
-    showJoint(i);
-  });
-  for (let l = 0; l < LEGS.length; l++) checkLeg(l);
+  for (let l = 0; l < LEGS.length; l += 1) {
+    const safe = clampLegPoseToAllowed(state.limits, legEnd(l), t.joints.slice(3 * l, 3 * l + 3));
+    for (let k = 0; k < 3; k += 1) {
+      const i = 3 * l + k;
+      state.joints[i] = safe[k];
+      state.sentJoints[i] = safe[k];
+      showJoint(i);
+    }
+    checkLeg(l);
+  }
 }
 
 function telemetryFresh() {
@@ -379,7 +392,7 @@ function dropDrive() {
 
 function wireInput() {
   window.addEventListener("keydown", (e) => {
-    const k = e.key.toLowerCase();
+    const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
     if (k === "escape") {  // the keyboard stop works from any focus and with any modifier (C30, Audit 2026-12-07)
       disarmNow();
       e.preventDefault();

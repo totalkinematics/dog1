@@ -7,6 +7,8 @@ export const DEG_PER_RAD = 180 / Math.PI;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const finite = (v) => (Number.isFinite(v) ? v : 0);
+const K_DEG_F32 = Math.fround(0.017453292519943295);
+const F32_001 = Math.fround(0.001);
 
 // Leg index 0..3 = FL, FR, BL, BR.
 export function legEnd(leg) {
@@ -26,6 +28,140 @@ export function jointPoseAllowed(limits, end, q) {
   if (spread < limits.spread_min_deg || spread > limits.spread_max_deg) return false;
   if (Math.abs(direction) > limits.direction_max_deg) return false;
   return end === "front" ? direction >= -limits.toward_centre_max_deg : direction <= limits.toward_centre_max_deg;
+}
+
+// Exact IEEE-754 float32 mirror of firmware/src/kinematics.cpp::jointPoseAllowed on D23 int16 mrad values
+// (CARBON-R10-1): prevents boundary poses (e.g. +-30.0 deg -> +-524 mrad) from rounding across a facet.
+export function mradPoseAllowedF32(limits, end, mAb, mA, mB) {
+  if (![mAb, mA, mB].every(Number.isInteger)) return false;
+  const ab = Math.fround(Math.fround(mAb * F32_001) / K_DEG_F32);
+  const qa = Math.fround(Math.fround(mA * F32_001) / K_DEG_F32);
+  const qb = Math.fround(Math.fround(mB * F32_001) / K_DEG_F32);
+  const spread = Math.fround(Math.fround(Math.fround(2.0 * Math.fround(limits.zero_half_deg)) + qa) - qb);
+  const direction = Math.fround(0.5 * Math.fround(qa + qb));
+  if (!(Math.abs(ab) <= Math.fround(limits.abad_range_deg))) return false;
+  if (!(Math.abs(qa) <= Math.fround(limits.joint_a_range_deg))) return false;
+  if (!(Math.abs(qb) <= Math.fround(limits.joint_b_range_deg))) return false;
+  if (!(spread >= Math.fround(limits.spread_min_deg) && spread <= Math.fround(limits.spread_max_deg))) return false;
+  if (!(Math.abs(direction) <= Math.fround(limits.direction_max_deg))) return false;
+  return end === "front"
+    ? direction >= -Math.fround(limits.toward_centre_max_deg)
+    : direction <= Math.fround(limits.toward_centre_max_deg);
+}
+
+function projectLegDeg(limits, end, abDeg, qaDeg, qbDeg) {
+  const ab = clamp(finite(abDeg), -limits.abad_range_deg, limits.abad_range_deg);
+  let qa = finite(qaDeg);
+  let qb = finite(qbDeg);
+  const dMin = end === "front"
+    ? Math.max(-limits.direction_max_deg, -limits.toward_centre_max_deg)
+    : -limits.direction_max_deg;
+  const dMax = end === "front"
+    ? limits.direction_max_deg
+    : Math.min(limits.direction_max_deg, limits.toward_centre_max_deg);
+  const diffMin = limits.spread_min_deg - 2 * limits.zero_half_deg;
+  const diffMax = limits.spread_max_deg - 2 * limits.zero_half_deg;
+  for (let iter = 0; iter < 16; iter += 1) {
+    const d = 0.5 * (qa + qb);
+    if (d < dMin) {
+      const delta = dMin - d;
+      qa += delta;
+      qb += delta;
+    } else if (d > dMax) {
+      const delta = d - dMax;
+      qa -= delta;
+      qb -= delta;
+    }
+    const diff = qa - qb;
+    if (diff < diffMin) {
+      const delta = 0.5 * (diffMin - diff);
+      qa += delta;
+      qb -= delta;
+    } else if (diff > diffMax) {
+      const delta = 0.5 * (diff - diffMax);
+      qa -= delta;
+      qb += delta;
+    }
+    qa = clamp(qa, -limits.joint_a_range_deg, limits.joint_a_range_deg);
+    qb = clamp(qb, -limits.joint_b_range_deg, limits.joint_b_range_deg);
+  }
+  return [ab, qa, qb];
+}
+
+function nearestAllowedMrad(limits, end, targetRad) {
+  const t = targetRad.map((r) => clamp(finite(r) * 1000, -32767, 32767));
+  const r0 = Math.round(t[0]);
+  const r1 = Math.round(t[1]);
+  const r2 = Math.round(t[2]);
+  if (mradPoseAllowedF32(limits, end, r0, r1, r2) && jointPoseAllowed(limits, end, [r0 / 1000, r1 / 1000, r2 / 1000])) {
+    return [r0 / 1000, r1 / 1000, r2 / 1000];
+  }
+  for (const radius of [1, 2]) {
+    let best = null;
+    let bestD2 = Infinity;
+    for (let d0 = -radius; d0 <= radius; d0 += 1) {
+      const m0 = r0 + d0;
+      for (let d1 = -radius; d1 <= radius; d1 += 1) {
+        const m1 = r1 + d1;
+        for (let d2 = -radius; d2 <= radius; d2 += 1) {
+          const m2 = r2 + d2;
+          if (
+            mradPoseAllowedF32(limits, end, m0, m1, m2) &&
+            jointPoseAllowed(limits, end, [m0 / 1000, m1 / 1000, m2 / 1000])
+          ) {
+            const d2Sum = (m0 - t[0]) ** 2 + (m1 - t[1]) ** 2 + (m2 - t[2]) ** 2;
+            if (d2Sum < bestD2) {
+              bestD2 = d2Sum;
+              best = [m0 / 1000, m1 / 1000, m2 / 1000];
+            }
+          }
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+// Return q unchanged when its Pi int16 milliradian rounding already passes Teensy float32
+// jointPoseAllowed() (checking both floor and ceil on exact half-mrad ties for Python's
+// round-half-to-even); otherwise quantize inward onto the nearest allowed mrad triple (CARBON-R10-1).
+export function quantizeAllowedLegPose(limits, end, q) {
+  const t = q.map((r) => clamp(finite(r) * 1000, -32767, 32767));
+  const cands = t.map((v) => {
+    const lo = Math.floor(v);
+    const hi = Math.ceil(v);
+    const frac = v - lo;
+    if (Math.abs(frac - 0.5) < 1e-6) return lo === hi ? [lo] : [lo, hi];
+    return [Math.round(v)];
+  });
+  let rawSafe = jointPoseAllowed(limits, end, q);
+  for (const m0 of cands[0]) {
+    for (const m1 of cands[1]) {
+      for (const m2 of cands[2]) {
+        if (!mradPoseAllowedF32(limits, end, m0, m1, m2)) rawSafe = false;
+      }
+    }
+  }
+  if (rawSafe) return [...q];
+  return nearestAllowedMrad(limits, end, q) ?? clampLegPoseToAllowed(limits, end, q);
+}
+
+// Project any telemetry/input leg pose onto the convex D12/D19 polytope and quantize inward to an
+// exact D23 milliradian triple guaranteed to pass Teensy guardTarget() (CARBON-R10-1).
+export function clampLegPoseToAllowed(limits, end, q) {
+  const projDeg = projectLegDeg(limits, end, q[0] * DEG_PER_RAD, q[1] * DEG_PER_RAD, q[2] * DEG_PER_RAD);
+  const projRad = projDeg.map((d) => d / DEG_PER_RAD);
+  const exact = nearestAllowedMrad(limits, end, projRad);
+  if (exact) return exact;
+  // Shrink toward strictly interior [0, 0, 0] as a guaranteed-valid fallback.
+  for (let s = 0.99; s >= 0.0; s -= 0.05) {
+    const m = projRad.map((r) => Math.trunc(r * s * 1000));
+    if (mradPoseAllowedF32(limits, end, m[0], m[1], m[2]) && jointPoseAllowed(limits, end, m.map((v) => v / 1000))) {
+      return m.map((v) => v / 1000);
+    }
+  }
+  return [0, 0, 0];
 }
 
 // A /control command message (D25), clamped to the gait limits.

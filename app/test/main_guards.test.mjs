@@ -425,3 +425,80 @@ test("OPUS-R8-2: null joint telemetry renders dash and refuses joint mode", () =
   assert.ok(rpIdx >= 0);
   assert.equal(dl.children[rpIdx + 1].textContent, "—° / —°");
 });
+
+test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, reconnect cleanup, range dash, and autofill keydown", async () => {
+  const { mradPoseAllowedF32 } = await import("../src/protocol.js");
+  const ws = connectAsDriver();
+
+  // 1. CARBON-R10-1: Entering joint mode with FL resting at 30.4 deg (legal to arm under D44,
+  // outside soft limit) projects FL into an allowed mrad pose so sentJoints is valid and sibling
+  // sliders (#j1) remain responsive instead of locked out.
+  const d44Joints = [30.4 * Math.PI / 180, 0, 0, 0, -21.5 * Math.PI / 180, -21.5 * Math.PI / 180, 0, 0, 0, 0, 0, 0];
+  sendTelemetry(ws, "idle", { joints: d44Joints });
+  tickUi();
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  assert.equal(window.dog1.state.gait, "joint");
+  assert.equal(el("leg-FL-warn").textContent, "");
+  assert.equal(el("leg-FR-warn").textContent, "");
+  assert.equal(window.dog1.state.blocked[0], false);
+  const flSent0 = window.dog1.state.sentJoints.slice(0, 3);
+  assert.equal(
+    mradPoseAllowedF32(LIMITS, "front", ...flSent0.map((r) => Math.round(r * 1000))),
+    true,
+    `FL sentJoints must pass float32 mrad guard: ${flSent0}`,
+  );
+  // Dragging sibling slider #j1 to 10 deg immediately updates sentJoints[1].
+  el("j1").value = "10";
+  el("j1").dispatchEvent(new Event("input"));
+  assert.ok(window.dog1.state.sentJoints[1] > 0.17, `sibling slider j1 locked out: ${window.dog1.state.sentJoints[1]}`);
+
+  // 2. CARBON-R10-1: Dragging slider #j0 to +30.0 deg and coupled boundary (-21.0, -19.0) passes
+  // without warning and quantizes inward to float32-allowed mrad (never +-524 mrad).
+  el("j0").value = "30";
+  el("j0").dispatchEvent(new Event("input"));
+  assert.equal(el("leg-FL-warn").textContent, "");
+  assert.equal(Math.round(window.dog1.state.sentJoints[0] * 1000), 523);
+  el("j1").value = "-21";
+  el("j1").dispatchEvent(new Event("input"));
+  el("j2").value = "-19";
+  el("j2").dispatchEvent(new Event("input"));
+  assert.equal(el("leg-FL-warn").textContent, "");
+  const flBoundary = window.dog1.state.sentJoints.slice(0, 3).map((r) => Math.round(r * 1000));
+  assert.equal(mradPoseAllowedF32(LIMITS, "front", ...flBoundary), true, `boundary mrad rejected: ${flBoundary}`);
+
+  // 3. CARBON-R10-1: Triggering a genuine limit warning and then reconnecting clears warnings, blocked, and sliders.
+  el("j1").value = "-40";
+  el("j1").dispatchEvent(new Event("input"));
+  el("j2").value = "-40";
+  el("j2").dispatchEvent(new Event("input"));
+  assert.equal(window.dog1.state.blocked[0], true);
+  assert.notEqual(el("leg-FL-warn").textContent, "");
+  const ws2 = connectAsDriver();
+  assert.deepEqual(window.dog1.state.blocked, [false, false, false, false]);
+  assert.equal(el("leg-FL-warn").textContent, "");
+  assert.equal(window.dog1.state.sentJoints[0], 0);
+  assert.equal(el("j0-value").textContent, "0.0°");
+
+  // 4. CARBON-R10-2: range_mm === 0 or null renders "—", positive renders "<N> mm".
+  sendTelemetry(ws2, "idle", { range_mm: 0, obstacle_stop: true });
+  tickUi();
+  let dl = el("telemetry").children[0];
+  let rIdx = dl.children.findIndex((n) => n.tagName === "DT" && n.textContent === "Range");
+  assert.equal(dl.children[rIdx + 1].textContent, "—");
+  sendTelemetry(ws2, "idle", { range_mm: null });
+  tickUi();
+  dl = el("telemetry").children[0];
+  rIdx = dl.children.findIndex((n) => n.tagName === "DT" && n.textContent === "Range");
+  assert.equal(dl.children[rIdx + 1].textContent, "—");
+  sendTelemetry(ws2, "idle", { range_mm: 800 });
+  tickUi();
+  dl = el("telemetry").children[0];
+  rIdx = dl.children.findIndex((n) => n.tagName === "DT" && n.textContent === "Range");
+  assert.equal(dl.children[rIdx + 1].textContent, "800 mm");
+
+  // 5. CARBON-R10-3: Synthetic browser autofill keydown event without e.key does not throw.
+  const autofillEv = new Event("keydown", { cancelable: true });
+  Object.defineProperty(autofillEv, "target", { value: el("robot-url") });
+  assert.doesNotThrow(() => globalThis.window.dispatchEvent(autofillEv));
+});

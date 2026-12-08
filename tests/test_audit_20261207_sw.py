@@ -4785,6 +4785,72 @@ int main() {
     assert "dog1::telemetryRangeMm(gObstacle, gRangeMm, now_ms)" in send_tel, send_tel
 
 
+def test_app_joint_quantization_and_projection_match_cpp_guard_across_slider_grid():
+    """CARBON-R10-1: Every JS-allowed slider pose (including +-30.0 deg ab/ad and all coupled 0.5 deg
+    (a, b) boundary poses) quantized by quantizeAllowedLegPose(), and out-of-limit D44 arming poses
+    projected by clampLegPoseToAllowed(), must pass C++ firmware_lib.allowed() after Pi int16 mrad
+    encoding with 0 step_targets rejections and clean gSettling exit."""
+    import json
+    import math
+    import shutil
+    import subprocess
+    import numpy as np
+    from firmware.pi.dog1_pi.protocol import command_from_json
+    from sim import firmware_lib as fw
+
+    node = shutil.which("node")
+    assert node is not None, "node required for JS/C++ quantization parity test"
+    script = (
+        f"import {{ readFileSync }} from 'node:fs';"
+        f"import {{ jointPoseAllowed, quantizeAllowedLegPose, clampLegPoseToAllowed }} from '{(ROOT / 'app/src/protocol.js').as_uri()}';"
+        f"const L = JSON.parse(readFileSync('{ROOT / 'app/src/limits.json'}', 'utf8'));"
+        "const rad = (d) => d * Math.PI / 180;"
+        "const out = { grid: [], clamped: [] };"
+        "for (const end of ['front', 'rear']) {"
+        "  for (const ab of [-30, 0, 30]) {"
+        "    for (let qa = -60; qa <= 60; qa += 0.5) {"
+        "      for (let qb = -60; qb <= 60; qb += 0.5) {"
+        "        const q = [rad(ab), rad(qa), rad(qb)];"
+        "        if (jointPoseAllowed(L, end, q)) {"
+        "          const sq = quantizeAllowedLegPose(L, end, q);"
+        "          if (Math.abs(ab) === 30 || Math.abs(qa + qb) >= 39 || Math.abs(qa) === 60 || Math.abs(qb) === 60 || Math.abs(qa - qb) >= 44) {"
+        "            out.grid.push([end, sq]);"
+        "          }"
+        "        }"
+        "      }"
+        "    }"
+        "  }"
+        "  for (const raw of [[30.4, 0, 0], [-33.0, 0, 0], [0, -21.5, -21.5], [0, 21.5, 21.5], [31, 65, -65]]) {"
+        "    out.clamped.push([end, clampLegPoseToAllowed(L, end, raw.map(rad))]);"
+        "  }"
+        "}"
+        "process.stdout.write(JSON.stringify(out));"
+    )
+    res = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    data = json.loads(res.stdout)
+    assert len(data["grid"]) > 500
+    for end, sq in data["grid"] + data["clamped"]:
+        leg = 0 if end == "front" else 2
+        cmd = command_from_json({"type": "command", "gait": "joint", "joints": sq + [0.0] * 9}, seq=1)
+        mrad_rad = [m * 0.001 for m in cmd.joint_mrad[:3]]
+        assert fw.allowed(leg, mrad_rad), (end, sq, cmd.joint_mrad[:3])
+
+    # End-to-end settling test: FL starts at 30.4 deg (legal under D44), JS clamps request -> 0 rejections & settles!
+    q_fl_start = [math.radians(30.4), 0.0, 0.0]
+    assert fw.arm_pose_allowed(0, q_fl_start) and not fw.allowed(0, q_fl_start)
+    q_fl_req = data["clamped"][0][1]
+    targets = np.array([q_fl_start, [0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=float)
+    requests = np.array([q_fl_req, [0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=float)
+    settling, total_rejected = True, 0
+    for _ in range(500):
+        targets, reached, rej = fw.step_targets(targets, requests, [True] * 4, 0.001, settling=settling)
+        total_rejected += rej
+        if reached:
+            settling = False
+    assert total_rejected == 0 and not settling, (total_rejected, settling)
+
+
+
 
 
 
