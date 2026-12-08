@@ -11,16 +11,21 @@ namespace {
 
 // RX FIFO + interrupt absorbs bursts during SPI/I2C reads without calling FlexCAN_T4::events()
 // (Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-15). TX uses a dedicated single hardware mailbox
-// (MB8) fed in strict FIFO order from our own 64-slot ring buffer so multi-mailbox tie-breaks
-// cannot reorder IDLE/CLOSED_LOOP or Clear_Errors/Estop, and abortTx()/txIdle() are exact (R16).
-FlexCAN_T4<CAN3, RX_SIZE_16, TX_SIZE_32> bus;
+// (MB9) fed in strict FIFO order from our own 64-slot ring buffer (63 usable slots + MB9 = 64)
+// so multi-mailbox tie-breaks cannot reorder IDLE/CLOSED_LOOP or Clear_Errors/Estop, and
+// abortTx()/txIdle() are exact (R16). MB8 (first valid mailbox after RX FIFO MB0..7) is
+// permanently reserved TX_INACTIVE and written TX_INACTIVE twice after each MB9 activation per
+// NXP i.MX RT1062 FlexCAN erratum ERR005829 (R17, OPUS-R16-1). FlexCAN_T4::write() is never
+// called, so its template TX queue is kept at the minimum TX_SIZE_2 (NEON-R16-1).
+FlexCAN_T4<CAN3, RX_SIZE_16, TX_SIZE_2> bus;
 
 constexpr uint16_t kRxQueueSize = 256u;  // power of two (255 usable slots)
 constexpr uint16_t kRxQueueMask = kRxQueueSize - 1u;
-constexpr uint16_t kTxQueueSize = 64u;   // power of two (63 usable slots >= main.cpp kTxHeld=40)
+constexpr uint16_t kTxQueueSize = 64u;   // power of two (63 usable slots + MB9 = 64 >= kTxHeld=40)
 constexpr uint16_t kTxQueueMask = kTxQueueSize - 1u;
 constexpr uint8_t kFirstTxMailbox = 8u;  // MB0..MB7 are Rx FIFO + 8 filter elements when FEN=1
-constexpr uint8_t kTxMb = kFirstTxMailbox;
+constexpr uint8_t kReservedMb = kFirstTxMailbox;     // MB8: ERR005829 permanent TX_INACTIVE dummy
+constexpr uint8_t kTxMb = kFirstTxMailbox + 1u;      // MB9: dedicated single strict-FIFO TX mailbox
 odrive::Frame gRxQueue[kRxQueueSize];
 volatile uint16_t gRxHead = 0;      // written only by ISR
 volatile uint16_t gRxTail = 0;      // written only by main loop
@@ -35,7 +40,7 @@ constexpr uint32_t kEsr1BusOffMask = 0x20u;
 
 inline void memoryBarrier() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
-// Mask IRQ_CAN3 across main-loop accesses to CAN3 TX state (MB8 and gTxQueue) (NEON-1, OPUS-2).
+// Mask IRQ_CAN3 across main-loop accesses to CAN3 TX state (MB9 and gTxQueue) (NEON-1, OPUS-2).
 struct CanIrqGuard {
   CanIrqGuard() {
     NVIC_DISABLE_IRQ(IRQ_CAN3);
@@ -69,6 +74,21 @@ void writeTxMb(uint8_t mb, const odrive::Frame& f) {
   uint32_t cs = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_ONCE) | (static_cast<uint32_t>(len) << 16);
   if (f.rtr) cs |= (1u << 20);
   FLEXCANb_MBn_CS(CAN3, mb) = cs;
+  // NXP i.MX RT1062 FlexCAN erratum ERR005829: write TX_INACTIVE twice to reserved first valid
+  // mailbox (MB8) immediately after activating the single TX mailbox (MB9) so arbitration never stalls.
+  FLEXCANb_MBn_CS(CAN3, kReservedMb) = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
+  FLEXCANb_MBn_CS(CAN3, kReservedMb) = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
+}
+
+// Defense-in-depth kick (OPUS-R16-1): if MB9 completed between our IFLAG check and FlexCAN_T4's
+// snapshot so FlexCAN_T4 cleared IFLAG1[9] without pumping gTxQueue, reload MB9 while idle.
+inline void pumpTxIfIdle() {
+  if (gTxTail != gTxHead && (FLEXCANb_IFLAG1(CAN3) & (1u << kTxMb)) == 0u &&
+      FLEXCAN_get_code(FLEXCANb_MBn_CS(CAN3, kTxMb)) == FLEXCAN_MB_CODE_TX_INACTIVE) {
+    const odrive::Frame nextFrame = gTxQueue[gTxTail];
+    gTxTail = static_cast<uint16_t>((gTxTail + 1u) & kTxQueueMask);
+    writeTxMb(kTxMb, nextFrame);
+  }
 }
 
 void onRx(const CAN_message_t& m) {
@@ -95,12 +115,13 @@ void can3IsrWrapper() {
     gRxDropped = gRxDropped + 1u;
   }
   // Defense-in-depth (NEON-1): if a hardware FIFO overflow ever spilled an incoming frame into an
-  // RTR-completed TX mailbox (MB8..15), forward the frame to onRx() and reclaim the mailbox to
-  // TX_INACTIVE before FlexCAN_T4::flexcan_interrupt() permanently re-arms it as RX_EMPTY.
+  // RTR-completed TX mailbox (MB9..15; MB8 is permanently TX_INACTIVE for ERR005829), forward the
+  // frame to onRx() and reclaim the mailbox to TX_INACTIVE before FlexCAN_T4::flexcan_interrupt()
+  // permanently re-arms it as RX_EMPTY.
   const uint32_t iflag1 = FLEXCANb_IFLAG1(CAN3);
   const uint32_t maxMb = FLEXCANb_MAXMB_SIZE(CAN3);
   const uint8_t limit = maxMb < 32u ? static_cast<uint8_t>(maxMb) : 32u;
-  for (uint8_t mb = kFirstTxMailbox; mb < limit; ++mb) {
+  for (uint8_t mb = kTxMb; mb < limit; ++mb) {
     if ((iflag1 & (1u << mb)) == 0u) continue;
     const uint32_t cs = FLEXCANb_MBn_CS(CAN3, mb);
     const uint32_t code = FLEXCAN_get_code(cs);
@@ -122,9 +143,9 @@ void can3IsrWrapper() {
       onRx(stolen);
     }
   }
-  // Service our dedicated single-mailbox FIFO transmitter (MB8) before chaining to FlexCAN_T4:
+  // Service our dedicated single-mailbox FIFO transmitter (MB9) before chaining to FlexCAN_T4:
   // FlexCAN_T4::flexcan_interrupt() does not handle FLEXCAN_MB_CODE_TX_ABORT and would spin on
-  // an uncleared IFLAG1[8] after abortTx().
+  // an uncleared IFLAG1[9] after abortTx().
   if ((FLEXCANb_IFLAG1(CAN3) & (1u << kTxMb)) != 0u) {
     FLEXCANb_IFLAG1(CAN3) = (1u << kTxMb);
     if (gTxTail != gTxHead) {
@@ -136,6 +157,9 @@ void can3IsrWrapper() {
     }
   }
   if (gFlexCanIsr) gFlexCanIsr();
+  // Re-check after chaining in case MB9 completed between our IFLAG1 check and FlexCAN_T4's
+  // snapshot (OPUS-R16-1).
+  pumpTxIfIdle();
 }
 
 }  // namespace
@@ -165,7 +189,11 @@ void begin(uint32_t baud) {
     FLEXCANb_MCR(CAN3) &= ~static_cast<uint32_t>(FLEXCAN_MCR_HALT);
     while ((FLEXCANb_MCR(CAN3) & static_cast<uint32_t>(FLEXCAN_MCR_FRZ_ACK)) != 0u) {}
 
-    // Keep TX interrupt enabled only on our dedicated TX mailbox MB8; silence unused MB9..15.
+    // Keep MB8 permanently TX_INACTIVE (ERR005829 dummy) and MB9 idle; enable TX interrupt only
+    // on dedicated TX mailbox MB9, silencing MB8 and unused MB10..15.
+    FLEXCANb_IFLAG1(CAN3) = (1u << kReservedMb) | (1u << kTxMb);
+    FLEXCANb_MBn_CS(CAN3, kReservedMb) = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
+    FLEXCANb_MBn_CS(CAN3, kTxMb) = FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE);
     FLEXCANb_IMASK1(CAN3) = (FLEXCANb_IMASK1(CAN3) & ~0x0000FF00u) | (1u << kTxMb);
 
     void (*const curIsr)() = _VectorsRam[16 + IRQ_CAN3];
@@ -179,6 +207,7 @@ void begin(uint32_t baud) {
 bool write(const odrive::Frame& f) {
   CanIrqGuard guard;
   if ((FLEXCANb_ESR1(CAN3) & kEsr1BusOffMask) != 0u) return false;
+  pumpTxIfIdle();
   if (gTxHead == gTxTail && (FLEXCANb_IFLAG1(CAN3) & (1u << kTxMb)) == 0u &&
       FLEXCAN_get_code(FLEXCANb_MBn_CS(CAN3, kTxMb)) == FLEXCAN_MB_CODE_TX_INACTIVE) {
     writeTxMb(kTxMb, f);

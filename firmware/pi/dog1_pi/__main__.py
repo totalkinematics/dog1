@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 from . import config
@@ -52,26 +53,42 @@ async def amain(args: argparse.Namespace) -> None:
     source = cls(frames.publish, args.width, args.height, args.fps)
     fd = None
     reopen = None
-    if args.serial != "none":
-        path = find_uart3() if args.serial == "auto" else args.serial
-        fd = open_serial(path, config.LINK_BAUD)
-        log.info("Teensy link on %s at %d baud", path, config.LINK_BAUD)
-
-        def reopen() -> int:  # after the link is lost (a USB lead out, a Teensy reset)
-            return open_serial(find_uart3() if args.serial == "auto" else args.serial, config.LINK_BAUD)
-
-    bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source}, token, reopen=reopen)
-    source.start()
-    server = await start_server(bridge, args.host, args.port)
-    log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
-             args.host, args.port, args.width, args.height, args.fps)
+    bridge = None
+    server = None
+    source_started = False
     try:
+        if args.serial != "none":
+            path = find_uart3() if args.serial == "auto" else args.serial
+            fd = open_serial(path, config.LINK_BAUD)
+            log.info("Teensy link on %s at %d baud", path, config.LINK_BAUD)
+
+            def reopen() -> int:  # after the link is lost (a USB lead out, a Teensy reset)
+                return open_serial(find_uart3() if args.serial == "auto" else args.serial, config.LINK_BAUD)
+
+        bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source}, token, reopen=reopen)
+        server = await start_server(bridge, args.host, args.port)
+        source.start()
+        source_started = True
+        log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
+                 args.host, args.port, args.width, args.height, args.fps)
         await asyncio.Future()
     finally:
-        server.close()
-        await server.wait_closed()
-        bridge.detach(loop)
-        source.stop()
+        if server is not None:
+            server.close()
+            await server.wait_closed()
+        if bridge is not None:
+            bridge.detach(loop)
+            cur_fd = bridge.fd
+            bridge.fd = None
+        else:
+            cur_fd = fd
+        if cur_fd is not None:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+        if source_started:
+            source.stop()
 
 
 def main(argv=None) -> None:

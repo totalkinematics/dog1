@@ -1,5 +1,6 @@
 #include "sensing.h"
 
+#include <cmath>
 #include <math.h>
 
 #include "dog1_params.h"
@@ -72,6 +73,12 @@ uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_
 
 bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms) {
   return ready && seen && (now_ms - last_ms) < param::IMU_STALE_MS;
+}
+
+float bodyTiltRad(bool imu_fresh, float roll_rad, float pitch_up_rad) {
+  if (!imu_fresh || !std::isfinite(roll_rad) || !std::isfinite(pitch_up_rad)) return NAN;
+  const float cos_tilt = clampf(cosf(roll_rad) * cosf(pitch_up_rad), -1.0f, 1.0f);
+  return acosf(cos_tilt);
 }
 
 void ImuFreshness::onPoll(bool ok, uint32_t now_ms, float raw_roll, float raw_pitch,

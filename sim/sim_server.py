@@ -55,11 +55,8 @@ NODES = range(1, 13)
 
 
 def body_tilt_rad(roll: float, pitch_up: float) -> float:
-    """True 3D inclination from vertical, or NaN if either axis is non-finite (matches main.cpp)."""
-    if not (math.isfinite(roll) and math.isfinite(pitch_up)):
-        return float("nan")
-    c = math.cos(roll) * math.cos(pitch_up)
-    return math.acos(max(-1.0, min(1.0, c)))
+    """True 3D inclination from upright, via the compiled firmware helper (D26, D45, OPUS-R16-3)."""
+    return fw.body_tilt_rad(True, roll, pitch_up)
 
 
 def model_xml(obstacle_mm: float | None = None) -> str:

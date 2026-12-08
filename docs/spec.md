@@ -175,7 +175,7 @@ TOF_MOUNT_Z = 30.0             # Range sensor height above ground (mm)
 ## 5. Downstream Repository Layout
 
 ```
-/Users/tarushvkosgi/.t3/projects/dog1/
+dog1/
 ├── README.md
 ├── cad/                       # parameters.py, build_chassis.py, build_leg.py, build_capstan.py, export_all.py
 ├── stl/                       # Generated watertight STLs (chassis, legs_left, legs_right, transmission)

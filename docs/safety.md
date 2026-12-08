@@ -80,7 +80,9 @@ switch within reach during every test.
   18.75 deg of its zero, so a leg folded then is not seen (the power-up rule,
   section 5). The app shows fault `pose` and the leg's ab/ad node. Move it
   back by hand, clear the fault and arm again (D44).
-- **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or a
+- **Falls and jams.** Body tilt (3D inclination from upright,
+  `arccos(cos(roll) * cos(pitch))`, e.g. 33 deg roll + 33 deg pitch ≈ 45.3 deg)
+  past **45 deg** for **200 ms**, or a
   joint **0.15 rad** from its target for **100 ms** in all within a second
   while slower than 1 rad/s or moving away from its target (a jammed rope, a
   hard stop, a stalled motor, or a runaway joint — not a slipping or broken

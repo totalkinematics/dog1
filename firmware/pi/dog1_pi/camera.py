@@ -153,6 +153,8 @@ class PiCameraSource:
 
     def stop(self) -> None:
         if self._cam is not None:
-            self._cam.stop_recording()
-            self._cam.close()
-            self._cam = None
+            cam, self._cam = self._cam, None
+            try:
+                cam.stop_recording()
+            finally:
+                cam.close()

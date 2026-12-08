@@ -1,9 +1,10 @@
 #pragma once
 // Paces the periodic CAN traffic (each driver's target, its encoder and Iq requests, the bus voltage poll) so the
-// transmit path always keeps room for a mode change: FlexCAN_T4 as begun holds 40 frames (8 transmit mailboxes and
-// can_hw's 32-frame queue) and drops what does not fit. Bursts of every periodic frame due at once filled up to 37 of
-// them, so an e-stop or a disarm queued in the next millisecond lost up to 9 of its 12 frames (Neon re-check
-// 2026-12-02, dog1-code-3 F2). Hardware-free: the host library tests it.
+// transmit path always keeps room for a mode change: can_hw uses one dedicated strict-FIFO TX mailbox (MB9, with MB8
+// reserved TX_INACTIVE per ERR005829) fed by a 63-slot software ring (64 frames total), and the pacer models a
+// conservative 40-frame budget (kTxHeld = 40) so nothing overflows under bursts. Without pacing, every periodic frame
+// due at once queued up to 37 frames, leaving no room for an e-stop or disarm queued in the next millisecond (Neon
+// re-check 2026-12-02, dog1-code-3 F2). Hardware-free: the host library tests it.
 //
 // The pacer keeps a model of the frames still in the transmit path, drained at a floor of what the bus carries,
 // and lets a periodic frame go only while the model stays under capacity - reserve. Every other frame (a mode

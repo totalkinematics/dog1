@@ -295,7 +295,7 @@ def test_a_stop_reaches_the_teensy_before_a_stalled_driver_hears_of_it(monkeypat
         c1.q.put_nowait(stop)                 # the demoted driver's keepalive, already in flight
         await asyncio.sleep(0.05)
         assert len(written) == 2 and b.driver is c2
-        b._demoted = (c1, b._demoted[1] - 1.0)
+        b._demoted[c1] -= 1.0
         c1.q.put_nowait(stop)                 # a deliberate stop after the grace takes over as before
         await asyncio.sleep(0.05)
         assert len(written) == 3 and b.driver is c1
@@ -633,5 +633,261 @@ def test_r16_protocol_strict_bool_flags_and_server_hardening():
             blocker.close()
             a2.close()
             b2.close()
+
+    asyncio.run(body())
+
+
+def test_r17_pi_bridge_startup_cleanup_keepalive_demoted_and_serial_hardening(monkeypatch):
+    """Council R17 (NEON-R16-5, PI-MAJ-1, PI-MIN-3, PI-MIN-4):
+    (1) __main__.amain() cleans up serial fd, server, and camera source on bind failure, camera
+        startup failure, and normal shutdown (no leaked fd or unstopped Picamera2).
+    (2) WRITE_BUFFER_MAX == 16 KiB (< websockets' 32 KiB write_limit) and default keepalive
+        (ping_interval=5, ping_timeout=5, close_timeout=2) reap a vanished non-reading driver
+        even under continuous telemetry flood.
+    (3) Bridge._demoted is a per-client dict so overlapping takeovers inside DEMOTED_GRACE_S
+        neither evict nor clobber earlier clients' grace periods.
+    (4) open_serial() clears PARMRK|INLCR|IGNCR|IXOFF|CRTSCTS|CSTOPB, applies TIOCEXCL, and
+        runs tcflush(TCIOFLUSH)."""
+    import base64
+    import fcntl
+    import inspect
+    import socket
+    import termios
+
+    from dog1_pi import __main__ as pi_main
+    from dog1_pi import server as srv
+
+    # (2a) Verify keepalive defaults and 16 KiB cap
+    assert srv.WRITE_BUFFER_MAX == 16 * 1024
+    sig = inspect.signature(srv.start_server)
+    assert sig.parameters["ping_interval"].default == 5.0
+    assert sig.parameters["ping_timeout"].default == 5.0
+    assert sig.parameters["close_timeout"].default == 2.0
+
+    # (4) PI-MIN-3: termios dirty flags cleared, TIOCEXCL applied, stale bytes flushed
+    m_pty, s_pty = os.openpty()
+    try:
+        tty.setraw(s_pty)
+        dirty = termios.tcgetattr(s_pty)
+        dirty[0] |= (
+            termios.PARMRK | termios.INLCR | termios.IGNCR | termios.IXOFF
+            | termios.IGNBRK | termios.IGNPAR | termios.IXANY
+        )
+        dirty[2] |= getattr(termios, "CRTSCTS", 0) | termios.CSTOPB
+        termios.tcsetattr(s_pty, termios.TCSANOW, dirty)
+        os.write(m_pty, b"stale_rx_bytes")
+
+        ioctl_calls = []
+        real_ioctl = fcntl.ioctl
+
+        def spy_ioctl(fd, req, *args, **kwargs):
+            ioctl_calls.append((fd, req))
+            return real_ioctl(fd, req, *args, **kwargs)
+
+        monkeypatch.setattr(fcntl, "ioctl", spy_ioctl)
+        ser_fd = open_serial(os.ttyname(s_pty), P.LINK_BAUD)
+        try:
+            if hasattr(termios, "TIOCEXCL"):
+                assert (ser_fd, termios.TIOCEXCL) in ioctl_calls, ioctl_calls
+            clean = termios.tcgetattr(ser_fd)
+            bad_in = (
+                termios.PARMRK | termios.INLCR | termios.IGNCR | termios.IXOFF
+                | termios.IGNBRK | termios.IGNPAR | termios.IXANY
+            )
+            assert (clean[0] & bad_in) == 0, f"dirty iflag remained: {clean[0]:#x}"
+            bad_c = getattr(termios, "CRTSCTS", 0) | termios.CSTOPB
+            assert (clean[2] & bad_c) == 0, f"dirty cflag remained: {clean[2]:#x}"
+            assert (clean[2] & (termios.CLOCAL | termios.CREAD)) == (termios.CLOCAL | termios.CREAD)
+            with pytest.raises(BlockingIOError):
+                os.read(ser_fd, 64)
+        finally:
+            os.close(ser_fd)
+    finally:
+        os.close(m_pty)
+        os.close(s_pty)
+
+    async def body():
+        loop = asyncio.get_running_loop()
+
+        # (1a) NEON-R16-5: amain() bind failure closes opened serial fd and does not leave camera running
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        m1, s1 = os.openpty()
+        tty.setraw(s1)
+        events = []
+        opened_fds = []
+
+        class SpySource:
+            def __init__(self, *args):
+                pass
+
+            def start(self):
+                events.append("start")
+
+            def stop(self):
+                events.append("stop")
+
+        real_open_serial = pi_main.open_serial
+
+        def track_open(path, baud):
+            fd = real_open_serial(path, baud)
+            opened_fds.append(fd)
+            return fd
+
+        monkeypatch.setattr(pi_main, "SyntheticSource", SpySource)
+        monkeypatch.setattr(pi_main, "open_serial", track_open)
+        try:
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = blocker.getsockname()[1]
+            args = pi_main.parse([
+                "--source", "synthetic", "--serial", os.ttyname(s1),
+                "--host", "127.0.0.1", "--port", str(busy_port),
+            ])
+            with pytest.raises(OSError):
+                await pi_main.amain(args)
+            assert len(opened_fds) == 1
+            with pytest.raises(OSError):
+                os.fstat(opened_fds[0])  # serial fd was closed on bind failure
+            assert events == [] or events == ["start", "stop"], events
+        finally:
+            blocker.close()
+            os.close(m1)
+            os.close(s1)
+
+        # (1b) NEON-R16-5: source.start() failure closes server AND serial fd cleanly
+        m2, s2 = os.openpty()
+        tty.setraw(s2)
+        opened_fds.clear()
+
+        class FailingSource:
+            def __init__(self, *args):
+                pass
+
+            def start(self):
+                raise RuntimeError("camera missing")
+
+            def stop(self):
+                events.append("unexpected_stop")
+
+        monkeypatch.setattr(pi_main, "SyntheticSource", FailingSource)
+        try:
+            args2 = pi_main.parse([
+                "--source", "synthetic", "--serial", os.ttyname(s2),
+                "--host", "127.0.0.1", "--port", "0",
+            ])
+            with pytest.raises(RuntimeError, match="camera missing"):
+                await pi_main.amain(args2)
+            assert len(opened_fds) == 1
+            with pytest.raises(OSError):
+                os.fstat(opened_fds[0])  # serial fd closed on camera failure
+            assert "unexpected_stop" not in events
+        finally:
+            os.close(m2)
+            os.close(s2)
+
+        # (3) PI-MIN-4: _demoted is a per-client dict; 3-client overlapping takeover + empty-seat non-clobber
+        stop_msg = json.dumps({"type": "command", "enable": False})
+
+        class FakeClient:
+            def __init__(self):
+                self.q = asyncio.Queue()
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                m = await self.q.get()
+                if m is None:
+                    raise StopAsyncIteration
+                return m
+
+        with monkeypatch.context() as mp:
+            mp.setattr(srv, "broadcast", lambda cs, m: None)
+            b_dem = Bridge(None, None, {})
+            assert isinstance(b_dem._demoted, dict)
+            written_dem = []
+            b_dem._write = lambda data, flags: written_dem.append(flags)
+            c1, c2, c3 = FakeClient(), FakeClient(), FakeClient()
+            t1 = asyncio.create_task(b_dem._control(c1))
+            await asyncio.sleep(0.01)
+            assert b_dem.driver is c1
+            t2 = asyncio.create_task(b_dem._control(c2))
+            t3 = asyncio.create_task(b_dem._control(c3))
+            await asyncio.sleep(0.01)
+            c2.q.put_nowait(stop_msg)  # c2 takes over -> c1 demoted
+            await asyncio.sleep(0.02)
+            assert b_dem.driver is c2 and c1 in b_dem._demoted
+            c3.q.put_nowait(stop_msg)  # c3 takes over inside grace -> c1 AND c2 both demoted
+            await asyncio.sleep(0.02)
+            assert b_dem.driver is c3 and c1 in b_dem._demoted and c2 in b_dem._demoted
+            c1.q.put_nowait(stop_msg)  # c1's in-flight stop must NOT evict c3
+            c2.q.put_nowait(stop_msg)  # c2's in-flight stop must NOT evict c3
+            await asyncio.sleep(0.02)
+            assert b_dem.driver is c3 and len(written_dem) == 4
+            # Empty-seat takeover must not store None or clobber another client's grace entry
+            b_dem.driver = None
+            b_dem._take_over(c3)
+            assert None not in b_dem._demoted and c1 in b_dem._demoted
+            for c in (c1, c2, c3):
+                c.q.put_nowait(None)
+            await asyncio.wait_for(asyncio.gather(t1, t2, t3), 2)
+
+        # (2b) PI-MAJ-1: vanished non-reading driver loses seat quickly even under continuous telemetry flood
+        sa, sb = socket.socketpair()
+        sa.setblocking(False)
+        sb.setblocking(False)
+        br = Bridge(LatestFrame(loop), sa.fileno(), {"robot": "dog1"}, owns_fd=False)
+        server = await start_server(
+            br, "127.0.0.1", 0, ping_interval=0.2, ping_timeout=0.2, close_timeout=0.2,
+        )
+        port = server.sockets[0].getsockname()[1]
+        raw_cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raw_cli.setblocking(False)
+        try:
+            raw_cli.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            await loop.sock_connect(raw_cli, ("127.0.0.1", port))
+            key = base64.b64encode(b"0123456789abcdef").decode()
+            req = (
+                f"GET /control HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Upgrade: websocket\r\n"
+                f"Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+            await loop.sock_sendall(raw_cli, req)
+            # Read only the HTTP 101 response header, then NEVER read again (simulating vanished Wi-Fi peer)
+            hdr = b""
+            while b"\r\n\r\n" not in hdr:
+                hdr += await asyncio.wait_for(loop.sock_recv(raw_cli, 4096), 2.0)
+            assert b"101 " in hdr
+            for _ in range(50):
+                if br.driver is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert br.driver is not None
+            srv_sock = br.driver.transport.get_extra_info("socket")
+            if srv_sock is not None:
+                srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            # Flood telemetry continuously; WRITE_BUFFER_MAX (16 KiB) must keep transport unpaused so ping times out
+            pkt = Telemetry(1, 1, 0, 0, 1, 0x01, 10, -10, 500, tuple(range(12))).encode()
+            burst = pkt * 50
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and br.driver is not None:
+                try:
+                    sb.send(burst)
+                except BlockingIOError:
+                    pass
+                await asyncio.sleep(0.01)
+            assert br.stats["telemetry"] > 0
+            assert br.driver is None, "vanished driver kept seat under telemetry flood (PI-MAJ-1)"
+        finally:
+            raw_cli.close()
+            server.close()
+            await asyncio.wait_for(server.wait_closed(), 3.0)
+            br.detach(loop)
+            sa.close()
+            sb.close()
 
     asyncio.run(body())

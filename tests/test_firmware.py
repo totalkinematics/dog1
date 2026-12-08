@@ -303,10 +303,10 @@ def test_arming_sends_the_captured_targets_before_closed_loop():
     """Neon review 2026-12-02 C27: a driver entering closed loop must already hold the captured pose as its
     input. Stock 0.5.1 resets input_pos to its own estimate on entry (axis.cpp:319-338); a build that does not
     would run on its last target from before Idle. So the targets go out first and their period restarts there.
-    Neon re-check 2026-12-02 dog1-code-1 F4: written in the same pass, the mailboxes send the lowest id first and
-    Set_Axis_State (0x07) outranks Set_Input_Pos (0x0C) on each node, so the closed-loop requests now wait
-    kClosedLoopAfterUs, past the 12 targets' time on the bus. dog1-code-1 F1 / dog1-code-3 F1: a later micros()
-    taken from the pass's earlier one wrapped to 4e9 and sent the targets twice; nothing compares the two now."""
+    R16/R17: can_hw transmits in strict FIFO order on single mailbox MB9 (with MB8 reserved TX_INACTIVE for
+    ERR005829), and closed-loop requests wait for kClosedLoopAfterUs plus gOutCount == 0, drained pacer, and
+    canhw::txIdle(). dog1-code-1 F1 / dog1-code-3 F1: a later micros() taken from the pass's earlier one
+    wrapped to 4e9 and sent the targets twice; nothing compares the two now."""
     main = (ROOT / "firmware/src/main.cpp").read_text()
     active = re.search(r"case Mode::Active:(.*?)break;", main.split("void onModeChange", 1)[1], re.S).group(1)
     entry = active.split("if (from == Mode::Idle)", 1)[1].split("}", 1)[0]
@@ -333,18 +333,22 @@ def _tx_constants():
 
 
 def test_a_mode_change_always_fits_beside_the_periodic_frames():
-    """Neon review 2026-12-02 M24 and its re-checks (dog1-code-3 F1, F2; dog1-code-6 F1, F2, F4). FlexCAN_T4 as begun
-    has 8 transmit mailboxes and can_hw.cpp a 32-frame queue: 40 frames in all, and a frame that does not fit is
-    dropped. Every periodic frame due at once queued 37, and two mode changes a millisecond apart (a fault cleared,
-    or leaving Fault beside an e-stop repeat) queued up to 48, so e-stop and Idle frames were lost. Now every frame
-    outside the pacer waits in an outbox and goes out only as the pacer's room() allows; the periodic frames and
-    the repeats wait for it to empty; entering Fault drops what waits, so nothing follows the e-stops; and the
-    closed-loop requests go only once every target has left the transmit path.
+    """Neon review 2026-12-02 M24 and its re-checks (dog1-code-3 F1, F2; dog1-code-6 F1, F2, F4; R16/R17).
+    can_hw uses single strict-FIFO TX mailbox MB9 (with MB8 reserved TX_INACTIVE for ERR005829) fed by a
+    63-slot software ring (64 frames total), and TxPacer models a conservative 40-frame budget (kTxHeld = 40).
+    Every frame outside the pacer waits in an outbox and goes out only as the pacer's room() allows; the
+    periodic frames and the repeats wait for it to empty; entering Fault calls canhw::abortTx(), clears the
+    outbox, and calls gPacer.aborted(now_us) so all 12 e-stops fit immediately and nothing stale follows them;
+    and the closed-loop requests go only once every target has left the transmit path.
 
-    Here main.cpp's loop is simulated against a 40-frame queue that drains no faster than the pacer assumes, with
-    the changes thrown in 50 us and 1 ms apart at every phase of the periodic cycle."""
+    Here main.cpp's loop is simulated against the pacer's 40-frame budget draining no faster than the pacer
+    assumes, with the changes thrown in 50 us and 1 ms apart at every phase of the periodic cycle."""
     main, held, reserve, drain = _tx_constants()
-    assert "TX_SIZE_32" in (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text() and held == 8 + 32
+    can_hw_src = (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text()
+    assert "TX_SIZE_2" in can_hw_src and "TX_SIZE_32" not in can_hw_src
+    assert "bus.write(" not in can_hw_src
+    tx_q = int(re.search(r"kTxQueueSize\s*=\s*(\d+)u;", can_hw_src).group(1))
+    assert (tx_q - 1) + 1 >= held and held == 40, (tx_q, held)
     # the bus drains more than the pacer assumes: 1 Mbit/s, 130-bit frames, replies and heartbeats take their share
     others = 12 * (P.ENCODER_FEEDBACK_RATE_HZ + P.IQ_POLL_RATE_HZ) * 130 + 12 * 1000 / P.DRIVER_HEARTBEAT_MS * 130
     assert drain <= (1e6 - others) / 130 / 1000
@@ -389,8 +393,11 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
             if e == "fault":
                 mode, pending = "fault", False
                 superseded += sum(k != "estop" for k in outbox)
+                queue = min(queue, 1.0)
                 outbox.clear()
+                tx.aborted(now)
                 push("estop")
+                assert not outbox, "aborted() must open room for all 12 e-stops immediately"
                 last_rep = now
             elif e == "leave" and mode == "fault":
                 mode, pending = "idle", False
@@ -439,6 +446,26 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
     tx.wrote(50_000, 10)
     assert tx.queued(49_000) == pytest.approx(10.0)
     assert tx.queued(51_000) == pytest.approx(10.0 - drain)
+
+    # NEON-R16-3: TxPacer::aborted() resets model to 1 on-wire frame so all 12 e-stops fit immediately
+    # even when the path was completely full; also verify first-call and backward-timestamp edge cases.
+    full = fw.TxPacer(held, reserve, drain, *periods, 12)
+    full.wrote(100_000, held)
+    assert full.room(100_000) == 0
+    full.aborted(100_000)
+    assert full.queued(100_000) == pytest.approx(1.0)
+    assert full.room(100_000) == held - 2 - 1 and full.room(100_000) >= 12
+    # Backward timestamp on aborted(): resets queued to 1.0 without wrap underflow and preserves model_us_
+    full.wrote(150_000, 35)
+    full.aborted(149_000)
+    assert full.queued(149_500) == pytest.approx(1.0)
+    assert full.queued(150_200) == pytest.approx(0.0)
+    # First-call edge case (started_ == false): aborted() initializes model_us_ and sets queued = 1.0
+    fresh = fw.TxPacer(held, reserve, drain, *periods, 12)
+    fresh.aborted(10_000)
+    assert fresh.queued(10_000) == pytest.approx(1.0)
+    assert fresh.queued(10_200) == pytest.approx(0.0)
+
     # the firmware sends its periodic frames only through the pacer, and counts every other frame in it
     loop = main.split("void loop()", 1)[1]
     assert "gPacer.next(micros()," in loop
@@ -446,7 +473,12 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
         assert poll not in loop
     flush = re.search(r"void flushOutbox\(\) \{(.*?)\n\}", main, re.S).group(1)
     assert "gPacer.room(now_us)" in flush and "gPacer.wrote(now_us, 1);" in flush
-    assert "gOutCount = 0;" in main.split("case Mode::Fault:", 1)[1].split("break;", 1)[0]
+    fault_case = main.split("case Mode::Fault:", 1)[1].split("break;", 1)[0]
+    fault_order = [
+        fault_case.find(s)
+        for s in ("dog1::canhw::abortTx();", "gOutCount = 0;", "gPacer.aborted(now_us);", "estopAll();")
+    ]
+    assert -1 not in fault_order and fault_order == sorted(fault_order), fault_case
     assert "gOutCount == 0 && !gClosedLoopPending" in loop
     assert loop.count("gOutCount == 0 && nowMs - gLast") == 2  # the Idle and e-stop repeats wait for the outbox
     room = fw.TxPacer(held, reserve, drain, *periods, 12)
@@ -1289,10 +1321,13 @@ def test_no_arming_or_walking_without_the_imu():
 
     main = (ROOT / "firmware/src/main.cpp").read_text()
     check = main.split("void checkMotion", 1)[1].split("\n}", 1)[0]
-    assert ": NAN" in check and ": 0.0f" not in check   # an unknown tilt is unknown, not level
-    # one NaN or non-finite axis is unknown too, and the simulator names an unreadable joint's node (dog1-code-6 F5, R16)
-    assert "imuFresh(now_ms) && std::isfinite(gRoll) && std::isfinite(gPitchUp)" in main
-    assert "acosf(" in check and "cosf(gRoll) * cosf(gPitchUp)" in check
+    assert "dog1::bodyTiltRad(imuFresh(now_ms), gRoll, gPitchUp)" in check and ": 0.0f" not in check
+    # Execute the real compiled C++ helper directly: stale or non-finite axis -> NaN, 33/33 deg > 45 deg (OPUS-R16-3)
+    assert math.isnan(fw.body_tilt_rad(False, 0.0, 0.0))
+    assert math.isnan(fw.body_tilt_rad(True, nan, 0.0))
+    assert math.isnan(fw.body_tilt_rad(True, 0.0, float("inf")))
+    assert fw.body_tilt_rad(True, math.radians(33.0), math.radians(33.0)) > math.radians(P.TILT_FAULT_DEG)
+    assert fw.body_tilt_rad(True, math.radians(32.0), math.radians(32.0)) < math.radians(P.TILT_FAULT_DEG)
     assert "node = i + 1 if np.isnan(err[i]) or err[i] > 0 else 0" in (ROOT / "sim/sim_server.py").read_text()
 
 
@@ -1712,27 +1747,35 @@ def test_r16_firmware_main_setup_loop_ordering_and_3d_tilt(tmp_path):
     assert "dog1::canhw::txIdle()" in cl_block, "gClosedLoopPending must gate on canhw::txIdle()"
 
     check_motion = main.split("void checkMotion(", 1)[1].split("void pollTof(", 1)[0]
-    assert "std::isfinite(gRoll) && std::isfinite(gPitchUp)" in check_motion, check_motion
-    assert "cosf(gRoll) * cosf(gPitchUp)" in check_motion and "acosf(cosTilt)" in check_motion, check_motion
+    assert "dog1::bodyTiltRad(imuFresh(now_ms), gRoll, gPitchUp)" in check_motion, check_motion
+    # Verify real compiled host-library body_tilt_rad AND sim_server.body_tilt_rad parity across grid (OPUS-R16-3).
+    import math
+    from sim.sim_server import body_tilt_rad as sim_body_tilt_rad
 
-    # Compile & run exact C++ 3D tilt check against Supervisor (33/33 deg diagonal -> Tilt, +/-inf -> ImuStale).
+    assert fw.body_tilt_rad(True, 0.0, 0.0) == pytest.approx(0.0, abs=1e-6)
+    assert fw.body_tilt_rad(True, math.radians(33.0), math.radians(33.0)) > math.radians(P.TILT_FAULT_DEG)
+    assert fw.body_tilt_rad(True, math.radians(32.0), math.radians(32.0)) < math.radians(P.TILT_FAULT_DEG)
+    for fresh, r, p in (
+        (False, 0.0, 0.0),
+        (True, float("nan"), 0.0),
+        (True, 0.0, float("nan")),
+        (True, float("inf"), 0.0),
+        (True, 0.0, float("-inf")),
+    ):
+        assert math.isnan(fw.body_tilt_rad(fresh, r, p)), (fresh, r, p)
+    for rd in (-60, -33, -32, -15, 0, 15, 32, 33, 60):
+        for pd in (-60, -33, -32, -15, 0, 15, 32, 33, 60):
+            rr, pr = math.radians(rd), math.radians(pd)
+            assert sim_body_tilt_rad(rr, pr) == pytest.approx(fw.body_tilt_rad(True, rr, pr), abs=1e-7), (rd, pd)
+
+    # Compile & run the REAL firmware dog1::bodyTiltRad() against Supervisor (33/33 deg -> Tilt, 32/32 -> ok, +/-inf -> ImuStale).
     harness = tmp_path / "tilt_3d.cpp"
     harness.write_text(
         r"""#include <cmath>
 #include <cstdio>
 #include "dog1_params.h"
 #include "safety.h"
-
-static float bodyTilt(bool imu_fresh, float roll, float pitch_up) {
-  const bool readable = imu_fresh && std::isfinite(roll) && std::isfinite(pitch_up);
-  float c = 1.0f;
-  if (readable) {
-    c = cosf(roll) * cosf(pitch_up);
-    if (c > 1.0f) c = 1.0f;
-    if (c < -1.0f) c = -1.0f;
-  }
-  return readable ? acosf(c) : NAN;
-}
+#include "sensing.h"
 
 static void feedAllHealthy(dog1::Supervisor& sup, uint32_t t, uint8_t state) {
   for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
@@ -1743,14 +1786,19 @@ static void feedAllHealthy(dog1::Supervisor& sup, uint32_t t, uint8_t state) {
 
 int main() {
   constexpr float kDeg = 0.017453292519943295f;
-  const float diag = bodyTilt(true, 33.0f * kDeg, 33.0f * kDeg);
+  const float diag = dog1::bodyTiltRad(true, 33.0f * kDeg, 33.0f * kDeg);
+  const float safe_diag = dog1::bodyTiltRad(true, 32.0f * kDeg, 32.0f * kDeg);
   if (!(diag > dog1::param::TILT_FAULT_DEG * kDeg)) {
     std::fprintf(stderr, "diag too low: %f\n", static_cast<double>(diag));
     return 1;
   }
-  if (!std::isnan(bodyTilt(true, INFINITY, 0.0f))) return 2;
-  if (!std::isnan(bodyTilt(true, 0.0f, -INFINITY))) return 3;
-  if (!std::isnan(bodyTilt(false, 0.0f, 0.0f))) return 4;
+  if (!(safe_diag < dog1::param::TILT_FAULT_DEG * kDeg)) {
+    std::fprintf(stderr, "safe_diag too high: %f\n", static_cast<double>(safe_diag));
+    return 7;
+  }
+  if (!std::isnan(dog1::bodyTiltRad(true, INFINITY, 0.0f))) return 2;
+  if (!std::isnan(dog1::bodyTiltRad(true, 0.0f, -INFINITY))) return 3;
+  if (!std::isnan(dog1::bodyTiltRad(false, 0.0f, 0.0f))) return 4;
 
   // Arm a Supervisor and verify diagonal 33/33 deg tilt trips FaultCode::Tilt within TILT_FAULT_MS.
   dog1::Supervisor sup(dog1::param::COMMAND_TIMEOUT_MS, dog1::param::DRIVER_FEEDBACK_TIMEOUT_MS);
@@ -1786,6 +1834,7 @@ int main() {
             os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
             f"-I{ROOT / 'firmware' / 'include'}",
             str(ROOT / "firmware" / "src" / "safety.cpp"),
+            str(ROOT / "firmware" / "src" / "sensing.cpp"),
             str(harness),
             "-o", str(exe),
         ],
@@ -2017,7 +2066,7 @@ extern "C" void (*volatile _VectorsRam[200])(void);
 #include <stdint.h>
 #include "imxrt_flexcan.h"
 enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_16 = 16, RX_SIZE_256 = 256 };
-enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_32 = 32 };
+enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_2 = 2 };
 enum FLEXCAN_MAILBOX { FIFO = 99 };
 struct CAN_message_t {
   uint32_t id = 0;

@@ -42,7 +42,12 @@ log = logging.getLogger("dog1_pi")
 TX_MAX = 32          # queued commands; only alternating flags can fill it, and the newest is always kept
 RECONNECT_MAX_S = 5.0
 DEMOTED_GRACE_S = 0.5  # ten command periods: a demoted app stops sending once its hello arrives
-WRITE_BUFFER_MAX = 256 * 1024  # a client with this much telemetry unsent is skipped until it catches up (M25)
+# Below websockets' 32 KiB write_limit so telemetry never triggers pause_writing() and keepalive pings
+# still time out on a silent/vanished Wi-Fi peer instead of parking in drain() until TCP timeout (M25, PI-MAJ-1).
+WRITE_BUFFER_MAX = 16 * 1024
+PING_INTERVAL_S = 5.0
+PING_TIMEOUT_S = 5.0
+CLOSE_TIMEOUT_S = 2.0
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -70,7 +75,7 @@ class Bridge:
         self._reader = False
         self._writer = False
         self._retry: asyncio.TimerHandle | None = None
-        self._demoted: tuple[ServerConnection | None, float] = (None, 0.0)
+        self._demoted: dict[ServerConnection, float] = {}
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
@@ -309,9 +314,9 @@ class Bridge:
                 if viewer and cmd.flags & (FLAG_ENABLE | FLAG_RESUME | FLAG_CLEAR_FAULT):
                     continue  # a viewer may only send a plain stop (enable/resume/clear_fault all off; CARBON-R15-2)
                 if not viewer and cmd.flags & FLAG_ENABLE:
-                    # Once the new driver arms, the old one's stop must take over again, or the new driver's next
-                    # enable re-arms on the supervisor's edge (Neon re-check 2026-12-02, dog1-code-7 R1).
-                    self._demoted = (None, 0.0)
+                    # Once the new driver arms, any demoted client's stop must take over again, or the new
+                    # driver's next enable re-arms on the supervisor's edge (Neon re-check 2026-12-02, dog1-code-7 R1).
+                    self._demoted.clear()
                 # Any client can stop. The stop reaches the tty before anything awaits, so a driver that stopped
                 # reading cannot hold it up (Neon re-check 2026-12-02, dog1-code-4 F2).
                 self.seq = (self.seq + 1) & 0xFF
@@ -323,11 +328,10 @@ class Bridge:
                     self._take_over(ws)
         finally:
             self.controls.discard(ws)
-            if self._demoted[0] is ws:
-                self._demoted = (None, 0.0)
+            self._demoted.pop(ws, None)
             if self.driver is ws:
                 self.driver = None
-                self._demoted = (None, 0.0)  # allow a demoted client to reclaim cleanly once no driver remains (OPUS-R15-10)
+                self._demoted.clear()  # allow a demoted client to reclaim cleanly once no driver remains (OPUS-R15-10)
                 # Do NOT auto-promote a passive viewer: its disarmed keepalive would send enable=False within
                 # 50 ms and drop an armed robot to limp Idle instead of D22 closed-loop Holding (NEON-4).
                 if self.controls:
@@ -336,13 +340,22 @@ class Bridge:
     def _just_demoted(self, ws: ServerConnection) -> bool:
         """A driver that has just lost the link to another client's stop still has its own disarmed commands in
         flight; they reach the Teensy but do not take the link back (Neon re-check 2026-12-02, dog1-code-4 F5)."""
-        old, at = self._demoted
-        return old is ws and time.monotonic() - at < DEMOTED_GRACE_S
+        at = self._demoted.get(ws)
+        if at is None:
+            return False
+        if time.monotonic() - at < DEMOTED_GRACE_S:
+            return True
+        self._demoted.pop(ws, None)
+        return False
 
     def _take_over(self, ws: ServerConnection) -> None:
         """Make ws the driver and tell all clients. broadcast queues without waiting for any to read it."""
+        now = time.monotonic()
         old, self.driver = self.driver, ws
-        self._demoted = (old, time.monotonic())
+        # Keep per-client grace timestamps across overlapping takeovers without clobbering on empty seat (PI-MIN-4).
+        self._demoted = {c: t for c, t in self._demoted.items() if now - t < DEMOTED_GRACE_S and c is not ws}
+        if old is not None:
+            self._demoted[old] = now
         for c, driving in ((old, False), (ws, True)):
             if c is not None:
                 broadcast([c], self._hello(driving, True))
@@ -351,10 +364,29 @@ class Bridge:
             broadcast(others, self._hello(False, True))
 
 
-async def start_server(bridge: Bridge, host: str, port: int):
-    """Bind the WebSocket server first, then attach the serial reader (OPUS-R15-11). Port 0 picks a free port."""
-    server = await serve(bridge.handler, host, port, process_request=bridge.check_token,
-                         max_size=config.MAX_MESSAGE_BYTES, compression=None)
+async def start_server(
+    bridge: Bridge,
+    host: str,
+    port: int,
+    *,
+    ping_interval: float | None = PING_INTERVAL_S,
+    ping_timeout: float | None = PING_TIMEOUT_S,
+    close_timeout: float = CLOSE_TIMEOUT_S,
+):
+    """Bind the WebSocket server first, then attach the serial reader (OPUS-R15-11). Port 0 picks a free port.
+    Keepalive (5 s interval, 5 s timeout, 2 s close) frees a vanished driver's seat in <= 12 s because
+    WRITE_BUFFER_MAX (16 KiB) stays below websockets' 32 KiB write_limit (PI-MAJ-1)."""
+    server = await serve(
+        bridge.handler,
+        host,
+        port,
+        process_request=bridge.check_token,
+        max_size=config.MAX_MESSAGE_BYTES,
+        compression=None,
+        ping_interval=ping_interval,
+        ping_timeout=ping_timeout,
+        close_timeout=close_timeout,
+    )
     try:
         bridge.attach(asyncio.get_running_loop())
     except BaseException:

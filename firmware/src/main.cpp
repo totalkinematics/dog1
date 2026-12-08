@@ -43,17 +43,20 @@ constexpr float kDeg = 0.017453292519943295f;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
 constexpr uint32_t kIdleRepeatMs = 100u;
-// The periodic frames go through a pacer (tx_pace.h) that keeps room for every other frame: the transmit path
-// FlexCAN_T4 holds as begun (8 mailboxes and can_hw's 32-frame queue); the room kept for frames sent outside the
-// pacer, the most of which is leaving Fault's 24 (clear and Idle), with a margin; and the least the bus is taken to
-// drain: 1 Mbit/s carries about 7.7 eight-byte frames a millisecond, of which the drivers' replies and heartbeats
-// take about a fifth (M24; Neon re-check 2026-12-02, dog1-code-3 F2). The periodic demand is 3.9 frames a ms.
+// The periodic frames go through a pacer (tx_pace.h) that keeps room for every other frame: can_hw holds 64
+// frames in strict FIFO order (one dedicated TX mailbox MB9 plus its 63-slot software ring, with MB8 reserved
+// TX_INACTIVE per ERR005829), and the pacer conservatively models a 40-frame ceiling (kTxHeld = 40); kTxReserve
+// keeps room for frames sent outside the pacer, the most of which is leaving Fault's 24 (clear and Idle), with a
+// margin; and kTxDrainPerMs is the least the bus is taken to drain: 1 Mbit/s carries about 7.7 eight-byte frames
+// a millisecond, of which the drivers' replies and heartbeats take about a fifth (M24; Neon re-check 2026-12-02,
+// dog1-code-3 F2). The periodic demand is 3.9 frames a ms.
 constexpr uint16_t kTxHeld = 40;
 constexpr uint16_t kTxReserve = 28;
 constexpr float kTxDrainPerMs = 5.0f;
-// Arming sends the targets first and the closed-loop requests this long after, once the targets have left: the
-// mailboxes send the lowest id first, and on each node Set_Axis_State (0x07) outranks Set_Input_Pos (0x0C)
-// (Neon re-check 2026-12-02, dog1-code-1 F4). 12 targets take under 2 ms at 1 Mbit/s: this is twice that.
+// Arming sends the 12 captured targets first and waits at least this settle delay (in addition to strict FIFO
+// ordering in can_hw and the gOutCount == 0 / pacer / canhw::txIdle() gate in loop()) before requesting closed
+// loop, giving every driver margin to latch its Set_Input_Pos before Set_Axis_State(CLOSED_LOOP). 12 targets
+// take under 2 ms at 1 Mbit/s: 4 ms is twice that.
 constexpr uint32_t kClosedLoopAfterUs = 4000u;
 // A flood on either link cannot hold off the supervisor and the e-stop repeat: each pass reads at most this many
 // (Neon review 2026-12-02, minor). Normal traffic is about 3 CAN frames and 50 link bytes a millisecond.
@@ -102,9 +105,9 @@ dog1::TxPacer gPacer(kTxHeld, kTxReserve, kTxDrainPerMs, kCmdPeriodUs, kEncoderP
 void writeFrame(const od::Frame& f) {
   if (!dog1::canhw::write(f)) ++gTxDropped;
 }
-// Every frame outside the pacer waits here, in order, and goes out as the transmit path has room: two mode changes
-// or a change beside a repeat, a millisecond apart, overfilled the 40 places when they went straight out (Neon
-// re-check 2026-12-02, dog1-code-6 F1). The periodic frames wait until it is empty.
+// Every frame outside the pacer waits here, in order, and goes out as the pacer's conservative 40-frame transmit
+// budget has room: two mode changes or a change beside a repeat, a millisecond apart, would otherwise outrun the
+// budget (Neon re-check 2026-12-02, dog1-code-6 F1). The periodic frames wait until it is empty.
 constexpr uint16_t kOutboxSize = 64;
 od::Frame gOutbox[kOutboxSize];
 uint16_t gOutHead = 0;
@@ -279,17 +282,9 @@ bool imuFresh(uint32_t now_ms) { return gImuTrack.fresh(gImuReady, now_ms); }
 // Every control tick, before the supervisor: body tilt and the largest joint
 // following error, which it turns into a fault (D45).
 void checkMotion(uint32_t now_ms) {
-  // Stale, missing, or non-finite IMU: tilt is unknown, not level (C31, R16).
-  // Use true 3D inclination acosf(cosf(roll) * cosf(pitch)) so diagonal tilts (e.g. 33/33 deg = 45.3 deg)
-  // cannot slip past TILT_FAULT_DEG (45 deg) as L_inf max(|roll|, |pitch|) allowed (w4-dog1-fw-main M3).
-  const bool readable = imuFresh(now_ms) && std::isfinite(gRoll) && std::isfinite(gPitchUp);
-  float cosTilt = 1.0f;
-  if (readable) {
-    cosTilt = cosf(gRoll) * cosf(gPitchUp);
-    if (cosTilt > 1.0f) cosTilt = 1.0f;
-    if (cosTilt < -1.0f) cosTilt = -1.0f;
-  }
-  const float tilt = readable ? acosf(cosTilt) : NAN;
+  // Stale, missing, or non-finite IMU: tilt is unknown, not level (C31, R16, OPUS-R16-3).
+  // Single host-tested 3D inclination acosf(cosf(roll) * cosf(pitch)) shared with sim_server.py.
+  const float tilt = dog1::bodyTiltRad(imuFresh(now_ms), gRoll, gPitchUp);
   float worst = 0.0f;
   uint8_t worst_node = 0;
   if (gMode == Mode::Active || gMode == Mode::Holding) {
@@ -594,8 +589,8 @@ void loop() {
   // In Idle, repeat Idle and clear the drivers' latched errors (a watchdog trip, the
   // e-stop's own bit), so a lost frame leaves no joint powered and a stale error does
   // not block arming. Arming still needs every driver error-free (D38). Each goes every
-  // 100 ms, the two 50 ms apart: together with the polls they overran the 40 frames
-  // the transmit queue holds.
+  // 100 ms, the two 50 ms apart so they stay well inside the pacer's transmit budget
+  // beside the periodic polls.
   // A repeat waits for the outbox to empty, so it never stacks on a change.
   if (gMode == Mode::Idle && gOutCount == 0 && nowMs - gLastIdleMs >= kIdleRepeatMs / 2u) {
     gLastIdleMs = nowMs;

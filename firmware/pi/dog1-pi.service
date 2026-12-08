@@ -14,7 +14,9 @@ Restart=on-failure
 RestartSec=2
 # Streamer memory budget (cad/parameters.py PI4_STREAMER_RSS_LIMIT_MB, D2).
 MemoryMax=512M
-# Zero-cost sandboxing (Audit 2026-12-07, CROSS-13): keeps /dev/video* and /dev/tty* access intact.
+# Zero-cost sandboxing (Audit 2026-12-07, CROSS-13, PI-MIN-2): keeps /dev/video* and /dev/tty* access intact.
+CapabilityBoundingSet=
+AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

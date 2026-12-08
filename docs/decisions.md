@@ -1211,8 +1211,12 @@ Any client can stop: a command with enable, resume, and clear_fault all off from
 reaches the Teensy and makes that client the driver, so the old driver's next
 enable cannot re-arm on the rising edge the supervisor arms on; both are told
 by a new hello. A viewer's enable, resume, or clear_fault command still does nothing.
-Telemetry is skipped for a client with 256 kB unsent, so one that stops reading
-cannot grow the bridge's memory (Neon review 2026-12-02, M25).
+Telemetry is skipped for a client with 16 kB unsent (below `websockets`' 32 KiB
+`write_limit`), so a stalled or vanished client cannot grow the bridge's memory
+or pause the transport and block WebSocket keepalive (`ping_interval=5`,
+`ping_timeout=5`, `close_timeout=2`), freeing a silent driver's seat in <= 12 s
+instead of waiting for the kernel TCP retransmit timeout (Neon review
+2026-12-02, M25; PI-MAJ-1).
 
 **UART.** The bridge finds the tty that `dtoverlay=uart3` created from the
 device-tree alias, so the `/dev/ttyAMA` number doesn't matter; `--serial`
@@ -1849,15 +1853,16 @@ refuses to start on a non-loopback address without a token. The simulator server
 
 On loopback with no token, a handshake whose `Origin` is not loopback is refused, so a web page open in the
 operator's browser cannot drive the robot through an SSH forward or the simulator (Neon review 2026-12-02, M25).
-A forgotten tab still holds the controls, but any other client can stop the robot and take them (D25).
+A forgotten live tab still holds the controls, but any other client can stop the robot and take them, and a vanished or frozen peer loses the seat within 12 s (D25).
 
-**Systemd sandboxing (Audit 2026-12-07, CROSS-13).** `firmware/pi/dog1-pi.service` still runs as the login user
-(with `SupplementaryGroups=dialout video` for UART3 and the camera) under `NoNewPrivileges=yes`,
-`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `ReadOnlyPaths=/opt/dog1`,
-`ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `RestrictSUIDSGID=yes`,
-`LockPersonality=yes`, and `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK`. That keeps the root
-filesystem, `/opt/dog1`, and user home directories read-only or hidden, blocks privilege escalation and kernel
-changes, and restricts sockets to IP/Unix/netlink while preserving `/dev/video*` and `/dev/tty*`.
+**Systemd sandboxing (Audit 2026-12-07, CROSS-13, PI-MIN-2).** `setup_pi.sh` refuses to run as root (`id -u == 0`) so
+`firmware/pi/dog1-pi.service` always runs as the login user (with `SupplementaryGroups=dialout video` for UART3 and
+the camera) under `CapabilityBoundingSet=`, `AmbientCapabilities=`, `NoNewPrivileges=yes`, `ProtectSystem=strict`,
+`ProtectHome=yes`, `PrivateTmp=yes`, `ReadOnlyPaths=/opt/dog1`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
+`ProtectControlGroups=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`, and
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK`. That drops all Linux capabilities, keeps the root
+filesystem, `/opt/dog1`, and user home directories read-only or hidden, blocks privilege escalation and kernel changes,
+and restricts sockets to IP/Unix/netlink while preserving `/dev/video*` and `/dev/tty*`.
 
 Not done, the owner's call: the token goes over the network in clear (`ws://`, in the URL and so in browser
 history; the app strips `?token=` from the address bar with `history.replaceState` after reading it). Use a
@@ -2129,13 +2134,16 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
 - **Mass (D1M-12).** 7.53 kg is a top-down figure (CARA 2's mass with corrections); the review's bottom-up
   estimate is 7.0 to 7.4 kg. Weigh parts as they arrive.
 
-**Implemented (Audit 2026-12-07, NEON-1 / OPUS-3): D1E-16 FlexCAN3 RX FIFO.** `firmware/lib/can_hw/src/can_hw.cpp`
-now enables FlexCAN3's hardware RX FIFO and interrupt (`enableFIFO`, `enableFIFOInterrupt`, `onReceive(FIFO, onRx)`)
-into a 256-slot SPSC RX ring, masks `IRQ_CAN3` around `bus.write()`, clears `CTRL2[MRP]` in freeze mode with
-`RXIMR[8..15] = 0xFFFFFFFF`, and counts both ring-full and hardware `BUF7I` FIFO overflows via a CAN3 ISR wrapper
-without calling `events()` (which has a multi-mailbox TX duplicate/underflow bug in `FlexCAN_T4`). Left for the
-bench: run the 10-minute armed stand check with all 12 drivers on CAN3 confirming zero `driver_silent` faults and
-`CAN rx dropped 0` (`docs/calibration.md` section 2 step 3).
+**Implemented (Audit 2026-12-07, NEON-1 / OPUS-3 / R16 / R17): D1E-16 FlexCAN3 RX FIFO and single-MB strict-FIFO TX.**
+`firmware/lib/can_hw/src/can_hw.cpp` enables FlexCAN3's hardware RX FIFO and interrupt (`enableFIFO`,
+`enableFIFOInterrupt`, `onReceive(FIFO, onRx)`) into a 256-slot SPSC RX ring with ISR arrival timestamps, clears
+`CTRL2[MRP]` and sets `MCR[AEN]` in freeze mode with `RXIMR[8..15] = 0xFFFFFFFF`, and counts both ring-full and
+hardware `BUF7I` FIFO overflows via a CAN3 ISR wrapper without calling `events()` or `FlexCAN_T4::write()`. For TX, it
+masks `IRQ_CAN3` around a dedicated single hardware mailbox (`MB9`) fed in strict FIFO order from a 64-slot software
+ring (63 usable slots + `MB9` = 64 frames; `TxPacer` conservatively models 40) with exact `abortTx()` / `txIdle()`, and
+reserves `MB8` permanently as `TX_INACTIVE` (written twice after each `MB9` activation) for NXP i.MX RT1062 erratum
+**ERR005829**. Left for the bench: run the 10-minute armed stand check with all 12 drivers on CAN3 confirming zero
+`driver_silent` faults and `CAN rx dropped 0` (`docs/calibration.md` section 2 step 3).
 
 ## D49. Large drum rope terminations take the rope and the jackscrew (amends D13 and the spec 4.1 item 3 wording; review 2026-12-01, D1M-2)
 

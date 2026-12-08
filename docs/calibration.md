@@ -123,9 +123,11 @@ within +/-15 deg of the zero pose when the switch goes on.
    disarm, and a fault (pull one driver's CAN lead) then Clear, and across a
    **10-minute armed bench run on the stand with all 12 drivers on CAN3**
    confirming zero `driver_silent` faults and `CAN rx dropped 0` (D1E-16).
-   `CAN frames dropped` counts TX frames refused with all 40 places full (8
-   transmit mailboxes and FlexCAN_T4's 32-frame queue); a frame that waits in
-   the queue counts as sent. `CAN rx dropped` counts both SPSC RX ring-full
+   `CAN frames dropped` counts TX frames refused because the FlexCAN3 controller
+   is Bus-Off, `can_hw.cpp`'s 63-slot strict-FIFO transmit ring (feeding single
+   TX mailbox `MB9`, 64 frames total, with `MB8` reserved `TX_INACTIVE` for NXP
+   i.MX RT1062 erratum ERR005829) is full, or `main.cpp`'s 64-frame outbox is
+   full; a frame that waits in the ring or outbox counts as sent. `CAN rx dropped` counts both SPSC RX ring-full
    drops and FlexCAN3 hardware RX FIFO overflows (`BUF7I`). If either count
    climbs, note how fast, and do not trot until it is fixed (the check's C7;
    Neon review 2026-12-02, M24; D1E-16).
@@ -347,9 +349,11 @@ Follow the test order in `docs/safety.md` section 6: stand, then trot at 20%
 speed with someone ready on the main switch. Watch `rejected targets` on the
 Teensy's USB serial line (not shown in the app) and the joint readings; a leg
 that keeps rejecting targets has a zero or direction wrong. `CAN frames
-dropped` must still read 0
-after each trot and after a disarm mid-trot: every command frame waits in the
-Teensy's outbox and goes out only as its model of the transmit queue has room
-(`firmware/src/tx_pace.cpp`, `flushOutbox` in `main.cpp`), so a count above 0
-means the bus takes frames more slowly than the 5 per ms the model assumes. Stop and
-note the count and the moment it climbed.
+dropped` must still read 0 after each trot and after a disarm mid-trot: every
+command frame waits in the Teensy's 64-frame outbox and goes out only as
+`TxPacer`'s conservative 40-frame budget (`firmware/src/tx_pace.cpp`,
+`flushOutbox` in `main.cpp`) has room for `can_hw`'s 64-frame strict-FIFO TX
+path, so a count above 0 means the controller went Bus-Off, the 63-slot transmit
+ring filled because the bus drained more slowly than the 5 frames/ms the model
+assumes, or the 64-frame outbox overflowed. Stop and note the count and the
+moment it climbed.

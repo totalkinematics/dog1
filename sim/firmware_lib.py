@@ -46,6 +46,7 @@ _SIGNATURES = {
     "dog1_tx_wrote": (None, [_v, _u, _i]),
     "dog1_tx_next": (_i, [_v, _u, _i, ctypes.POINTER(ctypes.c_ushort), _i]),
     "dog1_tx_targets_sent": (None, [_v, _u]),
+    "dog1_tx_aborted": (None, [_v, _u]),
     "dog1_tx_queued": (_f, [_v, _u]),
     "dog1_tx_room": (_i, [_v, _u]),
     "dog1_dj_new": (_v, [_f, _f]),
@@ -79,6 +80,7 @@ _SIGNATURES = {
     "dog1_obstacle_free": (None, [_v]),
     "dog1_obstacle_reading": (None, [_v, _u, _i, _f, _f]),
     "dog1_obstacle_blocked": (_i, [_v, _u]),
+    "dog1_body_tilt_rad": (_f, [_i, _f, _f]),
     "dog1_joint_torque_from_iq": (_f, [_f]),
     "dog1_contact_new": (_v, []),
     "dog1_contact_free": (None, [_v]),
@@ -208,6 +210,11 @@ def step_targets(targets, requests, have, dt: float, settling: bool = False) -> 
 
 def obstacle_threshold(pitch_up: float) -> float:
     return float(lib().dog1_obstacle_threshold(pitch_up))
+
+
+def body_tilt_rad(imu_fresh: bool, roll: float, pitch_up: float) -> float:
+    """True 3D body inclination from upright (rad) via firmware bodyTiltRad(); NaN if stale or non-finite."""
+    return float(lib().dog1_body_tilt_rad(int(bool(imu_fresh)), roll, pitch_up))
 
 
 def joint_torque_from_iq(iq_a: float) -> float:
@@ -400,6 +407,9 @@ class TxPacer(_Handle):
 
     def targets_sent(self, now_us: int) -> None:
         self._lib.dog1_tx_targets_sent(self._h, now_us & 0xFFFFFFFF)
+
+    def aborted(self, now_us: int) -> None:
+        self._lib.dog1_tx_aborted(self._h, now_us & 0xFFFFFFFF)
 
     def queued(self, now_us: int) -> float:
         return float(self._lib.dog1_tx_queued(self._h, now_us & 0xFFFFFFFF))

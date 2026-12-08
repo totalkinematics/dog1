@@ -3,6 +3,11 @@
 # 64-bit). Run from the firmware/pi folder as a user with sudo. Reboot afterwards
 # so the UART3 overlay loads. See docs/wiring.md and decisions D2, D25.
 set -euo pipefail
+if [ "$(id -u)" -eq 0 ]; then
+  echo "Run setup_pi.sh as the login user, not with sudo: it calls sudo itself and installs User=\${USER} (D41)." >&2
+  exit 1
+fi
+: "${USER:?run setup_pi.sh as the login user}"
 cd "$(dirname "$0")"
 
 CFG=/boot/firmware/config.txt
