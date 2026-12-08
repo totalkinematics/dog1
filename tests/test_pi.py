@@ -1112,3 +1112,191 @@ def test_r18_stalled_video_client_keepalive_and_shutdown_do_not_hang():
             br_b.detach(loop)
 
     asyncio.run(body())
+
+
+def test_r19_ping_flood_from_non_reading_client_aborts_cleanly_on_control_and_video(caplog):
+    """Council R19 (CARBON-R18-1): a non-reading client flooding RFC 6455 PING control frames
+    to /control or idle /video must never wedge bridge.driver past the D25/D41 <= 12 s contract,
+    grow user-space PONG write buffers without bound, emit asyncio conn-lost write warnings, or
+    deadlock server.close(); server.wait_closed(). Meanwhile a healthy /video client must still
+    receive a 400 KiB JPEG frame cleanly."""
+    import base64
+    import logging
+    import socket
+
+    from dog1_pi import server as srv_mod
+    from websockets.asyncio.client import connect
+
+    def make_masked_ping(payload: bytes = b"x" * 125) -> bytes:
+        mask = b"\x01\x02\x03\x04"
+        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        return bytes([0x89, 0x80 | len(payload)]) + mask + masked
+
+    async def open_raw_ws(loop: asyncio.AbstractEventLoop, port: int, path: str) -> socket.socket:
+        cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        cli.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        cli.setblocking(False)
+        await loop.sock_connect(cli, ("127.0.0.1", port))
+        key = base64.b64encode(b"0123456789abcdef").decode()
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+        await loop.sock_sendall(cli, req)
+        hdr = b""
+        while b"\r\n\r\n" not in hdr:
+            hdr += await asyncio.wait_for(loop.sock_recv(cli, 4096), 2.0)
+        assert b"101 " in hdr
+        return cli
+
+    async def send_ping_burst(sock: socket.socket, burst: bytes, ws_ref) -> int:
+        sent = 0
+        max_wbuf = 0
+        for _ in range(40):
+            t = getattr(ws_ref, "transport", None)
+            if t is not None:
+                max_wbuf = max(max_wbuf, t.get_write_buffer_size())
+            if sent >= len(burst):
+                break
+            try:
+                sent += sock.send(burst[sent:])
+            except BlockingIOError:
+                pass
+            except OSError:
+                break
+            await asyncio.sleep(0.005)
+        t = getattr(ws_ref, "transport", None)
+        if t is not None:
+            max_wbuf = max(max_wbuf, t.get_write_buffer_size())
+        return max_wbuf
+
+    ping_burst = make_masked_ping() * 4000  # ~524 KB of RFC 6455 PING frames
+
+    async def body():
+        loop = asyncio.get_running_loop()
+
+        # (a) /control: non-reading driver sending PING floods loses bridge.driver, stays bounded,
+        #     and allows server.close(); server.wait_closed() without TimeoutError.
+        sa, sb = socket.socketpair()
+        sa.setblocking(False)
+        sb.setblocking(False)
+        br_c = Bridge(LatestFrame(loop), sa.fileno(), {"robot": "dog1"}, owns_fd=False)
+        srv_c = await start_server(
+            br_c, "127.0.0.1", 0, ping_interval=0.15, ping_timeout=0.15, close_timeout=0.15,
+        )
+        port_c = srv_c.sockets[0].getsockname()[1]
+        cli_c = None
+        try:
+            cli_c = await open_raw_ws(loop, port_c, "/control")
+            for _ in range(50):
+                if br_c.driver is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert br_c.driver is not None
+            ws_c = br_c.driver
+            srv_sock = ws_c.transport.get_extra_info("socket")
+            if srv_sock is not None:
+                srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+
+            max_wbuf_c = 0
+            for _ in range(2):
+                max_wbuf_c = max(max_wbuf_c, await send_ping_burst(cli_c, ping_burst, ws_c))
+                await asyncio.sleep(0.02)
+
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and (br_c.driver is not None or srv_c.all_connections or srv_c.handler_tasks):
+                await asyncio.sleep(0.01)
+
+            assert max_wbuf_c <= 64 * 1024, f"/control PONG buffer grew unbounded: {max_wbuf_c} B"
+            assert br_c.driver is None, "bridge.driver remained wedged after /control PING flood"
+            assert len(br_c.controls) == 0, f"leaked /control client: {br_c.controls}"
+            assert len(srv_c.all_connections) == 0, f"leaked /control connection: {srv_c.all_connections}"
+            assert len(srv_c.handler_tasks) == 0, f"leaked /control handler: {srv_c.handler_tasks}"
+
+            srv_c.close()
+            await asyncio.wait_for(srv_c.wait_closed(), 0.5)
+        finally:
+            if cli_c is not None:
+                cli_c.close()
+            for c in list(srv_c.all_connections):
+                if getattr(c, "transport", None) is not None:
+                    c.transport.abort()
+            srv_c.close()
+            await asyncio.wait_for(srv_c.wait_closed(), 1.0)
+            br_c.detach(loop)
+            sa.close()
+            sb.close()
+
+        # (b) Idle /video (no frames published, e.g. SimServer fps=0 or stalled camera):
+        #     non-reading client sending PING floods is evicted with bounded buffer and clean wait_closed().
+        br_v = Bridge(LatestFrame(loop), None, {"robot": "dog1"})
+        srv_v = await start_server(
+            br_v, "127.0.0.1", 0, ping_interval=0.15, ping_timeout=0.15, close_timeout=0.15,
+        )
+        port_v = srv_v.sockets[0].getsockname()[1]
+        cli_v = None
+        try:
+            cli_v = await open_raw_ws(loop, port_v, "/video")
+            for _ in range(50):
+                if srv_v.all_connections:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(srv_v.all_connections) == 1
+            ws_v = next(iter(srv_v.all_connections))
+            srv_sock_v = ws_v.transport.get_extra_info("socket")
+            if srv_sock_v is not None:
+                srv_sock_v.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+
+            max_wbuf_v = 0
+            for _ in range(2):
+                max_wbuf_v = max(max_wbuf_v, await send_ping_burst(cli_v, ping_burst, ws_v))
+                await asyncio.sleep(0.02)
+
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and (srv_v.all_connections or srv_v.handler_tasks):
+                await asyncio.sleep(0.01)
+
+            assert max_wbuf_v <= srv_mod.VIDEO_WRITE_BUFFER_MIN + 64 * 1024, (
+                f"/video PONG buffer grew unbounded: {max_wbuf_v} B"
+            )
+            assert len(srv_v.all_connections) == 0, f"leaked /video connection: {srv_v.all_connections}"
+            assert len(srv_v.handler_tasks) == 0, f"leaked /video handler: {srv_v.handler_tasks}"
+
+            srv_v.close()
+            await asyncio.wait_for(srv_v.wait_closed(), 0.5)
+        finally:
+            if cli_v is not None:
+                cli_v.close()
+            for c in list(srv_v.all_connections):
+                if getattr(c, "transport", None) is not None:
+                    c.transport.abort()
+            srv_v.close()
+            await asyncio.wait_for(srv_v.wait_closed(), 1.0)
+            br_v.detach(loop)
+
+        # (c) Healthy /video client still receives a 400 KiB JPEG frame cleanly without false abort.
+        frames_ok = LatestFrame(loop)
+        br_ok = Bridge(frames_ok, None, {"robot": "dog1"})
+        srv_ok = await start_server(
+            br_ok, "127.0.0.1", 0, ping_interval=5.0, ping_timeout=5.0, close_timeout=0.5,
+        )
+        port_ok = srv_ok.sockets[0].getsockname()[1]
+        frame_400k = b"\xff\xd8" + (bytes(range(256)) * 1600) + b"\xff\xd9"
+        try:
+            async with connect(f"ws://127.0.0.1:{port_ok}/video", max_size=1 << 22) as ws_ok:
+                await asyncio.sleep(0.02)
+                frames_ok.publish(frame_400k)
+                got = await asyncio.wait_for(ws_ok.recv(), 2.0)
+                assert got == frame_400k
+        finally:
+            srv_ok.close()
+            await asyncio.wait_for(srv_ok.wait_closed(), 1.0)
+            br_ok.detach(loop)
+
+    with caplog.at_level(logging.WARNING, logger="asyncio"):
+        asyncio.run(body())
+    assert not any("socket.send() raised exception" in r.getMessage() for r in caplog.records), caplog.records

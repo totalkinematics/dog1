@@ -1954,7 +1954,10 @@ extern bool gWriteSawIrqDisabled;
 extern bool gWriteAllSawIrqDisabled;
 extern int gOrigIsrCalls;
 extern bool gOrigIsrSawMb9Flag;
+extern bool gOrigIsrSawTxMbUnmasked;
 extern bool gStealMb9InOrigIsr;
+extern bool gSpillRtrOnMb9InOrigIsr;
+extern int gVendorDroppedMb9Frames;
 struct FakeIflag {
   uint32_t val = 0;
   operator uint32_t() const { return val; }
@@ -2073,7 +2076,10 @@ bool gWriteSawIrqDisabled = false;
 bool gWriteAllSawIrqDisabled = true;
 int gOrigIsrCalls = 0;
 bool gOrigIsrSawMb9Flag = false;
+bool gOrigIsrSawTxMbUnmasked = false;
 bool gStealMb9InOrigIsr = false;
+bool gSpillRtrOnMb9InOrigIsr = false;
+int gVendorDroppedMb9Frames = 0;
 FakeIflag gHwIflag1{};
 bool gFifoEnabled = false;
 bool gFifoIntEnabled = false;
@@ -2095,6 +2101,9 @@ FakeCtrl2& FakeCtrl2::operator&=(uint32_t m) {
 
 void fakeOrigCan3Isr() {
   ++gOrigIsrCalls;
+  if ((gImask1 & 0x0000FF00u) != 0u) {
+    gOrigIsrSawTxMbUnmasked = true;
+  }
   if ((static_cast<uint32_t>(gHwIflag1) & (1UL << 9)) != 0u) {
     gOrigIsrSawMb9Flag = true;
   }
@@ -2105,13 +2114,28 @@ void fakeOrigCan3Isr() {
     gHwIflag1 = (1UL << 9);
     gStealMb9InOrigIsr = false;
   }
-  // Mimic FlexCAN_T4::flexcan_interrupt(): clears BUF7I and converts any RX_FULL MB back to RX_EMPTY!
+  if (gSpillRtrOnMb9InOrigIsr) {
+    // NEON-R18-1: simulate MB9 completing an RTR frame + RX FIFO overflow spilling an ODrive reply
+    // into MB9 (RX_FULL) during FlexCAN_T4::flexcan_interrupt().
+    gMbId[9] = (0x0C9u << 18);
+    gMbW0[9] = 0xDEADBEEFu;
+    gMbW1[9] = 0xCAFEBABEu;
+    gMbCs[9].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_FULL) | (8u << 16));
+    gHwIflag1.hwSet((1UL << 9) | FLEXCAN_IFLAG1_BUF7I);
+    gSpillRtrOnMb9InOrigIsr = false;
+  }
+  // Mimic FlexCAN_T4::flexcan_interrupt() (FlexCAN_T4.tpp:1192-1239): snapshot IMASK1 & IFLAG1,
+  // clear BUF7I, and for each unmasked flagged MB8..15 convert RX_FULL/RX_OVERRUN back to RX_EMPTY!
+  const uint32_t imask = gImask1;
+  const uint32_t iflag = static_cast<uint32_t>(gHwIflag1);
   gHwIflag1 = FLEXCAN_IFLAG1_BUF7I;
   for (uint8_t mb = 8u; mb < 16u; ++mb) {
-    if ((static_cast<uint32_t>(gHwIflag1) & (1UL << mb)) == 0u) continue;
+    if ((imask & (1UL << mb)) == 0u) continue;
+    if ((iflag & (1UL << mb)) == 0u) continue;
     const uint32_t code = FLEXCAN_get_code(gMbCs[mb]);
     if (code == FLEXCAN_MB_CODE_RX_FULL || code == FLEXCAN_MB_CODE_RX_OVERRUN) {
       gMbCs[mb].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_EMPTY));  // FlexCAN_T4 permanent TX MB leak!
+      if (mb == 9u) ++gVendorDroppedMb9Frames;
     }
     gHwIflag1 = (1UL << mb);
   }
@@ -2318,6 +2342,51 @@ int main() {
   CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_INACTIVE && dog1::canhw::txIdle(),
         "abortTx() must reclaim non-TX_ONCE MB9 (e.g. RX_EMPTY) to TX_INACTIVE");
 
+  // NEON-R18-1: RTR completion + RX FIFO overflow spill onto MB9 during FlexCAN_T4::flexcan_interrupt().
+  // can3IsrWrapper() must mask IMASK1[15:8] across gFlexCanIsr(), restore IMASK1[9] afterwards,
+  // forward the spilled reply to onRx(), and immediately pump queued TX without wedging MB9 in RX_EMPTY.
+  dog1::odrive::Frame rtrReq{};
+  rtrReq.id = 0x0C9u;
+  rtrReq.len = 0;
+  rtrReq.rtr = true;
+  dog1::odrive::Frame txAfterRtr{};
+  txAfterRtr.id = (6u << 5) | 0x0Cu;
+  txAfterRtr.len = 8;
+  CHECK(dog1::canhw::write(rtrReq), "rtrReq loads MB9");
+  CHECK(dog1::canhw::write(txAfterRtr), "txAfterRtr queues behind active RTR on MB9");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_ONCE, "MB9 must be TX_ONCE for RTR");
+  can_spy::gOrigIsrSawTxMbUnmasked = false;
+  can_spy::gVendorDroppedMb9Frames = 0;
+  can_spy::gSpillRtrOnMb9InOrigIsr = true;
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(!can_spy::gOrigIsrSawTxMbUnmasked,
+        "can3IsrWrapper() must mask IMASK1[15:8] across FlexCAN_T4::flexcan_interrupt() (NEON-R18-1)");
+  CHECK((can_spy::gImask1 & 0x0000FF00u) == (1u << 9),
+        "can3IsrWrapper() must restore IMASK1[9] after FlexCAN_T4::flexcan_interrupt()");
+  CHECK(can_spy::gVendorDroppedMb9Frames == 0,
+        "FlexCAN_T4::flexcan_interrupt() must never drop an RTR-spilled frame on MB9");
+  CHECK(dog1::canhw::read(out), "RTR-spilled reply on MB9 during vendor ISR must be forwarded to RX ring");
+  CHECK(out.id == 0x0C9u && out.len == 8u && out.data[0] == 0xDEu && out.data[7] == 0xBEu,
+        "spilled MB9 reply id/payload mismatch");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_ONCE && (can_spy::gMbId[9] >> 18) == txAfterRtr.id,
+        "post-chain serviceTxMb() must reclaim MB9 and pump queued txAfterRtr immediately");
+  can_spy::gMbCs[9].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE));
+  can_spy::gHwIflag1.hwSet(1UL << 9);
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_INACTIVE && dog1::canhw::txIdle(),
+        "MB9 must return to TX_INACTIVE and txIdle() == true after txAfterRtr completes");
+
+  // NEON-R18-1 defense-in-depth: write() also reclaims MB9 if it is ever left RX_EMPTY with IFLAG1[9] == 0.
+  can_spy::gMbCs[9].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_RX_EMPTY));
+  can_spy::gHwIflag1 = (1UL << 9);
+  CHECK(dog1::canhw::write(txAfterRtr), "write() must reclaim stray RX_EMPTY MB9 and transmit immediately");
+  CHECK(FLEXCAN_get_code(can_spy::gMbCs[9]) == FLEXCAN_MB_CODE_TX_ONCE && (can_spy::gMbId[9] >> 18) == txAfterRtr.id,
+        "write() must arm MB9 TX_ONCE after reclaiming RX_EMPTY");
+  can_spy::gMbCs[9].hwSet(FLEXCAN_MB_CS_CODE(FLEXCAN_MB_CODE_TX_INACTIVE));
+  can_spy::gHwIflag1.hwSet(1UL << 9);
+  _VectorsRam[16 + IRQ_CAN3]();
+  CHECK(dog1::canhw::txIdle(), "txIdle() must be true after reclaimed write completes");
+
   // Verify ERR005829 + ERR009527 CS write log invariants across every write(), abortTx(), and ISR activation:
   // - TX_ABORT (0b1001) is NEVER written to any mailbox (ERR009527).
   // - MB8 is NEVER written with anything other than TX_INACTIVE (ERR005829).
@@ -2344,7 +2413,7 @@ int main() {
       }
     }
   }
-  CHECK(txOnceCount == 8, "expected 8 MB9 TX_ONCE activations across write(), ISR reload, kick, and abortTx reclaim paths");
+  CHECK(txOnceCount == 11, "expected 11 MB9 TX_ONCE activations across write(), ISR reload, kick, RTR spill, and reclaim paths");
 
   std::printf("OK\n");
   return 0;

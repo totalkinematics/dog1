@@ -56,6 +56,56 @@ CLOSE_TIMEOUT_S = 2.0
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
+class _NonBlockingServerConnection(ServerConnection):
+    """Abort any transport that trips pause_writing() so protocol-layer RFC 6455 PONG
+    replies or stalled writes can never wedge keepalive() or server.wait_closed() in
+    drain() or grow user-space write buffers without bound (CARBON-R18-1)."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._aborting = False
+
+    def _abort_stalled(self) -> None:
+        if self._aborting:
+            return
+        t = getattr(self, "transport", None)
+        if t is None:
+            return
+        self._aborting = True
+        if hasattr(t, "pause_reading") and not t.is_closing():
+            t.pause_reading()
+        self.loop.call_soon(t.abort)
+
+    def pause_writing(self) -> None:
+        super().pause_writing()
+        self._abort_stalled()
+
+    def send_data(self) -> None:
+        if self.paused or self._aborting:
+            # Drain protocol.bytes_to_send so unsent PONGs do not accumulate in user space.
+            self.protocol.data_to_send()
+            self._abort_stalled()
+            return
+        for data in self.protocol.data_to_send():
+            if self.paused or self._aborting:
+                self._abort_stalled()
+                return
+            if data:
+                self.transport.write(data)
+            else:
+                if self.transport.can_write_eof():
+                    if self.debug:
+                        self.logger.debug("x half-closing TCP connection")
+                    try:
+                        self.transport.write_eof()
+                    except Exception:  # pragma: no cover
+                        pass
+                else:  # pragma: no cover
+                    if self.debug:
+                        self.logger.debug("x closing TCP connection")
+                    self.transport.close()
+
+
 class Bridge:
     def __init__(self, frames: LatestFrame, serial_fd: int | None, info: dict, token: str | None = None,
                  reopen=None, owns_fd: bool = True) -> None:
@@ -132,6 +182,8 @@ class Bridge:
         (Neon review 2026-12-02, M25)."""
         out = []
         for c in self.controls:
+            if getattr(c, "paused", False) or getattr(c, "_aborting", False):
+                continue
             t = getattr(c, "transport", None)
             if t is None or t.get_write_buffer_size() < WRITE_BUFFER_MAX:
                 out.append(c)
@@ -415,8 +467,10 @@ async def start_server(
 ):
     """Bind the WebSocket server first, then attach the serial reader (OPUS-R15-11). Port 0 picks a free port.
     Keepalive (5 s interval, 5 s timeout, 2 s close) frees a vanished peer in <= 12 s because /control
-    caps queued telemetry at WRITE_BUFFER_MAX (16 KiB < 32 KiB write_limit, PI-MAJ-1) and /video buffers
-    at most one JPEG with VIDEO_WRITE_HEADROOM below its high-water mark so drain() never deadlocks (NEON-R17-1)."""
+    caps queued telemetry at WRITE_BUFFER_MAX (16 KiB < 32 KiB write_limit, PI-MAJ-1), /video buffers
+    at most one JPEG with VIDEO_WRITE_HEADROOM below its high-water mark (NEON-R17-1), and
+    _NonBlockingServerConnection aborts any transport that trips pause_writing() so protocol-layer
+    PING/PONG floods cannot deadlock drain() or grow write buffers without bound (CARBON-R18-1)."""
     server = await serve(
         bridge.handler,
         host,
@@ -427,6 +481,7 @@ async def start_server(
         ping_interval=ping_interval,
         ping_timeout=ping_timeout,
         close_timeout=close_timeout,
+        create_connection=_NonBlockingServerConnection,
     )
     try:
         bridge.attach(asyncio.get_running_loop())
