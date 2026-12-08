@@ -2,6 +2,7 @@
 // (NEON-R6-2, CARBON-R6-2, NEON-R6-3) using a deterministic DOM / WebSocket / clock harness.
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const LIMITS = JSON.parse(readFileSync(new URL("../src/limits.json", import.meta.url), "utf8"));
@@ -210,6 +211,7 @@ before(async () => {
   const docEl = new FakeNode("HTML");
   const doc = new EventTarget();
   doc.hidden = false;
+  doc.hasFocus = () => true;
   doc.body = body;
   doc.documentElement = docEl;
   doc.activeElement = body;
@@ -1246,15 +1248,26 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   }
   assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmStart,
     "subsequent enable:true ticks must not re-stamp armConfirm.sinceAt (M7)");
+  nowMs = confirmStart + 499;
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "on",
+    "OPUS-R24-3: steady Idle at +499 ms (< arm_confirm_ms) must NOT disarm");
   nowMs = confirmStart + 500;
   tickCommands(1);
   assert.equal(window.dog1.state.armConfirm?.sinceAt, confirmStart,
     "500 ms enable:true tick must not re-stamp armConfirm.sinceAt (M7)");
-  nowMs = confirmStart + 520;
+  sentControl.length = 0;
   sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "off", "OPUS-R22-2 / OPUS-R23-1: Idle at >= arm_confirm_ms must disarm locally");
+  assert.equal(window.dog1.arm.state, "off",
+    "OPUS-R22-2 / OPUS-R23-1 / OPUS-R24-3: steady Idle at exact +500 ms (=== arm_confirm_ms) must disarm locally");
+  assert.equal(window.dog1.state.armUnconfirmed, true);
+  assert.equal(window.dog1.state.allowDisarmSend, false,
+    "OPUS-R24-1 / CARBON-R24-1: armConfirm timeout must suppress uncommanded enable:false");
   assert.equal(el("arm").disabled, false, "OPUS-R22-2: Arm button must re-enable after unconfirmed idle");
   assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: robot still Idle/);
+  tickCommands(3);
+  assert.equal(sentControl.length, 0,
+    `OPUS-R24-1: commands emitted after unconfirmed Idle expiry: ${JSON.stringify(sentControl)}`);
 
   // Next Arm press clears the notice and produces a fresh rising edge [false, false, true].
   sentControl.length = 0;
@@ -1263,20 +1276,36 @@ test("OPUS-R21-2 / OPUS-R22-2: double Arm in lag window stays idempotent, while 
   tickCommands(3);
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
 
-  // OPUS-R22-2 / NEON-R23-1 (C): Teensy brownout pauses telemetry >= arm_confirm_ms (500 ms),
-  // then sends 1 post-reboot idle frame -> recovers cleanly!
+  // OPUS-R22-2 / NEON-R23-1 / OPUS-R24-1 (C): Teensy brownout pauses telemetry >= arm_confirm_ms
+  // (500 ms), then streams steady post-reboot Idle frames (spaced 20 ms >= 15 ms). The first
+  // post-gap Idle frame waits for steady confirmation (so a post-stall burst cannot false-trip),
+  // and the second post-reboot Idle frame 20 ms later disarms cleanly without sending enable:false.
   nowMs += LIMITS.arm_confirm_ms + 50;
   sendTelemetry(ws, "idle");
-  assert.equal(window.dog1.arm.state, "off", "idle frame >= arm_confirm_ms after brownout pause must disarm");
+  assert.equal(window.dog1.arm.state, "on",
+    "OPUS-R24-1: single Idle frame right after a long gap must not trip before steady confirmation");
+  nowMs += 20;
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "off",
+    "steady post-brownout Idle >= arm_confirm_ms must disarm locally");
+  assert.equal(window.dog1.state.allowDisarmSend, false);
   assert.equal(el("arm").disabled, false);
   assert.match(el("drive-readout").textContent, /Arm not confirmed: robot still Idle/);
 
-  // Holding re-enables Arm so operator can resume cleanly without dropping enable.
-  sendTelemetry(ws, "holding");
-  assert.doesNotMatch(el("drive-readout").textContent, /Arm not confirmed/);
-  assert.equal(el("arm").disabled, false, "Arm must re-enable in Holding");
+  // Holding arriving after an unconfirmed-Arm timeout keeps allowDisarmSend === false, shows a
+  // persistent late-stall notice (never wiping armNotice to ""), emits ZERO enable:false, and
+  // re-enables Arm so operator can resume cleanly without dropping enable.
   sentControl.length = 0;
+  sendTelemetry(ws, "holding");
+  assert.equal(window.dog1.state.allowDisarmSend, false,
+    "OPUS-R24-1 / CARBON-R24-1: Holding after unconfirmed Arm must keep allowDisarmSend false");
+  assert.match(el("drive-readout").textContent, /^holding.*Arm confirmed late \(link stall\): robot Holding/);
+  tickCommands(2);
+  assert.equal(sentControl.length, 0,
+    `OPUS-R24-1: Holding after unconfirmed Arm emitted commands: ${JSON.stringify(sentControl)}`);
+  assert.equal(el("arm").disabled, false, "Arm must re-enable in Holding");
   el("arm").click();
+  assert.doesNotMatch(el("drive-readout").textContent, /Arm confirmed late/);
   tickCommands(5);
   assert.ok(sentControl.every((c) => c.enable === true));
   assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true, false]);
@@ -1753,20 +1782,30 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
     assert.equal(sentControl[sentControl.length - 1].enable, true);
   }
 
-  // At +arm_confirm_ms (500 ms) with stale telemetry: VERY FIRST command tick disarms & sends enable:false!
+  // At +arm_confirm_ms (500 ms) with stale telemetry: VERY FIRST command tick disarms locally
+  // and stops sending commands altogether (ZERO enable:true AND ZERO uncommanded enable:false)!
   sentControl.length = 0;
   nowMs = confirmAt + LIMITS.arm_confirm_ms;
   tickCommands(1);
   tickUi();
   assert.equal(window.dog1.arm.state, "off", "NEON-R24-1: silent Arm must disarm at arm_confirm_ms");
   assert.equal(window.dog1.state.armConfirm, null);
-  assert.equal(sentControl.length, 1);
-  assert.equal(sentControl[0].enable, false, "NEON-R24-1: first tick past arm_confirm_ms must send enable:false");
+  assert.equal(window.dog1.state.armUnconfirmed, true);
+  assert.equal(window.dog1.state.allowDisarmSend, false,
+    "OPUS-R24-1 / CARBON-R24-1: silent Arm expiry must not emit uncommanded enable:false");
+  assert.equal(sentControl.length, 0,
+    `NEON-R24-1 / OPUS-R24-1: commands emitted at outage expiry: ${JSON.stringify(sentControl)}`);
   assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: telemetry lost/);
   assert.equal(el("arm").disabled, true, "Arm must remain disabled while telemetry is still stale");
   tickCommands(4);
-  assert.ok(sentControl.every((c) => c.enable === false),
-    `NEON-R24-1: kept sending enable:true after outage expiry: ${JSON.stringify(sentControl.map((c) => c.enable))}`);
+  assert.equal(sentControl.length, 0,
+    `NEON-R24-1 / OPUS-R24-1: kept sending commands after outage expiry: ${JSON.stringify(sentControl)}`);
+
+  // Explicit operator Disarm STILL sends enable:false immediately even after unconfirmed Arm expiry!
+  el("disarm").click();
+  assert.equal(sentControl.length, 1);
+  assert.equal(sentControl[0].enable, false, "explicit Disarm must still send enable:false immediately");
+  assert.equal(window.dog1.state.armUnconfirmed, false);
 
   // Once fresh idle telemetry returns, Arm re-enables and produces a fresh rising edge.
   nowMs += 50;
@@ -1777,15 +1816,30 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   tickCommands(3);
   assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
 
-  // (b) everyTenth() (tickUi) alone also expires silent armConfirm even before the next command tick.
+  // (b) everyTenth() (tickUi) alone also expires silent armConfirm even before the next command tick,
+  // and stops sending commands altogether (zero enable:true and zero enable:false).
   nowMs += LIMITS.arm_confirm_ms + 50;
   tickUi();
   assert.equal(window.dog1.arm.state, "off", "NEON-R24-1: everyTenth() must expire silent armConfirm");
   assert.equal(window.dog1.state.armConfirm, null);
+  assert.equal(window.dog1.state.allowDisarmSend, false);
   assert.match(el("drive-readout").textContent, /^disarmed.*Arm not confirmed: telemetry lost/);
   sentControl.length = 0;
-  tickCommands(1);
-  assert.equal(sentControl[0].enable, false);
+  tickCommands(2);
+  assert.equal(sentControl.length, 0,
+    `OPUS-R24-1: tickCommands after tickUi outage expiry emitted commands: ${JSON.stringify(sentControl)}`);
+  // Fresh idle telemetry re-enables Arm and clicking Arm runs [false, false, true] cleanly!
+  nowMs += 50;
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.state.allowDisarmSend, false,
+    "OPUS-R24-1: idle frame while armUnconfirmed is latched must keep allowDisarmSend false");
+  assert.equal(el("arm").disabled, false);
+  sentControl.length = 0;
+  el("arm").click();
+  tickCommands(3);
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  el("disarm").click();
+  sendTelemetry(ws, "idle");
 
   // (c1) Telemetry goes stale during the 2-tick "arming" prelude (clicked at age 450 ms -> stale at 500 ms):
   // aborts cleanly BEFORE ever sending enable:true!
@@ -1824,7 +1878,9 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   // (d1) Holding resume prelude while allowDisarmSend === true: stale telemetry cancels resume
   // WITHOUT sending resume:true AND WITHOUT sending enable:false (never collapses Holding to Idle).
   nowMs = 49000;
-  sendTelemetry(ws, "holding");
+  const wsHold1 = connectAsDriver();
+  sendTelemetry(wsHold1, "idle");
+  sendTelemetry(wsHold1, "holding");
   assert.equal(window.dog1.state.allowDisarmSend, true);
   nowMs = 49450;
   sentControl.length = 0;
@@ -1855,4 +1911,322 @@ test("NEON-R24-1 / CARBON-R23-1: unconfirmed Arm expires on complete telemetry o
   assert.equal(window.dog1.arm.state, "off");
   assert.equal(sentControl.length, 0,
     `NEON-R24-1: stale reconnected Holding resume emitted commands: ${JSON.stringify(sentControl)}`);
+});
+
+test("OPUS-R24-1 / CARBON-R24-1: downlink burst stalls and silent armConfirm expiry never emit enable:false or erase late-stall notice", () => {
+  // (a) [idle, idle, active] burst delivered at +550 ms after first enable:true (e.g. 470 ms stall
+  // on 100 ms RTT link, where fresh === true): burst guard ignores pre-arm Idle frames and confirms
+  // straight to arm.state === "on" with ZERO enable:false emitted!
+  nowMs = 54000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  el("arm").click();
+  tickCommands(2);
+  nowMs += 100;
+  sendTelemetry(ws, "idle");
+  tickCommands(1);  // first enable:true at 54100
+  const tEnable1 = nowMs;
+  sentControl.length = 0;
+  nowMs = tEnable1 + 80;
+  sendTelemetry(ws, "idle");  // last pre-stall frame at +80 ms
+  // 470 ms downlink stall -> burst drains at +550 ms (gap 470 ms < 500 ms stale, elapsed 550 ms >= 500 ms).
+  nowMs = tEnable1 + 550;
+  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.arm.state, "on",
+    "OPUS-R24-1 / CARBON-R24-1: pre-arm Idle burst at +550 ms must not disarm");
+  sendTelemetry(ws, "active");
+  tickCommands(2);
+  assert.equal(window.dog1.arm.state, "on", "active frame in burst must confirm Arm cleanly");
+  assert.equal(window.dog1.state.armNotice, "");
+  assert.ok(sentControl.length === 2 && sentControl.every((c) => c.enable === true),
+    `OPUS-R24-1: burst stall emitted enable:false: ${JSON.stringify(sentControl)}`);
+
+  // (b) [idle, holding] burst delivered at +550 ms after first enable:true: never drops Holding limp!
+  el("disarm").click();
+  nowMs += 20;
+  sendTelemetry(ws, "idle");
+  el("arm").click();
+  tickCommands(3);
+  const tEnable2 = nowMs;
+  sentControl.length = 0;
+  nowMs = tEnable2 + 80;
+  sendTelemetry(ws, "idle");
+  nowMs = tEnable2 + 550;
+  sendTelemetry(ws, "idle");
+  sendTelemetry(ws, "holding");
+  tickCommands(2);
+  assert.equal(window.dog1.arm.state, "on");
+  assert.ok(sentControl.every((c) => c.enable === true),
+    `CARBON-R24-1: [idle, holding] burst emitted enable:false: ${JSON.stringify(sentControl)}`);
+
+  // (c) Long downlink stall (>= 500 ms silent -> silentExpired fires at +500 ms), followed by
+  // TCP burst [idle, idle, active] at +650 ms and then Holding at +900 ms:
+  // ZERO enable:false emitted across the entire stall/recovery, persistent notice shown,
+  // Arm resumes cleanly without enable:false, and explicit Disarm still sends enable:false!
+  el("disarm").click();
+  nowMs += 20;
+  sendTelemetry(ws, "idle");
+  el("arm").click();
+  tickCommands(3);
+  const tEnable3 = nowMs;
+  sentControl.length = 0;
+
+  // Silent until +500 ms -> silentExpired aborts locally with allowDisarmSend === false.
+  nowMs = tEnable3 + LIMITS.arm_confirm_ms;
+  tickCommands(1);
+  assert.equal(window.dog1.arm.state, "off");
+  assert.equal(window.dog1.state.armUnconfirmed, true);
+  assert.equal(window.dog1.state.allowDisarmSend, false);
+  assert.equal(sentControl.length, 0, "silent expiry must emit zero commands");
+
+  // At +650 ms TCP burst drains [idle, idle, active]; command ticks MUST NOT emit enable:false!
+  nowMs = tEnable3 + 650;
+  sendTelemetry(ws, "idle");
+  assert.equal(window.dog1.state.allowDisarmSend, false,
+    "CARBON-R24-1: burst pre-arm idle after silent expiry must not re-enable allowDisarmSend");
+  sendTelemetry(ws, "idle");
+  tickCommands(1);
+  assert.equal(sentControl.length, 0, "must not send enable:false between burst frames");
+  sendTelemetry(ws, "active");
+  tickCommands(2);
+  assert.equal(sentControl.length, 0,
+    `OPUS-R24-1 / CARBON-R24-1: late active after silent expiry sent enable:false: ${JSON.stringify(sentControl)}`);
+  assert.equal(window.dog1.state.allowDisarmSend, false);
+  assert.match(el("drive-readout").textContent, /^active.*Arm confirmed late \(link stall\): commands paused/);
+
+  // At +900 ms Teensy watchdog enters closed-loop Holding: notice persists and commands stay silent.
+  nowMs = tEnable3 + 900;
+  sendTelemetry(ws, "holding");
+  tickCommands(2);
+  assert.equal(sentControl.length, 0,
+    `OPUS-R24-1 / CARBON-R24-1: late holding after silent expiry sent enable:false: ${JSON.stringify(sentControl)}`);
+  assert.equal(window.dog1.state.allowDisarmSend, false);
+  assert.match(el("drive-readout").textContent, /^holding.*Arm confirmed late \(link stall\): robot Holding/);
+  assert.equal(el("arm").disabled, false);
+
+  // Clicking Arm resumes cleanly with enable:true + resume edge (ZERO enable:false) and clears notice.
+  el("arm").click();
+  assert.equal(window.dog1.state.armUnconfirmed, false);
+  assert.equal(window.dog1.state.armNotice, "");
+  tickCommands(5);
+  assert.ok(sentControl.length === 5 && sentControl.every((c) => c.enable === true),
+    `resume after late-stall Holding emitted enable:false: ${JSON.stringify(sentControl)}`);
+  assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true, false]);
+  sendTelemetry(ws, "active");
+
+  // Explicit Disarm still sends enable:false immediately.
+  sentControl.length = 0;
+  el("disarm").click();
+  assert.equal(sentControl.length, 1);
+  assert.equal(sentControl[0].enable, false);
+  sendTelemetry(ws, "idle");
+});
+
+test("OPUS-R24-2 / CARBON-R24-2: unfocused window (!document.hasFocus()) gates gamepad drive and Arm from initial load until focus + release", () => {
+  nowMs = 60000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  const mkPad = (axes, pressedBtns) => ({
+    index: 0,
+    id: "pad-unfocused",
+    connected: true,
+    axes,
+    buttons: pressedBtns.map((p) => ({ pressed: p })),
+  });
+  let currentPads = [mkPad([0, -1, 0, 0], [true, false, false, false])];
+  globalThis.navigator.getGamepads = () => currentPads;
+
+  // (a) Live !document.hasFocus() with windowBlurred === false and hidden === false:
+  // drive returns 0, gamepad A cannot arm, and padKey stays null until focus returns.
+  fakeDoc.hasFocus = () => false;
+  try {
+    assert.equal(window.dog1.state.windowBlurred, false);
+    assert.equal(fakeDoc.hidden, false);
+    assert.deepEqual(window.dog1.drive(), { vx: 0, vy: 0, wz: 0, active: false },
+      "OPUS-R24-2 / CARBON-R24-2: !document.hasFocus() must zero currentDrive()");
+    for (let i = 0; i < 4; i += 1) {
+      pollPad();
+      tickCommands(1);
+      assert.equal(window.dog1.arm.state, "off",
+        "OPUS-R24-2 / CARBON-R24-2: gamepad A while !document.hasFocus() must not arm");
+      assert.equal(window.dog1.state.padKey, null);
+      assert.equal(window.dog1.state.pad.vx, 0);
+    }
+
+    // Focus returns with A STILL held -> latches without arming; requires release before fresh press arms.
+    currentPads = [mkPad([0, 0, 0, 0], [true, false, false, false])];
+    fakeDoc.hasFocus = () => true;
+    globalThis.window.dispatchEvent(new Event("focus"));
+    pollPad();
+    assert.equal(window.dog1.state.padKey, "0:pad-unfocused");
+    assert.equal(window.dog1.arm.state, "off", "held A on focus gain must latch, not arm");
+    currentPads = [mkPad([0, 0, 0, 0], [false, false, false, false])];
+    pollPad();
+    currentPads = [mkPad([0, 0, 0, 0], [true, false, false, false])];
+    pollPad();
+    assert.equal(window.dog1.arm.state, "arming", "fresh A press after focus + release must arm");
+  } finally {
+    fakeDoc.hasFocus = () => true;
+    globalThis.window.dispatchEvent(new Event("focus"));
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+    currentPads = [];
+    globalThis.navigator.getGamepads = () => [];
+    pollPad();
+  }
+
+  // (b) Initial load with document.hasFocus() === false (isolated fresh ESM load):
+  // state.windowBlurred must be seeded true on startup, drive must be 0, and gamepad A blocked
+  // until focus event + hasFocus() === true (with release-before-press latching).
+  const probe = `
+    import assert from "node:assert/strict";
+    import { readFileSync } from "node:fs";
+    const LIMITS = JSON.parse(readFileSync(new URL("./app/src/limits.json", "file://" + process.cwd() + "/"), "utf8"));
+    const els = new Map();
+    class N extends EventTarget {
+      constructor(t = "DIV", id = "") {
+        super(); this.tagName = t.toUpperCase(); this.type = ""; this._id = "";
+        this.value = ""; this.textContent = ""; this.className = ""; this.disabled = false;
+        this.children = []; if (id) this.id = id;
+      }
+      get id() { return this._id; }
+      set id(v) { this._id = String(v); if (this._id) els.set(this._id, this); }
+      append(...ns) { for (const n of ns) { this.children.push(n); if (n instanceof N && n.id) els.set(n.id, n); } }
+      replaceChildren(...ns) { this.children = []; this.append(...ns); }
+      setAttribute() {}
+      blur() {}
+    }
+    for (const [id, tag] of [["robot-url","input"],["connect","button"],["link-status","span"],["video","canvas"],
+      ["video-status","div"],["arm","button"],["disarm","button"],["clear-fault","button"],["gait","select"],
+      ["speed","input"],["speed-value","span"],["drive-readout","div"],["telemetry","div"],["joints","div"]]) {
+      const n = new N(tag, id);
+      if (id === "speed") { n.type = "range"; n.value = "0.6"; }
+      if (id === "gait") n.value = "stand";
+      if (id === "video") n.getContext = () => ({ clearRect() {}, drawImage() {} });
+    }
+    let focused = false;
+    const doc = new EventTarget();
+    doc.hidden = false;
+    doc.hasFocus = () => focused;
+    doc.body = new N("BODY"); doc.documentElement = new N("HTML"); doc.activeElement = doc.body;
+    doc.getElementById = (id) => els.get(id) ?? null;
+    doc.createElement = (tag) => new N(tag);
+    const sockets = [];
+    class WS extends EventTarget {
+      static OPEN = 1;
+      constructor(u) { super(); this.url = u; this.readyState = 0; sockets.push(this); }
+      close() { this.readyState = 3; }
+      send() {}
+    }
+    let padRaf = null;
+    const pad = { index: 0, id: "init-pad", connected: true, axes: [0, -1, 0, 0], buttons: [{ pressed: true }, { pressed: false }, { pressed: false }, { pressed: false }] };
+    globalThis.window = new EventTarget();
+    globalThis.document = doc;
+    globalThis.location = { href: "http://127.0.0.1:8080/", hostname: "127.0.0.1" };
+    globalThis.history = { replaceState() {} };
+    Object.defineProperty(globalThis, "navigator", { configurable: true, writable: true, value: { getGamepads: () => [pad] } });
+    globalThis.fetch = async () => ({ json: async () => LIMITS });
+    globalThis.WebSocket = WS;
+    globalThis.Node = N;
+    globalThis.requestAnimationFrame = (fn) => { padRaf = fn; return 1; };
+    globalThis.setInterval = () => 1;
+    globalThis.clearInterval = () => {};
+    await import("./app/src/main.js");
+    await new Promise((r) => setTimeout(r, 15));
+    const ws = sockets.find((s) => s.url.includes("/control"));
+    ws.readyState = WS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim" }) }));
+    ws.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "telemetry", mode: "idle", fault: "none", fault_node: 0, battery_low: false, obstacle_stop: false, contact: { FL: true, FR: true, BL: true, BR: true }, imu_ok: true, roll: 0, pitch: 0, range_mm: 800, self_test_ok: true, joints: new Array(12).fill(0) }) }));
+    assert.equal(window.dog1.state.windowBlurred, true, "windowBlurred must seed true when !document.hasFocus() at load");
+    assert.equal(window.dog1.drive().vx, 0, "drive().vx must be 0 when loaded unfocused");
+    pad.axes = [0, 0, 0, 0];
+    for (let i = 0; i < 3; i += 1) { const f = padRaf; padRaf = null; f(); }
+    assert.equal(window.dog1.arm.state, "off", "gamepad A must not arm on unfocused initial load");
+    assert.equal(window.dog1.state.padKey, null);
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    assert.equal(window.dog1.state.windowBlurred, false);
+    { const f = padRaf; padRaf = null; f(); }
+    assert.equal(window.dog1.arm.state, "off", "held A on focus gain must latch, not arm");
+    pad.buttons[0].pressed = false;
+    { const f = padRaf; padRaf = null; f(); }
+    pad.buttons[0].pressed = true;
+    { const f = padRaf; padRaf = null; f(); }
+    assert.equal(window.dog1.arm.state, "arming", "fresh A press after focus + release must arm");
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", probe], {
+    cwd: new URL("../..", import.meta.url),
+    stdio: "pipe",
+  });
+});
+
+test("CARBON-R24-3: armIfNeutral() ignores frozen pre-blur gamepad snapshot while unfocused and does not corrupt state.pad or #drive-readout", () => {
+  nowMs = 64000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle");
+  const frozenPad = {
+    index: 0,
+    id: "pad-frozen",
+    connected: true,
+    axes: [0, -1, 0, 0],
+    buttons: Array.from({ length: 4 }, () => ({ pressed: false })),
+  };
+  globalThis.navigator.getGamepads = () => [frozenPad];
+  try {
+    // 1. Drive forward while focused so state.pad.active === true and lastCommand has vx > 0.
+    pollPad();
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "off", "focused deflected stick must still block Arm");
+    frozenPad.axes = [0, 0, 0, 0];
+    pollPad();
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active");
+    frozenPad.axes = [0, -1, 0, 0];
+    pollPad();
+    tickCommands(1);
+    assert.equal(window.dog1.state.pad.active, true);
+    assert.ok(window.dog1.state.pad.vx > 0);
+
+    // 2. Blur window while Chromium freezes navigator.getGamepads() at axes = [0, -1, 0, 0].
+    globalThis.window.dispatchEvent(new Event("blur"));
+    assert.equal(window.dog1.state.windowBlurred, true);
+    assert.equal(window.dog1.state.pad.active, false);
+    assert.equal(window.dog1.state.pad.vx, 0);
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+
+    // 3. Clicking #arm while blurred must NOT call readPad() or corrupt state.pad / #drive-readout!
+    el("arm").click();
+    assert.equal(window.dog1.state.pad.active, false,
+      "CARBON-R24-3: blurred #arm.click() corrupted state.pad.active from frozen stick");
+    assert.equal(window.dog1.state.pad.vx, 0,
+      "CARBON-R24-3: blurred #arm.click() corrupted state.pad.vx from frozen stick");
+    assert.equal(window.dog1.state.padKey, null,
+      "CARBON-R24-3: blurred #arm.click() mutated state.padKey");
+    assert.doesNotMatch(el("drive-readout").textContent, /\(gamepad\)/,
+      `CARBON-R24-3: #drive-readout corrupted with (gamepad): ${el("drive-readout").textContent}`);
+    assert.equal(window.dog1.arm.state, "arming",
+      "CARBON-R24-3: frozen pre-blur stick must not block explicit #arm.click()");
+
+    // 4. Same check via !document.hasFocus() with windowBlurred === false.
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+    globalThis.window.dispatchEvent(new Event("focus"));
+    fakeDoc.hasFocus = () => false;
+    el("arm").click();
+    assert.equal(window.dog1.state.pad.active, false);
+    assert.equal(window.dog1.state.pad.vx, 0);
+    assert.doesNotMatch(el("drive-readout").textContent, /\(gamepad\)/);
+    assert.equal(window.dog1.arm.state, "arming");
+  } finally {
+    fakeDoc.hasFocus = () => true;
+    globalThis.window.dispatchEvent(new Event("focus"));
+    el("disarm").click();
+    sendTelemetry(ws, "idle");
+    globalThis.navigator.getGamepads = () => [];
+    pollPad();
+  }
 });

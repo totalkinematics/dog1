@@ -1489,13 +1489,20 @@ losing the link stops the commands, so the robot holds (D22).
   the telemetry-lag window while telemetry still reports `Idle`; OPUS-R21-2); if
   the robot has not left `Idle` by `arm_confirm_ms` (500 ms =
   `COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS`, exported into
-  `app/src/limits.json`) after the first `enable: true` command — whether
-  `Idle` telemetry keeps arriving (`"Arm not confirmed: robot still Idle"`) OR
-  telemetry stops/goes stale during a Pi–Teensy UART outage (`"Arm not
-  confirmed: telemetry lost"`) — the app disarms locally on the command, UI,
-  and telemetry ticks so `enable: true` immediately stops streaming, and
-  re-enables **Arm** once fresh `Idle` telemetry is present (OPUS-R22-2,
-  NEON-R23-1, OPUS-R23-1, NEON-R24-1, CARBON-R23-1). Likewise, if telemetry
+  `app/src/limits.json`) after the first `enable: true` command — whether steady
+  non-burst `Idle` telemetry keeps arriving (`"Arm not confirmed: robot still
+  Idle"`, requiring spaced post-gap `Idle` frames after any downlink stall gap
+  `>= 40 ms` so queued pre-arm `Idle` frames ahead of `Active`/`Holding` in a
+  TCP burst do not false-trip) OR telemetry stops/goes stale during a Pi–Teensy
+  UART or downlink outage (`"Arm not confirmed: telemetry lost"`) — the app
+  aborts locally on the command, UI, and telemetry ticks without emitting
+  uncommanded `enable: false` keepalives (latching `armUnconfirmed` and keeping
+  `allowDisarmSend = false`), so `enable: true` stops streaming immediately while
+  a robot that actually armed behind a downlink stall is never commanded limp to
+  `Idle` and instead transitions cleanly to closed-loop `Holding` with a
+  persistent `"Arm confirmed late (link stall): ..."` notice until the operator
+  presses **Arm** (resume) or **Disarm** (OPUS-R22-2, NEON-R23-1, OPUS-R23-1,
+  NEON-R24-1, CARBON-R23-1, OPUS-R24-1, CARBON-R24-1). Likewise, if telemetry
   turns stale during the `"arming"` prelude before `enable: true` is emitted
   (or during `"resuming"`), the app aborts the pending rising edge cleanly
   without streaming `enable: true` or `resume: true` into a stale link (and
@@ -1532,11 +1539,14 @@ losing the link stops the commands, so the robot holds (D22).
   C30).
 - **Gamepad** (Gamepad API, standard mapping): left stick drives, right stick
   turns, and A/B/X/Y arm, disarm, stand and trot. The gamepad overrides the
-  keys while a stick is outside the 12% deadzone. Drive commands and gamepad
-  polling are gated off while the page is hidden or the window is blurred
-  (`document.hidden || windowBlurred`), zeroing drive and clearing `padKey` so a
-  frozen pre-blur stick snapshot never resumes driving and unfocused button
-  presses cannot arm (NEON-R23-2). Buttons latch on initial connect, reconnect
+  keys while a stick is outside the 12% deadzone. Drive commands, gamepad
+  polling, and `armIfNeutral()` stick checks are gated off whenever the page is
+  unfocused (`document.hidden || windowBlurred || !document.hasFocus()`, with
+  `windowBlurred` seeded from `!document.hasFocus()` on startup and `wireInput()`),
+  zeroing drive and clearing `padKey` so a frozen pre-blur stick snapshot never
+  resumes driving or corrupts `state.pad` on blurred `#arm` clicks, and unfocused
+  button presses cannot arm even when the page loads unfocused (NEON-R23-2,
+  OPUS-R24-2, CARBON-R24-2, CARBON-R24-3). Buttons latch on initial connect, reconnect
   after a dropout (`gamepaddisconnected` / `gamepadconnected`), pad switch, tab
   return (`visibilitychange`), window blur/focus, or link reconnect so a button
   held across a dropout or focus change requires release-before-press and never

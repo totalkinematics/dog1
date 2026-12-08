@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from cad import parameters as P
 from conftest import PY, ROOT, free_port, run, stop, tail, wait_port
 
 NODE = shutil.which("node")
@@ -69,6 +70,8 @@ def app_url():
 def test_app_limits_current():
     r = run([PY, "app/gen_limits.py", "--check"], timeout=60)
     assert r.returncode == 0, tail(r)
+    limits = json.loads((ROOT / "app" / "src" / "limits.json").read_text())
+    assert limits["arm_confirm_ms"] == P.COMMAND_TIMEOUT_MS + P.DRIVER_FEEDBACK_TIMEOUT_MS
 
 
 @pytest.mark.skipif(NODE is None, reason="Node 22+ not installed")
@@ -78,7 +81,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 38" in r.stdout, tail(r)
+    assert "# pass 41" in r.stdout, tail(r)
 
 
 class CDP:
@@ -388,7 +391,8 @@ def test_r23_real_browser_tab_return_gamepad_latch_and_gait_mouse_focus(sim_url,
 
 
 class _TcpLatencyProxy:
-    """Order-preserving bidirectional TCP latency proxy (one_way_s each way => 2 * one_way_s RTT)."""
+    """Order-preserving bidirectional TCP latency proxy (one_way_s each way => 2 * one_way_s RTT),
+    with an optional downlink-only hold window for testing post-stall TCP burst drains."""
 
     def __init__(self, target_host: str, target_port: int, one_way_s: float):
         self.target_host = target_host
@@ -399,8 +403,13 @@ class _TcpLatencyProxy:
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._stop_evt: asyncio.Event | None = None
+        self._downlink_release_at = 0.0
 
-    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def hold_downlink(self, duration_s: float) -> None:
+        """Hold upstream -> client bytes in order until duration_s from now."""
+        self._downlink_release_at = time.monotonic() + duration_s
+
+    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, hold_downlink: bool) -> None:
         q: asyncio.Queue[tuple[float, bytes | None]] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -420,8 +429,14 @@ class _TcpLatencyProxy:
             try:
                 while True:
                     due, data = await q.get()
-                    rem = due - loop.time()
-                    if rem > 0:
+                    while True:
+                        rem = due - loop.time()
+                        if hold_downlink:
+                            hold_rem = self._downlink_release_at - time.monotonic()
+                            if hold_rem > rem:
+                                rem = hold_rem
+                        if rem <= 0:
+                            break
                         await asyncio.sleep(rem)
                     if data is None:
                         break
@@ -452,8 +467,8 @@ class _TcpLatencyProxy:
                     pass
         try:
             await asyncio.gather(
-                self._pipe(c_reader, u_writer),
-                self._pipe(u_reader, c_writer),
+                self._pipe(c_reader, u_writer, hold_downlink=False),
+                self._pipe(u_reader, c_writer, hold_downlink=True),
                 return_exceptions=True,
             )
         finally:
@@ -638,3 +653,175 @@ def test_r24_blurred_window_gates_gamepad_drive_and_arm(sim_url, app_url, tmp_pa
             cdp.eval("Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => []})")
             cdp.eval("window.dispatchEvent(new Event('focus'))")
             cdp.eval("document.getElementById('disarm').click()")
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_r25_downlink_stall_during_arm_never_drops_robot_limp(sim_url, app_url, tmp_path):
+    """Council R25 (OPUS-R24-1 / CARBON-R24-1): a 750 ms downlink hold during Arm queues pre-arm
+    Idle frames ahead of Active frames in the TCP stream while SimServer arms on uplink. The app
+    must NEVER send an uncommanded enable:false to drop the energized robot limp to Idle, must keep
+    a persistent explanatory notice on #drive-readout, and must let Arm resume cleanly without
+    dropping through Idle."""
+    from websockets.sync.client import connect as ws_connect
+
+    parsed = urlparse(sim_url)
+    stop_watch = threading.Event()
+    mode_transitions: list[str] = []
+    watch_ready = threading.Event()
+    watch_err: list[BaseException] = []
+
+    def _watch_sim():
+        try:
+            with ws_connect(f"{sim_url}/control", max_size=None) as ws:
+                hello = json.loads(ws.recv(timeout=5))
+                assert hello["type"] == "hello" and hello["driver"] is False, hello
+                watch_ready.set()
+                while not stop_watch.is_set():
+                    try:
+                        msg = json.loads(ws.recv(timeout=0.1))
+                    except TimeoutError:
+                        continue
+                    if msg.get("type") == "telemetry":
+                        m = msg["mode"]
+                        if not mode_transitions or mode_transitions[-1] != m:
+                            mode_transitions.append(m)
+        except BaseException as exc:
+            watch_err.append(exc)
+            watch_ready.set()
+
+    with _TcpLatencyProxy(parsed.hostname or "127.0.0.1", parsed.port, one_way_s=0.005) as proxy:
+        proxy_url = f"ws://127.0.0.1:{proxy.port}"
+        with _chrome_page(tmp_path) as cdp:
+            cdp.call("Page.navigate", url=f"{app_url}/?robot={proxy_url}")
+            cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+            cdp.until(
+                "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+                " && window.dog1.state.telemetryCount >= 3 && window.dog1.state.telemetry.mode === 'idle'",
+                20,
+                "connected as driver through proxy",
+            )
+            watcher = threading.Thread(target=_watch_sim, daemon=True)
+            watcher.start()
+            assert watch_ready.wait(timeout=5.0), "ground-truth viewer did not connect"
+            assert not watch_err, watch_err
+            try:
+                # Start a 750 ms downlink-only stall right as the operator clicks Arm.
+                proxy.hold_downlink(0.75)
+                cdp.eval("document.getElementById('arm').click()")
+                # Wait for downlink release + > COMMAND_TIMEOUT_MS so SimServer settles and browser ticks run.
+                time.sleep(1.35)
+                snap = cdp.eval("""({
+                  arm: window.dog1.arm.state,
+                  mode: window.dog1.state.telemetry && window.dog1.state.telemetry.mode,
+                  allowDisarmSend: window.dog1.state.allowDisarmSend,
+                  armUnconfirmed: window.dog1.state.armUnconfirmed,
+                  notice: window.dog1.state.armNotice,
+                  readout: document.getElementById('drive-readout').textContent,
+                  armDisabled: document.getElementById('arm').disabled,
+                })""")
+                assert not watch_err, watch_err
+                assert "active" in mode_transitions, f"robot never energized during uplink: {mode_transitions}"
+                first_active = mode_transitions.index("active")
+                post_active = mode_transitions[first_active:]
+                assert "idle" not in post_active, (
+                    f"ENERGISED-THEN-IDLE collapse during downlink stall: modes={mode_transitions}, snap={snap}"
+                )
+                assert snap["mode"] in ("holding", "active"), f"unexpected final mode: {snap}"
+                if snap["arm"] == "off":
+                    assert snap["allowDisarmSend"] is False, snap
+                    assert "Arm confirmed late (link stall)" in snap["notice"], snap
+                    assert "Arm confirmed late (link stall)" in snap["readout"], snap
+                    assert snap["armDisabled"] is False, snap
+                    # Resume cleanly with Arm without dropping through limp Idle.
+                    cdp.eval("document.getElementById('arm').click()")
+                    cdp.until("window.dog1.state.telemetry.mode === 'active' && window.dog1.arm.state === 'on'",
+                              5, "resumed to active after late-stall Holding")
+                    assert "idle" not in mode_transitions[first_active:], (
+                        f"resume dropped through limp Idle: {mode_transitions}"
+                    )
+                    assert cdp.eval("window.dog1.state.armNotice") == ""
+                else:
+                    assert snap["arm"] == "on" and snap["mode"] == "active", snap
+                    assert snap["notice"] == "", snap
+            finally:
+                stop_watch.set()
+                watcher.join(timeout=5.0)
+                cdp.eval("document.getElementById('disarm').click()")
+                cdp.until("window.dog1.state.telemetry.mode === 'idle'", 5, "idle after explicit disarm")
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_r25_unfocused_initial_load_gates_gamepad_drive_and_arm(sim_url, app_url, tmp_path):
+    """Council R25 (OPUS-R24-2 / CARBON-R24-2): when the app loads in a visible unfocused window
+    (another browser window activated first so document.hidden === false && document.hasFocus() === false),
+    gamepad sticks must produce vx === 0 and gamepad A must not arm until the window gains focus
+    and A is released before a fresh press."""
+    with _chrome_page(tmp_path) as cdp:
+        other = cdp.call("Target.createTarget", url="about:blank", newWindow=True)["targetId"]
+        try:
+            cdp.call("Target.activateTarget", targetId=other)
+            cdp.call("Page.navigate", url=f"{app_url}/?robot={sim_url}")
+            cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start")
+            cdp.until(
+                "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+                " && !!window.dog1.state.telemetry && window.dog1.state.telemetry.mode === 'idle'",
+                15,
+                "connected as driver with idle telemetry",
+            )
+            init_snap = cdp.eval("""({
+              hidden: document.hidden,
+              hasFocus: document.hasFocus(),
+              blurred: window.dog1.state.windowBlurred,
+            })""")
+            assert init_snap["hidden"] is False, init_snap
+            assert init_snap["hasFocus"] is False, init_snap
+            assert init_snap["blurred"] is True, init_snap
+
+            cdp.eval("""(() => {
+              window.__rafCount = 0;
+              const bump = () => { window.__rafCount += 1; requestAnimationFrame(bump); };
+              requestAnimationFrame(bump);
+              window.__pad = {index: 0, id: 'pad-init-unfocused', connected: true, axes: [0, -1, 0, 0],
+                buttons: [{pressed: true}, {pressed: false}, {pressed: false}, {pressed: false}]};
+              Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => [window.__pad]});
+            })()""")
+            raf_before = cdp.eval("window.__rafCount")
+            time.sleep(0.25)
+            unfocused_snap = cdp.eval("""({
+              raf: window.__rafCount,
+              hasFocus: document.hasFocus(),
+              blurred: window.dog1.state.windowBlurred,
+              padKey: window.dog1.state.padKey,
+              driveVx: window.dog1.drive().vx,
+              padVx: window.dog1.state.pad.vx,
+              arm: window.dog1.arm.state,
+              mode: window.dog1.state.telemetry.mode,
+            })""")
+            assert unfocused_snap["raf"] > raf_before, unfocused_snap
+            assert unfocused_snap["hasFocus"] is False, unfocused_snap
+            assert unfocused_snap["blurred"] is True, unfocused_snap
+            assert unfocused_snap["padKey"] is None, unfocused_snap
+            assert unfocused_snap["driveVx"] == 0, unfocused_snap
+            assert unfocused_snap["padVx"] == 0, unfocused_snap
+            assert unfocused_snap["arm"] == "off", unfocused_snap
+            assert unfocused_snap["mode"] == "idle", unfocused_snap
+
+            # Neutralize stick, keep A held, and focus the app window -> must latch held A without arming.
+            cdp.eval("window.__pad.axes = [0, 0, 0, 0]")
+            cdp.call("Page.bringToFront")
+            cdp.until("document.hasFocus() === true && window.dog1.state.windowBlurred === false", 5, "window focused")
+            cdp.until("window.dog1.state.padKey === '0:pad-init-unfocused'", 5, "pad latched on focus")
+            time.sleep(0.15)
+            assert cdp.eval("window.dog1.arm.state") == "off", "held A armed on initial focus gain"
+            assert cdp.eval("window.dog1.state.telemetry.mode") == "idle"
+
+            # Release A, then press A -> arms cleanly!
+            cdp.eval("window.__pad.buttons[0].pressed = false")
+            cdp.until("window.dog1.state.padPrev[0] === false", 5, "A release observed")
+            cdp.eval("window.__pad.buttons[0].pressed = true")
+            cdp.until("window.dog1.arm.state !== 'off' && window.dog1.state.telemetry.mode === 'active'",
+                      5, "fresh A press after focus + release arms")
+        finally:
+            cdp.eval("Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => []})")
+            cdp.eval("document.getElementById('disarm').click()")
+            cdp.call("Target.closeTarget", targetId=other)

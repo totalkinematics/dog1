@@ -10,7 +10,8 @@ import { RobotLink } from "./robot.js";
 const $ = (id) => document.getElementById(id);
 const CLEAR_FAULT_CYCLES = 5;
 const TELEMETRY_STALE_MS = 500;
-const DEFAULT_ARM_CONFIRM_MS = 500;
+const TELEMETRY_BURST_GAP_MS = 40;  // >= 2 telemetry periods (50 Hz): treat post-gap frames as a burst (OPUS-R24-1, CARBON-R24-1)
+const ARM_CONFIRM_STEADY_MS = 15;   // require steady post-stall Idle spacing before expiring armConfirm on Idle
 const ARMABLE_MODES = new Set(["idle", "holding", "active"]);
 const DISARMED_MODES = new Set(["idle", "fault"]);
 const NO_DRIVE = { vx: 0, vy: 0, wz: 0, active: false };
@@ -36,7 +37,7 @@ const state = {
   pad: { vx: 0, vy: 0, wz: 0, active: false },
   padKey: null,
   padPrev: [],
-  windowBlurred: false,
+  windowBlurred: typeof document.hasFocus === "function" ? !document.hasFocus() : false,
   joints: new Array(12).fill(0),
   sentJoints: new Array(12).fill(0),
   blocked: [false, false, false, false],
@@ -44,7 +45,8 @@ const state = {
   clearFault: 0,
   allowDisarmSend: false,  // stays false on connect until telemetry shows idle/fault or operator Disarms (NEON-R5-1)
   localDisarmPending: false,  // disarmNow() already reset armed edits while awaiting idle telemetry (CARBON-R15-1)
-  armConfirm: null,  // { sinceCount, sinceAt } set on first enable:true from Idle to bound idempotent lag window (OPUS-R22-2)
+  armConfirm: null,  // { sinceAt, burstUntilAt } set on first enable:true from Idle to bound idempotent lag window (OPUS-R22-2)
+  armUnconfirmed: false,  // latched on unconfirmed Arm timeout; blocks uncommanded enable:false across post-stall bursts (OPUS-R24-1, CARBON-R24-1)
   armNotice: "",
   token: "",  // the Pi's access token, from ?token= (D41)
   lastCommand: null,
@@ -71,8 +73,16 @@ function readPad() {
   return { gp, key };
 }
 
+function pageUnfocused() {
+  return Boolean(
+    document.hidden ||
+    state.windowBlurred ||
+    (typeof document.hasFocus === "function" && !document.hasFocus()),
+  );
+}
+
 function currentDrive() {
-  if (document.hidden || state.windowBlurred) {
+  if (pageUnfocused()) {
     state.pad = { ...NO_DRIVE };
     state.padKey = null;
     return { ...NO_DRIVE };
@@ -81,13 +91,12 @@ function currentDrive() {
   return state.pad.active ? state.pad : driveFromKeys(state.keys, state.limits, state.speedFrac);
 }
 
-function armConfirmMs() {
-  return state.limits?.arm_confirm_ms ?? DEFAULT_ARM_CONFIRM_MS;
-}
-
 // Bound Arm idempotency to arm_confirm_ms across BOTH live Idle telemetry AND complete
 // Pi-Teensy telemetry/UART outages, and abort an in-flight arm/resume prelude before emitting
-// a rising edge into a stale link (OPUS-R22-2, NEON-R23-1, OPUS-R23-1, NEON-R24-1, CARBON-R23-1).
+// a rising edge into a stale link (OPUS-R22-2, NEON-R23-1, OPUS-R23-1, NEON-R24-1, CARBON-R23-1,
+// OPUS-R24-1, CARBON-R24-1). Never emit an uncommanded enable:false on timeout: clear
+// allowDisarmSend so a robot that armed behind a downlink stall transitions cleanly to closed-loop
+// Holding instead of dropping limp to Idle.
 function expireUnconfirmedArm(now = performance.now()) {
   const fresh = telemetryFresh(now);
   if (!fresh) {
@@ -97,6 +106,7 @@ function expireUnconfirmedArm(now = performance.now()) {
     if (idlePrelude) {
       arm.disarm();
       state.armConfirm = null;
+      state.allowDisarmSend = false;
       state.armNotice = "Arm not confirmed: telemetry lost";
       updateActionButtons();
       renderDriveReadout();
@@ -115,15 +125,17 @@ function expireUnconfirmedArm(now = performance.now()) {
     }
   }
   if (arm.state === "on" && state.armConfirm) {
-    const confirmMs = armConfirmMs();
+    const confirmMs = state.limits.arm_confirm_ms;
     const idleExpired =
       state.telemetry?.mode === "idle" &&
-      state.telemetryCount - state.armConfirm.sinceCount >= 1 &&
-      state.telemetryAt - state.armConfirm.sinceAt >= confirmMs;
+      state.telemetryAt - state.armConfirm.sinceAt >= confirmMs &&
+      state.telemetryAt >= state.armConfirm.burstUntilAt;
     const silentExpired = !fresh && now - state.armConfirm.sinceAt >= confirmMs;
     if (idleExpired || silentExpired) {
       arm.disarm();
       state.armConfirm = null;
+      state.armUnconfirmed = true;
+      state.allowDisarmSend = false;
       state.armNotice = silentExpired
         ? "Arm not confirmed: telemetry lost"
         : "Arm not confirmed: robot still Idle";
@@ -137,8 +149,9 @@ function expireUnconfirmedArm(now = performance.now()) {
 
 function currentCommand(driver = Boolean(state.link?.driver)) {
   const now = performance.now();
-  // Never emit an uncommanded enable=false keepalive while waiting for first telemetry or
-  // newly connected to a standing robot in Holding (NEON-R5-1).
+  // Never emit an uncommanded enable=false keepalive while waiting for first telemetry,
+  // newly connected to a standing robot in Holding, or after an unconfirmed Arm timeout
+  // (NEON-R5-1, OPUS-R24-1, CARBON-R24-1).
   if (arm.state === "off" && state.clearFault === 0 && !state.allowDisarmSend) return null;
   // Check driver status before stepping arm/clearFault or overwriting state.lastCommand so
   // a non-driver viewer can only emit a plain stop and never mutates local state (CARBON-R15-2).
@@ -149,7 +162,7 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   const wasEnable = Boolean(state.lastCommand?.enable);
   const { enable, resume } = arm.step();
   if (enable && !wasEnable && !state.armConfirm && arm.state === "on" && state.telemetry?.mode === "idle") {
-    state.armConfirm = { sinceCount: state.telemetryCount, sinceAt: now };
+    state.armConfirm = { sinceAt: now, burstUntilAt: 0 };
     state.armNotice = "";
   }
   const cmd = buildCommand(state.limits, {
@@ -176,6 +189,7 @@ function connect() {
   state.allowDisarmSend = false;
   state.localDisarmPending = false;
   state.armConfirm = null;
+  state.armUnconfirmed = false;
   state.armNotice = "";
   // Nothing from the last link carries over: old readings, video frames, last command, held keys, pending fault clears, or joint mode.
   state.hello = null;
@@ -213,6 +227,7 @@ function connect() {
     if (e.detail.driver !== true) {
       arm.disarm();  // another client took over with a stop
       state.armConfirm = null;
+      state.armUnconfirmed = false;
       state.armNotice = "";
       state.clearFault = 0;
     }
@@ -224,13 +239,23 @@ function connect() {
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
     const prevMode = state.telemetry?.mode;
+    const hadTelemetry = Boolean(state.telemetry);
+    const prevTelemetryAt = state.telemetryAt;
     const wasLocalDisarmPending = state.localDisarmPending;
+    const now = performance.now();
+    const telemetryGap = hadTelemetry ? now - prevTelemetryAt : 0;
     state.telemetry = e.detail;
-    state.telemetryAt = performance.now();
+    state.telemetryAt = now;
     state.telemetryCount += 1;
-    // Only enable automatic disarmed keepalives once telemetry confirms the robot is not standing in Holding (NEON-R5-1).
+    const leftArmed = Boolean(prevMode && !DISARMED_MODES.has(prevMode) && DISARMED_MODES.has(e.detail.mode));
+    if (e.detail.mode === "fault" || leftArmed) {
+      state.armUnconfirmed = false;
+    }
+    // Only enable automatic disarmed keepalives once telemetry confirms the robot is not standing in
+    // Holding and we are not guarding against a post-stall burst after an unconfirmed Arm timeout
+    // (NEON-R5-1, OPUS-R24-1, CARBON-R24-1).
     if (DISARMED_MODES.has(e.detail.mode)) {
-      state.allowDisarmSend = true;
+      if (!state.armUnconfirmed) state.allowDisarmSend = true;
       state.localDisarmPending = false;
     }
     // Fault e-stops the robot: sync local arm state to disarmed (keeping clearFault intact) so
@@ -239,17 +264,31 @@ function connect() {
     else state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
     if (e.detail.mode !== "idle") {
       state.armConfirm = null;
-      state.armNotice = "";
+      if (state.armUnconfirmed && arm.state === "off" && (e.detail.mode === "active" || e.detail.mode === "holding")) {
+        // Late confirmation after a link stall / armConfirm timeout: keep allowDisarmSend false
+        // (never send enable:false to drop a standing robot limp) and keep an explicit notice
+        // instead of erasing it (OPUS-R24-1, CARBON-R24-1).
+        state.armNotice = e.detail.mode === "holding"
+          ? "Arm confirmed late (link stall): robot Holding; press Arm to resume or Disarm"
+          : "Arm confirmed late (link stall): commands paused; press Arm to resume or Disarm";
+      } else {
+        state.armNotice = "";
+      }
+    } else if (arm.state === "on" && state.armConfirm && telemetryGap >= TELEMETRY_BURST_GAP_MS) {
+      // Pre-arm Idle frames queued behind a downlink stall drain in a single TCP burst ahead of
+      // Active/Holding. Require steady post-stall Idle frames spaced >= ARM_CONFIRM_STEADY_MS
+      // apart before expiring armConfirm on Idle (OPUS-R24-1, CARBON-R24-1).
+      state.armConfirm.burstUntilAt = Math.max(state.armConfirm.burstUntilAt, now + ARM_CONFIRM_STEADY_MS);
     }
     // Leaving armed control (active|holding -> idle|fault) disarms local state (covering unexpected
     // Teensy reset/brownout, MAJOR-3) and resets armed slider edits unless disarmNow() already did so
     // (preserving post-Disarm edits until idle arrives, CARBON-R15-1). Preserve idle -> fault and
     // fault -> idle so intentional disarmed pre-arm edits survive per D32 (OPUS-R15-6). Never clear
     // state.blocked blindly: syncJointsFromTelemetry() derives blocked[l] via checkLeg(l) (NEON-R15-2).
-    const leftArmed = Boolean(prevMode && !DISARMED_MODES.has(prevMode) && DISARMED_MODES.has(e.detail.mode));
     if (leftArmed) {
       arm.disarm();
       state.armConfirm = null;
+      state.armNotice = "";
       if (!wasLocalDisarmPending) resetArmedJointEdits();
     }
     expireUnconfirmedArm(state.telemetryAt);
@@ -263,6 +302,7 @@ function connect() {
     if (!e.detail.control || !e.detail.driver) {
       arm.disarm();  // a dropped link never re-enables on its own
       state.armConfirm = null;
+      state.armUnconfirmed = false;
       state.armNotice = "";
       state.clearFault = 0;
     }
@@ -579,6 +619,7 @@ function typingIn(target) {
 // Every stop: disarm, drop held drive inputs and any stale fault-clear request, resync armed sliders, and send enable off now.
 function disarmNow() {
   state.allowDisarmSend = true;
+  state.armUnconfirmed = false;
   arm.disarm();
   state.armConfirm = null;
   state.armNotice = "";
@@ -607,9 +648,15 @@ function nothingFocused(target) {
 // or fault), and drive input is neutral (M25, Audit 2026-12-07, NEON-R6-2, CARBON-R6-2).
 function armIfNeutral() {
   if (!canArm()) return;
-  readPad();
+  if (pageUnfocused()) {
+    state.pad = { ...NO_DRIVE };
+    state.padKey = null;
+  } else {
+    readPad();
+  }
   if (state.keys.size === 0 && !state.pad.active) {
     state.armConfirm = null;
+    state.armUnconfirmed = false;
     state.armNotice = "";
     arm.arm(state.telemetry.mode);
     updateActionButtons();
@@ -627,6 +674,7 @@ function dropDrive() {
 }
 
 function wireInput() {
+  state.windowBlurred = typeof document.hasFocus === "function" ? !document.hasFocus() : false;
   window.addEventListener("keydown", (e) => {
     const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
     if (k === "escape") {  // the keyboard stop works from any focus and with any modifier (C30, Audit 2026-12-07)
@@ -703,7 +751,7 @@ function wireInput() {
 }
 
 function pollGamepad() {
-  const found = (document.hidden || state.windowBlurred) ? null : readPad();
+  const found = pageUnfocused() ? null : readPad();
   if (found) {
     const pressed = Array.from(found.gp.buttons ?? [], (b) => Boolean(b?.pressed));
     if (state.padKey !== found.key) {
@@ -738,7 +786,9 @@ function everySecond() {
 function renderDriveReadout() {
   const c = state.lastCommand;
   const armText = arm.state === "off"
-    ? (state.telemetry?.mode === "holding" && !state.allowDisarmSend ? "holding" : "disarmed")
+    ? (!state.allowDisarmSend && (state.telemetry?.mode === "holding" || state.telemetry?.mode === "active")
+      ? state.telemetry.mode
+      : "disarmed")
     : arm.state;
   const notice = state.armNotice ? ` — ${state.armNotice}` : "";
   $("drive-readout").textContent = c
