@@ -1083,21 +1083,28 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   wire-pop time inside `_flush()` (NEON-R28-1, CARBON-R28-1). Before the first valid
   `Telemetry` packet arrives on a fresh or reopened serial `fd` (`_ack_synced`),
   transmitted frames reuse a single non-zero pre-sync byte per channel (never
-  sending `seq == 0`, never binding a `client_seq`, and consuming at most 1 byte
-  in `_stale_*_acks` regardless of pre-sync duration), while the first telemetry
-  packet seeds the last-observed Teensy `cmd_ack`/`sync_ack` (`CARBON-R28-1`,
-  `NEON-R29-1`, `OPUS-R29-1`). `_reset_acks()` and Teensy-reboot `valid=False`
+  sending `seq == 0`, never binding a `client_seq`, advancing `seq`/`sync_seq`
+  past the pre-sync byte, and consuming at most 1 byte in `_stale_*_acks`
+  regardless of pre-sync duration), while the first telemetry packet seeds the
+  last-observed Teensy `cmd_ack`/`sync_ack` (`CARBON-R28-1`, `NEON-R29-1`,
+  `OPUS-R29-1`, `OPUS-R30-1`). `_reset_acks()` and Teensy-reboot `valid=False`
   handling keep Teensy's live last-observed ack byte protected (never TTL-expired
   while valid on Teensy), quarantine prior in-flight wire `seq` bytes with
-  monotonic send timestamps (`STALE_ACK_TTL_S = 2.0 s`), preserve any active
-  overflow sentinel as an untracked FIFO drain barrier in `_cmd_inflight` /
-  `_sync_inflight` across driver changes, disconnects, serial loss/reopen, and
-  Teensy reboots (scrubbing `client_seq` from unsent `self.tx` entries and
-  overflow barriers), and retire empty post-reset barriers once TTL pruning frees
-  bytes so permanent 255-byte deadlock is impossible while buffered pre-reboot or
+  monotonic send timestamps whose `STALE_ACK_TTL_S = 2.0 s` expiry is gated on
+  subsequent telemetry observation (`_last_tel_at >= ts + STALE_ACK_TTL_S`) so
+  unobserved sticky Teensy ack bytes can never expire during `> 2.0 s` telemetry
+  stalls (`NEON-R30-2`, `OPUS-R30-1`), preserve any active overflow sentinel as
+  an untracked FIFO drain barrier in `_cmd_inflight` / `_sync_inflight` across
+  driver changes, disconnects, serial loss/reopen, and Teensy reboots (dropping
+  unsent `FLAG_ENABLE` / `FLAG_RESUME` / `FLAG_CLEAR_FAULT` intents and
+  scrubbing `client_seq` from retained plain stops in `self.tx` and overflow
+  barriers, `NEON-R30-4`), and retire empty post-reset barriers once
+  observation-gated TTL pruning frees bytes (keeping the retired sentinel
+  quarantined until telemetry proves it cannot still be echoed) so permanent
+  255-byte deadlock is impossible while buffered pre-reboot, pre-sync, or
   pre-takeover wire frames can never alias new commands (`NEON-R27-3`,
   `CARBON-R27-3`, `OPUS-R27-2`, `NEON-R28-1`, `CARBON-R28-1`, `NEON-R29-1`,
-  `CARBON-R29-1`, `OPUS-R29-1`, `NEON-R29-2`). `_alloc_seq()` strictly never
+  `CARBON-R29-1`, `OPUS-R29-1`, `NEON-R29-2`, `NEON-R30-2`, `OPUS-R30-1`). `_alloc_seq()` strictly never
   transmits `0`, skips all stale/last acks and still-in-flight `u_seq`s, tracks
   the single free byte when the queue is empty (`stale_len == 254`,
   `CARBON-R29-1`), and under 254+ unacked-frame saturation transmits a single
@@ -1604,16 +1611,26 @@ losing the link stops the commands, so the robot holds (D22).
   CARBON-R28-3), keeps sending `enable: false` retries across lagging
   `Active`/`Holding` frames, appends `"Disarm not confirmed: robot still Active/Holding"`
   to `#drive-readout` while fresh telemetry is still powered (or `"Disarm not
-  confirmed: telemetry lost"` when stale, `OPUS-R29-3`), appends `"robot Holding:
-  press Arm to resume"` if fresh `Holding` arrives while `arm.state === "on"` with
-  no in-flight `armConfirm` (or `"robot state unknown: telemetry lost"` when stale,
-  `OPUS-R28-2`, `OPUS-R29-3`), surfaces explicit powered-hardware warnings on
-  WebSocket disconnect (`"link lost: last robot state Active/Holding (may still be
-  powered)"`) and viewer demotion (`"viewer only: robot Active/Holding"`,
-  `NEON-R29-3`), clears non-driver `localDisarmPending` on `hello(driver: false)`
-  or `Idle` telemetry (`NEON-R29-4`, `CARBON-R29-2`), and keeps **Arm** disabled
-  until causal `Idle` with `ack >= localDisarmSeq` (or `Fault`) confirms the
-  disarm took effect (`NEON-R27-2`, `CARBON-R27-1`, `OPUS-R27-1`).
+  confirmed: waiting for robot state"` while waiting for causal post-Disarm `Idle`,
+  or `"Disarm not confirmed: telemetry lost"` when stale, `OPUS-R29-3`,
+  `CARBON-R30-1`), appends `"robot Holding: press Arm to resume"` if fresh
+  `Holding` arrives while `arm.state === "on"` with no in-flight `armConfirm`
+  (prioritizing `"robot state unknown: telemetry lost"` over stale `Arm not
+  confirmed` / `press Arm` notices whenever telemetry goes stale and clearing
+  contradictory `robot still Idle/Holding` notices on powered telemetry,
+  `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`), tracks `unconfirmedPowerRisk` once
+  `enable: true` leaves onto the wire until causal `Idle`/`Fault` confirmation so
+  WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
+  Arm was not confirmed (robot may be powered)"`) and viewer demotion (`"viewer
+  only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
+  warnings even before the first `Active` frame returns (`NEON-R29-3`,
+  `CARBON-R30-1`), ignores unrelated `/video` socket `open`/`error`/`close`
+  status events while already a connected viewer so in-flight viewer Disarm
+  takeover latches survive until `hello(driver: true)` (`NEON-R30-1`), clears
+  non-driver `localDisarmPending` on `hello(driver: false)` or `Idle` telemetry
+  (`NEON-R29-4`, `CARBON-R29-2`), and keeps **Arm** disabled until causal `Idle`
+  with `ack >= localDisarmSeq` (or `Fault`) confirms the disarm took effect
+  (`NEON-R27-2`, `CARBON-R27-1`, `OPUS-R27-1`).
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection
   also disarms the app, so reconnecting never re-enables by itself; when
   reconnecting to a standing robot in `Holding`, the app suppresses automatic

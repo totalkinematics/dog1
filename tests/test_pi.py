@@ -2315,48 +2315,7 @@ def test_r30_pi_bridge_deadlock_free_seq_reboot_safety_mutant_kills_and_demoted_
         return u_seq
 
     def feed_tel(br: Bridge, valid_cmd: bool, cmd_ack: int, valid_sync: bool = False, sync_ack: int = 0) -> None:
-        now = br._clock()
-        if not br._ack_synced:
-            br._ack_synced = True
-            br._presync_cmd_seq = None
-            br._presync_sync_seq = None
-            (
-                br._last_uart_cmd_ack,
-                br._cmd_acked,
-                br._cmd_overflow_seq,
-                br._cmd_overflow_at,
-            ) = br._seed_first_telemetry(
-                valid_cmd, cmd_ack, br._cmd_inflight, br._cmd_sent_at, br._stale_cmd_acks,
-                br._cmd_overflow_seq, br._cmd_overflow_at, now,
-            )
-            (
-                br._last_uart_sync_ack,
-                br._sync_acked,
-                br._sync_overflow_seq,
-                br._sync_overflow_at,
-            ) = br._seed_first_telemetry(
-                valid_sync, sync_ack, br._sync_inflight, br._sync_sent_at, br._stale_sync_acks,
-                br._sync_overflow_seq, br._sync_overflow_at, now,
-            )
-        else:
-            (
-                br._last_uart_cmd_ack,
-                br._cmd_acked,
-                br._cmd_overflow_seq,
-                br._cmd_overflow_at,
-            ) = br._resolve_ack(
-                valid_cmd, cmd_ack, br._cmd_inflight, br._cmd_sent_at, br._last_uart_cmd_ack,
-                br._cmd_acked, br._stale_cmd_acks, br._cmd_overflow_seq, br._cmd_overflow_at,
-            )
-            (
-                br._last_uart_sync_ack,
-                br._sync_acked,
-                br._sync_overflow_seq,
-                br._sync_overflow_at,
-            ) = br._resolve_ack(
-                valid_sync, sync_ack, br._sync_inflight, br._sync_sent_at, br._last_uart_sync_ack,
-                br._sync_acked, br._stale_sync_acks, br._sync_overflow_seq, br._sync_overflow_at,
-            )
+        br._process_telemetry_acks(valid_cmd, cmd_ack, valid_sync, sync_ack)
 
     # --- (1) PROBE 1A / p1d_presync_deadlock: 300 pre-sync cmds + 300 syncs consume <= 1 stale byte ---
     now_box = [100.0]
@@ -2411,18 +2370,21 @@ def test_r30_pi_bridge_deadlock_free_seq_reboot_safety_mutant_kills_and_demoted_
         feed_tel(br2, True, uk_c, True, uk_s)
         assert br2._cmd_acked == k and br2._sync_acked == k
 
-    # --- (2b) Real-time 12.75 s one-way fault (20 Hz) -> saturation -> _reset_acks(): TTL prunes old stale
-    #          while retaining last_uart indefinitely -> Attempt 1 resolves IMMEDIATELY! ---
+    # --- (2b) Real-time 12.75 s one-way TX fault (20 Hz cmds while live Teensy telemetry keeps echoing 1)
+    #          -> saturation -> _reset_acks(): observation-gated TTL prunes old stale while retaining
+    #          last_uart indefinitely -> Attempt 1 resolves IMMEDIATELY! ---
     now_box = [300.0]
     br_ttl = Bridge(None, None, {}, clock=lambda: now_box[0])
     feed_tel(br_ttl, True, 1, True, 1)
     for k in range(1, 261):
         now_box[0] += 0.05  # 20 Hz -> 13.0 s total
         assert alloc_cmd(br_ttl, k) != 0
+        feed_tel(br_ttl, True, 1, True, 1)
     assert br_ttl._cmd_overflow_seq is not None
     now_box[0] += 0.05
     br_ttl._reset_acks()
-    # Bytes older than STALE_ACK_TTL_S were pruned, empty barrier retired, and last_uart=1 is STILL protected!
+    # Bytes older than STALE_ACK_TTL_S before observed telemetry were pruned, empty barrier retired,
+    # and last_uart=1 is STILL protected!
     assert br_ttl._cmd_overflow_seq is None
     assert br_ttl._last_uart_cmd_ack == 1
     assert len(br_ttl._stale_cmd_acks) < 50
@@ -2552,19 +2514,23 @@ def test_r30_pi_bridge_deadlock_free_seq_reboot_safety_mutant_kills_and_demoted_
                 assert json.loads(await asyncio.wait_for(c1.recv(), 2.0))["ack"] == 42
                 await asyncio.wait_for(c2.recv(), 2.0)
 
-                # S1 (Mi): backed-up tty holds old Driver A's command (seq=5001) across takeover by Driver B!
+                # S1 (Mi) + NEON-R30-4: backed-up tty holds old Driver A's enable:True (seq=5001) AND
+                # plain stop (seq=5000) across takeover by Driver B -> enable:True is DROPPED (NEON-R30-4)
+                # while retained plain stop is scrubbed of client_seq (kills Mutant Mi)!
                 br_e2e.tx_buf.extend(b"\xc0")
                 br_e2e._flush = lambda: None
+                await c1.send(json.dumps({"type": "command", "seq": 5000, "enable": False}))
                 await c1.send(json.dumps({"type": "command", "seq": 5001, "enable": True}))
                 await asyncio.sleep(0.03)
-                assert len(br_e2e.tx) == 1 and br_e2e.tx[0][1].client_seq == 5001
-                # c2 takes over with stop (flags=0 -> distinct from flags=1 so old frame remains in tx, scrubbed!)
+                assert len(br_e2e.tx) == 2 and br_e2e.tx[0][1].client_seq == 5000 and br_e2e.tx[1][1].client_seq == 5001
+                # c2 takes over with stop (flags=0): _reset_acks() drops c1's enable:True and scrubs c1's stop,
+                # then c2's stop collapses cleanly onto flags=0 with client_seq=1.
                 await c2.send(json.dumps({"type": "command", "seq": 1, "enable": False}))
                 assert json.loads(await asyncio.wait_for(c1.recv(), 2.0))["driver"] is False
                 assert json.loads(await asyncio.wait_for(c2.recv(), 2.0))["driver"] is True
                 c2_server_ws = br_e2e.driver
                 assert c2_server_ws is not None
-                assert br_e2e.tx[0][1].client_seq is None, "OPUS-R29-2 S1 (Mi): failed to scrub old driver client_seq"
+                assert len(br_e2e.tx) == 1 and br_e2e.tx[0][0] == 0 and br_e2e.tx[0][1].client_seq == 1
 
                 # CARBON-R29-2: demoted c1 presses Disarm inside DEMOTED_GRACE_S -> receives hello(driver:false)!
                 await c1.send(json.dumps({"type": "command", "enable": False}))
@@ -2572,23 +2538,45 @@ def test_r30_pi_bridge_deadlock_free_seq_reboot_safety_mutant_kills_and_demoted_
                 assert h_dem["type"] == "hello" and h_dem["driver"] is False and h_dem["has_driver"] is True
                 assert br_e2e.driver is c2_server_ws
 
-                # Drain tty -> Teensy applies scrubbed old c1 frame first -> c2 MUST see ack=None (NEVER 5001!)
+                # Drain tty -> ONLY c2's plain stop reaches wire (NEVER c1's dropped enable:True!)
                 br_e2e.tx_buf.clear()
                 br_e2e._flush = real_flush
                 br_e2e._flush()
                 await asyncio.sleep(0.03)
                 pkts_s1 = [Command.decode(p) for p in SlipDecoder().feed(drain(b_sock.fileno()))]
-                assert len(pkts_s1) == 2 and pkts_s1[0].flags == 1 and pkts_s1[1].flags == 0
+                assert len(pkts_s1) == 1 and pkts_s1[0].flags == 0
                 b_sock.send(Telemetry(2, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, pkts_s1[0].seq, 0).encode())
-                m_s1 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
-                await asyncio.wait_for(c1.recv(), 2.0)
-                assert m_s1["ack"] is None, f"OPUS-R29-2 S1 (Mi): old driver's scrubbed frame fabricated ack={m_s1['ack']}"
-
-                # Apply c2's stop -> confirms ack=1!
-                b_sock.send(Telemetry(3, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, pkts_s1[1].seq, 0).encode())
                 m_c2_ok = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
                 await asyncio.wait_for(c1.recv(), 2.0)
                 assert m_c2_ok["ack"] == 1
+
+                # Explicit Mutant-Mi kill: retained plain stop (flags=0, seq=5004) in self.tx across
+                # _reset_acks() followed by a distinct-flags command (flags=1, seq=2) keeps c1's stop
+                # ahead of c2's command with client_seq scrubbed to None so it NEVER fabricates 5004!
+                br_e2e.tx_buf.extend(b"\xc0")
+                br_e2e._flush = lambda: None
+                await c2.send(json.dumps({"type": "command", "seq": 5004, "enable": False}))
+                await asyncio.sleep(0.02)
+                br_e2e._reset_acks()
+                assert len(br_e2e.tx) == 1 and br_e2e.tx[0][1].client_seq is None, (
+                    "OPUS-R29-2 S1 (Mi): failed to scrub old driver client_seq on retained plain stop"
+                )
+                await c2.send(json.dumps({"type": "command", "seq": 2, "enable": True}))
+                await asyncio.sleep(0.02)
+                br_e2e.tx_buf.clear()
+                br_e2e._flush = real_flush
+                br_e2e._flush()
+                await asyncio.sleep(0.03)
+                pkts_mi = [Command.decode(p) for p in SlipDecoder().feed(drain(b_sock.fileno()))]
+                assert len(pkts_mi) == 2 and pkts_mi[0].flags == 0 and pkts_mi[1].flags == 1
+                b_sock.send(Telemetry(3, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, pkts_mi[0].seq, 0).encode())
+                m_mi = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                await asyncio.wait_for(c1.recv(), 2.0)
+                assert m_mi["ack"] is None, f"OPUS-R29-2 S1 (Mi): scrubbed stop fabricated ack={m_mi['ack']}"
+                b_sock.send(Telemetry(4, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, pkts_mi[1].seq, 0).encode())
+                m_mi2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                await asyncio.wait_for(c1.recv(), 2.0)
+                assert m_mi2["ack"] == 2
 
                 # OPUS-R29-1 Part B E2E: saturate window on c2 -> disconnect c2 -> new c3 recovers with 0 wire seq==0!
                 dec_e2e = SlipDecoder()
@@ -2627,3 +2615,307 @@ def test_r30_pi_bridge_deadlock_free_seq_reboot_safety_mutant_kills_and_demoted_
             b_sock.close()
 
     asyncio.run(body())
+
+
+def test_r31_pi_bridge_unobserved_sticky_ack_tx_scrub_and_causal_fuzz():
+    """Council R31 (NEON-R30-2, OPUS-R30-1, NEON-R30-4):
+    (1) OPUS-R30-1 Cases A, B (control), C (reopen mid-session), D (cmd channel) & NEON-R30-2 Repro A:
+        pre-sync allocation advances cur AND unobserved sticky bytes NEVER expire purely from
+        wall-clock STALE_ACK_TTL_S without subsequent telemetry observation — even across >2 s
+        telemetry stalls and full 260-frame post-stall bursts.
+    (2) NEON-R30-2 Repro B: retired post-reset overflow_seq NEVER expires unquarantined across
+        a >2 s telemetry stall (0 fabricated acks when stale overflow_seq echo arrives, clean recovery).
+    (3) NEON-R30-4: Bridge._reset_acks() drops all unsent FLAG_ENABLE / FLAG_RESUME / FLAG_CLEAR_FAULT
+        commands queued in self.tx while retaining only plain stop frames (flags == 0, client_seq=None).
+    (4) Deterministic-seed randomized causal-ack fuzzer covering both default and saturated profiles
+        plus >2 s telemetry stalls, reopens, and reboots: 0 seq==0, 0 fabricated acks, 0 deadlocks."""
+    import random
+
+    from dog1_pi.link import FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME
+    from dog1_pi.server import STALE_ACK_TTL_S, _QueuedCommand, _QueuedSync
+
+    def alloc_cmd(br: Bridge, client_seq: int | None) -> int:
+        (
+            u_seq,
+            br.seq,
+            br._cmd_overflow_seq,
+            br._cmd_overflow_at,
+            br._presync_cmd_seq,
+        ) = br._alloc_seq(
+            br.seq,
+            br._cmd_inflight,
+            br._cmd_sent_at,
+            br._stale_cmd_acks,
+            br._last_uart_cmd_ack,
+            br._cmd_overflow_seq,
+            br._cmd_overflow_at,
+            br._presync_cmd_seq,
+            client_seq,
+        )
+        return u_seq
+
+    def alloc_sync(br: Bridge, client_seq: int | None) -> int:
+        (
+            u_seq,
+            br.sync_seq,
+            br._sync_overflow_seq,
+            br._sync_overflow_at,
+            br._presync_sync_seq,
+        ) = br._alloc_seq(
+            br.sync_seq,
+            br._sync_inflight,
+            br._sync_sent_at,
+            br._stale_sync_acks,
+            br._last_uart_sync_ack,
+            br._sync_overflow_seq,
+            br._sync_overflow_at,
+            br._presync_sync_seq,
+            client_seq,
+        )
+        return u_seq
+
+    # --- (1) OPUS-R30-1 Cases A, B, C, D & NEON-R30-2 Repro A ---
+    # Case A (sync, fresh start) + Case D (cmd, fresh start) + 260-frame burst during >2 s stall:
+    now_box = [100.0]
+    br_ad = Bridge(None, None, {}, clock=lambda: now_box[0])
+    u_pre_c = alloc_cmd(br_ad, 7)
+    u_pre_s = alloc_sync(br_ad, 7)
+    assert u_pre_c == 1 and br_ad.seq == 2
+    assert u_pre_s == 1 and br_ad.sync_seq == 2
+    # Telemetry #1 predates Teensy applying pre-sync frames (ack_flags=0).
+    br_ad._process_telemetry_acks(False, 0, False, 0)
+    assert br_ad._ack_synced is True and br_ad._last_uart_cmd_ack is None and br_ad._last_uart_sync_ack is None
+    # Telemetry stalls > STALE_ACK_TTL_S (even 10 s!).
+    now_box[0] += STALE_ACK_TTL_S + 0.1
+    u_new_c = alloc_cmd(br_ad, 8)
+    u_new_s = alloc_sync(br_ad, 8)
+    assert u_new_c not in (0, u_pre_c), f"OPUS-R30-1 Case D / NEON-R30-2 Repro A: reused pre-sync cmd byte {u_new_c}"
+    assert u_new_s not in (0, u_pre_s), f"OPUS-R30-1 Case A / NEON-R30-2 Repro A: reused pre-sync sync byte {u_new_s}"
+    # Even a full 260-frame burst during the unobserved gap MUST NOT reallocate u_pre_c / u_pre_s!
+    burst_c = [alloc_cmd(br_ad, 9 + i) for i in range(260)]
+    burst_s = [alloc_sync(br_ad, 9 + i) for i in range(260)]
+    assert u_pre_c not in burst_c and 0 not in burst_c
+    assert u_pre_s not in burst_s and 0 not in burst_s
+    # Resuming telemetry carrying old sticky pre-sync byte 1 MUST NOT fabricate any causal ack!
+    br_ad._process_telemetry_acks(True, u_pre_c, True, u_pre_s)
+    assert br_ad._cmd_acked is None, f"OPUS-R30-1 Case D: fabricated cmd ack {br_ad._cmd_acked}"
+    assert br_ad._sync_acked is None, f"OPUS-R30-1 Case A: fabricated sync ack {br_ad._sync_acked}"
+    assert br_ad._last_uart_cmd_ack == u_pre_c and br_ad._last_uart_sync_ack == u_pre_s
+
+    # Case B (control): sticky pre-sync byte observed before gap -> still safe and resolves cleanly.
+    now_box = [200.0]
+    br_b = Bridge(None, None, {}, clock=lambda: now_box[0])
+    u_pre_sb = alloc_sync(br_b, 7)
+    br_b._process_telemetry_acks(False, 0, True, u_pre_sb)
+    now_box[0] += STALE_ACK_TTL_S + 0.5
+    u_sb2 = alloc_sync(br_b, 8)
+    assert u_sb2 not in (0, u_pre_sb)
+    br_b._process_telemetry_acks(False, 0, True, u_pre_sb)
+    assert br_b._sync_acked is None
+    br_b._process_telemetry_acks(False, 0, True, u_sb2)
+    assert br_b._sync_acked == 8
+
+    # Case C (sync & cmd, serial loss + reopen mid-session, mirrors Opus fuzz seed 391):
+    now_box = [300.0]
+    br_c = Bridge(None, None, {}, clock=lambda: now_box[0])
+    br_c._process_telemetry_acks(False, 0, False, 0)
+    u_s1 = alloc_sync(br_c, 1)
+    br_c._process_telemetry_acks(False, 0, True, u_s1)
+    assert br_c._sync_acked == 1 and br_c._last_uart_sync_ack == u_s1
+    br_c._reset_acks(link_reset=True)
+    assert br_c._ack_synced is False and br_c._last_tel_at is None
+    u_pre_re = alloc_sync(br_c, 2)
+    assert u_pre_re not in (0, u_s1)
+    br_c._process_telemetry_acks(False, 0, True, u_s1)  # pre-apply telemetry on reopened fd
+    now_box[0] += STALE_ACK_TTL_S + 4.5  # 6.5 s downlink gap (seed 391)
+    u_post_re = alloc_sync(br_c, 3)
+    assert u_post_re not in (0, u_s1, u_pre_re), f"OPUS-R30-1 Case C: reused pre-sync byte {u_post_re}"
+    br_c._process_telemetry_acks(False, 0, True, u_pre_re)  # old sticky pre-sync echo
+    assert br_c._sync_acked is None, f"OPUS-R30-1 Case C: fabricated sync_ack {br_c._sync_acked}"
+    br_c._process_telemetry_acks(False, 0, True, u_post_re)
+    assert br_c._sync_acked == 3
+
+    # --- (2) NEON-R30-2 Repro B: retired post-reset overflow_seq across >2 s telemetry stall ---
+    now_box = [400.0]
+    br_ov = Bridge(None, None, {}, clock=lambda: now_box[0])
+    br_ov._process_telemetry_acks(False, 0, False, 0)
+    for k in range(1, 256):
+        assert alloc_cmd(br_ov, k) != 0
+    old_ov = br_ov._cmd_overflow_seq
+    assert old_ov is not None
+    br_ov._reset_acks()
+    # Post-reset cmd 1 sent on overflow barrier old_ov (Teensy applies old_ov and echoes it sticky).
+    assert alloc_cmd(br_ov, 1) == old_ov
+    # Downlink stalls > STALE_ACK_TTL_S (no telemetry received during stall!).
+    now_box[0] += STALE_ACK_TTL_S + 0.5
+    # Driver sends burst cmds 2..256 during the telemetry stall.
+    burst_ov = [alloc_cmd(br_ov, k) for k in range(2, 257)]
+    assert 0 not in burst_ov
+    # Stale Teensy echo carrying old_ov (from cmd 1 ONLY!) MUST NOT fabricate ack 254!
+    br_ov._process_telemetry_acks(True, old_ov, False, 0)
+    assert br_ov._cmd_acked is None, f"NEON-R30-2 Repro B: fabricated ack={br_ov._cmd_acked} from stale overflow_seq"
+    assert br_ov._cmd_overflow_seq is None and br_ov._last_uart_cmd_ack == old_ov
+    # Liveness: next command resolves immediately!
+    u_rec = alloc_cmd(br_ov, 257)
+    assert u_rec not in (0, old_ov)
+    br_ov._process_telemetry_acks(True, u_rec, False, 0)
+    assert br_ov._cmd_acked == 257
+
+    # --- (3) NEON-R30-4: _reset_acks() drops unsent FLAG_ENABLE / FLAG_RESUME / FLAG_CLEAR_FAULT ---
+    for link_reset in (False, True):
+        br_tx = Bridge(None, None, {})
+        br_tx.tx.append((0, _QueuedCommand(Command(0, 0), 10)))
+        br_tx.tx.append((FLAG_ENABLE, _QueuedCommand(Command(0, FLAG_ENABLE), 11)))
+        br_tx.tx.append((FLAG_ENABLE | FLAG_RESUME, _QueuedCommand(Command(0, FLAG_ENABLE | FLAG_RESUME), 12)))
+        br_tx.tx.append((FLAG_CLEAR_FAULT, _QueuedCommand(Command(0, FLAG_CLEAR_FAULT), 13)))
+        br_tx.tx.append((-1, _QueuedSync(14)))
+        br_tx._reset_acks(link_reset=link_reset)
+        assert len(br_tx.tx) == 1, f"NEON-R30-4 (link_reset={link_reset}): retained dangerous tx items: {list(br_tx.tx)}"
+        flags_kept, item_kept = br_tx.tx[0]
+        assert flags_kept == 0 and isinstance(item_kept, _QueuedCommand)
+        assert item_kept.cmd.flags == 0 and item_kept.client_seq is None and item_kept.demoted is True
+
+    # --- (4) Randomized causal-ack fuzzer (default + saturate + >2 s telemetry stalls + reopens + reboots) ---
+    L_MAX = 0.12
+    HOLD_MAX = 0.25
+    for profile, seed0, runs in (("default", 0, 80), ("saturate", 10000, 80)):
+        for run_idx in range(runs):
+            rng = random.Random(seed0 + run_idx)
+            now_box = [100.0]
+            br = Bridge(None, None, {}, clock=lambda: now_box[0])
+            epoch = 0
+            next_cseq = {"cmd": 1, "sync": 1}
+            wire_id = {"cmd": 0, "sync": 0}
+            up_q: list[tuple[float, str, int, int, int, int | None]] = []
+            teensy_rx = {"cmd": None, "sync": None}
+            teensy_applied = {"cmd": (False, 0, 0), "sync": (False, 0, 0)}
+            hold_until = 0.0
+            cseq_wid: dict[str, dict[int, int]] = {"cmd": {}, "sync": {}}
+            down_q: list[tuple[float, tuple[bool, int, int], tuple[bool, int, int]]] = []
+            down_outage_until = 0.0
+            last_up_deliv = 0.0
+            last_down_deliv = 0.0
+
+            def _apply_up(t_now: float) -> None:
+                nonlocal hold_until
+                keep = []
+                for item in up_q:
+                    if item[0] <= t_now:
+                        _, ch, u, wid, _ep, _cs = item
+                        teensy_rx[ch] = (u, wid)
+                        if ch == "cmd" and rng.random() < 0.08:
+                            hold_until = max(hold_until, t_now + rng.uniform(0.01, HOLD_MAX))
+                    else:
+                        keep.append(item)
+                up_q[:] = keep
+                if t_now >= hold_until:
+                    for ch in ("cmd", "sync"):
+                        if teensy_rx[ch] is not None:
+                            u, wid = teensy_rx[ch]
+                            teensy_applied[ch] = (True, u, wid)
+                            teensy_rx[ch] = None
+
+            def _deliver_down(t_now: float) -> None:
+                keep = []
+                for item in down_q:
+                    if item[0] <= t_now:
+                        _, cs_st, ss_st = item
+                        br._process_telemetry_acks(cs_st[0], cs_st[1], ss_st[0], ss_st[1])
+                        for ch, pub, st in (("cmd", br._cmd_acked, cs_st), ("sync", br._sync_acked, ss_st)):
+                            if pub is not None:
+                                assert pub in cseq_wid[ch], (
+                                    f"{profile} seed={seed0+run_idx}: S1 cross-epoch {ch} ack {pub}"
+                                )
+                                req_wid = cseq_wid[ch][pub]
+                                assert st[0] and st[2] >= req_wid, (
+                                    f"{profile} seed={seed0+run_idx}: S1 fabricated {ch} ack {pub} "
+                                    f"(wid {req_wid} > applied {st})"
+                                )
+                    else:
+                        keep.append(item)
+                down_q[:] = keep
+
+            for _ in range(220):
+                dt = rng.choice([0.005, 0.02, 0.05, 0.25, 2.3, 6.5]) if rng.random() < 0.12 else rng.uniform(0.005, 0.04)
+                now_box[0] += dt
+                t_now = now_box[0]
+                _apply_up(t_now)
+                _deliver_down(t_now)
+
+                action = rng.random()
+                if action < (0.65 if profile == "saturate" else 0.45):
+                    burst = rng.randint(1, 30) if profile == "saturate" else rng.randint(1, 3)
+                    for _ in range(burst):
+                        ch = "cmd" if rng.random() < 0.6 else "sync"
+                        cseq = next_cseq[ch]
+                        next_cseq[ch] += 1
+                        wire_id[ch] += 1
+                        wid = wire_id[ch]
+                        u = alloc_cmd(br, cseq) if ch == "cmd" else alloc_sync(br, cseq)
+                        assert 1 <= u <= 255, f"S0: invalid wire seq {u}"
+                        cseq_wid[ch][cseq] = wid
+                        if rng.random() > 0.08:
+                            last_up_deliv = max(last_up_deliv, t_now + rng.uniform(0.001, L_MAX))
+                            up_q.append((last_up_deliv, ch, u, wid, epoch, cseq))
+                elif action < 0.78:
+                    if t_now >= down_outage_until:
+                        last_down_deliv = max(last_down_deliv, t_now + rng.uniform(0.001, L_MAX))
+                        down_q.append((
+                            last_down_deliv,
+                            teensy_applied["cmd"],
+                            teensy_applied["sync"],
+                        ))
+                elif action < 0.85:
+                    down_outage_until = t_now + rng.uniform(0.5, 7.0)
+                    down_q.clear()
+                elif action < 0.91:
+                    epoch += 1
+                    cseq_wid = {"cmd": {}, "sync": {}}
+                    next_cseq = {"cmd": 1, "sync": 1}
+                    br._reset_acks(link_reset=False)
+                elif action < 0.96:
+                    epoch += 1
+                    cseq_wid = {"cmd": {}, "sync": {}}
+                    next_cseq = {"cmd": 1, "sync": 1}
+                    down_q.clear()
+                    br._reset_acks(link_reset=True)
+                else:
+                    teensy_rx = {"cmd": None, "sync": None}
+                    teensy_applied = {"cmd": (False, 0, 0), "sync": (False, 0, 0)}
+                    hold_until = 0.0
+                    down_q.clear()
+                    down_q.append((t_now + 0.01, (False, 0, 0), (False, 0, 0)))
+
+            now_box[0] += L_MAX + HOLD_MAX + 0.05
+            _apply_up(now_box[0])
+            _deliver_down(now_box[0])
+            br._process_telemetry_acks(
+                teensy_applied["cmd"][0], teensy_applied["cmd"][1],
+                teensy_applied["sync"][0], teensy_applied["sync"][1],
+            )
+            resolved = {"cmd": False, "sync": False}
+            for _ in range(3):
+                now_box[0] += 0.02
+                for ch in ("cmd", "sync"):
+                    if resolved[ch]:
+                        continue
+                    cseq = next_cseq[ch]
+                    next_cseq[ch] += 1
+                    wire_id[ch] += 1
+                    u = alloc_cmd(br, cseq) if ch == "cmd" else alloc_sync(br, cseq)
+                    assert 1 <= u <= 255
+                    cseq_wid[ch][cseq] = wire_id[ch]
+                    teensy_applied[ch] = (True, u, wire_id[ch])
+                br._process_telemetry_acks(
+                    teensy_applied["cmd"][0], teensy_applied["cmd"][1],
+                    teensy_applied["sync"][0], teensy_applied["sync"][1],
+                )
+                if br._cmd_acked == next_cseq["cmd"] - 1:
+                    resolved["cmd"] = True
+                if br._sync_acked == next_cseq["sync"] - 1:
+                    resolved["sync"] = True
+                if resolved["cmd"] and resolved["sync"]:
+                    break
+            assert resolved["cmd"] and resolved["sync"], (
+                f"{profile} seed={seed0+run_idx}: L1 liveness failure: {resolved}"
+            )
