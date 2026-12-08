@@ -49,6 +49,7 @@ const state = {
   localDisarmSeq: null,  // client cmdSeq of explicit enable:false disarm that must be acked before unlocking #arm
   armStartSeq: null,  // client cmdSeq of the active Arm/Resume rising edge; gates pre-arm stale frames (OPUS-R27-1, CARBON-R27-1)
   armConfirmedAck: false,  // true once telemetry with ack >= armStartSeq confirmed the current Arm/Resume (keeps MAJOR-3 reboot handling)
+  lastConfirmedMode: null,  // last non-stale telemetry mode; preserves armed->Idle slider reset across pre-arm brownouts (OPUS-R28-1, NEON-R28-3)
   armConfirm: null,  // { pendingMode: "idle" | "holding", cmdSeq, sinceAt } causal ack-gated confirmation (OPUS-R26-1, CARBON-R26-1, NEON-R27-1)
   awaitingSync: null,  // { pendingMode, cmdSeq, syncSeq, sentAt } causal barrier while paused; disables #arm until resolved
   armUnconfirmed: false,  // latched on unconfirmed Arm/Resume pause; blocks uncommanded enable:false (OPUS-R24-1, CARBON-R24-1, NEON-R26-1)
@@ -225,6 +226,7 @@ function connect() {
   state.localDisarmSeq = null;
   state.armStartSeq = null;
   state.armConfirmedAck = false;
+  state.lastConfirmedMode = null;
   state.armConfirm = null;
   state.awaitingSync = null;
   state.armUnconfirmed = false;
@@ -284,6 +286,7 @@ function connect() {
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
     const prevMode = state.telemetry?.mode;
+    const prevConfirmedMode = state.lastConfirmedMode;
     const wasLocalDisarmPending = state.localDisarmPending;
     const now = performance.now();
     const mode = e.detail.mode;
@@ -419,14 +422,17 @@ function connect() {
     // 4. Armed robot modes (Active / Holding): handle prelude races and preserve paused state (CARBON-R25-2, CARBON-R26-2).
     if (mode === "active" || mode === "holding") {
       if (arm.state === "arming" && arm.count === arm.low) {
-        if (mode === "active") arm.adoptActive();
-        else arm.adoptHolding();
+        // Route both Active and Holding through a non-disarming "resuming" edge + causal armConfirm
+        // (matching arm.arm("active") in protocol.js; NEON-R28-2, CARBON-R28-2): zero enable:false
+        // limp drops, emits a rising resume edge if Teensy entered Holding on the wire, and pauses
+        // cleanly under expireUnconfirmedArm() if downlink dies before causal confirmation.
+        arm.adoptHolding();
         state.armConfirm = null;
         state.awaitingSync = null;
         state.armUnconfirmed = false;
         state.armStartSeq = null;
         state.armConfirmedAck = false;
-        state.allowDisarmSend = mode === "active";
+        state.allowDisarmSend = false;
         state.armNotice = "";
       } else if (
         (arm.state === "arming" && arm.count < arm.low) ||
@@ -468,6 +474,22 @@ function connect() {
       state.armConfirmedAck = false;
       state.armNotice = "";
       if (!wasLocalDisarmPending) resetArmedJointEdits();
+    } else if (
+      prevConfirmedMode &&
+      !DISARMED_MODES.has(prevConfirmedMode) &&
+      DISARMED_MODES.has(mode) &&
+      !state.localDisarmPending &&
+      !wasLocalDisarmPending
+    ) {
+      // Decouple armed joint-edit reset from isPreArmFrame (OPUS-R28-1, NEON-R28-3): a Teensy
+      // brownout/reboot during an unconfirmed Holding->Active resume (armConfirm or awaitingSync)
+      // emits Idle with ack:null or ack<armStartSeq, which must clear stale armed slider edits
+      // without falsely disarming stale pre-Arm Active->Idle frames (where prevConfirmedMode is Idle).
+      resetArmedJointEdits();
+      state.lastConfirmedMode = mode;
+    }
+    if (!isPreArmFrame && !state.localDisarmPending) {
+      state.lastConfirmedMode = mode;
     }
     expireUnconfirmedArm(state.telemetryAt);
     syncJointsFromTelemetry();
@@ -834,7 +856,10 @@ function disarmNow() {
   if (needsCausalDisarm && state.link?.connected) {
     state.localDisarmPending = true;
     state.localDisarmSeq = wasPending ? prevDisarmSeq : null;
-    if (wasArmedView) resetArmedJointEdits(true);
+    // Clear armed slider edits whenever Disarm latches localDisarmPending (even if telemetry is
+    // still lagging Idle before the first Active frame arrives, CARBON-R28-3), while preserving
+    // intentional post-Disarm edits on a repeat Disarm press (wasPending === true, CARBON-R15-1).
+    if (!wasPending) resetArmedJointEdits(true);
   }
   state.link?.sendNow();
   updateActionButtons();
@@ -993,12 +1018,23 @@ function everySecond() {
 
 function renderDriveReadout() {
   const c = state.lastCommand;
+  const mode = state.telemetry?.mode;
   const armText = arm.state === "off"
-    ? (!state.allowDisarmSend && (state.telemetry?.mode === "holding" || state.telemetry?.mode === "active")
-      ? state.telemetry.mode
+    ? (!state.allowDisarmSend && (mode === "holding" || mode === "active")
+      ? mode
       : "disarmed")
     : arm.state;
-  const notice = state.armNotice ? ` — ${state.armNotice}` : "";
+  let noticeText = state.armNotice;
+  if (!noticeText) {
+    if (state.localDisarmPending && (mode === "active" || mode === "holding")) {
+      noticeText = mode === "holding"
+        ? "Disarm not confirmed: robot still Holding"
+        : "Disarm not confirmed: robot still Active";
+    } else if (arm.state === "on" && mode === "holding" && !state.armConfirm) {
+      noticeText = "robot Holding: press Arm to resume";
+    }
+  }
+  const notice = noticeText ? ` — ${noticeText}` : "";
   $("drive-readout").textContent = c
     ? `${armText}, ${c.gait}, vx ${c.vx.toFixed(0)} mm/s, vy ${c.vy.toFixed(0)} mm/s, wz ${c.wz.toFixed(2)} rad/s` +
       (state.pad.active ? " (gamepad)" : "") + notice

@@ -1075,15 +1075,24 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   `Command.seq`), and `sync_ack` (last applied `Sync.seq`). `cmd_ack` and
   `sync_ack` advance only after `Supervisor::update()` + `syncMode()` with
   `!Supervisor::armPending()`, so telemetry never echoes an ack for a deferred
-  arm request while still reporting `Idle` (OPUS-R26-1). On the Pi bridge, only
-  frames queued onto an open serial fd are assigned a UART `seq` and tracked in
-  flight, collapsed or `TX_MAX`-evicted frames are removed from the in-flight
-  tracking deque, `_try_reopen()` resets acks, and any pre-existing or
-  pre-reset Teensy `cmd_ack`/`sync_ack` byte is latched as stale and skipped by
-  the UART `seq` allocator (with a 253-entry in-flight window) so stale Teensy
-  acks can never alias onto new commands or sync probes even across restarts,
-  serial dropouts, or 256+ unapplied commands (NEON-R27-3, CARBON-R27-3,
-  OPUS-R27-2).
+  arm request while still reporting `Idle` (OPUS-R26-1). On the Pi bridge, `self.tx`
+  stores unsequenced logical intents so same-flags collapse (which never lets a
+  demoted client's in-flight plain stop overwrite or evict the active driver's
+  queued stop, NEON-R28-4) and `TX_MAX` eviction are seq-free by construction; 8-bit
+  non-zero UART `seq` bytes are allocated and recorded in flight strictly at
+  wire-pop time inside `_flush()` (NEON-R28-1, CARBON-R28-1). Before the first valid
+  `Telemetry` packet arrives on a fresh or reopened serial `fd` (`_ack_synced`),
+  transmitted frames never use `seq == 0` and never bind a `client_seq`, while the
+  first telemetry packet seeds the stale-ack sets with Teensy's pre-existing valid
+  `cmd_ack`/`sync_ack` (`CARBON-R28-1`). `_reset_acks()` preserves both the last
+  observed Teensy ack byte and every still-in-flight / overflow wire `seq` byte in
+  `_stale_*_acks` (and scrubs `client_seq` from unsent `self.tx` entries) across
+  driver changes, disconnects, and serial loss/reopen; `_alloc_seq()` skips `0`, all
+  stale/last acks, and all still-in-flight `u_seq`s, and under 254+ unacked-frame
+  saturation transmits a single non-colliding overflow sentinel byte instead of
+  evicting or duplicating any tracked in-flight `u_seq` so delayed telemetry can
+  never fabricate a causal `ack`/`sync_ack` (NEON-R27-3, CARBON-R27-3, OPUS-R27-2,
+  NEON-R28-1, CARBON-R28-1).
   `INT16_MIN` (`-32768`, `kNoReadingMrad`) is reserved as **no reading** for
   any driver not yet heard, silent past `DRIVER_FEEDBACK_TIMEOUT_MS`, or with a
   lost turn, and for `roll` and `pitch` while IMU data is older than
@@ -1521,9 +1530,10 @@ losing the link stops the commands, so the robot holds (D22).
   back from Teensy's `cmd_ack`/`sync_ack` into telemetry JSON `"ack"` and
   `"sync_ack"` (emitting `null` before the active driver's first ack or across a
   Teensy reset). Every rising `enable: false -> true` from `Idle` and every
-  rising `resume: false -> true` from `Holding` or paused `Active`
-  (`arm.arm("holding")`, `arm.arm("active")`, `adoptHolding()`) arms a causal
-  `armConfirm` record (`{ pendingMode, cmdSeq, sinceAt }`) and records
+  rising `resume: false -> true` from `Holding` or paused/unstarted-prelude `Active`
+  (`arm.arm("holding")`, `arm.arm("active")`, `adoptHolding()` — `adoptActive()` is
+  removed so every armed entry is causally confirmed, NEON-R28-2, CARBON-R28-2) arms
+  a causal `armConfirm` record (`{ pendingMode, cmdSeq, sinceAt }`) and records
   `armStartSeq` that keeps **Arm** idempotent and suppresses pre-command stale
   `Idle`/`Active`/`Holding` frames until resolved (OPUS-R21-2, OPUS-R26-1,
   CARBON-R26-1, OPUS-R27-1, CARBON-R27-1, NEON-R27-1, CARBON-R27-2):
@@ -1533,8 +1543,13 @@ losing the link stops the commands, so the robot holds (D22).
      `armConfirm` and recording `armConfirmedAck = true` (so a subsequent
      `ack: null` `Idle` still disarms on genuine Teensy brownout/reset,
      MAJOR-3). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
-     before confirmation) never confirm `armConfirm`, never trigger `leftArmed`,
-     and never re-enable automatic `enable: false` keepalives.
+     before confirmation of an initial Arm from `Idle`) never confirm `armConfirm`,
+     never trigger `leftArmed`, and never re-enable automatic `enable: false`
+     keepalives; armed joint-mode slider resets are decoupled via
+     `lastConfirmedMode` so a Teensy brownout/reboot `Idle` during an unconfirmed
+     `Holding -> Active` resume (`armConfirm` or `awaitingSync`) still clears stale
+     armed slider edits immediately while preserving disarmed pre-arm edits across
+     stale pre-Arm `Active -> Idle` frames (OPUS-R28-1, NEON-R28-3).
   2. **Causal non-confirmation:** telemetry reports `Idle` or `Holding` with
      `ack >= cmdSeq` (causal proof Teensy applied our rising-edge command and
      stayed disarmed/Holding), immediately disarming locally, updating the
@@ -1568,9 +1583,14 @@ losing the link stops the commands, so the robot holds (D22).
   (CARBON-R25-2, CARBON-R26-2, NEON-R26-1). Every explicit **Disarm** while
   armed, arming, resuming, `armConfirm`, `awaitingSync`, or `armUnconfirmed`
   (even when telemetry is still lagging `Idle`) latches `localDisarmPending`
-  and `localDisarmSeq`, keeps sending `enable: false` retries across lagging
-  `Active`/`Holding` frames, and keeps **Arm** disabled until causal `Idle`
-  with `ack >= localDisarmSeq` (or `Fault`) confirms the disarm took effect
+  and `localDisarmSeq`, clears armed joint-slider edits immediately on the first
+  Disarm click (preserving post-Disarm edits on repeat presses, CARBON-R15-1,
+  CARBON-R28-3), keeps sending `enable: false` retries across lagging
+  `Active`/`Holding` frames, appends `"Disarm not confirmed: robot still Active/Holding"`
+  to `#drive-readout` while hardware telemetry is still powered (and `"robot Holding:
+  press Arm to resume"` if `Holding` arrives while `arm.state === "on"` with no
+  in-flight `armConfirm`, OPUS-R28-2), and keeps **Arm** disabled until causal
+  `Idle` with `ack >= localDisarmSeq` (or `Fault`) confirms the disarm took effect
   (NEON-R27-2, CARBON-R27-1, OPUS-R27-1).
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection
   also disarms the app, so reconnecting never re-enables by itself; when

@@ -126,27 +126,12 @@ test("OPUS-R21-2: second Arm press in telemetry-lag window while mode is still i
   assert.deepEqual([a.next(), a.next(), a.next()], [false, false, true]);
 });
 
-test("CARBON-R25-2 / NEON-R25-2: adoptActive and adoptHolding abort unstarted arming prelude without enable:false; cancelResume removed", () => {
+test("CARBON-R25-2 / NEON-R25-2 / NEON-R28-2 / CARBON-R28-2: adoptHolding aborts unstarted arming prelude into resuming without enable:false; cancelResume and adoptActive removed", () => {
   assert.equal("cancelResume" in ArmSequencer.prototype, false, "unused cancelResume() workaround must be removed");
+  assert.equal("adoptActive" in ArmSequencer.prototype, false, "unconfirmed adoptActive() bypass must be removed (NEON-R28-2 / CARBON-R28-2)");
 
-  // adoptActive() from "arming" skips enable:false ticks and emits enable:true immediately.
-  const a1 = new ArmSequencer(2);
-  a1.arm("idle");
-  assert.equal(a1.state, "arming");
-  a1.adoptActive();
-  assert.equal(a1.state, "on");
-  assert.equal(a1.count, 0);
-  assert.equal(a1.resumeHigh, 0);
-  assert.deepEqual([a1.step(), a1.step()], [
-    { enable: true, resume: false },
-    { enable: true, resume: false },
-  ]);
-  // No-op when not in "arming".
-  const aOff = new ArmSequencer(2);
-  aOff.adoptActive();
-  assert.equal(aOff.state, "off");
-
-  // adoptHolding() from "arming" switches straight to "resuming" (enable:true + rising resume edge).
+  // adoptHolding() from "arming" switches straight to "resuming" (enable:true + rising resume edge)
+  // for BOTH Active and Holding telemetry so causal armConfirm and Holding resume always run.
   const a2 = new ArmSequencer(2);
   a2.arm("idle");
   assert.equal(a2.state, "arming");
@@ -156,6 +141,9 @@ test("CARBON-R25-2 / NEON-R25-2: adoptActive and adoptHolding abort unstarted ar
   assert.ok(seq.every((s) => s.enable === true), `adoptHolding emitted enable:false: ${JSON.stringify(seq)}`);
   assert.deepEqual(seq.map((s) => s.resume), [false, false, true, true, false]);
   assert.equal(a2.state, "on");
+
+  // No-op when not in "arming".
+  const aOff = new ArmSequencer(2);
   aOff.adoptHolding();
   assert.equal(aOff.state, "off");
 });

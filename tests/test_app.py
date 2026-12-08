@@ -83,7 +83,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=180, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 50" in r.stdout, tail(r)
+    assert "# pass 53" in r.stdout, tail(r)
 
 
 class CDP:
@@ -1464,6 +1464,166 @@ def test_r28_cdp_active_resume_outage_and_disarm_rearm_over_700ms_rtt_on_real_si
                     cdp.eval("document.getElementById('disarm').click()")
                     cdp.until("window.dog1.state.telemetry.mode === 'idle' && !window.dog1.state.localDisarmPending",
                               8, "idle cleanup r28 p2")
+    finally:
+        stop_watch.set()
+        if watcher is not None:
+            watcher.join(timeout=5.0)
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome or Chromium found (set DOG1_CHROME)")
+def test_r29_cdp_unstarted_prelude_active_resume_outage_holding_and_honest_readout(sim_url, app_url, tmp_path):
+    """Council R29 (NEON-R28-2 + CARBON-R28-2 + OPUS-R28-2) end-to-end on real Chromium + real SimServer:
+    (1) When Active telemetry arrives during an unstarted 'arming' prelude (arm.state === 'arming'
+        && arm.count === arm.low), the app transitions to 'resuming' (never 'on' with armConfirm=null),
+        emits a rising resume edge (resuming Holding -> Active if SimServer timed out on the wire),
+        and pauses cleanly with 0 blind drive commands if downlink dies while KeyW is held.
+    (2) During an unconfirmed Disarm while hardware telemetry is still Active/Holding, #drive-readout
+        honestly appends 'Disarm not confirmed: robot still Active/Holding' until causal Idle."""
+    from websockets.sync.client import connect as ws_connect
+
+    parsed = urlparse(sim_url)
+    stop_watch = threading.Event()
+    mode_transitions: list[str] = []
+    watch_ready = threading.Event()
+    watch_err: list[BaseException] = []
+
+    def _watch_sim():
+        try:
+            with ws_connect(f"{sim_url}/control", max_size=None) as ws:
+                hello = json.loads(ws.recv(timeout=5))
+                assert hello["type"] == "hello" and hello["driver"] is False, hello
+                watch_ready.set()
+                while not stop_watch.is_set():
+                    try:
+                        msg = json.loads(ws.recv(timeout=0.1))
+                    except TimeoutError:
+                        continue
+                    if msg.get("type") == "telemetry":
+                        m = msg["mode"]
+                        if not mode_transitions or mode_transitions[-1] != m:
+                            mode_transitions.append(m)
+        except BaseException as exc:
+            watch_err.append(exc)
+            watch_ready.set()
+
+    watcher = None
+    try:
+        # Part 1: Unstarted "arming" prelude + Active telemetry -> "resuming" + causal armConfirm
+        # pauses cleanly under dead downlink (0 blind drive commands!) and resumes Holding on live link!
+        with _TcpLatencyProxy(parsed.hostname or "127.0.0.1", parsed.port, one_way_s=0.005) as proxy:
+            proxy_url = f"ws://127.0.0.1:{proxy.port}"
+            with _chrome_page(tmp_path / "r29_p1") as cdp:
+                cdp.call("Page.navigate", url=f"{app_url}/?robot={proxy_url}")
+                cdp.until("!!(window.dog1 && window.dog1.state.limits)", 20, "app start r29 p1")
+                cdp.until(
+                    "window.dog1.state.link && window.dog1.state.link.connected && window.dog1.state.link.driver"
+                    " && window.dog1.state.telemetryCount >= 3 && window.dog1.state.telemetry.mode === 'idle'",
+                    20,
+                    "connected as driver r29 p1",
+                )
+                cdp.call("Page.bringToFront")
+                cdp.call("Emulation.setFocusEmulationEnabled", enabled=True)
+                watcher = threading.Thread(target=_watch_sim, daemon=True)
+                watcher.start()
+                assert watch_ready.wait(timeout=5.0), "ground-truth viewer did not connect"
+                assert not watch_err, watch_err
+                try:
+                    # (a) Put SimServer into Active, then inject an unstarted 'arming' prelude
+                    #     (arm.state === 'arming', count === low) synchronously right before an Active
+                    #     telemetry event fires -> adoptHolding() MUST route through 'resuming' +
+                    #     causal armConfirm, and killing downlink while KeyW is held MUST pause with
+                    #     0 blind drive commands!
+                    cdp.eval("document.getElementById('arm').click()")
+                    cdp.until("window.dog1.state.telemetry.mode === 'active' && window.dog1.arm.state === 'on'",
+                              5, "initial active r29")
+                    first_active = mode_transitions.index("active")
+                    prelude_snap = cdp.eval("""(() => {
+                      const g = document.getElementById('gait');
+                      g.value = 'trot';
+                      g.dispatchEvent(new Event('change'));
+                      window.dog1.arm.disarm();
+                      window.dog1.state.armConfirm = null;
+                      window.dog1.state.armStartSeq = null;
+                      window.dog1.state.armConfirmedAck = false;
+                      window.dog1.arm.arm('idle');
+                      const beforeState = window.dog1.arm.state;
+                      const beforeCount = window.dog1.arm.count;
+                      const activeFrame = { ...window.dog1.state.telemetry, mode: 'active' };
+                      window.dog1.state.link.dispatchEvent(new CustomEvent('telemetry', { detail: activeFrame }));
+                      return {
+                        beforeState,
+                        beforeCount,
+                        afterState: window.dog1.arm.state,
+                        allowDisarmSend: window.dog1.state.allowDisarmSend,
+                      };
+                    })()""")
+                    assert prelude_snap["beforeState"] == "arming" and prelude_snap["beforeCount"] == 2, prelude_snap
+                    assert prelude_snap["afterState"] == "resuming", prelude_snap
+                    assert prelude_snap["allowDisarmSend"] is False, prelude_snap
+
+                    # Kill downlink while KeyW is held -> MUST pause via armConfirm with 0 blind drive!
+                    proxy.hold_downlink(1.35)
+                    _key_event(cdp, "keyDown", "w", "KeyW", 87, "w")
+                    cdp.until(
+                        "window.dog1.arm.state === 'off' && window.dog1.state.awaitingSync !== null",
+                        2.5,
+                        "NEON-R28-2: unstarted prelude Active paused cleanly on downlink stall",
+                    )
+                    snap = cdp.eval("({ sent: window.dog1.state.link.sent, syncSent: window.dog1.state.link.syncSent })")
+                    assert snap["syncSent"] >= 1, snap
+                    time.sleep(0.35)
+                    assert cdp.eval("window.dog1.state.link.sent") == snap["sent"], (
+                        "NEON-R28-2 / CARBON-R28-2: Chrome streamed blind commands after unstarted-prelude Active stall!"
+                    )
+                    _key_event(cdp, "keyUp", "w", "KeyW", 87)
+                    cdp.until(
+                        "performance.now() - window.dog1.state.telemetryAt < 200 && window.dog1.state.telemetry.mode === 'holding'",
+                        4.0,
+                        "SimServer settled cleanly in Holding",
+                    )
+                    assert "idle" not in mode_transitions[first_active:], (
+                        f"NEON-R28-2: dropped SimServer limp to Idle: {mode_transitions}"
+                    )
+
+                    # (b) Holding race: while SimServer is genuinely Holding, inject an unstarted 'arming'
+                    #     prelude and deliver an Active frame (simulating Active -> Holding timeout on wire).
+                    #     adoptHolding()'s rising resume edge MUST resume real SimServer from Holding -> Active!
+                    cdp.eval("""(() => {
+                      window.dog1.arm.disarm();
+                      window.dog1.state.armConfirm = null;
+                      window.dog1.state.awaitingSync = null;
+                      window.dog1.state.armUnconfirmed = false;
+                      window.dog1.arm.arm('idle');
+                      const fakeActive = { ...window.dog1.state.telemetry, mode: 'active' };
+                      window.dog1.state.link.dispatchEvent(new CustomEvent('telemetry', { detail: fakeActive }));
+                    })()""")
+                    assert cdp.eval("window.dog1.arm.state") == "resuming"
+                    cdp.until(
+                        "window.dog1.state.telemetry.mode === 'active' && window.dog1.arm.state === 'on' && window.dog1.state.armConfirm === null",
+                        3.0,
+                        "NEON-R28-2 / CARBON-R28-2: adoptHolding rising resume edge resumed real SimServer Holding -> Active",
+                    )
+
+                    # (c) OPUS-R28-2: Disarm during uplink stall while SimServer stays Active -> honest #drive-readout!
+                    proxy.hold_uplink(0.65)
+                    cdp.eval("document.getElementById('disarm').click()")
+                    readout_active = cdp.eval("document.getElementById('drive-readout').textContent")
+                    assert readout_active.startswith("disarmed") and "Disarm not confirmed: robot still Active" in readout_active, (
+                        f"OPUS-R28-2: readout did not warn robot still Active: {readout_active!r}"
+                    )
+                    cdp.until(
+                        "window.dog1.state.telemetry.mode === 'holding'",
+                        2.0,
+                        "SimServer entered Holding while uplink held",
+                    )
+                    readout_holding = cdp.eval("document.getElementById('drive-readout').textContent")
+                    assert readout_holding.startswith("disarmed") and "Disarm not confirmed: robot still Holding" in readout_holding, (
+                        f"OPUS-R28-2: readout did not warn robot still Holding: {readout_holding!r}"
+                    )
+                finally:
+                    cdp.eval("document.getElementById('disarm').click()")
+                    cdp.until("window.dog1.state.telemetry.mode === 'idle' && !window.dog1.state.localDisarmPending",
+                              5, "idle cleanup r29 p1")
     finally:
         stop_watch.set()
         if watcher is not None:

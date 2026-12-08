@@ -2438,7 +2438,8 @@ test("NEON-R25-2: stale-telemetry abort mid-Holding-resume (after tick-3 resume:
 
 test("CARBON-R25-2: active or holding telemetry arriving during arming prelude never drops standing robot limp or emits uncommanded re-arm", () => {
   // (a) Unstarted prelude (arm.count === arm.low, 0 enable:false sent): mode === "active"
-  // arrives right after Arm #2 click -> adopts "on" directly with ZERO enable:false emitted!
+  // arrives right after Arm #2 click -> routes through adoptHolding() ("resuming" + rising
+  // resume edge + causal armConfirm) with ZERO enable:false emitted (NEON-R28-2 / CARBON-R28-2)!
   {
     nowMs = 120000;
     const ws = connectAsDriver();
@@ -2460,19 +2461,26 @@ test("CARBON-R25-2: active or holding telemetry arriving during arming prelude n
 
     nowMs += 5;
     sendTelemetry(ws, "active");
-    assert.equal(window.dog1.arm.state, "on", "CARBON-R25-2: unstarted arming + active must transition to on");
+    assert.equal(window.dog1.arm.state, "resuming", "NEON-R28-2 / CARBON-R28-2: unstarted arming + active must transition to resuming");
     assert.equal(window.dog1.state.armConfirm, null);
     assert.equal(window.dog1.state.armUnconfirmed, false);
-    assert.equal(window.dog1.state.allowDisarmSend, true);
+    assert.equal(window.dog1.state.allowDisarmSend, false);
     assert.equal(window.dog1.state.armNotice, "");
-    // A second active frame before the first command tick must also stay "on".
+    // A second active frame before the first command tick must stay "resuming".
     nowMs += 20;
     sendTelemetry(ws, "active");
-    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.arm.state, "resuming");
 
-    tickCommands(3);
-    assert.ok(sentControl.length === 3 && sentControl.every((c) => c.enable === true && c.resume === false),
+    tickCommands(5);
+    assert.ok(sentControl.length === 5 && sentControl.every((c) => c.enable === true),
       `CARBON-R25-2: active during unstarted arming emitted enable:false: ${JSON.stringify(sentControl)}`);
+    assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true, false]);
+    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.state.armConfirm?.pendingMode, "holding");
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, sentControl[2].seq);
+    sendTelemetry(ws, "active", { ack: sentControl[2].seq });
+    assert.equal(window.dog1.state.armConfirm, null);
+    assert.equal(window.dog1.state.armConfirmedAck, true);
   }
 
   // (b) Unstarted prelude (arm.count === arm.low, 0 enable:false sent): mode === "holding"
@@ -3577,5 +3585,337 @@ test("OPUS-R27-1 / CARBON-R27-1 / NEON-R27-2: deterministic causal Disarm barrie
     assert.equal(el("arm").disabled, false);
     assert.match(el("drive-readout").textContent, /^holding.*Arm not confirmed: robot still Holding/);
     globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+  }
+});
+
+test("R29 (NEON-R28-2 / CARBON-R28-2): unstarted arming + Active routes through resuming + causal armConfirm (0 blind drive on outage, resumes Holding)", () => {
+  // (1) PROBE 2A / M1: Active arrives during unstarted "arming" prelude while KeyW held in trot,
+  //     then downlink dies -> pauses cleanly into awaitingSync with ZERO blind drive commands!
+  {
+    nowMs = 1100000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    sentControl.length = 0;
+    sentSync.length = 0;
+
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "arming");
+    assert.equal(window.dog1.arm.count, window.dog1.arm.low);
+
+    nowMs += 5;
+    sendTelemetry(ws, "active");
+    assert.equal(window.dog1.arm.state, "resuming");
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    dispatchKey("w", "KeyW");
+
+    // Ticks 1..4 send enable:true + rising resume edge and arm causal armConfirm(pendingMode: "holding").
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    assert.equal(sentControl.length, 4);
+    assert.ok(sentControl.every((c) => c.enable === true));
+    assert.deepEqual(sentControl.map((c) => c.resume), [false, false, true, true]);
+    assert.equal(window.dog1.state.armConfirm?.pendingMode, "holding");
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, sentControl[2].seq);
+
+    // Downlink dies past 500 ms stale -> MUST pause cleanly into awaitingSync with ZERO blind trot streaming!
+    nowMs += LIMITS.arm_confirm_ms + 100;
+    sentControl.length = 0;
+    for (let i = 0; i < 15; i += 1) {
+      tickCommands(1);
+      nowMs += 50;
+    }
+    assert.equal(window.dog1.arm.state, "off", "NEON-R28-2 / CARBON-R28-2: streamed blind trot across dead downlink");
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.ok(window.dog1.state.awaitingSync !== null);
+    assert.equal(el("arm").disabled, true);
+    assert.equal(sentControl.length, 0, `blind commands streamed after outage: ${JSON.stringify(sentControl)}`);
+    assert.ok(sentSync.length >= 1);
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+  }
+
+  // (2) PROBE 2B / M1: Teensy timed out Active -> Holding on the wire right after emitting Active.
+  //     (a) Normal link: rising resume:true edge resumes Holding -> Active cleanly with 0 limp drops.
+  //     (b) Dropped resume edge: causal Holding(ack >= resumeSeq) expires cleanly to "robot still Holding" (0 blind drive).
+  {
+    nowMs = 1110000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    sentControl.length = 0;
+
+    el("arm").click();
+    nowMs += 5;
+    sendTelemetry(ws, "active");
+    assert.equal(window.dog1.arm.state, "resuming");
+    dispatchKey("w", "KeyW");
+
+    // Simulate Teensy entering Holding on the wire right after sending that Active frame:
+    // Ticks 1..2 emit {enable:true, resume:false}, Tick 3 emits {enable:true, resume:true} (rising edge!),
+    // which resumes Teensy from Holding -> Active!
+    let sawResumeRising = false;
+    let prevResume = false;
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+      const last = sentControl[sentControl.length - 1];
+      assert.equal(last.enable, true);
+      if (last.resume && !prevResume) sawResumeRising = true;
+      prevResume = last.resume;
+    }
+    assert.equal(sawResumeRising, true, "NEON-R28-2 / CARBON-R28-2: must emit rising resume edge for Holding race");
+    const resumeSeq = sentControl[2].seq;
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, resumeSeq);
+
+    // Subcase (b): if Teensy stayed Holding and echoed causal ack >= resumeSeq, MUST disarm locally (0 blind drive).
+    sentControl.length = 0;
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { ack: resumeSeq });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.allowDisarmSend, false);
+    assert.equal(el("arm").disabled, false);
+    assert.match(el("drive-readout").textContent, /^holding.*Arm not confirmed: robot still Holding/);
+    tickCommands(4);
+    assert.equal(sentControl.length, 0, `streamed commands into Holding: ${JSON.stringify(sentControl)}`);
+    globalThis.window.dispatchEvent(Object.assign(new Event("keyup"), { key: "w", code: "KeyW" }));
+  }
+});
+
+test("R29 (OPUS-R28-1 / NEON-R28-3 / CARBON-R28-3): armed joint edits always clear on brownout Idle during resume/awaitingSync and on Disarm during lagging Idle", () => {
+  const allZero = new Array(12).fill(0);
+
+  // (1) OPUS-R28-1 / NEON-R28-3 (Probe B2 & M2): brownout Idle with ack:null OR ack:(armStartSeq - 1)
+  //     during unconfirmed Holding -> Active resume clears armed joint edits IMMEDIATELY, preserves
+  //     "Arm not confirmed: robot still Idle" on causal Idle, and fresh Arm commands live telemetry pose!
+  for (const [idx, ackMode] of ["null", "preResume"].entries()) {
+    nowMs = 1120000 + idx * 5000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+
+    // Arm -> causal Active -> edit FL j1 to +20 deg -> Holding -> click Arm (resume) -> past resume edge.
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+    assert.equal(window.dog1.state.armConfirmedAck, true);
+
+    el("j1").value = "20";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+    assert.ok(window.dog1.state.sentJoints[1] > 0.34);
+
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: lastSentSeq() });
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming");
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const resumeSeq = window.dog1.state.armStartSeq;
+    assert.ok(resumeSeq !== null && window.dog1.state.armConfirm?.pendingMode === "holding");
+
+    // Teensy browns out / reboots -> Frame 1 Idle(ack: null) or Idle(ack: resumeSeq - 1):
+    nowMs += 20;
+    const brownoutAck = ackMode === "null" ? null : resumeSeq - 1;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: brownoutAck });
+    assert.equal(window.dog1.state.legEdited[0], false,
+      `OPUS-R28-1 (${ackMode}): armed legEdited[0] leaked into Idle after brownout`);
+    assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001,
+      `OPUS-R28-1 (${ackMode}): stale armed target survived in sentJoints[1]=${window.dog1.state.sentJoints[1]}`);
+    assert.equal(el("j1-value").textContent, "0.0°");
+
+    // Causal Frame 2 Idle(ack >= resumeSeq) resolves cleanly with honest notice and re-enables #arm.
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: resumeSeq });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.armNotice, "Arm not confirmed: robot still Idle");
+    assert.equal(el("arm").disabled, false);
+    assert.equal(window.dog1.state.legEdited[0], false);
+
+    // Fresh Arm MUST send the live telemetry pose (0 rad), NOT stale +20 deg!
+    sentControl.length = 0;
+    el("arm").click();
+    tickCommands(3);
+    const firstEnable = sentControl.find((c) => c.enable === true);
+    assert.ok(firstEnable, "fresh Arm did not emit enable:true");
+    assert.ok(Math.abs(firstEnable.joints[1]) < 0.001,
+      `OPUS-R28-1 (${ackMode}): next Arm commanded stale pre-brownout j1=${firstEnable.joints[1]}`);
+  }
+
+  // (2) NEON-R28-3 (Probe M2b): brownout Idle(ack:null) -> Idle(sync_ack) during awaitingSync clears edits!
+  {
+    nowMs = 1135000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+    el("j1").value = "20";
+    el("j1").dispatchEvent(new Event("input"));
+    sendTelemetry(ws, "holding", { joints: allZero, ack: lastSentSeq() });
+
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    // Expire armConfirm -> awaitingSync(pendingMode: "holding").
+    nowMs += LIMITS.arm_confirm_ms + 50;
+    tickCommands(1);
+    assert.equal(window.dog1.state.awaitingSync?.pendingMode, "holding");
+    const syncSeq = window.dog1.state.awaitingSync.syncSeq;
+
+    // Teensy reboots -> Idle(ack:null), then causal Idle(sync_ack: syncSeq).
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null });
+    assert.equal(window.dog1.state.legEdited[0], false, "NEON-R28-3 M2b: legEdited[0] leaked during awaitingSync");
+    assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001);
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, sync_ack: syncSeq });
+    assert.equal(window.dog1.state.awaitingSync, null);
+    assert.equal(window.dog1.state.armNotice, "Arm not confirmed: robot still Idle");
+    assert.equal(window.dog1.state.legEdited[0], false);
+    assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001);
+  }
+
+  // (3) Pre-Arm stale Active(N1) -> Idle(disarmSeq) during Idle -> Arm #2 MUST preserve disarmed pre-arm edits!
+  {
+    nowMs = 1140000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    const arm1Seq = lastSentSeq();
+    el("disarm").click();
+    const disarmSeq = lastSentSeq();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: disarmSeq });
+
+    // Legitimate disarmed pre-arm slider edit in Idle (+15 deg).
+    el("j1").value = "15";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+
+    el("arm").click();
+    tickCommands(3);
+    const arm2Seq = lastSentSeq();
+    sendTelemetry(ws, "active", { joints: allZero, ack: arm1Seq });
+    sendTelemetry(ws, "idle", { joints: allZero, ack: disarmSeq });
+    assert.equal(window.dog1.arm.state, "on", "stale Idle must not disarm Arm #2");
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, arm2Seq);
+    assert.equal(window.dog1.state.legEdited[0], true, "stale Active->Idle must not wipe disarmed pre-arm edit");
+    assert.ok(window.dog1.state.sentJoints[1] > 0.25);
+  }
+
+  // (4) CARBON-R28-3 (Probe 3): pressing Disarm while arm.state === "on" and view is still lagging Idle
+  //     MUST immediately clear armed slider edits AND still preserve post-Disarm edits (CARBON-R15-1)!
+  {
+    nowMs = 1145000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero });
+    el("gait").value = "joint";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.state.telemetry.mode, "idle");
+
+    el("j1").value = "20";
+    el("j1").dispatchEvent(new Event("input"));
+    assert.equal(window.dog1.state.legEdited[0], true);
+
+    el("disarm").click();
+    const disarmSeq = lastSentSeq();
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(window.dog1.state.legEdited[0], false, "CARBON-R28-3: disarmNow during lagging Idle skipped resetArmedJointEdits");
+    assert.equal(el("j1").value, "0.0");
+    assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001);
+
+    // Lagging Active followed by causal post-Disarm Idle with joints=[0..0] keeps sliders synced to telemetry.
+    sendTelemetry(ws, "active", { joints: allZero, ack: disarmSeq - 1 });
+    sendTelemetry(ws, "idle", { joints: allZero, ack: disarmSeq });
+    assert.equal(window.dog1.state.legEdited[0], false);
+    assert.equal(el("j1").value, "0.0");
+    assert.ok(Math.abs(window.dog1.state.sentJoints[1]) < 0.001);
+
+    // Repeat Disarm while localDisarmPending === true still preserves intentional post-Disarm edit (CARBON-R15-1).
+    el("arm").click();
+    tickCommands(3);
+    el("j1").value = "20";
+    el("j1").dispatchEvent(new Event("input"));
+    el("disarm").click();
+    assert.equal(window.dog1.state.legEdited[0], false);
+    el("j1").value = "12";
+    el("j1").dispatchEvent(new Event("input"));
+    el("disarm").click();  // repeat press while wasPending === true
+    assert.equal(window.dog1.state.legEdited[0], true, "CARBON-R15-1: repeat Disarm clobbered post-Disarm edit");
+    assert.ok(window.dog1.state.sentJoints[1] > 0.2);
+  }
+});
+
+test("R29 (OPUS-R28-2): #drive-readout honestly flags unconfirmed Disarm while robot is Active/Holding and Holding while arm.state === 'on'", () => {
+  // (1) Probe B4 analogue: uplink stall + Disarm while robot stays Active then Holding -> honest suffix!
+  {
+    nowMs = 1150000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const armSeq = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: armSeq });
+
+    el("disarm").click();
+    const disarmSeq = lastSentSeq();
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.match(el("drive-readout").textContent, /^disarmed.* — Disarm not confirmed: robot still Active$/);
+
+    // Robot times out to Holding while uplink is dead: notice updates to Holding!
+    nowMs += 350;
+    sendTelemetry(ws, "holding", { ack: armSeq });
+    assert.match(el("drive-readout").textContent, /^disarmed.* — Disarm not confirmed: robot still Holding$/);
+
+    // Causal post-Disarm Idle clears the warning immediately.
+    nowMs += 50;
+    sendTelemetry(ws, "idle", { ack: disarmSeq });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.match(el("drive-readout").textContent, /^disarmed/);
+    assert.doesNotMatch(el("drive-readout").textContent, /Disarm not confirmed/);
+  }
+
+  // (2) Probe B3 analogue: robot drops into Holding while arm.state === "on" with no armConfirm -> honest suffix!
+  {
+    nowMs = 1160000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const armSeq = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: armSeq });
+    assert.equal(window.dog1.arm.state, "on");
+    assert.equal(window.dog1.state.armConfirm, null);
+    assert.doesNotMatch(el("drive-readout").textContent, /robot Holding/);
+
+    nowMs += 400;
+    sendTelemetry(ws, "holding", { ack: armSeq });
+    assert.equal(window.dog1.arm.state, "on");
+    assert.match(el("drive-readout").textContent, /^on.* — robot Holding: press Arm to resume$/);
+
+    // Clicking Arm to resume clears the Holding hint once Active confirms.
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    sendTelemetry(ws, "active", { ack: lastSentSeq() });
+    assert.doesNotMatch(el("drive-readout").textContent, /robot Holding/);
   }
 });
