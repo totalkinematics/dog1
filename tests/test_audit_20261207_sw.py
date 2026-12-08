@@ -3172,15 +3172,16 @@ def test_supervisor_resume_edge_survives_same_pass_burst():
 # ---------------------------------------------------------------------------
 
 def test_tof_hw_non_blocking_i2c_faults_truncated_reads_and_backoff(tmp_path):
-    """CARBON-R5-1 & NEON-R6-1/CARBON-R6-1:
+    """CARBON-R5-1, NEON-R6-1/CARBON-R6-1, and OPUS-R7-1:
     (1) tof_hw.cpp configures IMXRT_LPI2C1 with TIMECFG (monitors both SCL & SDA) and a
         sub-millisecond PINLOW timeout (~500 us, vs stock WireIMXRT 15 ms).
     (2) poll() gates on bus-idle (BBF/MBF/PLTF -> 0 Wire calls, including static idle-bus
         SCL/SDA shorts where PLTF=1 with BBF=0), checks endTransmission()==0 and exact
         requestFrom()==len / available()>=len, backs off 50->100 ms on errors, and recovers
-        via non-blocking LPI2C_MCR_RST + setClock(400000) + configureLpi2cTimeout() so
-        single/repeated NACKs and transient glitches never flush WireIMXRT's CMD_STOP into
-        a permanent MBF=1, BBF=1, PLTF=1 self-deadlock.
+        via non-blocking LPI2C_MCR_RST + bounded open-drain bus clear (<= 9 SCL pulses + STOP,
+        <= 100 us, UM10204 sec 3.1.16) + Wire.begin() + setClock(400000) + configureLpi2cTimeout()
+        so both NACK/transient glitches AND a desynced VL53L1X holding SDA low recover
+        automatically without reboot or blocking loop().
     (3) Healthy poll() tolerates brief t_BUF MBF=1 between back-to-back transfers,
         rate-limits to sensor cadence, rejects ranges > TOF_RANGE_MAX_MM as invalid, and
         fw.ObstacleStop also fails closed on corrupted > TOF_RANGE_MAX_MM readings."""
@@ -3206,6 +3207,14 @@ def test_tof_hw_non_blocking_i2c_faults_truncated_reads_and_backoff(tmp_path):
     (inc / "Arduino.h").write_text(
         r"""#pragma once
 #include <stdint.h>
+
+constexpr uint8_t LOW = 0u;
+constexpr uint8_t HIGH = 1u;
+constexpr uint8_t INPUT = 0u;
+constexpr uint8_t OUTPUT = 1u;
+constexpr uint8_t INPUT_PULLUP = 2u;
+constexpr uint8_t INPUT_PULLDOWN = 3u;
+constexpr uint8_t OUTPUT_OPENDRAIN = 4u;
 
 constexpr uint32_t LPI2C_MCR_MEN = (1u << 0);
 constexpr uint32_t LPI2C_MCR_RST = (1u << 1);
@@ -3277,10 +3286,17 @@ struct IMXRT_LPI2C_t {
   CfgReg MCCR0{this, 0};
   MtdrReg MTDR{this};
 
+  bool pins_muxed_to_lpi2c = false;
   bool tx_fifo_has_stop = false;
   bool master_holding_scl_low = false;
   bool ext_scl_low = false;
   bool ext_sda_low = false;
+  bool slave_holding_sda = false;
+  uint32_t slave_release_edges = 9u;
+  uint32_t slave_scl_falling_edges = 0u;
+  uint32_t gpio_scl_falling_edges = 0u;
+  bool bus_clear_stop_seen = false;
+  bool push_pull_violation = false;
   uint32_t rst_pulses = 0;
   uint32_t stop_flushed_while_busy = 0;
 
@@ -3296,7 +3312,7 @@ struct IMXRT_LPI2C_t {
     }
     // Queued CMD_STOP clocks out in ~2.5 us if external lines are free.
     if (tx_fifo_has_stop && (MCR.val & LPI2C_MCR_MEN) != 0u && (MCR.val & LPI2C_MCR_RST) == 0u) {
-      if (!ext_scl_low && !ext_sda_low) {
+      if (!ext_scl_low && !ext_sda_low && !slave_holding_sda) {
         tx_fifo_has_stop = false;
         master_holding_scl_low = false;
         MSR.val &= ~(LPI2C_MSR_MBF | LPI2C_MSR_BBF);
@@ -3313,7 +3329,7 @@ struct IMXRT_LPI2C_t {
     const uint32_t pinlow = (MCFGR3.val >> 8) & 0xFFFu;
     const bool monitor_sda = (MCFGR1.val & LPI2C_MCFGR1_TIMECFG) != 0u;
     const bool scl_low = master_holding_scl_low || ext_scl_low;
-    const bool sda_low = ext_sda_low;
+    const bool sda_low = ext_sda_low || slave_holding_sda;
     if ((MCR.val & LPI2C_MCR_MEN) != 0u && (MCR.val & LPI2C_MCR_RST) == 0u && pinlow > 0u) {
       const uint32_t timeout_us = (pinlow * 256u) / 24u;
       if (dt_ms * 1000u >= timeout_us && (scl_low || (monitor_sda && sda_low))) {
@@ -3357,6 +3373,10 @@ inline IMXRT_LPI2C_t::McrReg& IMXRT_LPI2C_t::McrReg::operator=(uint32_t v) {
 
 extern IMXRT_LPI2C_t IMXRT_LPI2C1;
 
+void pinMode(uint8_t pin, uint8_t mode);
+void digitalWrite(uint8_t pin, uint8_t val);
+uint8_t digitalRead(uint8_t pin);
+void delayMicroseconds(uint32_t us);
 uint32_t millis();
 """
     )
@@ -3372,6 +3392,8 @@ class TwoWire {
     ++begin_calls;
     IMXRT_LPI2C1.MCR = LPI2C_MCR_RST;
     setClock(100000);
+    // Mirrors WireIMXRT.cpp:26-27 (configSDApin / configSCLpin restore LPI2C1 pin mux + PINCONFIG).
+    IMXRT_LPI2C1.pins_muxed_to_lpi2c = true;
   }
   void setClock(uint32_t hz) {
     // Mirrors Teensyduino WireIMXRT.cpp:483-516 (clears RST/MEN, sets MCCR0/MCFGR1/MCFGR2/MCFGR3, enables MEN).
@@ -3474,6 +3496,15 @@ namespace sim {
 uint8_t gInitLastStatus = 0u;
 bool gInitTimeout = false;
 uint32_t gNowMs = 0;
+uint32_t gDelayUsPass = 0;
+uint32_t gDelayUsTotal = 0;
+uint8_t gSdaMode = INPUT;
+uint8_t gSclMode = INPUT;
+uint8_t gSdaDr = LOW;   // i.MX RT1062 GPIO_DR power-up reset value is 0
+uint8_t gSclDr = LOW;
+bool gPrevSdaBus = true;
+bool gPrevSclBus = true;
+bool gPrevSdaDrivenLowByGpio = false;
 uint32_t gEndTxCalls = 0;
 uint32_t gReqFromCalls = 0;
 uint32_t gIntClearWrites = 0;
@@ -3501,7 +3532,73 @@ void setTimeMs(uint32_t target_ms) {
 }
 
 void advanceMs(uint32_t dt_ms) { setTimeMs(gNowMs + dt_ms); }
+
+bool sdaBusHigh() {
+  const bool gpio_low = (!IMXRT_LPI2C1.pins_muxed_to_lpi2c && gSdaMode == OUTPUT_OPENDRAIN && gSdaDr == LOW);
+  return !IMXRT_LPI2C1.ext_sda_low && !IMXRT_LPI2C1.slave_holding_sda && !gpio_low;
+}
+
+bool sclBusHigh() {
+  const bool gpio_low = (!IMXRT_LPI2C1.pins_muxed_to_lpi2c && gSclMode == OUTPUT_OPENDRAIN && gSclDr == LOW);
+  return !IMXRT_LPI2C1.master_holding_scl_low && !IMXRT_LPI2C1.ext_scl_low && !gpio_low;
+}
+
+void updateBusEdges() {
+  bool sda = sdaBusHigh();
+  const bool scl = sclBusHigh();
+  const bool gpio_drove_scl_low =
+      (!IMXRT_LPI2C1.pins_muxed_to_lpi2c && gSclMode == OUTPUT_OPENDRAIN && gSclDr == LOW);
+  const bool gpio_drove_sda_low =
+      (!IMXRT_LPI2C1.pins_muxed_to_lpi2c && gSdaMode == OUTPUT_OPENDRAIN && gSdaDr == LOW);
+  if (gPrevSclBus && !scl && gpio_drove_scl_low &&
+      !IMXRT_LPI2C1.ext_scl_low && !IMXRT_LPI2C1.master_holding_scl_low) {
+    ++IMXRT_LPI2C1.gpio_scl_falling_edges;
+    if (IMXRT_LPI2C1.slave_holding_sda) {
+      ++IMXRT_LPI2C1.slave_scl_falling_edges;
+      if (IMXRT_LPI2C1.slave_scl_falling_edges >= IMXRT_LPI2C1.slave_release_edges) {
+        IMXRT_LPI2C1.slave_holding_sda = false;
+        sda = sdaBusHigh();
+      }
+    }
+  }
+  if (gPrevSdaDrivenLowByGpio && !gpio_drove_sda_low && sda && scl && gPrevSclBus) {
+    IMXRT_LPI2C1.bus_clear_stop_seen = true;
+  }
+  gPrevSdaBus = sda;
+  gPrevSclBus = scl;
+  gPrevSdaDrivenLowByGpio = gpio_drove_sda_low;
+}
 }  // namespace sim
+
+void pinMode(uint8_t pin, uint8_t mode) {
+  if (pin != 18u && pin != 19u) return;
+  if (mode == OUTPUT) IMXRT_LPI2C1.push_pull_violation = true;
+  IMXRT_LPI2C1.pins_muxed_to_lpi2c = false;
+  if (pin == 18u) sim::gSdaMode = mode;
+  if (pin == 19u) sim::gSclMode = mode;
+  sim::updateBusEdges();
+}
+
+void digitalWrite(uint8_t pin, uint8_t val) {
+  // Mirrors Teensy 4.1 digital.c:124-139: DR changes only when pin is in output mode.
+  if (pin == 18u && (sim::gSdaMode == OUTPUT_OPENDRAIN || sim::gSdaMode == OUTPUT)) {
+    sim::gSdaDr = val ? HIGH : LOW;
+  } else if (pin == 19u && (sim::gSclMode == OUTPUT_OPENDRAIN || sim::gSclMode == OUTPUT)) {
+    sim::gSclDr = val ? HIGH : LOW;
+  }
+  sim::updateBusEdges();
+}
+
+uint8_t digitalRead(uint8_t pin) {
+  if (pin == 18u) return sim::sdaBusHigh() ? HIGH : LOW;
+  if (pin == 19u) return sim::sclBusHigh() ? HIGH : LOW;
+  return LOW;
+}
+
+void delayMicroseconds(uint32_t us) {
+  sim::gDelayUsPass += us;
+  sim::gDelayUsTotal += us;
+}
 
 uint32_t millis() { return sim::gNowMs; }
 
@@ -3518,14 +3615,15 @@ static bool waitIdleSim() {
 
 uint8_t TwoWire::endTransmission() {
   ++sim::gEndTxCalls;
-  if ((IMXRT_LPI2C1.MCR & LPI2C_MCR_MEN) == 0u || (IMXRT_LPI2C1.MCR & LPI2C_MCR_RST) != 0u ||
+  if (!IMXRT_LPI2C1.pins_muxed_to_lpi2c ||
+      (IMXRT_LPI2C1.MCR & LPI2C_MCR_MEN) == 0u || (IMXRT_LPI2C1.MCR & LPI2C_MCR_RST) != 0u ||
       IMXRT_LPI2C1.MCCR0 == 0u) {
-    return 4u;  // LPI2C1 not properly re-initialized after MCR_RST!
+    return 4u;  // LPI2C1 or pin mux not properly re-initialized after MCR_RST / GPIO clear!
   }
   if (!waitIdleSim()) return 4u;
 
-  // Bus is physically shorted low externally: PINLOW aborts in ~501 us (<= 1 ms).
-  if (IMXRT_LPI2C1.ext_scl_low || IMXRT_LPI2C1.ext_sda_low) {
+  // Bus is physically shorted low externally or held by a desynced slave: PINLOW aborts in ~501 us (<= 1 ms).
+  if (IMXRT_LPI2C1.ext_scl_low || IMXRT_LPI2C1.ext_sda_low || IMXRT_LPI2C1.slave_holding_sda) {
     IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_MBF | LPI2C_MSR_BBF | LPI2C_MSR_PLTF);
     sim::advanceMs(1u);
     IMXRT_LPI2C1.MCR |= LPI2C_MCR_RTF | LPI2C_MCR_RRF;
@@ -3568,7 +3666,8 @@ uint8_t TwoWire::endTransmission() {
 
 uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
   ++sim::gReqFromCalls;
-  if ((IMXRT_LPI2C1.MCR & LPI2C_MCR_MEN) == 0u || (IMXRT_LPI2C1.MCR & LPI2C_MCR_RST) != 0u ||
+  if (!IMXRT_LPI2C1.pins_muxed_to_lpi2c ||
+      (IMXRT_LPI2C1.MCR & LPI2C_MCR_MEN) == 0u || (IMXRT_LPI2C1.MCR & LPI2C_MCR_RST) != 0u ||
       IMXRT_LPI2C1.MCCR0 == 0u) {
     return 0u;
   }
@@ -3579,7 +3678,7 @@ uint8_t TwoWire::requestFrom(uint8_t, uint8_t qty) {
     // Mimic Teensyduino WireIMXRT.cpp:158 bug: returns 4 on wait_idle() failure with empty rxBuffer!
     return 4u;
   }
-  if (IMXRT_LPI2C1.ext_scl_low || IMXRT_LPI2C1.ext_sda_low) {
+  if (IMXRT_LPI2C1.ext_scl_low || IMXRT_LPI2C1.ext_sda_low || IMXRT_LPI2C1.slave_holding_sda) {
     IMXRT_LPI2C1.hwSetMsrBits(LPI2C_MSR_MBF | LPI2C_MSR_BBF | LPI2C_MSR_PLTF);
     sim::advanceMs(1u);
     IMXRT_LPI2C1.MCR |= LPI2C_MCR_RTF | LPI2C_MCR_RRF;
@@ -3629,17 +3728,20 @@ int main() {
   sim::gInitTimeout = false;
   CHECK(dog1::tofhw::begin(dog1::param::TOF_TIMING_BUDGET_US, dog1::param::TOF_PERIOD_MS, 8u), "begin failed");
 
-  // (1) LPI2C1 hardware timeout must monitor both SCL and SDA (TIMECFG) and be sub-millisecond (< 1 ms).
+  // (1) LPI2C1 hardware timeout must monitor both SCL and SDA (TIMECFG) and be sub-millisecond (< 1 ms),
+  // with pins muxed to LPI2C1 and 400 kHz bus clock configured.
   auto checkLpi2cConfigured = []() -> bool {
     const uint32_t pinlow = (static_cast<uint32_t>(IMXRT_LPI2C1.MCFGR3) >> 8) & 0xFFFu;
-    return (IMXRT_LPI2C1.MCFGR1 & LPI2C_MCFGR1_TIMECFG) != 0u &&
+    return IMXRT_LPI2C1.pins_muxed_to_lpi2c &&
+           Wire.clock_hz == 400000u &&
+           (IMXRT_LPI2C1.MCFGR1 & LPI2C_MCFGR1_TIMECFG) != 0u &&
            pinlow > 0u && pinlow <= 94u &&
            (IMXRT_LPI2C1.MCR & LPI2C_MCR_MEN) != 0u &&
            (IMXRT_LPI2C1.MCR & LPI2C_MCR_RST) == 0u &&
            IMXRT_LPI2C1.MCCR0 != 0u &&
            (IMXRT_LPI2C1.MCFGR2 & 0xFFFu) > 0u;
   };
-  CHECK(checkLpi2cConfigured(), "begin() must configure TIMECFG, PINLOW<=1ms, 400kHz MCCR0, BUSIDLE, MEN");
+  CHECK(checkLpi2cConfigured(), "begin() must configure LPI2C1 mux, 400kHz, TIMECFG, PINLOW<=1ms, BUSIDLE, MEN");
 
   // (2) Healthy poll decodes 800 mm (even with brief t_BUF MBF=1 between back-to-back transfers),
   // runs DSS + interrupt clear, and rate-limits subsequent polls.
@@ -3684,12 +3786,15 @@ int main() {
   // MBF=1 & AUTOSTOP=0 -> master held SCL low -> self-tripped PLTF -> permanent MSR=0x03002000 deadlock!
   sim::setTimeMs(200u);
   const uint32_t rst_before_nack = IMXRT_LPI2C1.rst_pulses;
+  const uint32_t scl_edges_before_nack = IMXRT_LPI2C1.gpio_scl_falling_edges;
   sim::gNextTxStatus = 2u;  // NACK
   const uint32_t rx_before_nack = sim::gReqFromCalls;
   CHECK(!dog1::tofhw::poll(valid, range_mm), "NACK poll must return false");
   CHECK(!valid, "NACK must leave valid=false");
   CHECK(sim::gReqFromCalls == rx_before_nack, "NACK on endTransmission must NOT call requestFrom()");
   CHECK(IMXRT_LPI2C1.rst_pulses > rst_before_nack, "NEON-R6-1/CARBON-R6-1: recovery must pulse LPI2C_MCR_RST");
+  CHECK(IMXRT_LPI2C1.gpio_scl_falling_edges == scl_edges_before_nack,
+        "NACK recovery with SDA high must NOT unnecessarily bit-bang SCL");
   CHECK(checkLpi2cConfigured(), "NEON-R6-1/CARBON-R6-1: recovery must restore 400 kHz + TIMECFG + PINLOW");
   CHECK(IMXRT_LPI2C1.stop_flushed_while_busy == 0u,
         "NEON-R6-1/CARBON-R6-1: must NOT flush CMD_STOP via RTF while MBF=1 without MCR_RST");
@@ -3779,18 +3884,25 @@ int main() {
   CHECK((sim::gNowMs - t0Fault) <= 1u, "OPUS-R5-2: mid-transfer short must abort within <= 1 ms (PINLOW)");
 
   // Bus remains physically held low (SDA shorted to GND) across 125 loop() passes (250 ms at 2 ms cadence).
-  // Even though MCR_RST clears BBF/MBF, PINLOW+TIMECFG re-asserts PLTF within 501 us so 0 Wire calls occur!
+  // Even though MCR_RST clears BBF/MBF, PINLOW+TIMECFG re-asserts PLTF within 501 us so 0 Wire calls occur,
+  // and each bounded open-drain recovery pass stays <= 100 us at most once per 50/100 ms backoff!
   const uint32_t txAfterShort = sim::gEndTxCalls;
   const uint32_t rxAfterShort = sim::gReqFromCalls;
+  const uint32_t delayUsBeforeShortLoop = sim::gDelayUsTotal;
   for (uint32_t pass = 0u; pass < 125u; ++pass) {
     sim::advanceMs(2u);
     const uint32_t beforeMs = sim::gNowMs;
+    sim::gDelayUsPass = 0u;
     if (dog1::tofhw::poll(valid, range_mm)) {
       obs.onReading(sim::gNowMs, valid, range_mm, 0.0f);
     }
     CHECK((sim::gNowMs - beforeMs) == 0u,
           "OPUS-R5-2: stuck-bus poll pass added blocking Wire time (must be 0 ms, never 16-33 ms)");
+    CHECK(sim::gDelayUsPass <= 100u,
+          "OPUS-R7-1: per-pass GPIO bus-clear delay must stay <= 100 us while SDA is shorted");
   }
+  CHECK((sim::gDelayUsTotal - delayUsBeforeShortLoop) <= 300u,
+        "OPUS-R7-1: bus clear must execute at most once per 50/100 ms backoff period");
   CHECK(sim::gEndTxCalls == txAfterShort && sim::gReqFromCalls == rxAfterShort,
         "OPUS-R5-2: persistent SDA short must issue 0 Wire calls across 250 ms of 2 ms loop() passes");
   CHECK((sim::gNowMs - lastGoodMs) >= dog1::param::TOF_STALE_MS && obs.blocked(sim::gNowMs),
@@ -3816,14 +3928,19 @@ int main() {
         "idle-bus static SCL short should assert PLTF with BBF=0");
   const uint32_t txBeforeSclShort = sim::gEndTxCalls;
   const uint32_t rxBeforeSclShort = sim::gReqFromCalls;
+  const uint32_t sclEdgesBeforeSclShort = IMXRT_LPI2C1.gpio_scl_falling_edges;
   for (uint32_t pass = 0u; pass < 125u; ++pass) {
     sim::advanceMs(2u);
     const uint32_t beforeMs = sim::gNowMs;
+    sim::gDelayUsPass = 0u;
     CHECK(!dog1::tofhw::poll(valid, range_mm), "poll must return false during static SCL short");
     CHECK((sim::gNowMs - beforeMs) == 0u, "static SCL short must add 0 ms blocking time");
+    CHECK(sim::gDelayUsPass <= 10u, "static SCL short must NOT run 9-pulse loop when SCL is low");
   }
   CHECK(sim::gEndTxCalls == txBeforeSclShort && sim::gReqFromCalls == rxBeforeSclShort,
         "NEON-R6-1: static idle-bus SCL short must perform 0 Wire calls (not clear PLTF and stall 501 us)");
+  CHECK(IMXRT_LPI2C1.gpio_scl_falling_edges == sclEdgesBeforeSclShort,
+        "OPUS-R7-1: must NOT clock SCL when SCL reads LOW");
 
   // Release static SCL short: must recover cleanly!
   IMXRT_LPI2C1.ext_scl_low = false;
@@ -3836,6 +3953,64 @@ int main() {
   }
   CHECK(sclRecovered && range_mm > 595.0f && range_mm < 605.0f,
         "ToF failed to recover after static SCL short cleared");
+
+  // (11) OPUS-R7-1: Desynced VL53L1X slave holding SDA low until it counts >= 9 SCL falling edges!
+  // Old recoverLpi2cNonBlocking() only pulsed MCR_RST without clocking SCL, so PLTF re-asserted
+  // every ~501 us and ToF stayed dead forever until reboot.
+  IMXRT_LPI2C1.slave_holding_sda = true;
+  IMXRT_LPI2C1.slave_release_edges = 9u;
+  IMXRT_LPI2C1.slave_scl_falling_edges = 0u;
+  IMXRT_LPI2C1.bus_clear_stop_seen = false;
+  sim::advanceMs(50u);  // PINLOW + TIMECFG sets PLTF=1 while slave holds SDA low
+  CHECK((IMXRT_LPI2C1.MSR & LPI2C_MSR_PLTF) != 0u, "desynced slave holding SDA low must assert PLTF");
+  const uint32_t beginBeforeClear = Wire.begin_calls;
+  const uint32_t t0SlaveStuck = sim::gNowMs;
+  uint32_t maxSlaveClearPassUs = 0u;
+  bool slaveRecovered = false;
+  // Must recover within <= 2 backoff periods (<= 160 ms, first backoff 50 ms + second 100 ms + margin).
+  for (uint32_t pass = 0u; pass < 80u && !slaveRecovered; ++pass) {
+    sim::advanceMs(2u);
+    sim::gDelayUsPass = 0u;
+    if (dog1::tofhw::poll(valid, range_mm) && valid) {
+      slaveRecovered = true;
+    }
+    if (sim::gDelayUsPass > maxSlaveClearPassUs) maxSlaveClearPassUs = sim::gDelayUsPass;
+  }
+  CHECK(slaveRecovered && range_mm > 595.0f && range_mm < 605.0f,
+        "OPUS-R7-1: ToF failed to recover from desynced slave holding SDA low (needs 9-clock bus clear)");
+  CHECK((sim::gNowMs - t0SlaveStuck) <= 60u && Wire.begin_calls == beginBeforeClear + 1u,
+        "OPUS-R7-1: 9-clock stuck-slave bus clear must release in 1 pass and recover within 1 backoff period (<= 2)");
+  CHECK(!IMXRT_LPI2C1.slave_holding_sda && IMXRT_LPI2C1.slave_scl_falling_edges == 9u,
+        "OPUS-R7-1: bus clear must clock 9 open-drain SCL falling edges to release stuck slave");
+  CHECK(IMXRT_LPI2C1.bus_clear_stop_seen,
+        "OPUS-R7-1: bus clear must generate a clean STOP (SDA low -> SCL high -> SDA high) after release");
+  CHECK(maxSlaveClearPassUs <= 100u,
+        "OPUS-R7-1: bounded bus clear must block <= 100 us per pass");
+  CHECK(Wire.begin_calls > beginBeforeClear && checkLpi2cConfigured(),
+        "OPUS-R7-1: bus clear must restore LPI2C1 pin mux via Wire.begin() + setClock(400000) + timeout");
+  CHECK(!IMXRT_LPI2C1.push_pull_violation,
+        "OPUS-R7-1: bus clear must NEVER configure SDA/SCL as push-pull OUTPUT");
+
+  // (11b) Second stuck-slave recovery with early release (3 SCL falling edges, mid-transfer fault):
+  // Proves early exit as soon as SDA reads HIGH and verifies subsequent recovery when GPIO DR=1.
+  sim::advanceMs(45u);
+  IMXRT_LPI2C1.slave_holding_sda = true;
+  IMXRT_LPI2C1.slave_release_edges = 3u;
+  IMXRT_LPI2C1.slave_scl_falling_edges = 0u;
+  IMXRT_LPI2C1.bus_clear_stop_seen = false;
+  sim::gDelayUsPass = 0u;
+  CHECK(!dog1::tofhw::poll(valid, range_mm), "mid-transfer slave SDA hold must fail current poll");
+  CHECK(!IMXRT_LPI2C1.slave_holding_sda && IMXRT_LPI2C1.slave_scl_falling_edges == 3u,
+        "OPUS-R7-1: bus clear must stop immediately after SDA reads HIGH (3 edges, not 9)");
+  CHECK(IMXRT_LPI2C1.bus_clear_stop_seen,
+        "OPUS-R7-1: early-exit bus clear must still generate a clean STOP");
+  CHECK(sim::gDelayUsPass <= 50u,
+        "OPUS-R7-1: 3-pulse early-exit bus clear must stay <= 50 us");
+  CHECK(checkLpi2cConfigured(),
+        "OPUS-R7-1: LPI2C1 mux/clock/timeout must be restored after early-exit bus clear");
+  sim::advanceMs(55u);  // 1 backoff period (50 ms)
+  CHECK(dog1::tofhw::poll(valid, range_mm) && valid && range_mm > 595.0f && range_mm < 605.0f,
+        "OPUS-R7-1: ToF must recover cleanly on the next poll after 1 backoff period");
 
   std::printf("OK\n");
   return 0;
@@ -3998,11 +4173,14 @@ def test_docs_and_code_qualify_tof_short_mode_range_and_bench_check():
     for token in ("100 ms", "16 x 16", "88%", "unmeasured", "calibration.md"):
         assert token in range_block, f"D24 Range bullet missing {token!r}:\n{range_block}"
 
-    # 3. docs/calibration.md section 6 bright-ambient / dark-floor bench check
+    # 3. docs/calibration.md section 6 bright-ambient / dark-floor & mid-run SDA bus-clear bench checks
     cal = (ROOT / "docs" / "calibration.md").read_text()
     sec6 = cal.split("## 6. Range sensor", 1)[1].split("## 7.", 1)[0]
     for token in ("100 ms", "88%", "dark", "sunlight", "10 s", "RangeValid", "obstacle stop: no", "TOF_RANGE_MAX_MM"):
         assert token in sec6, f"calibration.md section 6 missing {token!r}:\n{sec6}"
+    # OPUS-R7-1: mid-run SDA (pin 18) short bus-clear recovery bench check mirroring IMU section 4
+    for token in ("SDA", "pin 18", "10 ms", "0.3 s", "CAN watchdog"):
+        assert token.lower() in sec6.lower(), f"calibration.md section 6 missing OPUS-R7-1 bench check token {token!r}:\n{sec6}"
 
     # 4. Code comments in cad/parameters.py, tof_hw.cpp, and sim/dog1_sim.py
     params_src = (ROOT / "cad" / "parameters.py").read_text()

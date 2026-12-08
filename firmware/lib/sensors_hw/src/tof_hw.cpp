@@ -2,6 +2,9 @@
 #include <VL53L1X.h>
 #include <Wire.h>
 
+#if defined(__IMXRT1062__) || defined(DOG1_TOF_HOST_LPI2C_MOCK)
+#include "board_pins.h"
+#endif
 #include "dog1_params.h"
 #include "sensors_hw.h"
 
@@ -95,23 +98,61 @@ bool busReadyForTransfer() {
   return (msr & (LPI2C_MSR_BBF | LPI2C_MSR_PLTF)) == 0u;
 }
 
-// Full non-blocking LPI2C1 master software reset (i.MX RT1060 RM section 47.4.1 / WireIMXRT.cpp:23-24).
-// Pulsing RTF|RRF alone while AUTOSTOP=0 wipes WireIMXRT's queued CMD_STOP and leaves MBF=1, BBF=1
-// holding SCL low until LPI2C1 self-deadlocks on PLTF (NEON-R6-1, CARBON-R6-1). MCR_RST resets the
-// master FSM and releases SCL/SDA in < 1 us with zero blocking loops; setClock(400000) +
-// configureLpi2cTimeout() then restore 400 kHz timings, BUSIDLE, and the 501 us SCL+SDA PINLOW monitor.
+// Full non-blocking LPI2C1 master reset + bounded UM10204 sec 3.1.16 open-drain bus clear
+// (i.MX RT1060 RM section 47.4.1 / WireIMXRT.cpp:23-24,232-262).
+// (1) Pulsing MCR_RST resets the master FSM and releases any master hold on SCL/SDA without
+//     flushing WireIMXRT's queued CMD_STOP into an MBF=1/BBF=1/PLTF self-deadlock (NEON-R6-1).
+// (2) If a desynced VL53L1X slave is still holding SDA LOW while SCL is HIGH (OPUS-R7-1), run
+//     one bounded open-drain bus clear on pins 18/19: at most 9 x (SCL low 5 us, SCL high 5 us),
+//     stopping immediately as soon as SDA reads HIGH, followed by a clean STOP (SDA low ->
+//     SCL high -> SDA high) while SCL stays HIGH. Total time is <= 99 us (<= 100 us), executed
+//     at most once per 50/100 ms error backoff so loop() never blocks near the CAN watchdog.
+// (3) Wire.begin() restores the LPI2C1 pin mux (PINCONFIG, ALT3|SION, SELECT_INPUT), followed by
+//     Wire.setClock(400000) and configureLpi2cTimeout() (501 us SCL+SDA PINLOW monitor).
+constexpr uint8_t kBusClearMaxPulses = 9u;
+constexpr uint32_t kBusClearSettleUs = 2u;
+constexpr uint32_t kBusClearHalfPeriodUs = 5u;
+
 void recoverLpi2cNonBlocking() {
   IMXRT_LPI2C1.MCR = LPI2C_MCR_RST;
   (void)IMXRT_LPI2C1.MCR;
   IMXRT_LPI2C1.MCR = 0u;
+
+  pinMode(pins::kI2cSda, INPUT_PULLUP);
+  pinMode(pins::kI2cScl, INPUT_PULLUP);
+  delayMicroseconds(kBusClearSettleUs);
+
+  if (digitalRead(pins::kI2cSda) == LOW && digitalRead(pins::kI2cScl) == HIGH) {
+    pinMode(pins::kI2cScl, OUTPUT_OPENDRAIN);
+    for (uint8_t i = 0u; i < kBusClearMaxPulses; ++i) {
+      digitalWrite(pins::kI2cScl, LOW);
+      delayMicroseconds(kBusClearHalfPeriodUs);
+      digitalWrite(pins::kI2cScl, HIGH);
+      delayMicroseconds(kBusClearHalfPeriodUs);
+      if (digitalRead(pins::kI2cSda) == HIGH && digitalRead(pins::kI2cScl) == HIGH) break;
+    }
+    if (digitalRead(pins::kI2cSda) == HIGH && digitalRead(pins::kI2cScl) == HIGH) {
+      // Generate clean START+STOP while SCL stays HIGH so a mid-byte slave resets to IDLE
+      // without clocking into another 0 data bit.
+      pinMode(pins::kI2cSda, OUTPUT_OPENDRAIN);
+      digitalWrite(pins::kI2cSda, LOW);
+      delayMicroseconds(kBusClearHalfPeriodUs);
+      digitalWrite(pins::kI2cScl, HIGH);
+      digitalWrite(pins::kI2cSda, HIGH);
+      delayMicroseconds(kBusClearSettleUs);
+      pinMode(pins::kI2cSda, INPUT_PULLUP);
+    }
+    pinMode(pins::kI2cScl, INPUT_PULLUP);
+  }
+
+  Wire.begin();
   Wire.setClock(400000);
   configureLpi2cTimeout();
 }
 #else
-void configureLpi2cTimeout() {}
 bool busIdleForPoll() { return true; }
 bool busReadyForTransfer() { return true; }
-void recoverLpi2cNonBlocking() {}
+void recoverLpi2cNonBlocking() { Wire.setClock(400000); }
 #endif
 
 void drainWireRx() {
@@ -231,9 +272,12 @@ bool begin(uint32_t timing_budget_us, uint32_t period_ms, uint8_t roi_spads) {
   gCalibrated = false;
   gConsecErrors = 0u;
 
+  // Enable the LPI2C1 clock gate via Wire.begin() before touching IMXRT_LPI2C1 registers, then
+  // run recoverLpi2cNonBlocking() to clear any slave left holding SDA low across a warm reset
+  // and configure 400 kHz + 501 us SCL+SDA PINLOW timeout. Note: begin() runs only in setup()
+  // because Pololu VL53L1X::init() blocks up to 100 ms waiting for sensor boot (D38).
   Wire.begin();
-  Wire.setClock(400000);
-  configureLpi2cTimeout();
+  recoverLpi2cNonBlocking();
   tof.setBus(&Wire);
   tof.setTimeout(100);
   if (!tof.init() || tof.last_status != 0u || tof.timeoutOccurred()) return false;

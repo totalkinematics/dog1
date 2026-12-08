@@ -249,7 +249,10 @@ stands on the floor.
 3. Cover the sensor or unplug it: obstacle stop must read **yes** (fail-safe)
    and stay **yes** for as long as it is covered. A covered sensor reports
    invalid ranges, which the firmware does not count as data; if it clears
-   after half a second while still covered, stop.
+   after half a second while still covered, stop. (If you unplugged the sensor's
+   power, reboot the Teensy after re-plugging so `setup()` re-runs
+   `VL53L1X::init()`, which is kept out of `loop()` because it can block up to
+   100 ms.)
 4. **Bright-ambient / dark-floor margin check (unmeasured hardware range, D24).**
    ST DS12385 Table 4's Short-mode 1.36 m dark / 1.35 m bright-ambient range
    was measured at a 100 ms timing budget, full 16 x 16 ROI, and an 88% white
@@ -266,6 +269,14 @@ stands on the floor.
      `TOF_PERIOD_MS` by at least budget + 4 ms) or widen `TOF_ROI_SPADS`,
      re-check D24's flat-ground geometry, and update `TOF_RANGE_MAX_MM` in
      `cad/parameters.py` from the measured reliable range.
+5. **Mid-run I2C bus-clear recovery check (mirroring the IMU check in section 4).**
+   With the robot running on the stand (drivers idle or armed on stand, live
+   telemetry running, **obstacle stop: no**), momentarily short the VL53L1X
+   `SDA` line (Teensy pin 18) to `GND` for ~10 ms while the Teensy is running
+   and confirm that ranging resumes and **obstacle stop** returns to **no**
+   within ~0.3 s via the firmware's non-blocking LPI2C1 reset + bounded
+   open-drain 9-clock bus clear (`firmware/lib/sensors_hw/src/tof_hw.cpp`)
+   without rebooting the Teensy or tripping CAN watchdogs.
 
 ---
 
