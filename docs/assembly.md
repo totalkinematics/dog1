@@ -111,7 +111,8 @@ drums and four carriers are all different.
   **80.0 mm** (includes the 0.5 mm running gap between rotating Crank B and
   the 14 mm wide DIN 705 shaft collar, D59) and cross-drill each **12.2 mm** through,
   centred **12 mm** from its inboard end. Cut the 12 mm ab/ad shafts to
-  **54 mm** (left legs) and **64 mm** (right legs). From the 22 mm OD x
+  **100 mm** (left legs) and **110 mm** (right legs; `ABAD_SHAFT_X0 = 112.0 mm`
+  for the aft-extended 57 mm 6801 bearing span, D59). From the 22 mm OD x
   0.9 mm wall (20.2 mm ID) aluminum tube, cut five inner-ring spacers per leg
   (square ends, deburred, sliding freely on the 20 mm shaft): **3x 1.0 mm**
   (carrier boss to Drum A, and between the two 6704s inside Drum A and
@@ -152,12 +153,16 @@ drums and four carriers are all different.
 ## 4. Hip blocks
 
 1. Press two 6801s into each boss of both blocks.
-2. Bolt `hip_block_front` to the front end wall and `hip_block_rear` to the
-   rear one, **4x M4 x 25** ISO 4762 socket-head through-bolts each, with two
-   **DIN 125 M4 flat washers** per bolt and **DIN 985 M4 nylon-insert
-   locknuts** inside the core (16.0 mm grip + 1.6 mm washers + 5.0 mm nylock
-   = 22.6 mm stack). The rear block is the front block mirrored
-   fore-aft (D15); do not swap them.
+2. Bolt `hip_block_front` to the front core half and `hip_block_rear` to the
+   rear one with **12x M4** ISO 4762 socket-head through-bolts each (two
+   **DIN 125 M4 flat washers** and one **DIN 985 M4 nylon-insert locknut** per
+   bolt inside the core): **4x M4 x 25** through the end wall (16.0 mm grip +
+   1.6 mm washers + 5.0 mm nylock = 22.6 mm stack), **4x M4 x 20** up through
+   the under-core saddle and core floor (`x = +/-121, +/-140 mm`, 12.0 mm grip
+   -> 18.6 mm stack), and **4x M4 x 20** through the side-wall cheek flanges
+   and core side walls (`x = +/-121, +/-140 mm`, `z = -12 mm`, 12.0 mm grip ->
+   18.6 mm stack; D59). The rear block is the front block mirrored fore-aft
+   (D15); do not swap them.
 3. **Ab/ad motors and small drums (BLOCKED on D36/D47/D59 — do not print hip
    blocks yet):** the monolithic 693 housings create an assembly Catch-22
    (section 0): capturing the drum first puts its 20.5 mm flange 5.0 mm off
@@ -193,10 +198,15 @@ drums and four carriers are all different.
    against the monolithic 693 housings, while drum-first assembly blocks the
    M3 screws/washers behind the 20.5 mm flange (section 0). Settle with the
    D36/D47 redraw (removable 693 caps or path (b) bell-mounted drums).
-4. Offer the carrier to its hip boss and slide the ab/ad shaft in from the
-   aft side through both 6801s, the pitch shaft's cross hole and into the
-   carrier hub (press fit). Fit the retaining clip behind the aft bearing. The
-   ab/ad shaft now locks the pitch shaft.
+4. Offer the carrier to its hip boss with a 0.5 mm 12 mm ID shim washer (or a
+   0.5 mm feeler gauge removed after setting the shaft press depth) against the
+   front 6801 inner race so the carrier hub keeps its positive 0.5 mm axial
+   running gap (`CARRIER_X0 = 176.5 mm`) and the upper carrier keeps its
+   >= 0.9 mm gap (`CARRIER_UPPER_X0 = 169.0 mm`) off the stationary hip end
+   plate, slide the ab/ad shaft in from the aft side through both 6801s, the
+   pitch shaft's cross hole and into the carrier hub (press fit), and fit the
+   12 mm retaining clip behind the aft bearing. The ab/ad shaft now locks the
+   pitch shaft and positively locates the carrier axially (D59).
 5. Check that the carrier swings freely through +/-30 deg of ab/ad.
 
 ---

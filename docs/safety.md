@@ -1,6 +1,6 @@
 # dog1 safety
 
-dog1 is an 8.3 kg robot with twelve 9.4 Nm joints, a 24 V lithium-ion pack
+dog1 is an 8.9 kg robot with twelve 9.4 Nm joints, a 24 V lithium-ion pack
 that can deliver 600 W bursts, and rope drives that pinch. Read this guide
 before the first power-up, and again before the first walk. The design
 reasons are in `docs/decisions.md` (D2, D19, D22-D25, D29, D31).

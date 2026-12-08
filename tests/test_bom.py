@@ -150,10 +150,13 @@ def test_m4_structural_bolts_washers_and_nylocks_match_grips():
     m4_ny_h = P.M4_NYLOCK_H
 
     hip_grip = P.HIP_BLOCK_PLATE_T + P.CHASSIS_END_WALL
+    saddle_grip = P.HIP_SADDLE_T + P.CHASSIS_FLOOR
     splice_grip = P.CHASSIS_SPLIT_FLANGE
     hip_stack = hip_grip + 2 * m4_w_t + m4_ny_h
+    saddle_stack = saddle_grip + 2 * m4_w_t + m4_ny_h
     splice_stack = splice_grip + 2 * m4_w_t + m4_ny_h
     assert hip_stack == pytest.approx(22.6)
+    assert saddle_stack == pytest.approx(18.6)
     assert splice_stack == pytest.approx(16.6)
 
     # DIN 125 M4 flat washers (9.0 mm OD) must clear core side walls, lips, splice opening, and ToF flange.
@@ -170,17 +173,29 @@ def test_m4_structural_bolts_washers_and_nylocks_match_grips():
     m4_w = [r for r in ROWS if "m4 flat washers din 125" in r["part"].lower()]
     m4_ny = [r for r in ROWS if "m4 nylon-insert nuts din 985" in r["part"].lower()]
     assert len(m4_25) == 1, "missing explicit M4 x 25 socket-head bolts for hip blocks"
-    assert len(m4_20) == 1, "missing explicit M4 x 20 socket-head bolts for chassis splice"
+    assert len(m4_20) == 1, "missing explicit M4 x 20 socket-head bolts for chassis splice and hip saddles"
     assert len(m4_w) == 1, "missing DIN 125 M4 flat washers"
     assert len(m4_ny) == 1, "missing DIN 985 M4 nylon-insert locknuts"
 
     assert 25.0 >= hip_stack + 1.5
+    assert 20.0 >= saddle_stack + 1.0
     assert 20.0 >= splice_stack + 1.5
-    for row, need in ((m4_25[0], 8), (m4_20[0], 6), (m4_w[0], 28), (m4_ny[0], 14)):
+    # 8x M4x25 (end walls) + 22x M4x20 (6x splice + 16x hip saddle floor/side) = 30 bolts, 60 washers, 30 nylocks.
+    for row, need in ((m4_25[0], 8), (m4_20[0], 22), (m4_w[0], 60), (m4_ny[0], 30)):
         m_pack = re.search(r"\((\d+)\s*pack\)", row["part"], re.I)
         assert m_pack and int(m_pack.group(1)) * int(row["qty"]) >= need, (row, need)
         m_need = re.search(r"(\d+)\s*needed", row["note"], re.I)
         assert m_need and int(m_need.group(1)) >= need, (row, need)
+
+    # 12 mm steel ab/ad shaft rod stock must yield 2x left + 2x right lengths (with 2 mm kerf per cut).
+    abad_bars = [r for r in ROWS if "ab/ad shafts" in r["part"].lower()]
+    assert len(abad_bars) == 1, abad_bars
+    bar_l = float(re.search(r"x\s*(\d+(?:\.\d+)?)\s*mm", abad_bars[0]["part"]).group(1))
+    bar_q = int(abad_bars[0]["qty"])
+    len_l = P.abad_drive(1)["drum_x0"] - P.ABAD_SHAFT_END_GAP - P.ABAD_SHAFT_X0
+    len_r = P.abad_drive(-1)["drum_x0"] - P.ABAD_SHAFT_END_GAP - P.ABAD_SHAFT_X0
+    assert f"2x {len_l:.0f} and 2x {len_r:.0f} mm" in abad_bars[0]["note"], abad_bars[0]["note"]
+    assert (len_l + len_r + 2.0) <= bar_l and bar_q >= 2, (bar_l, bar_q, len_l, len_r)
 
     asm_txt = " ".join((ROOT / "docs" / "assembly.md").read_text().split())
     assert "M4 x 20" in asm_txt and "M4 x 25" in asm_txt

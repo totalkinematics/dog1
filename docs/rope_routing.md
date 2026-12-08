@@ -115,9 +115,10 @@ sleeved drum across its **real in-situ bearing span** (`z = 0` to `z = 38.0 mm`,
 lever arm to 5.25 mm and test only 22% of the real bending moment): press a
 3 x 12 mm dowel 6.5 mm into the 5 x 3 mm steel bushing and seat it in a spare
 693 bearing held in a rigid wood/metal support block at `z = 38.0 mm`, insert a
-5 mm silver-steel drill rod into the 5 mm bore to the actual shaft depth being
-qualified (**25.0 mm** for D36 path (a)'s extended shaft, or **7.0 mm** if
-testing a short-shaft stock hub), clamp the rod in vice jaws flush with the
+5 mm silver-steel drill rod into the 5 mm sleeve bore to the standard **7.0 mm**
+shaft engagement (`MOTOR_SHAFT_LEN = 12.0 mm` per D36 path (a); optional deeper
+insertion up to 25.0 mm gives the same 3.7 to 6.5 MPa PET-CF stress because the
+continuous 8 x 5 mm steel sleeve carries ~92% of the bending moment), clamp the rod in vice jaws flush with the
 `z = 0` motor face (never past `z = 0`), and lock rotation at the `z = 0..4 mm`
 hub face with a pin/flat or set screw left un-loaded in pure bending (for pure
 cross-hole tear without set-screw slip, file a small flat over `z = 0..4 mm`
@@ -257,13 +258,15 @@ turn the joint: there must be no free play at all, and both strands must stay
 straight. Then turn the joint through its full range by hand: smooth, no
 rope jumping out of the groove, no wraps riding over each other.
 
-**Ab/ad bearings (D54).** The preload alone loads the front 6801 of each
-ab/ad shaft to 0.66-0.78 kN, near or past its static rating. After roping an
-ab/ad drive, turn the joint through +/-30 deg by hand: it must turn evenly,
-with no notch or rough spot. Then rock the carrier on its shaft up and down
-and side to side: no play you can feel or see. Write down how it felt; a
-notch or play that appears later means the bearing is damaged or its seat
-has crept. Stop and replace it (D54).
+**Ab/ad bearings (D54, amended by D59).** D59's aft-extended hip boss
+(`x = 114..176 mm`, 57 mm bearing span) reduces the front 6801 preload from
+D54's original 0.66-0.78 kN down to 0.23-0.25 kN (0.30-0.33 kN at the 9.4 Nm
+torque limit, well under a 6801's 0.67-1.04 kN static rating). Still, after
+roping an ab/ad drive, turn the joint through +/-30 deg by hand: it must turn
+evenly, with no notch or rough spot. Then rock the carrier on its shaft up and
+down and side to side: no play you can feel or see. Write down how it felt; a
+notch or play that appears later means the bearing is damaged or its seat has
+crept. Stop and replace it (D54, D59).
 
 The nylon-insert nut holds where it is left; no lock nut is needed.
 

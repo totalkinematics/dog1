@@ -301,8 +301,9 @@ def test_carrier_joint_b_strut_triangulated_and_stiff():
         assert m["boss_stress_preload_gp_mpa"] <= 15.0, m
         assert m["boss_stress_landing_gp_mpa"] <= 30.0, m
         assert m["boss_stress_landing_p995_gp_mpa"] <= 15.0, m
-    # Non-nested voxel meshes at h=2.5 vs exact-plate h=2.0 mm must stay within a tight mesh-refinement band
-    # (OPUS-R3-8; h=2.5 mm aliases the 4.0 mm motor plate to 2*2.5=5.0 mm so h=2.0 mm is more conservative by ~1.31x).
+    # Coarse-to-exact-plate mesh sensitivity check (h=2.5 vs exact-plate h=2.0 mm; OPUS-R3-8 / OPUS-R4-6).
+    # Two non-nested voxel levels cannot claim asymptotic mesh convergence; h=2.5 aliases the 4.0 mm motor plate
+    # to 2*2.5=5.0 mm, so exact-plate h=2.0 mm is gated as the conservative mesh and both stay within a 30-35% band.
     k_lo, k_hi = sorted((m20["stiffness_n_per_mm"], m25["stiffness_n_per_mm"]))
     assert k_hi / k_lo <= 1.30, (m25["stiffness_n_per_mm"], m20["stiffness_n_per_mm"])
     c_lo, c_hi = sorted((m20["boss_drum_collapse_landing_mm"], m25["boss_drum_collapse_landing_mm"]))
@@ -325,6 +326,15 @@ def test_carrier_joint_b_strut_triangulated_and_stiff():
         assert rv >= P.ROPE_STRAND_MARGIN, (end, rv, rw)
         assert len(K.outboard_web_samples(end)) > 0
         assert len(K.joint_b_low_cheek_samples(end)) > 0
+        # OPUS-R4-2(b): plane_samples must model the built strut width (PITCH_A_STRUT_W=12, not stale OUTBOARD_STRUT_W=8).
+        for j, expected_w in (("A", P.PITCH_A_STRUT_W), ("B", P.PITCH_B_STRUT_W)):
+            clk = P.pitch_motor_clock_deg(end, j)
+            u_j = K._pol(1.0, clk)
+            v_j = np.array([-u_j[1], u_j[0]])
+            _, strut_pts = K.plane_samples(clk, j)
+            proj_v = strut_pts @ v_j
+            span_v = float(proj_v.max() - proj_v.min())
+            assert abs(span_v - expected_w) < 1e-6, (end, j, span_v, expected_w)
 
 
 def test_wilson_q6_fea_matches_timoshenko_cantilever_benchmark():
@@ -762,6 +772,12 @@ def test_carrier_joint_a_and_combined_boss_fea_with_doc_parity():
     assert m_a["stress_landing_p995_gp_mpa"] <= 15.0, m_a
     assert m_a["stress_landing_gp_mpa"] <= 30.0, m_a
 
+    # OPUS-R4-1: verify full 64-combo B x A Cartesian product is enumerated (including worst-case cross pairs).
+    ab_labeled, _ab_vm = K._carrier_ab_load_vectors()
+    ab_names = {lbl for lbl, _ in ab_labeled}
+    assert len(ab_labeled) == 64
+    assert "(B32+, A0-)" in ab_names and "(B0+, A32+)" in ab_names and "(B32+, A32-)" in ab_names
+
     m_bl = K.joint_b_strut_metrics(front_l, voxel_mm=2.0)
     m_br = K.joint_b_strut_metrics(front_r, voxel_mm=2.0, side=-1)
     for tag, m in (("FL", m_bl), ("FR", m_br)):
@@ -771,6 +787,10 @@ def test_carrier_joint_a_and_combined_boss_fea_with_doc_parity():
         assert m["boss_drum_collapse_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_flange_collapse_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_combined_ab_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
+        # OPUS-R4-1: full B x A Cartesian product must strictly exceed B-only landing (catches incomplete enumeration).
+        assert m["boss_combined_ab_flange_printed_landing_mm"] > m["boss_flange_collapse_printed_landing_mm"] + 0.15, (tag, m)
+        # OPUS-R4-2(c): Small Drum A must be gated on BOTH boss-anchored preload (<= 0.45) and landing (<= 0.80).
+        assert m["boss_joint_a_flange_printed_preload_mm"] <= 0.45, (tag, m)
         assert m["boss_joint_a_flange_printed_landing_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_stress_preload_gp_mpa"] <= 15.0, (tag, m)
         assert m["boss_stress_landing_gp_mpa"] <= 30.0, (tag, m)
@@ -784,18 +804,25 @@ def test_carrier_joint_a_and_combined_boss_fea_with_doc_parity():
     assert "p99.5 = 8.7 MPa" not in carrier_sec and "19.9 MPa raw peak" not in carrier_sec
     assert f"k_u = {m_bl['stiffness_n_per_mm']:.1f} N/mm" in carrier_sec
     assert f"{m_bl['boss_combined_ab_flange_printed_landing_mm']:.3f} mm" in carrier_sec
+    assert f"{m_bl['boss_joint_a_flange_printed_preload_mm']:.3f} mm" in carrier_sec
     assert f"{m_bl['boss_joint_a_flange_printed_landing_mm']:.3f} mm" in carrier_sec
     assert f"{m_bl['boss_stress_landing_gp_mpa']:.1f} MPa" in carrier_sec
     assert f"{m_a['stiffness_printed_dir_min_n_per_mm']:.1f} N/mm" in carrier_sec
 
 
 def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
-    """Council R3 NEON-R3-3, CARBON-R3-2 & Council R4 NEON-R4-2, NEON-R4-5: Reinforced hip_block must pass
-    exact-volume 3D Wilson Q6 FEA on both left and right ab/ad 693 supports (pad-only fixed k_printed >= 300 N/mm),
-    end-plate-fixed full frame, AND 4x M4 bolt-washer pad BCs (+ frictionless X-bearing & bolt-pads-only pinned),
-    verify M3/M4 washer + straight axial M3 hex-key corridors, and sync exact verified FEA numbers in D59."""
+    """Council R3 NEON-R3-3, CARBON-R3-2, Council R4 NEON-R4-2, NEON-R4-5 & Blind Opus R4 OPUS-R4-4:
+    Redesigned aft-extended hip_block (57 mm 6801 span, torsion-box arms, 12x M4 core end/floor/side bolts,
+    3.5 mm drum-side stiffening ring) must pass exact-volume 3D Wilson Q6 FEA with:
+    1. Strictly ungrounded ab/ad bosses (max|y|_BC <= CHASSIS_CORE_WIDTH/2 + 0.51 mm, zero boss grounding!),
+    2. Self-equilibrated small-drum + 6801-bearing rope-pull force pair (net force residual < 1e-9 N),
+    3. Revert-killing check proving dropping the 6801 reaction drops landing gap loss by > 0.12 mm,
+    4. Pad-only fixed 693 portals (k_printed >= 300 N/mm) and relative (small - large) gap loss <= 0.45 preload /
+       <= 0.80 landing across core-bonded, 12x M4 bolt-pads+bearing, AND 12x M4 bolt-pads-only BCs,
+    5. M3/M4 washer + hex-key corridors, matching core_half saddle bolt holes, and exact D59 parity."""
     from pathlib import Path
 
+    from cad import build_chassis as CH
     from cad import build_hip as H
 
     front = H.hip_block_front()
@@ -804,17 +831,36 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert ch["hip block clears all 8 ab/ad motor M3 washers by >= 1.5 mm"] is True
     assert ch["hip block clears all 8 ab/ad motor M3 head/hex-key axial corridors"] is True
     assert ch["hip block clears all 4 end-plate M4 washers"] is True
+    assert ch["hip block clears all 4 floor saddle M4 washers/hex keys"] is True
+    assert ch["hip block clears all 4 side-wall saddle M4 washers/hex keys"] is True
+    assert ch["6801 bearing centre-to-centre span >= 50 mm"] is True
     assert all(ch.values()), [k for k, ok in ch.items() if not ok]
+
+    # Verify matching floor & side-wall M4 saddle bolt holes exist in both chassis_core_front and chassis_core_rear.
+    for x_sgn, core in ((1.0, CH.core_half(front=True).val()), (-1.0, CH.core_half(front=False).val())):
+        for bx in P.HIP_SADDLE_BOLT_X:
+            for sy in (-1, 1):
+                assert not core.isInside(cq.Vector(x_sgn * bx, sy * P.HIP_BLOCK_BOLT_Y, CH.Z_BOT + P.CHASSIS_FLOOR / 2))
+                assert not core.isInside(cq.Vector(x_sgn * bx, sy * (CH.HALF_W - P.CHASSIS_WALL / 2), P.HIP_SADDLE_SIDE_BOLT_Z))
+
+    # OPUS-R4-4 revert-killing check: disabling the 6801 large-drum reaction MUST drop landing gap loss materially.
+    m_with = H.hip_block_fea_metrics(front, voxel_mm=3.0, include_boss_reaction=True, run_pad_checks=False, run_bolt_bcs=False)
+    m_wo = H.hip_block_fea_metrics(front, voxel_mm=3.0, include_boss_reaction=False, run_pad_checks=False, run_bolt_bcs=False)
+    assert m_with["pinned_landing_printed_gap_loss_mm"] > m_wo["pinned_landing_printed_gap_loss_mm"] + 0.12, (m_with, m_wo)
 
     m = H.hip_block_fea_metrics(front, voxel_mm=2.0)
     assert m["odd_ray_cols"] == 0.0
     assert abs(m["vox_vol_ratio"] - 1.0) <= 0.04, m
+    assert m["max_constrained_abs_y_mm"] <= P.CHASSIS_CORE_WIDTH / 2 + 0.51, m
+    assert m["force_equilibrium_residual_n"] < 1e-9, m
+    assert m["bearing_6801_span_mm"] >= 55.0, m
     for tag in ("left", "right"):
         assert m[f"pad_{tag}_k_printed_dir_min_n_per_mm"] >= 300.0, (tag, m)
         assert m[f"pad_{tag}_stress_preload_gp_mpa"] <= 15.0, (tag, m)
         assert m[f"pad_{tag}_stress_working_gp_mpa"] <= 15.0, (tag, m)
         assert m[f"pad_{tag}_stress_landing_p995_gp_mpa"] <= 15.0, (tag, m)
         assert m[f"pad_{tag}_stress_landing_gp_mpa"] <= 30.0, (tag, m)
+    # BC 1: Ungrounded chassis-core footprint bonded (|y| <= 50 mm).
     assert m["pinned_preload_printed_gap_loss_mm"] <= 0.45, m
     assert m["pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
     assert m["pinned_landing_stress_gp_mpa"] <= 30.0, m
@@ -823,12 +869,18 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert m["cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
     assert m["cantilever_landing_stress_gp_mpa"] <= 30.0, m
     assert m["cantilever_landing_stress_p995_gp_mpa"] <= 15.0, m
-    # NEON-R4-5: 4x M4 bolt-washer pad + frictionless X-bearing BC & bolt-pads-only pinned BC.
+    # BC 2: 12x M4 bolt-washer pads + frictionless core normal bearing (endX, floorZ, sideY).
     assert m["bolt_x_pinned_preload_printed_gap_loss_mm"] <= 0.45, m
     assert m["bolt_x_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
+    assert m["bolt_x_pinned_landing_stress_gp_mpa"] <= 30.0, m
     assert m["bolt_x_cantilever_preload_printed_gap_loss_mm"] <= 0.45, m
     assert m["bolt_x_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
+    assert m["bolt_x_cantilever_landing_stress_gp_mpa"] <= 30.0, m
+    # BC 3: 12x M4 bolt-washer pads ONLY (zero face-contact credit, extreme prying bound).
+    assert m["bolt_only_pinned_preload_printed_gap_loss_mm"] <= 0.45, m
     assert m["bolt_only_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
+    assert m["bolt_only_cantilever_preload_printed_gap_loss_mm"] <= 0.45, m
+    assert m["bolt_only_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
 
     dec_txt = (Path(__file__).resolve().parent.parent / "docs" / "decisions.md").read_text()
     d59 = dec_txt[dec_txt.index("## D59."):]
@@ -837,6 +889,7 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert f"{m['cantilever_landing_stress_gp_mpa']:.1f} MPa" in d59
     assert f"{m['bolt_x_cantilever_landing_printed_gap_loss_mm']:.3f} mm" in d59
     assert f"{m['bolt_only_pinned_landing_printed_gap_loss_mm']:.3f} mm" in d59
+    assert f"{m['bolt_only_cantilever_landing_printed_gap_loss_mm']:.3f} mm" in d59
 
 
 def test_jackscrew_dual_flank_anti_rotation_cannot_cam_out():
@@ -922,23 +975,31 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     assert drum_b.isInside(cq.Vector(5.5, 0.0, 33.0)), "small_drum_b missing 12 mm outboard boss around 8 mm sleeve"
     assert drum_b.isInside(cq.Vector(7.5, 0.0, 12.0)), "small_drum_b missing stepped upper hub reinforcement"
 
-    # Coupled two-body contact beam checks: exact static equilibrium & stress bounds across ALL D56 & in-situ BCs.
-    for z0, k_brg in ((0.0, 1e12), (-5.0, 423.6)):
-        for z0_clamp in (True, False):
-            for e_petcf in (3500.0, 5000.0):
-                for gap in (0.05, 0.0):
-                    r = C.small_drum_b_beam_analysis(
-                        z0=z0, z0_clamp=z0_clamp, k_brg=k_brg, e_petcf=e_petcf, gap_mm=gap, sleeved=True
-                    )
-                    assert r["equilibrium_residual_nmm"] < 1e-3, r
-                    assert r["petcf_notched_mpa"] <= 12.0, (z0, z0_clamp, e_petcf, gap, r)
-                    assert r["sleeve_nom_mpa"] <= 150.0, r
-                    assert r["shaft_root_mpa"] <= 650.0, r
-                    assert r["dowel_mpa"] <= 400.0, r
+    # Coupled two-body contact beam checks: exact static equilibrium & stress bounds across ALL D56 & in-situ BCs,
+    # deriving default shaft engagement directly from MOTOR_SHAFT_LEN - PLATE_T - GAP (7.0 mm, D36 path (a); OPUS-R4-3)
+    # and verifying both 7.0 mm standard and 25.0 mm extended shaft insertion pass <= 12 MPa when sleeved.
+    expected_engage = P.MOTOR_SHAFT_LEN - P.PITCH_MOTOR_PLATE_T - P.ABAD_DRUM_GAP
+    for z_end in (None, 25.0):
+        for z0, k_brg in ((0.0, 1e12), (-5.0, 423.6)):
+            for z0_clamp in (True, False):
+                for e_petcf in (3500.0, 5000.0):
+                    for gap in (0.05, 0.0):
+                        r = C.small_drum_b_beam_analysis(
+                            z0=z0, z0_clamp=z0_clamp, k_brg=k_brg, e_petcf=e_petcf,
+                            gap_mm=gap, sleeved=True, z_shaft_end=z_end,
+                        )
+                        if z_end is None:
+                            assert r["z_shaft_end_mm"] == pytest.approx(expected_engage), r
+                        assert r["equilibrium_residual_nmm"] < 1e-3, r
+                        assert r["petcf_notched_mpa"] <= 12.0, (z_end, z0, z0_clamp, e_petcf, gap, r)
+                        assert r["sleeve_nom_mpa"] <= 150.0, r
+                        assert r["shaft_root_mpa"] <= 650.0, r
+                        assert r["dowel_mpa"] <= 400.0, r
 
     # Revert-killing proof: removing the 8x5 steel sleeve MUST fail <= 12 MPa (> 20 MPa), proving no fictitious z=25 pin!
     for z0_clamp in (True, False):
         r_uns = C.small_drum_b_beam_analysis(z0=0.0, z0_clamp=z0_clamp, k_brg=1e12, e_petcf=3500.0, gap_mm=0.05, sleeved=False)
+        assert r_uns["z_shaft_end_mm"] == pytest.approx(expected_engage), r_uns
         assert r_uns["equilibrium_residual_nmm"] < 1e-3, r_uns
         assert r_uns["petcf_notched_mpa"] > 20.0, f"unsleeved solver too optimistic (fictitious pin?): {r_uns}"
 
@@ -961,8 +1022,13 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     rr_txt = " ".join((root / "docs" / "rope_routing.md").read_text().split())
     dec_txt = (root / "docs" / "decisions.md").read_text()
     d56 = dec_txt[dec_txt.index("## D56."):dec_txt.index("## D57.")]
+    # OPUS-R4-2(a): assert every D56 full-span doc guard term separately (no `and`/`or` precedence hole).
     assert "from 6 mm past the set screw's hole to its end" not in rr_txt
-    assert "8 mm OD x 5 mm ID" in rr_txt and "38.0 mm" in rr_txt
+    assert "8 mm OD x 5 mm ID" in rr_txt
+    assert "693" in rr_txt
+    assert "38.0 mm" in rr_txt
+    assert "bearing span" in rr_txt
+    assert "7.0 mm" in rr_txt
     assert "whose 22 mm\nhub is held in soft vice jaws" not in d56 and "amended by D59" in d56
 
 
