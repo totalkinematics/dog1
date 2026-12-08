@@ -48,6 +48,8 @@ def test_check2_stl_watertight_positive_volume_fits_bed(path):
     mesh = trimesh.load(path, force="mesh")
     assert mesh.is_watertight, "not watertight"
     assert mesh.volume > 0, f"volume {mesh.volume}"
+    comps = mesh.split(only_watertight=False)
+    assert len(comps) == 1, f"{path.stem}.stl has {len(comps)} shell components (trapped internal void?)"
     ok, how = fits_bed(mesh.extents, PRINT_UP.get(path.stem))
     assert ok, f"extents {mesh.extents} do not fit 220 x 220 x 250 mm ({how})"
 
@@ -173,8 +175,9 @@ def _drums():
            P.PITCH_DRUM_SECTOR_DEG / 2, -1.0)
     for side in (1, -1):
         ab, plane = K.abad_drum(side), K.abad_drum_plane(side)
+        c_ab, h_ab = P.abad_drum_sector(side)
         yield ((lambda ab, plane: lambda x, y, z: ab.isInside(plane.toWorldCoords((x, y, z))))(ab, plane),
-               side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2, 1.0)
+               c_ab, h_ab, 1.0)
 
 
 def test_the_rope_overlaps_the_rim_corner_by_a_bounded_amount():
@@ -219,7 +222,7 @@ def test_large_drum_rope_terminations_open():
                                   C.pitch_drum_centre_deg("FR", "B"), P.PITCH_DRUM_SECTOR_DEG / 2, -1.0)
     for side in (1, -1):
         ab, plane = K.abad_drum(side), K.abad_drum_plane(side)
-        ends = C.termination_checks(lambda x, y, z: ab.isInside(plane.toWorldCoords((x, y, z))),
-                                    side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2)
+        c_ab, h_ab = P.abad_drum_sector(side)
+        ends = C.termination_checks(lambda x, y, z: ab.isInside(plane.toWorldCoords((x, y, z))), c_ab, h_ab)
         checks.update({f"ab/ad {side}: {k}": ok for k, ok in ends.items()})
     assert all(checks.values()), [k for k, ok in checks.items() if not ok]

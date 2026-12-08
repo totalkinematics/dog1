@@ -19,7 +19,7 @@ structural.
 | Item | Value |
 |---|---|
 | Actuated joints | 12 (3 per leg) |
-| Mass (model) | 8.88 kg (bottom-up CAD @ 75% fill + hardware; weigh parts as they arrive, D48, D59) |
+| Mass (model) | 8.94 kg (bottom-up CAD @ 75% fill + hardware; weigh parts as they arrive, D48, D59) |
 | Hip-to-hip | 380 x 180 mm; overall about 579 x 405 mm |
 | Standing height | 300 mm (torso reference plane) |
 | Joint torque | 9.4 Nm peak at the motor's tested 20.6 A (8.7 Nm by its torque constant; the spec said 12, D39), 9.6:1 capstan, 1 mm Dyneema |

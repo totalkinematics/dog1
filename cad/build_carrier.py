@@ -21,7 +21,9 @@ import cadquery as cq
 import numpy as np
 
 from cad import parameters as P
-from cad.build_capstan import _end_frame, _sector, _terminate, hardware_span, tensioner_layout, termination_checks
+from cad.build_capstan import (
+    _end_frame, _sector, _terminate, hardware_span, hex_socket_wall_checks, tensioner_layout, termination_checks,
+)
 from cad.build_chassis import cam_mount, core_half, tof_mount
 from cad.build_ebox import fits_bed
 from cad.build_hip import (
@@ -113,7 +115,7 @@ def abad_holes(side: int) -> list[tuple[float, float, float]]:
     across, and small enough to leave LARGE_DRUM_WEB_MIN to every tensioner pocket. The pockets moved when the screw
     axis came down for the rope over the washer, and the outer holes left 1.46 mm (Neon re-check 2026-12-02,
     dog1-hardware-4 R4-1)."""
-    centre, half = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2
+    centre, half = P.abad_drum_sector(side)
     r_in = P.LARGE_DRUM_RIM_R - P.LARGE_DRUM_RIM_BAND
     r_hc = (P.CARRIER_HUB_R + r_in) / 2
     hole_r = 0.55 * (r_in - P.CARRIER_HUB_R) / 2
@@ -147,11 +149,10 @@ def abad_web_missing_mm3(side: int, drum=None) -> float:
 
 def abad_drum(side: int):
     """Ab/ad large drum in the body frame (front end)."""
-    centre = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
+    centre, half = P.abad_drum_sector(side)
     r_eff = P.CAPSTAN_LARGE_DRUM_D_EFF / 2
     r_rim = P.LARGE_DRUM_RIM_R
     r_in = r_rim - P.LARGE_DRUM_RIM_BAND
-    half = P.ABAD_DRUM_SECTOR_DEG / 2
     tw = P.LARGE_DRUM_WEB_THICK
     rim = _sector(r_rim, half, T, 0.0, centre).cut(_sector(r_in, half + 1.0, T, 0.0, centre))
     web = _sector(r_in + 0.5, half, tw, (T - tw) / 2, centre)
@@ -177,7 +178,7 @@ def abad_tensioner_clearances(side: int) -> tuple[float, float]:
     """Pitch motors to the ab/ad drum's screw hardware (review 2026-12-01, D1M-2): at the
     jackscrew end over the whole travel, and at the fixed end, the one nearer the motors,
     with its screw drawn fully in."""
-    centre, half = side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2
+    centre, half = P.abad_drum_sector(side)
     lay, plane = tensioner_layout(), abad_drum_plane(side)
     motors = [pitch_motor_envelope(side, j) for j in JOINTS]
 
@@ -408,10 +409,14 @@ def carrier_front(side: int) -> cq.Workplane:
     body = body.cut(_box(x0 - 100.0, P.CARRIER_M4_POCKET_X1, m4_y0, m4_y1,
                          P.CARRIER_M4_POCKET_Z0, P.CARRIER_M4_POCKET_Z1))
 
+    # Integral 14.0 mm OD x 0.5 mm inner-ring standoff boss bearing strictly on the front 6801-2RS inner ring
+    # (d1 = 14.4 mm), positively locking CARRIER_X0 = 176.5 mm with zero inward axial play and zero seal/boss rub (CARBON-R5-2).
+    body = body.union(_xcyl(x0 - P.CARRIER_6801_STEP_L, x0 + 0.5, ya, za, P.CARRIER_6801_STEP_D / 2))
+
     # Pitch shaft seat (press fit, open outboard) and the ab/ad shaft bore that crosses it.
     body = body.cut(_ycyl(s * P.PITCH_SHAFT_Y0, s * (P.CARRIER_PITCH_BOSS_Y1 + 1.0), XH, za,
                           P.HIP_SHAFT_D / 2 - P.PRESS_FIT))
-    body = body.cut(_xcyl(x0 - 1.0, abad_shaft_x1(side), ya, za, P.ABAD_SHAFT_D / 2 - P.PRESS_FIT))
+    body = body.cut(_xcyl(x0 - P.CARRIER_6801_STEP_L - 1.0, abad_shaft_x1(side), ya, za, P.ABAD_SHAFT_D / 2 - P.PRESS_FIT))
 
     seat693 = P.BEARING_693[1] - 2 * P.PRESS_FIT
     for j in JOINTS:
@@ -1552,7 +1557,8 @@ if __name__ == "__main__":
         "pitch shaft wall beyond the cross hole >= 4 mm":
             P.ABAD_AXIS_Y - P.ABAD_SHAFT_CROSS_HOLE_D / 2 - P.PITCH_SHAFT_Y0 >= 4.0,
         "carrier wall aft of the pitch shaft >= 3 mm": XH - P.HIP_SHAFT_D / 2 - P.CARRIER_X0 >= 3.0,
-        "6801 seats and shoulder fit the shortened boss": P.ABAD_BOSS_L >= 2 * P.BEARING_6801[2] + 4.0,
+        "6801 seats and 57 mm bearing span fit the aft-extended boss":
+            P.ABAD_BOSS_TOTAL_L >= 2 * P.BEARING_6801[2] + 50.0 and P.ABAD_BEARING_SPAN >= 55.0,
         "joint A 693 support passes exact-volume 3D Q6 FEA (pad-fixed, 0.75x printed)":
             abs(m_a["vox_vol_ratio"] - 1.0) <= 0.04 and m_a["odd_ray_cols"] == 0.0
             and m_a["stiffness_n_per_mm"] >= 300.0 and m_a["stiffness_v_n_per_mm"] >= 300.0
@@ -1582,8 +1588,14 @@ if __name__ == "__main__":
         print(f"{tag} carrier: ab/ad drum plane x {P.abad_drive(side)['drum_x0']:.1f}, ab/ad drum to pitch motors {d_motor:.2f} mm")
         geom[f"{tag} ab/ad drum clears the pitch motors by >= 1.5 mm"] = d_motor >= P.ABAD_DRUM_MOTOR_CUT - 0.5
         front, plane = fronts[side].val(), abad_drum_plane(side)
-        ends = termination_checks(lambda x, y, z: front.isInside(plane.toWorldCoords((x, y, z))),
-                                  side_clock(side, P.ABAD_DRIVE_CLOCK_DEG), P.ABAD_DRUM_SECTOR_DEG / 2)
+        c_ab, h_ab = P.abad_drum_sector(side)
+        inside_ab = lambda x, y, z, _f=front, _p=plane: _f.isInside(_p.toWorldCoords((x, y, z)))
+        ends = termination_checks(inside_ab, c_ab, h_ab)
+        hx_ab = hex_socket_wall_checks(inside_ab, c_ab, h_ab)
+        ends["all 6 hex-socket walls & -s collar intact on both ends"] = all(
+            h["intact_count"] == 6 and h["collar_intact_count"] == 6 and h["axial_insert_clear"]
+            for h in hx_ab.values()
+        )
         geom.update({f"{tag} ab/ad drum {k}": ok for k, ok in ends.items()})
         jack, fixed = abad_tensioner_clearances(side)
         print(f"{tag} ab/ad screw hardware to the pitch motors: jackscrew end {jack:.2f} mm over the travel, "

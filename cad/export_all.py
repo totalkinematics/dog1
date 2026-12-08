@@ -68,8 +68,8 @@ LINKS = ("leg_crank", "leg_distal_front", "leg_distal_rear_left", "leg_distal_re
 PRINT_ORIENTATION = {
     "chassis_core_front": "standing on its splice face (D8); supports under the four IMU standoffs",
     "chassis_core_rear": "standing on its splice face (D8)",
-    "hip_block_front": "standing on its aft boss/saddle face (x = 114 mm); supports under the end plate, motor plates and housings (D16, D59)",
-    "hip_block_rear": "standing on its aft boss/saddle face (x = -114 mm); supports under the end plate, motor plates and housings (D16, D59)",
+    "hip_block_front": "standing on its aft boss/saddle face (x = 114 mm, +X up); supports under the end plate, motor plates and housings (D16, D59)",
+    "hip_block_rear": "standing on its inboard/fore boss/saddle face (x = -114 mm, -X up); supports under the end plate, motor plates and housings (D16, D59)",
     # Not settled (D55): nothing flat stands on the bed, and with Y up the ab/ad drum's ends pull across the layers.
     **{f"carrier_{c}": "not settled: held with the carriers (D47, D55); Y up is only the bed-fit check"
        for c in ("fl", "fr", "bl", "br")},
@@ -163,6 +163,9 @@ def main(argv=None) -> int:
         n_solids = len(solid.Solids())
         if n_solids != 1:
             failures.append(f"{name}: {n_solids} solids, expected exactly 1 (broken boolean?)")
+        n_shells = len(solid.Shells())
+        if n_shells != 1:
+            failures.append(f"{name}: {n_shells} shells, expected exactly 1 (sealed internal void?)")
         stl = out / f"{name}.stl"
         cq.exporters.export(
             wp, str(stl), exportType="STL",
@@ -173,6 +176,9 @@ def main(argv=None) -> int:
 
         mesh = trimesh.load(stl, force="mesh")
         watertight = bool(mesh.is_watertight)
+        n_comps = len(mesh.split(only_watertight=False))
+        if n_comps != 1:
+            failures.append(f"{name}: {n_comps} STL shell components, expected exactly 1 (trapped internal void?)")
         vol = float(mesh.volume)
         cad_vol = float(solid.Volume())
         vol_ok = vol > 0 and abs(vol - cad_vol) <= VOLUME_TOL * cad_vol

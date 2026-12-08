@@ -85,8 +85,8 @@ def pitch_motor_gap() -> float:
 def rim_study() -> tuple[float, float, int]:
     """Axial gaps from the ab/ad rim to the pitch motor bodies and magnets, and the
     number of rim samples the drum's web trim around the pitch motors would remove."""
-    half = P.ABAD_DRUM_SECTOR_DEG / 2
-    th = np.radians(np.linspace(P.ABAD_DRIVE_CLOCK_DEG - half, P.ABAD_DRIVE_CLOCK_DEG + half, 1201))
+    centre, half = P.abad_drum_sector(1)
+    th = np.radians(np.linspace(centre - half, centre + half, 1201))
     y_body0 = P.PITCH_MOTOR_FACE_Y - P.MOTOR_HEIGHT
     body_gap = mag_gap = CAP
     cut = 0

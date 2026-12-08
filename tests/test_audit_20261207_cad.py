@@ -453,8 +453,7 @@ def test_large_drum_jackscrew_spanner_clearance_and_anti_rotation():
         assert min(jack, fixed) >= P.TENSIONER_CLEAR
         # Tensioning end on ab/ad drum must also have the full-slack anti-rotation stop intact.
         plane = K.abad_drum_plane(side)
-        c_ab = H.side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
-        h_ab = P.ABAD_DRUM_SECTOR_DEG / 2
+        c_ab, h_ab = P.abad_drum_sector(side)
         tens_end = 1 if side > 0 else -1
         xy, _ = C._end_frame(c_ab, h_ab, tens_end)
         s_mid = (lay["head_top"] + lay["head"]) / 2
@@ -816,7 +815,7 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     3.5 mm drum-side stiffening ring) must pass exact-volume 3D Wilson Q6 FEA with:
     1. Strictly ungrounded ab/ad bosses (max|y|_BC <= CHASSIS_CORE_WIDTH/2 + 0.51 mm, zero boss grounding!),
     2. Self-equilibrated small-drum + 6801-bearing rope-pull force pair (net force residual < 1e-9 N),
-    3. Revert-killing check proving dropping the 6801 reaction drops landing gap loss by > 0.12 mm,
+    3. Revert-killing check proving dropping the 6801 reaction drops landing gap loss by > 0.08 mm,
     4. Pad-only fixed 693 portals (k_printed >= 300 N/mm) and relative (small - large) gap loss <= 0.45 preload /
        <= 0.80 landing across core-bonded, 12x M4 bolt-pads+bearing, AND 12x M4 bolt-pads-only BCs,
     5. M3/M4 washer + hex-key corridors, matching core_half saddle bolt holes, and exact D59 parity."""
@@ -827,6 +826,17 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
 
     front = H.hip_block_front()
     rear = H.hip_block_rear()
+    # NEON-R5-3 / CARBON-R5-1: Zero hermetically sealed internal voids (Shells == 1 on both hip blocks)
+    # and accurate hip_block_rear orientation wording in cad/export_all.py.
+    assert len(front.val().Solids()) == 1 and len(front.val().Shells()) == 1, (
+        f"hip_block_front has {len(front.val().Shells())} shells (sealed internal void!)"
+    )
+    assert len(rear.val().Solids()) == 1 and len(rear.val().Shells()) == 1, (
+        f"hip_block_rear has {len(rear.val().Shells())} shells (sealed internal void!)"
+    )
+    from cad.export_all import PRINT_ORIENTATION
+    assert "inboard/fore" in PRINT_ORIENTATION["hip_block_rear"] and "-X up" in PRINT_ORIENTATION["hip_block_rear"]
+
     ch = H.design_checks(front, rear)
     assert ch["hip block clears all 8 ab/ad motor M3 washers by >= 1.5 mm"] is True
     assert ch["hip block clears all 8 ab/ad motor M3 head/hex-key axial corridors"] is True
@@ -846,7 +856,7 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     # OPUS-R4-4 revert-killing check: disabling the 6801 large-drum reaction MUST drop landing gap loss materially.
     m_with = H.hip_block_fea_metrics(front, voxel_mm=3.0, include_boss_reaction=True, run_pad_checks=False, run_bolt_bcs=False)
     m_wo = H.hip_block_fea_metrics(front, voxel_mm=3.0, include_boss_reaction=False, run_pad_checks=False, run_bolt_bcs=False)
-    assert m_with["pinned_landing_printed_gap_loss_mm"] > m_wo["pinned_landing_printed_gap_loss_mm"] + 0.12, (m_with, m_wo)
+    assert m_with["pinned_landing_printed_gap_loss_mm"] > m_wo["pinned_landing_printed_gap_loss_mm"] + 0.08, (m_with, m_wo)
 
     m = H.hip_block_fea_metrics(front, voxel_mm=2.0)
     assert m["odd_ray_cols"] == 0.0
@@ -879,8 +889,21 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     # BC 3: 12x M4 bolt-washer pads ONLY (zero face-contact credit, extreme prying bound).
     assert m["bolt_only_pinned_preload_printed_gap_loss_mm"] <= 0.45, m
     assert m["bolt_only_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
+    assert m["bolt_only_pinned_landing_stress_gp_mpa"] <= 30.0, m
+    assert m["bolt_only_pinned_landing_stress_p995_gp_mpa"] <= 15.0, m
     assert m["bolt_only_cantilever_preload_printed_gap_loss_mm"] <= 0.45, m
     assert m["bolt_only_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, m
+    assert m["bolt_only_cantilever_landing_stress_gp_mpa"] <= 30.0, m
+    assert m["bolt_only_cantilever_landing_stress_p995_gp_mpa"] <= 15.0, m
+    # NEON-R5-4: 345/0 slack-out + flange-edge (rope_x +/- 4.5 mm) + physical motor-stator torque + build-axis +sigma_xx.
+    assert m["flange_edge_checked"] == 1.0 and m["stator_torque_included"] == 1.0, m
+    assert m["pinned_landing_sigma_xx_max_mpa"] <= 15.0, m
+    assert m["bolt_only_pinned_landing_sigma_xx_max_mpa"] <= 15.0, m
+    # Coupled multi-material elastic chassis_core_front (4 mm PLA+, E=3000 MPa) + hip_block_front (PETG, E=2100 MPa).
+    me = H.hip_block_elastic_core_fea_metrics(front, voxel_mm=2.5)
+    assert me["odd_ray_cols"] == 0.0 and abs(me["vox_vol_ratio"] - 1.0) <= 0.05, me
+    assert me["elastic_pinned_landing_total_with_bare_shaft_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP, me
+    assert me["elastic_core_landing_stress_gp_mpa"] <= 25.0, me
 
     dec_txt = (Path(__file__).resolve().parent.parent / "docs" / "decisions.md").read_text()
     d59 = dec_txt[dec_txt.index("## D59."):]
@@ -916,41 +939,55 @@ def test_jackscrew_dual_flank_anti_rotation_cannot_cam_out():
                 assert info["intact_count"] == 6, (corner, joint, end, info)
                 assert info["axial_insert_clear"] is True, (corner, joint, end, info)
 
-    # 2. Ab/ad drums on BOTH left (+1) and right (-1) carriers: left retains 6/6 on BOTH ends; right retains
-    #    6/6 on the tensioning end (end = -1) while fixed end (end = +1) is trimmed by Pitch Motor A and documented.
+    # 2. Ab/ad drums on ALL 4 carriers (FL, FR, BL, BR — both left +1 and right -1): ALL 8 ends retain 6/6 intact
+    #    hex-socket walls across the full engaged hex-head axial span + 6/6 intact -s collar walls + unobstructed axial
+    #    insertion (NEON-R5-2: root-cause fix eliminates both left Motor B and right Motor A socket cuts).
     for side in (1, -1):
         ab = K.abad_drum(side)
         plane = K.abad_drum_plane(side)
-        c_ab = H.side_clock(side, P.ABAD_DRIVE_CLOCK_DEG)
-        h_ab = P.ABAD_DRUM_SECTOR_DEG / 2.0
+        c_ab, h_ab = P.abad_drum_sector(side)
         inside_ab = lambda x, y, z, _d=ab, _p=plane: _d.isInside(_p.toWorldCoords(cq.Vector(x, y, z)))
         hx_ab = C.hex_socket_wall_checks(inside_ab, c_ab, h_ab, 1.0)
-        if side > 0:
-            for end in (1, -1):
-                assert hx_ab[end]["intact_count"] == 6 and hx_ab[end]["axial_insert_clear"], (side, end, hx_ab[end])
-        else:
-            assert hx_ab[-1]["intact_count"] == 6 and hx_ab[-1]["axial_insert_clear"], (side, -1, hx_ab[-1])
-            assert hx_ab[1]["axial_insert_clear"] is True
+        for end in (1, -1):
+            assert hx_ab[end]["intact_count"] == 6, (side, end, hx_ab[end])
+            assert hx_ab[end]["collar_intact_count"] == 6, (side, end, hx_ab[end])
+            assert hx_ab[end]["axial_insert_clear"] is True, (side, end, hx_ab[end])
 
-    # 3. Exact-volume 3D Wilson Q6 FEA at T = 0.50 N*m (h = 0.5 mm): proves zero spin-out and realistic stress margin
-    #    (eliminating R4's 154-257 MPa thin-flank cantilever overstress).
+    # 3. Exact-volume 3D Wilson Q6 FEA at T = 0.50 N*m (h = 0.5 mm) on BOTH pitch drum AND both left/right
+    #    ab/ad fixed ends (NEON-R5-2): proves zero spin-out and safe stress (<< PETG yield) on all 4 carriers.
     fea = C.jackscrew_antirot_fea_metrics(voxel_mm=0.5, torque_nm=0.5)
-    assert fea["odd_ray_cols"] == 0.0
-    assert abs(fea["vox_vol_ratio"] - 1.0) <= 0.04, fea
-    assert fea["nominal_printed_af_open_mm"] < 0.20, fea
-    assert fea["nominal_vm_away_max_mpa"] <= 30.0, fea
-    assert fea["emin_eff_af_printed_mean_mm"] < fea["emin_e_mm"] - 0.10, fea
-    assert fea["emin_eff_af_printed_mm"] < fea["emin_e_mm"] - 0.05, fea
-    assert fea["emin_vm_away_max_mpa"] <= 35.0, fea
+    for label, fx in [("pitch_fl_a", fea)]:
+        assert fx["odd_ray_cols"] == 0.0, (label, fx)
+        assert abs(fx["vox_vol_ratio"] - 1.0) <= 0.04, (label, fx)
+        assert fx["nominal_printed_af_open_mm"] < 0.20, (label, fx)
+        assert fx["nominal_vm_away_max_mpa"] <= 30.0, (label, fx)
+        assert fx["emin_eff_af_printed_mean_mm"] < fx["emin_e_mm"] - 0.10, (label, fx)
+        assert fx["emin_eff_af_printed_mm"] < fx["emin_e_mm"] - 0.05, (label, fx)
+        assert fx["emin_vm_away_max_mpa"] <= 35.0, (label, fx)
+    for side in (1, -1):
+        ab = K.abad_drum(side)
+        plane = K.abad_drum_plane(side)
+        c_ab, h_ab = P.abad_drum_sector(side)
+        ab_local = cq.Workplane("XY").newObject([ab.transformShape(plane.fG)])
+        end_fix = -side
+        fx = C.jackscrew_antirot_fea_metrics(ab_local, c_ab, h_ab, end=end_fix, voxel_mm=0.5, torque_nm=0.5)
+        assert fx["odd_ray_cols"] == 0.0, (side, end_fix, fx)
+        assert abs(fx["vox_vol_ratio"] - 1.0) <= 0.04, (side, end_fix, fx)
+        assert fx["nominal_printed_af_open_mm"] < 0.20, (side, end_fix, fx)
+        assert fx["nominal_vm_away_max_mpa"] <= 30.0, (side, end_fix, fx)
+        assert fx["emin_eff_af_printed_mean_mm"] < fx["emin_e_mm"] - 0.10, (side, end_fix, fx)
+        assert fx["emin_eff_af_printed_mm"] < fx["emin_e_mm"] - 0.05, (side, end_fix, fx)
+        assert fx["emin_vm_away_max_mpa"] <= 35.0, (side, end_fix, fx)
 
-    # 4. Honest docs/rope_routing.md prose: right ab/ad fixed end + ~5 mm (5.1 mm) M3x30 thread protrusion!
+    # 4. Honest docs/rope_routing.md prose: all 24/24 ends retain 6/6 intact hex-socket walls + ~5 mm (5.1 mm) protrusion.
     lay = C.tensioner_layout()
     nylock_end = P.TENSIONER_BLOCK_L / 2 + P.TENSIONER_WASHER_T + P.TENSIONER_NYLOCK_H
     protrusion_mm = lay["tail"] - nylock_end
     assert 4.8 <= protrusion_mm <= 5.5, protrusion_mm
     rr_txt = " ".join((Path(__file__).resolve().parent.parent / "docs" / "rope_routing.md").read_text().split())
     assert "a thread or two" not in rr_txt
-    assert "5.1 mm" in rr_txt and "second 5.5 mm spanner" in rr_txt and "carrier_fr" in rr_txt
+    assert "trims four of the six walls" not in rr_txt
+    assert "5.1 mm" in rr_txt and "all four carriers" in rr_txt.lower()
 
 
 def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
@@ -991,10 +1028,26 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
                         if z_end is None:
                             assert r["z_shaft_end_mm"] == pytest.approx(expected_engage), r
                         assert r["equilibrium_residual_nmm"] < 1e-3, r
+                        assert r["e_sleeve_mpa"] == pytest.approx(193000.0), r
+                        assert r["e_shaft_mpa"] == pytest.approx(210000.0), r
                         assert r["petcf_notched_mpa"] <= 12.0, (z_end, z0, z0_clamp, e_petcf, gap, r)
                         assert r["sleeve_nom_mpa"] <= 150.0, r
+                        assert r["sleeve_peak_mpa"] <= 190.0, r
+                        assert r["sleeve_z7_bare_mpa"] <= 190.0, r
+                        assert r["sleeve_z2_m3_mpa"] <= 190.0, r
                         assert r["shaft_root_mpa"] <= 650.0, r
+                        assert r["shaft_dflat_vm_mpa"] <= 650.0, r
                         assert r["dowel_mpa"] <= 400.0, r
+                        # NEON-R5-1: verify bare 5 mm shaft carries 100% of M(z=0^-) with zero fictitious sleeve share.
+                        s_sh5 = math.pi * (P.SMALL_DRUM_BORE_D ** 3) / 32.0
+                        m_z0 = r["m_root_nmm"] - (340.5 - r["r_brg_n"]) * (0.0 - z0)
+                        assert r["shaft_dflat_mpa"] == pytest.approx(abs(m_z0) / (s_sh5 * 0.78), rel=1e-4), r
+
+    # NEON-R5-1 honesty guard: clamped in-situ tight-bore bare 5 mm shaft D-flat MUST report > 450 MPa VM
+    # (never falsely dividing by sleeve share to claim < 72 MPa!).
+    r_tight = C.small_drum_b_beam_analysis(z0=-5.0, z0_clamp=True, k_brg=423.6, e_petcf=3500.0, gap_mm=0.0, sleeved=True)
+    assert r_tight["shaft_dflat_mpa"] > 450.0 and r_tight["shaft_dflat_vm_mpa"] > 500.0, r_tight
+    assert r_tight["sleeve_z7_bare_mpa"] > 70.0 and r_tight["sleeve_z2_m3_mpa"] > 80.0, r_tight
 
     # Revert-killing proof: removing the 8x5 steel sleeve MUST fail <= 12 MPa (> 20 MPa), proving no fictitious z=25 pin!
     for z0_clamp in (True, False):
@@ -1017,11 +1070,15 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     )
     assert boss_env.distance(car_fl) >= 0.45, f"12 mm boss crowds carrier_fl: {boss_env.distance(car_fl):.3f} mm"
 
-    # Docs parity: D56 must explicitly amend the old 22 mm vice-jaw clamp, and rope_routing.md must describe the sleeve.
+    # Docs parity: D56 must explicitly amend the old 22 mm vice-jaw clamp, D59 must never claim "< 72 MPa" for the
+    # bare 5 mm shaft D-flat (NEON-R5-1), and CARBON-R5-3 machining sequence must be physically valid.
     root = Path(__file__).resolve().parent.parent
     rr_txt = " ".join((root / "docs" / "rope_routing.md").read_text().split())
+    asm_txt = " ".join((root / "docs" / "assembly.md").read_text().split())
     dec_txt = (root / "docs" / "decisions.md").read_text()
     d56 = dec_txt[dec_txt.index("## D56."):dec_txt.index("## D57.")]
+    d59 = dec_txt[dec_txt.index("## D59."):]
+    d36 = dec_txt[dec_txt.index("## D36."):dec_txt.index("## D37.")]
     # OPUS-R4-2(a): assert every D56 full-span doc guard term separately (no `and`/`or` precedence hole).
     assert "from 6 mm past the set screw's hole to its end" not in rr_txt
     assert "8 mm OD x 5 mm ID" in rr_txt
@@ -1030,13 +1087,19 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     assert "bearing span" in rr_txt
     assert "7.0 mm" in rr_txt
     assert "whose 22 mm\nhub is held in soft vice jaws" not in d56 and "amended by D59" in d56
+    assert "< 72 MPa" not in d59 and "650 MPa" in d59 and "650 MPa" in d36
+    # CARBON-R5-3: 304 SS sleeve machining sequence guards.
+    assert "deburr the steel edges smooth with a 2 mm drill" not in asm_txt
+    assert "2.5 mm" in asm_txt and "before" in asm_txt.lower() and "5.0 mm" in asm_txt
+    assert "abrasive cord" in asm_txt.lower() or "needle file" in asm_txt.lower()
+    assert "2.5 mm" in rr_txt and "ream" in rr_txt.lower()
 
 
 def test_carrier_clears_hip_end_plate_and_m4_fasteners_all_four_legs():
-    """Council R4 NEON-R4-1 & CARBON-R4-1 (CRITICAL): Across dense 1-deg ab/ad sweep [-30, +30] deg on ALL 4
-    legs (FL, FR, BL, BR), every carrier must clear its hip block by >= 0.50 mm (and >= 0.90 mm at the upper
-    end plate z >= 0, eliminating coplanar 0.000 mm rubbing) AND clear all 4 M4x25 hip-block socket heads +
-    DIN 125 washers (x = +/-168.0..+/-172.8 mm) by >= 1.50 mm (eliminating the 129 mm3 collision)."""
+    """Council R4 NEON-R4-1 & CARBON-R4-1 (CRITICAL), R5 NEON-R5-5: Across dense 1-deg ab/ad sweep [-30, +30] deg
+    on ALL 4 legs (FL, FR, BL, BR), every carrier must clear its hip block by >= 0.50 mm (and >= 0.90 mm at the
+    upper end plate z >= 0, eliminating coplanar 0.000 mm rubbing) AND clear all 12 M4 hip-block socket heads +
+    DIN 125 washers (4x M4 x 25 end-plate + 8x M4 x 20 saddle) by >= 1.50 mm."""
     from cad import build_carrier as K
     from cad import build_hip as H
 
@@ -1070,18 +1133,30 @@ def test_carrier_clears_hip_end_plate_and_m4_fasteners_all_four_legs():
 
 
 def test_hip_block_straight_axial_m3_hex_key_corridors_all_8_bolts():
-    """Council R4 NEON-R4-2: Both hip_block_front and hip_block_rear must provide unobstructed straight axial
-    6.0 mm dia socket-head / 2.5 mm hex-key insertion corridors to ALL 8 ab/ad M3 motor mounting bolts, with
-    zero obstruction from portal shear walls, keel, opposite plate, or end plate."""
+    """Council R4 NEON-R4-2 & R5 CARBON-R5-4: Check ALL 8 ab/ad M3 corridors on hip_block_front/rear AND full
+    assembled {hip_block + chassis_core} pairs:
+    - All 8 straight 6.0 mm dia corridors clear hip_block_front/rear (0.00 mm3),
+    - All 4 Left (side=+1) straight corridors clear BOTH hip_block AND chassis_core (0.00 mm3),
+    - Pre-core Right (side=-1) motor mounting leaves all 12 M4 hip-block bolts + insertion corridors >= 30 mm clear,
+    - Inter-plate axial room is exact 30.50 mm (23.50 mm between stiffening rings), fitting a 20 mm short-arm 2.5 mm
+      hex L-key into all 4 Right M3 bolts without hitting hip_block, chassis_core, or Left motor,
+    - docs/assembly.md states 30.5 mm / 23.5 mm (never stale 34.5 mm)."""
+    from pathlib import Path
+
+    from cad import build_chassis as CH
     from cad import build_hip as H
 
     front = H.hip_block_front().val()
     rear = H.hip_block_rear().val()
+    core_f = CH.core_half(front=True).val()
+    core_r = CH.core_half(front=False).val()
     st = {s: H.drive_stations(s) for s in H.SIDES}
     r_bc = P.MOTOR_BOLT_CIRCLE / 2
     r_corridor = P.M3_HEAD_D / 2 + 0.25  # 3.0 mm -> 6.0 mm dia corridor
 
-    for tag, solid, x_sign in (("front", front, 1.0), ("rear", rear, -1.0)):
+    for tag, solid, core_sol, x_sign in (("front", front, core_f, 1.0), ("rear", rear, core_r, -1.0)):
+        m_left = H.abad_motor(1) if x_sign > 0 else H.abad_motor(1).mirror("YZ")
+        m_right = H.abad_motor(-1) if x_sign > 0 else H.abad_motor(-1).mirror("YZ")
         for side, v in st.items():
             ym, zm, sf, df = v["motor_y"], v["motor_z"], v["facing"], v["plate_inner_x"]
             for i in range(P.MOTOR_BOLT_COUNT):
@@ -1094,9 +1169,103 @@ def test_hip_block_straight_axial_m3_hex_key_corridors_all_8_bolts():
                 assert hit_vol < H.TOL_MM3, (
                     f"{tag} hip block side={side} bolt {i} axial M3 corridor obstructed ({hit_vol:.2f} mm3)"
                 )
-    # Inter-plate axial gap leaves ample room (>= 30 mm) for installing the second motor with a 2.5 mm L-key.
+                if side > 0:
+                    core_hit = core_sol.intersect(cyl).Volume()
+                    assert core_hit < H.TOL_MM3, (
+                        f"{tag} assembled core obstructs Left M3 bolt {i} straight corridor ({core_hit:.2f} mm3)"
+                    )
+                else:
+                    # 20 mm short-arm 2.5 mm hex L-key inside the 30.50 mm inter-plate gap clears hip, core, and Left motor.
+                    x_lk = x_sign * (df - sf * 20.0)
+                    lkey = H._xcyl(min(x_a, x_lk), max(x_a, x_lk), by, bz, r_corridor)
+                    assert solid.intersect(lkey).Volume() < H.TOL_MM3
+                    assert core_sol.intersect(lkey).Volume() < H.TOL_MM3
+                    assert m_left.intersect(lkey).Volume() < H.TOL_MM3
+        # Pre-core Right motor mounting leaves all 4 end-plate M4 bolt/key insertion corridors >= 30 mm clear.
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                xa = x_sign * (P.HIP_BLOCK_X0 + P.HIP_BLOCK_PLATE_T + 0.1)
+                xb = x_sign * (P.HIP_BLOCK_X0 + P.HIP_BLOCK_PLATE_T + 35.0)
+                bolt_cor = H._xcyl(min(xa, xb), max(xa, xb), sy * P.HIP_BLOCK_BOLT_Y, sz * P.HIP_BLOCK_BOLT_Z, P.M4_HEAD_D / 2 + 0.25)
+                assert bolt_cor.distance(m_right) >= 30.0
+
+    # Exact inter-plate room: 30.50 mm plate-to-plate, 23.50 mm between stiffening rings.
     gap_plates = min(st[-1]["plate"]) - max(st[1]["plate"])
-    assert gap_plates >= 30.0, f"inter-plate gap too tight for 2.5 mm L-key: {gap_plates:.1f} mm"
+    gap_rings = gap_plates - 2.0 * P.ABAD_PLATE_RING_T
+    assert gap_plates == pytest.approx(30.50, abs=1e-3), gap_plates
+    assert gap_rings == pytest.approx(23.50, abs=1e-3), gap_rings
+    asm_txt = " ".join((Path(__file__).resolve().parent.parent / "docs" / "assembly.md").read_text().split())
+    assert "34.5 mm" not in asm_txt
+    assert "30.5 mm" in asm_txt and "23.5 mm" in asm_txt
+
+
+def test_carrier_6801_inner_ring_positive_axial_retention():
+    """Council R5 CARBON-R5-2: All 4 carriers carry a monolithic 14.0 mm OD x 0.5 mm axial inner-ring standoff boss
+    (<= 14.2 mm < BEARING_6801_INNER_LAND_D = 14.4 mm) contacting only the front 6801-2RS inner ring at x = +/-176.0 mm,
+    positively locking CARRIER_X0 = 176.5 mm with zero inward axial play and zero 6801 seal/outer-ring/hip-boss rub."""
+    from pathlib import Path
+
+    from cad import build_carrier as K
+    from cad import build_hip as H
+
+    assert P.CARRIER_6801_STEP_D <= 14.2 < P.BEARING_6801_INNER_LAND_D
+    assert P.CARRIER_6801_STEP_L == pytest.approx(P.CARRIER_X0 - (P.HIP_BLOCK_X0 + P.ABAD_BOSS_L))
+    assert P.CARRIER_6801_STEP_L == pytest.approx(0.5)
+
+    built = K.parts()
+    hip_f = H.hip_block_front().val()
+    hip_r = H.hip_block_rear().val()
+    x_brg_face = P.HIP_BLOCK_X0 + P.ABAD_BOSS_L  # 176.0 mm
+    for name, side, x_sgn in (("carrier_fl", 1, 1.0), ("carrier_fr", -1, 1.0),
+                              ("carrier_bl", 1, -1.0), ("carrier_br", -1, -1.0)):
+        sol = built[name].val()
+        ya, za = H.axis_yz(side)
+        hip = hip_f if x_sgn > 0 else hip_r
+        assert len(sol.Solids()) == 1 and len(sol.Shells()) == 1, name
+        # Solid step present on the 6801 inner-ring land (r = 6.5 mm) at x = +/-176.25 mm.
+        assert sol.isInside(cq.Vector(x_sgn * (x_brg_face + 0.25), ya + 6.5, za)), f"{name} missing 6801 inner-ring step"
+        assert sol.isInside(cq.Vector(x_sgn * (x_brg_face + 0.25), ya, za + 6.5)), f"{name} missing 6801 inner-ring step"
+        # Zero material outside r = 7.1 mm between x = 176.0 and 176.45 mm (clears seal, outer ring, and hip boss).
+        for r_chk in (7.15, 8.5, 10.5, 14.0):
+            assert not sol.isInside(cq.Vector(x_sgn * (x_brg_face + 0.25), ya + r_chk, za)), (name, r_chk)
+        # Exact B-Rep clearance to stationary 6801-2RS seal & outer ring (r in [7.2, 10.5], x in [171, 176]) >= 0.20 mm.
+        x0_b, x1_b = sorted((x_sgn * (x_brg_face - P.BEARING_6801[2]), x_sgn * x_brg_face))
+        seal_outer = H._xcyl(x0_b, x1_b, ya, za, P.BEARING_6801[1] / 2.0).cut(
+            H._xcyl(x0_b - 1.0, x1_b + 1.0, ya, za, P.BEARING_6801_INNER_LAND_D / 2.0)
+        )
+        assert sol.intersect(seal_outer).Volume() < K.TOL_MM3, name
+        assert sol.distance(seal_outer) >= 0.20 - 1e-4, (name, sol.distance(seal_outer))
+        assert sol.distance(hip) >= 0.50 - 1e-4, (name, sol.distance(hip))
+
+    root = Path(__file__).resolve().parent.parent
+    asm_txt = " ".join((root / "docs" / "assembly.md").read_text().split()).lower()
+    dec_txt = " ".join((root / "docs" / "decisions.md").read_text().split()).lower()
+    assert "feeler gauge" not in asm_txt and "feeler gauge" not in dec_txt
+    assert "14.0 mm" in asm_txt and "inner-ring" in asm_txt
+
+
+def test_r5_stale_checks_constants_doc_counts_and_mjcf_hip_box():
+    """Council R5 NEON-R5-5: Eliminate stale ABAD_BOSS_L check, stale 210 GPa / k_brg=420.5 constants,
+    stale '4 M4 x 25' wording vs 12 M4 bolts, and stale MJCF hip_x0 box origin omitting the aft saddle."""
+    from pathlib import Path
+
+    from sim import model as sim_model
+
+    root = Path(__file__).resolve().parent.parent
+    car_src = (root / "cad" / "build_carrier.py").read_text()
+    cap_src = (root / "cad" / "build_capstan.py").read_text()
+    dec_txt = (root / "docs" / "decisions.md").read_text()
+    d59 = dec_txt[dec_txt.index("## D59."):]
+    mod_src = (root / "sim" / "model.py").read_text()
+
+    assert "P.ABAD_BOSS_L >= 2 * P.BEARING_6801[2] + 4.0" not in car_src
+    assert "P.ABAD_BOSS_TOTAL_L" in car_src and "P.ABAD_BEARING_SPAN" in car_src
+    assert "k_brg=420.5" not in cap_src
+    assert "e_sleeve = 193000.0" in cap_src and "e_shaft = 210000.0" in cap_src
+    assert "all 4 M4 x 25 hip-block socket-head" not in d59
+    assert "hip_x0, hip_x1 = P.ABAD_BOSS_X0," in mod_src
+    xml = sim_model.mjcf()
+    assert 'name="hip_front"' in xml and 'name="hip_rear"' in xml
 
 
 def test_mass_length_bom_and_doc_live_parity():

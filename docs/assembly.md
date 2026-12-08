@@ -123,14 +123,32 @@ drums and four carriers are all different.
   rock. Drill the cross hole on a drill press with the shaft in a V-block.
 - **Small drums:** press a 3 x 12 mm hardened dowel 6.5 mm into each
   `capstan_small_drum_a` boss (except where section 5 says to fit it later).
-  For each of the four `capstan_small_drum_b` parts, press a 35.5 mm length of
-  8 mm OD x 5 mm ID seamless 304 stainless steel tube flush through the
-  full-length 7.90 mm bore, press a 6.5 mm length of 5 mm OD x 3 mm ID steel
-  bushing flush into its outboard end (`z = 29.0..35.5 mm`), cross-drill the
-  1.4 mm rope hole through the sleeve at `z = 27.25 mm` using the printed hole
-  as a guide (deburr the steel edges smooth with a 2 mm drill turned by hand),
-  tap the M3 set-screw hole through the sleeve wall at `z = 2.0 mm`, and press
-  the 3 x 12 mm hardened dowel 6.5 mm into the 3 mm steel bushing (D59).
+  For each of the four `capstan_small_drum_b` parts, machine and deburr the
+  35.5 mm length of 8 mm OD x 5 mm ID seamless 304 stainless steel sleeve
+  **before** pressing it into the PET-CF drum and **before** pressing the
+  5 x 3 mm dowel bushing (D59):
+  1. Cut the 8 x 5 mm 304 stainless tube to **35.5 mm** and square/deburr both ends.
+  2. Clamp the sleeve in a V-block on a drill press: cross-drill the **1.4 mm**
+     rope hole through both walls at `z = 27.25 mm` (using cutting oil), then
+     drill a **2.5 mm** (`M3_TAP_D`) tap-drill hole through **one wall** at
+     `z = 2.0 mm` (clocked 90 deg from the rope hole to match the PET-CF hub
+     pilot) **before** tapping **M3 x 0.5** through that steel wall (never tap
+     undrilled 304 stainless).
+  3. Chamfer and deburr all outer steel edges of the 1.4 mm and M3 holes with a
+     countersink or deburring tool/needle file (never attempt to pass a 2 mm
+     drill through the 1.4 mm PET-CF hole to deburr internal steel), then ream
+     and deburr the open **5.0 mm** through-bore with a 5.0 mm reamer/drill and
+     polish all four internal 1.4 mm steel rope-hole edges glass-smooth with
+     fine abrasive cord or a diamond needle file **before** fitting the bushing
+     (confirm a 5.00 mm test shaft slides cleanly without binding).
+  4. Press the finished 35.5 mm 304 stainless sleeve flush through the 7.90 mm
+     PET-CF bore (using a 1.4 mm alignment pin through the rope hole and an M3
+     screw/2.5 mm pin in the `z = 2.0 mm` set-screw hole; retain with a thin
+     coat of epoxy if slip-fit), and lightly break the outer PET-CF rope-hole
+     mouth.
+  5. **Last**, press the 6.5 mm length of 5 mm OD x 3 mm ID 304 stainless
+     bushing flush into the outboard end (`z = 29.0..35.5 mm`) and press the
+     3 x 12 mm hardened dowel 6.5 mm into the 3 mm bushing (D59).
 
 ---
 
@@ -170,13 +188,26 @@ drums and four carriers are all different.
    first leaves only 11.0 mm past the 8.0 mm shaft for the 17.5 mm drum.
    Once the D36/D47 redraw adds removable 693 bearing caps or bell-mounted
    drums, bolt each motor through the hip block's 6.0 mm coaxial M3 socket-head
-   and 2.5 mm hex-key access corridors (install one ab/ad motor first with a
-   straight hex driver, then the opposing motor with 34.5 mm axial room between
-   plates for a standard 2.5 mm L-key) using M3 screws whose length leaves no
-   more thread in the motor than its mount holes are deep (measure on a sample,
-   section 7 of `docs/calibration.md`: M3 x 8 with a DIN 125 washer on the 4 mm
-   plate for 3.5 mm or more, M3 x 6 below that; a longer screw reaches the
-   windings).
+   and 2.5 mm hex-key access corridors. Note that once `hip_block` is bolted to
+   `chassis_core`, the core end wall (`x = +/-160 mm`) and floor (`z = -55 mm`)
+   sit behind the two upper `-X` Right (`side = -1`) straight corridors, while
+   the axial room between the two opposing motor plates is **`30.5 mm`**
+   (**`23.5 mm`** between the 3.5 mm stiffening rings, relieved around the M3
+   washers to the full 30.5 mm span). Either: (a) bolt `hip_block` to
+   `chassis_core` first (step 2), install the **Left (`side = +1`)** ab/ad
+   motor first via its four straight unobstructed `+X` corridors (clearing both
+   `hip_block` and `chassis_core`), and then install the **Right (`side = -1`)**
+   ab/ad motor second using a standard short-arm `2.5 mm` hex L-key (`<= 20 mm`
+   short arm) inside the `30.5 mm` (`23.5 mm` ring-to-ring) inter-plate gap; OR
+   (b) bolt the **Right (`side = -1`)** ab/ad motor onto `hip_block` **before**
+   step 2 using a straight `-X` hex driver (all 12 M4 hip-block bolts clear the
+   installed Right motor by `>= 40 mm`), bolt `hip_block` to `chassis_core`,
+   and then install the Left motor (straight `+X` for its outer two bolts,
+   short-arm `2.5 mm` L-key for its inner two). In either order, use M3 screws
+   whose length leaves no more thread in the motor than its mount holes are deep
+   (measure on a sample, section 7 of `docs/calibration.md`: M3 x 8 with a
+   DIN 125 washer on the 4 mm plate for 3.5 mm or more, M3 x 6 below that; a
+   longer screw reaches the windings).
 
 ---
 
@@ -198,15 +229,20 @@ drums and four carriers are all different.
    against the monolithic 693 housings, while drum-first assembly blocks the
    M3 screws/washers behind the 20.5 mm flange (section 0). Settle with the
    D36/D47 redraw (removable 693 caps or path (b) bell-mounted drums).
-4. Offer the carrier to its hip boss with a 0.5 mm 12 mm ID shim washer (or a
-   0.5 mm feeler gauge removed after setting the shaft press depth) against the
-   front 6801 inner race so the carrier hub keeps its positive 0.5 mm axial
-   running gap (`CARRIER_X0 = 176.5 mm`) and the upper carrier keeps its
-   >= 0.9 mm gap (`CARRIER_UPPER_X0 = 169.0 mm`) off the stationary hip end
-   plate, slide the ab/ad shaft in from the aft side through both 6801s, the
-   pitch shaft's cross hole and into the carrier hub (press fit), and fit the
-   12 mm retaining clip behind the aft bearing. The ab/ad shaft now locks the
-   pitch shaft and positively locates the carrier axially (D59).
+4. Offer the carrier to its hip boss so its integral **14.0 mm OD x 0.5 mm**
+   inner-ring standoff boss (`CARRIER_6801_STEP_D = 14.0 mm <= 14.2 mm`,
+   strictly inside the front 6801-2RS inner ring land `d1 = 14.4 mm`, clearing
+   the rubber seal, outer race and 20.9 mm hip-boss bore) seats squarely against
+   the front 6801 inner race. This positively locks the 32 mm carrier hub at
+   `CARRIER_X0 = 176.5 mm` with a permanent 0.50 mm axial running gap off the
+   stationary hip boss and 6801 seal (zero inward axial play, no loose shim
+   required) and keeps the upper carrier >= 0.90 mm (`CARRIER_UPPER_X0 =
+   169.0 mm`) off the stationary hip end plate. Slide the ab/ad shaft in from
+   the aft side through both 6801s, the pitch shaft's cross hole and into the
+   carrier hub (press fit) until the standoff boss is seated against the front
+   6801 inner ring, and fit the 12 mm retaining E-clip behind the aft bearing.
+   The ab/ad shaft now locks the pitch shaft and positively locates the carrier
+   axially in both directions (D59).
 5. Check that the carrier swings freely through +/-30 deg of ab/ad.
 
 ---

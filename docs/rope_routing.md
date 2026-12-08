@@ -100,16 +100,26 @@ For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`): its hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
 above, with a 12 mm outboard boss and a full-length 7.90 mm press-fit bore
 carrying a continuous **35.5 mm seamless 8 mm OD x 5 mm ID 304 stainless steel
-reinforcement sleeve** plus a **6.5 mm outboard 5 mm OD x 3 mm ID steel dowel
-bushing**, cross-drilled 1.4 mm at `z = 27.25 mm` with smoothly deburred steel
-edges and M3 tapped at `z = 2.0 mm`, D59). Under a 345 N D50 landing across the
-real bearing span, the coupled two-body contact beam solver shows an un-sleeved
-PET-CF drum reaches 24.2 to 31.5 MPa notched rotating inter-layer bending at
-the cross hole even with a 25 mm 5 mm shaft, whereas the full-length 8 x 5 mm
-steel sleeve carries ~92% of the bending moment and cuts notched PET-CF
-`sigma_zz` to **3.7 to 6.5 MPa** across all clamped/pinned D56 and in-situ
-bounds (55 to 76 MPa in the steel sleeve, 144 to 551 MPa in the hardened 5 mm
-silver-steel shaft root, and 186 to 241 MPa in the 3 mm dowel). Support the
+reinforcement sleeve** plus a **6.5 mm outboard 5 mm OD x 3 mm ID 304 stainless
+dowel bushing**; per `docs/assembly.md` section 2, the sleeve is cross-drilled
+1.4 mm at `z = 27.25 mm`, drilled **2.5 mm** before M3 tapping at `z = 2.0 mm`,
+outer-countersunk, **5.0 mm** through-bore reamed and internal rope edges
+polished smooth with abrasive cord **before** pressing into the PET-CF drum and
+pressing the 5 x 3 mm bushing last, D59). Under a 345 N D50 landing across the
+real bearing span, the physical coupled two-body contact beam solver (`E_sleeve =
+193 GPa` 304 SS, `E_shaft = 210 GPa` hardened tool/silver steel, zero rotational
+weld at `z = 0`, `k_693 = 423.6 N/mm`) shows an un-sleeved PET-CF drum reaches
+29.4 MPa notched rotating inter-layer bending at the cross hole, whereas the
+full-length 8 x 5 mm 304 SS sleeve carries ~91% of the bending moment and cuts
+notched PET-CF `sigma_zz` to **2.2 to 7.0 MPa** across all clamped/pinned D56
+and in-situ bounds (peak 304 SS sleeve stress `29.5 to 74.7 MPa` at the
+`z = 27.25 mm` cross hole, `57.5 to 63.1 MPa` composite / `83.4 to 83.8 MPa`
+bare sleeve at `z = 7.0 mm`, and `<= 116.7 MPa` at the `z = 2.0 mm` M3 tap hole,
+all `< 205 MPa` 304 SS yield; bare 5 mm shaft D-flat at `z = 0^-` sees `194 MPa`
+bending / `263 MPa` von Mises with `0.05 mm` bore clearance up to **`544 MPa`
+bending / `571 MPa` von Mises** at tight zero-gap bore — confirming D36 path (a)
+requires a hardened alloy/tool-steel 5 mm shaft with `Sy >= 650 MPa`, never mild
+or 304 stainless steel; and `101 to 241 MPa` in the 3 mm hardened dowel). Support the
 sleeved drum across its **real in-situ bearing span** (`z = 0` to `z = 38.0 mm`,
 **never** clamping the hub out to `z = 22 mm`, which would shorten the bending
 lever arm to 5.25 mm and test only 22% of the real bending moment): press a
@@ -117,8 +127,8 @@ lever arm to 5.25 mm and test only 22% of the real bending moment): press a
 693 bearing held in a rigid wood/metal support block at `z = 38.0 mm`, insert a
 5 mm silver-steel drill rod into the 5 mm sleeve bore to the standard **7.0 mm**
 shaft engagement (`MOTOR_SHAFT_LEN = 12.0 mm` per D36 path (a); optional deeper
-insertion up to 25.0 mm gives the same 3.7 to 6.5 MPa PET-CF stress because the
-continuous 8 x 5 mm steel sleeve carries ~92% of the bending moment), clamp the rod in vice jaws flush with the
+insertion up to 25.0 mm gives the same 2.2 to 7.0 MPa PET-CF stress because the
+continuous 8 x 5 mm 304 SS sleeve carries ~91% of the bending moment), clamp the rod in vice jaws flush with the
 `z = 0` motor face (never past `z = 0`), and lock rotation at the `z = 0..4 mm`
 hub face with a pin/flat or set screw left un-loaded in pure bending (for pure
 cross-hole tear without set-screw slip, file a small flat over `z = 0..4 mm`
@@ -173,7 +183,10 @@ turn freely; tape the large drum in place so it stays there.
 
 1. **Small drum.** Pass the rope through the small drum's 1.4 mm cross hole
    at the middle of its rope core and pull it through to the middle of the
-   length; break the hole's edges first with a 2 mm drill turned by hand. Wind 2.5 turns of each half, in opposite directions, outward from
+   length; on bare PET-CF `capstan_small_drum_a`, break the plastic hole's outer
+   edges first with a 2 mm drill turned by hand (`capstan_small_drum_b`'s 304
+   stainless sleeve edges are already countersunk, reamed and polished with
+   abrasive cord before assembly per `docs/assembly.md` section 2). Wind 2.5 turns of each half, in opposite directions, outward from
    the hole, wraps lying side by side between the flanges. The 6.5 mm core
    holds exactly 5 wraps at 1.3 mm pitch; no wrap may ride on another. It has
    no room for the joint's travel, so wraps ride beyond about 28 deg of joint
@@ -209,14 +222,16 @@ turn freely; tape the large drum in place so it stays there.
    fixed end fully in (holding the **clamp nut** with one 5.5 mm spanner while
    turning the nylon-insert nut with the other) until the clamp nut sits
    against the block. On the ab/ad carriers, clamp and draw the fixed end in
-   **before bolting the pitch motors**: on the right ab/ad fixed end
-   (`carrier_fr` / `carrier_br`, `side = -1, end = +1`), Pitch Motor A's
-   envelope cutout trims four of the six walls of the full-slack hex socket,
-   so hold that fixed-end hex head with the second 5.5 mm spanner while
-   tightening its clamp nut before installing the pitch motors (once drawn
-   fully in, the fixed end clears Pitch Motor A by 3.66 mm; all 16 pitch-drum
-   ends, both left ab/ad ends, and both right ab/ad tensioning ends retain all
-   six hex-socket walls intact).
+   **before bolting the pitch motors** for comfortable spanner access: trimming
+   the ab/ad fixed-end anchor land to `5.0 deg` (`ABAD_DRUM_FIXED_LAND_DEG = 5.0`,
+   leaving `1.60 deg` of grooved cylindrical rim past the extreme `-30 deg`
+   tangent before the `3.40 deg` cap) moves the fixed-end hex socket clear of
+   both Pitch Motor A and Pitch Motor B across **all four carriers**
+   (`carrier_fl/fr/bl/br`), so **all 24 large-drum ends** (all 16 pitch-drum
+   ends plus all 8 ab/ad drum ends) retain **all six hex-socket walls and the
+   full `-s` collar intact** (`23.7 to 23.9 MPa` nominal / `28.5 to 28.7 MPa`
+   `e_min` 3D Q6 FEA, zero Motor A/B socket cut, and `>= 6.0 mm` full-slack
+   hardware clearance to the pitch motors).
 5. **Jackscrew end.** At the other end start at full slack: the clamp nut 8 mm
    off the block, the hex head seated inside its 6-flat 5.70 mm AF hex socket,
    and the nylon-insert nut threaded on to the end block (for an M3 x 30 screw

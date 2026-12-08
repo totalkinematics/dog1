@@ -172,7 +172,8 @@ def large_drum_sector_deg(rom_deg):
 
 
 PITCH_DRUM_SECTOR_DEG = large_drum_sector_deg(2 * max(JOINT_A_RANGE_DEG, JOINT_B_RANGE_DEG))
-ABAD_DRUM_SECTOR_DEG = large_drum_sector_deg(2 * ABAD_RANGE_DEG)
+ABAD_DRUM_FIXED_LAND_DEG = 5.0    # fixed-end anchor land past -30 deg ab/ad tangent (1.60 deg cylindrical groove past 3.40 deg cap; clears Pitch Motors A/B so all 4 carriers retain 6/6 intact hex-socket walls, NEON-R5-2)
+ABAD_DRUM_SECTOR_DEG = 2 * ABAD_RANGE_DEG + 2 * CAPSTAN_TANGENT_DEG + LARGE_DRUM_ANCHOR_LAND_DEG + ABAD_DRUM_FIXED_LAND_DEG
 
 # Jackscrew tensioner (SPEC: integrated M3 jackscrews on the large drums; D13; review
 # 2026-12-01, D1M-2). Both ends of a large drum are the same: the rope runs round the
@@ -469,6 +470,7 @@ MR106_INNER_LAND_D = 7.0             # inner ring shoulder (Chenghui MR106ZZ she
 KNEE_SPACER_OD = 7.0                 # K&S 9825 brass tube, 0.45 mm wall (Neon review M27, D58)
 KNEE_SPACER_ID = 6.1
 BEARING_6801 = (12.0, 21.0, 5.0)    # ab/ad axle
+BEARING_6801_INNER_LAND_D = 14.4    # 6801-2RS (SKF 61801-2RS1) inner ring shoulder d1 = 14.4 mm (D2 = 19.0 mm; CARBON-R5-2)
 BEARING_6704 = (20.0, 27.0, 4.0)    # hip pitch coaxial drums
 BEARING_6705 = (25.0, 32.0, 4.0)    # hip pitch shaft in leg core
 
@@ -540,12 +542,12 @@ PRINT_BED_Z = 250.0
 # --------------------------------------------------------------------------
 # Bottom-up CAD + hardware mass basis at 75% effective print fill (1.27 g/cm^3 PETG,
 # 1.24 g/cm^3 PLA+) and 100% PET-CF (1.30 g/cm^3), synced to stl/manifest.csv (D59):
-#   4x corner (1.155 kg) + 2x hip (0.770 kg) + battery (0.940 kg) + ebox (0.506 kg)
-#   + core/cradle/ebox plastic & misc hardware (1.274 kg) = 8.88 kg total.
+#   4x corner (1.155 kg) + 2x hip (0.800 kg) + battery (0.940 kg) + ebox (0.506 kg)
+#   + core/cradle/ebox plastic & misc hardware (1.274 kg) = 8.94 kg total.
 # MASS_TOTAL_TARGET is stated on the D33 baseline-motor convention so sim/model.py:masses()
 # evaluates total = MASS_TOTAL_TARGET + (MASS_SBC_PACKAGE - MASS_PI_ZERO_PACKAGE)
-#                   - 12 * (MASS_MOTOR_BASELINE - MASS_MOTOR) = 8.88 kg.
-MASS_TOTAL_TARGET = 9.65          # yields 8.88 kg bottom-up total with D33 130 g motors (D59)
+#                   - 12 * (MASS_MOTOR_BASELINE - MASS_MOTOR) = 8.94 kg.
+MASS_TOTAL_TARGET = 9.71          # yields 8.94 kg bottom-up total with D33 130 g motors (D59)
 MASS_MOTOR = 0.13                 # MAD 5008 EEE V2.0, 130 g (D33)
 MASS_MOTOR_BASELINE = 0.20        # motor mass assumed in MASS_TOTAL_TARGET (D33)
 MASS_XDRIVE = 0.03
@@ -554,9 +556,9 @@ MASS_BATTERY = 0.82
 # +70 g over the spec's Pi Zero 2 W (16 g). decisions D2.
 MASS_SBC_PACKAGE = 0.086
 MASS_PI_ZERO_PACKAGE = 0.016      # the spec's SBC that the Pi 4 replaced (D2)
-MASS_HIP_BLOCK = 0.51             # 438.4 cm^3 PETG @ 75% (418 g) + 4x 6801 + 2x 693 + 2x small drum A + 12x M4 bolts (D59)
+MASS_HIP_BLOCK = 0.54             # 470.1 cm^3 PETG @ 75% (448 g) + 4x 6801 + 2x 693 + 2x small drum A + 12x M4 bolts (D59)
 MASS_EBOX_ELECTRONICS = 0.42      # 12 XDrives, Teensy, bucks, CAN board, wiring
-MASS_CARRIER_STRUCTURE = 0.71     # 309.4 cm^3 carrier (295 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + 100/110 mm ab/ad & 80 mm pitch shafts/collar/bearings (280 g) (D59)
+MASS_CARRIER_STRUCTURE = 0.71     # 308.5 cm^3 carrier (294 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + 100/110 mm ab/ad & 80 mm pitch shafts/collar/bearings (280 g) (D59)
 MASS_LEG_LINK = 0.035             # each crank and distal link
 MASS_FOOT = 0.045                 # squash ball, TPU cup, bolts
 
@@ -600,6 +602,7 @@ FOOT_LATERAL_OFFSET = LINK_THICK / 2 + FOOT_SPIGOT_LEN + FOOT_CUP_THICK + FOOT_B
 HIP_BLOCK_X0 = CHASSIS_CORE_LENGTH / 2
 ABAD_BOSS_X0 = HIP_BLOCK_X0 - ABAD_BOSS_AFT_EXT   # 114.0 mm: aft face of extended 6801 boss & under-core saddle (OPUS-R4-4)
 ABAD_BOSS_TOTAL_L = ABAD_BOSS_AFT_EXT + ABAD_BOSS_L  # 62.0 mm overall boss length (57.0 mm 6801 c-to-c span)
+ABAD_BEARING_SPAN = ABAD_BOSS_TOTAL_L - BEARING_6801[2]  # 57.0 mm 6801 bearing centre-to-centre span (NEON-R5-5)
 SMALL_DRUM_HUB_TO_CORE_MID = SMALL_DRUM_HUB_LEN + SMALL_DRUM_FLANGE_T + SMALL_DRUM_WRAPS * ROPE_GROOVE_PITCH / 2
 
 # Pitch stack along Y, left leg (decisions D11). From the inboard face of the
@@ -711,6 +714,16 @@ ABAD_DRIVE_FACING = {1: -1, -1: 1}            # motor body runs aft (-1) or forw
 ABAD_DRIVE_CLEARANCE_MIN = 2.0
 
 
+def abad_drum_sector(side):
+    """(centre_deg, half_deg) for the asymmetric ab/ad large drum sector in its sketch frame (NEON-R5-2):
+    tensioning end keeps full LARGE_DRUM_ANCHOR_LAND_DEG (15 deg); fixed end next to the pitch motors uses
+    ABAD_DRUM_FIXED_LAND_DEG (5 deg = 1.60 deg cylindrical rim groove past the -30 deg extreme tangent before
+    the 3.40 deg cap), clearing Pitch Motors A & B so all 4 carriers retain 6/6 intact hex-socket walls."""
+    clock = ABAD_DRIVE_CLOCK_DEG if side > 0 else 180.0 - ABAD_DRIVE_CLOCK_DEG
+    trim = LARGE_DRUM_ANCHOR_LAND_DEG - ABAD_DRUM_FIXED_LAND_DEG
+    return clock + side * (trim / 2.0), ABAD_DRUM_SECTOR_DEG / 2.0
+
+
 def abad_drive(side):
     """Ab/ad drive layout for one side at the front end (D15)."""
     x0 = ABAD_DRIVE_DRUM_X0[side]
@@ -800,6 +813,8 @@ ROPE_STRAND_MARGIN = 1.0          # hip block to the ab/ad rope strands
 # Leg carriers (decisions D17). Front end, left leg; side -1 builds the right
 # carriers, and the rear carriers are the front ones mirrored fore-aft.
 CARRIER_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + 0.5     # hub aft face, 0.5 mm ahead of the hip boss (applied for z <= CARRIER_HUB_TRIM_Z)
+CARRIER_6801_STEP_D = 14.0                        # integral inner-ring standoff boss OD <= 14.2 mm < BEARING_6801_INNER_LAND_D (CARBON-R5-2)
+CARRIER_6801_STEP_L = CARRIER_X0 - (HIP_BLOCK_X0 + ABAD_BOSS_L)  # 0.5 mm axial standoff bearing only on front 6801 inner ring
 CARRIER_UPPER_X0 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T + 1.0  # 169.0 mm: >= 1.0 mm axial running gap to stationary hip end plate (x = 168.0 mm; NEON-R4-1 / CARBON-R4-1)
 CARRIER_M4_POCKET_X1 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T + M4_WASHER_T + M4_HEAD_H + 1.8  # 174.6 mm: clears upper M4x25 head + DIN 125 washer by >= 1.8 mm across +/-30 deg
 CARRIER_M4_POCKET_Y1 = 89.0                       # inboard |y| bound of upper M4 fastener relief pocket (bolt reaches |y| = 87.0 mm at +/-30 deg)
