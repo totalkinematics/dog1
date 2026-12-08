@@ -137,6 +137,9 @@ void recoverLpi2cNonBlocking() {
   delayMicroseconds(kBusClearSettleUs);
 
   if (digitalRead(pins::kI2cSda) == LOW && digitalRead(pins::kI2cScl) == HIGH) {
+#if defined(TEENSYDUINO)
+    digitalWriteFast(pins::kI2cScl, LOW);  // clear GPIO_DR before GDIR=1 (digital.c:169; CARBON-R11-1)
+#endif
     pinMode(pins::kI2cScl, OUTPUT_OPENDRAIN);
     for (uint8_t i = 0u; i < kBusClearMaxPulses; ++i) {
       digitalWrite(pins::kI2cScl, LOW);
@@ -148,6 +151,9 @@ void recoverLpi2cNonBlocking() {
     if (digitalRead(pins::kI2cSda) == HIGH && digitalRead(pins::kI2cScl) == HIGH) {
       // Generate clean START+STOP while SCL stays HIGH so a mid-byte slave resets to IDLE
       // without clocking into another 0 data bit.
+#if defined(TEENSYDUINO)
+      digitalWriteFast(pins::kI2cSda, LOW);  // clear GPIO_DR before GDIR=1 (digital.c:169; CARBON-R11-1)
+#endif
       pinMode(pins::kI2cSda, OUTPUT_OPENDRAIN);
       digitalWrite(pins::kI2cSda, LOW);
       delayMicroseconds(kBusClearHalfPeriodUs);

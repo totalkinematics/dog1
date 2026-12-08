@@ -71,8 +71,13 @@ bool waitForIntUs(uint32_t timeout_us) {
 inline void releaseRst() { pinMode(pins::kImuRst, INPUT_PULLUP); }
 
 inline void assertRstLow() {
-  digitalWrite(pins::kImuRst, LOW);
+#if defined(TEENSYDUINO)
+  // Clear GPIO_DR unconditionally before pinMode() enables output mode (cores/teensy4/digital.c:
+  // 122-139 ignores digitalWrite() in input mode, and :169 sets GDIR before ODE=1; NEON-R11-1).
+  digitalWriteFast(pins::kImuRst, LOW);
+#endif
   pinMode(pins::kImuRst, OUTPUT_OPENDRAIN);
+  digitalWrite(pins::kImuRst, LOW);
 }
 
 int spihalOpen(sh2_Hal_t*) {

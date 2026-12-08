@@ -137,8 +137,9 @@ uint8_t gLastSpiMode = 0;
 int gIntLevel = HIGH;
 int gRstLevel = HIGH;
 uint8_t gRstMode = INPUT;
-uint8_t gRstDr = LOW;
+uint8_t gRstDr = HIGH;  // Worst-case non-POR latch (NEON-R11-1 / CARBON-R11-1)
 uint32_t gRstPushPullViolations = 0;
+uint32_t gRstOpenDrainHighEntryGlitches = 0;
 uint32_t gRstLowPulses = 0;
 bool gStuckLowJunk = false;
 uint8_t gJunkByte = 0xFF;
@@ -337,14 +338,31 @@ void updateRstBusLevel() {
 void pinMode(uint8_t pin, uint8_t mode) {
   if (pin == dog1::pins::kImuRst) {
     if (mode == OUTPUT) ++fake::gRstPushPullViolations;
+    // Mirrors Teensy 4.1 cores/teensy4/digital.c:169 (GDIR |= mask before ODE = 1):
+    // entering OUTPUT_OPENDRAIN from an input mode while DR == HIGH glitches push-pull HIGH.
+    const bool wasInput = (fake::gRstMode != OUTPUT && fake::gRstMode != OUTPUT_OPENDRAIN);
+    if (mode == OUTPUT_OPENDRAIN && wasInput && fake::gRstDr == HIGH) {
+      ++fake::gRstOpenDrainHighEntryGlitches;
+    }
     fake::gRstMode = mode;
+    updateRstBusLevel();
+  }
+}
+void digitalWriteFast(uint8_t pin, uint8_t val) {
+  if (pin == dog1::pins::kImuRst) {
+    // Mirrors Teensy 4.1 CORE_PIN8_PORTSET/PORTCLEAR: updates GPIO_DR unconditionally regardless of GDIR.
+    fake::gRstDr = val;
     updateRstBusLevel();
   }
 }
 void digitalWrite(uint8_t pin, uint8_t val) {
   if (pin == dog1::pins::kImuRst) {
     if (fake::gRstMode == OUTPUT && val == HIGH) ++fake::gRstPushPullViolations;
-    fake::gRstDr = val;
+    // Mirrors Teensy 4.1 cores/teensy4/digital.c:122-139: digitalWrite() updates GPIO_DR
+    // ONLY when the pin is in output mode (GDIR == 1); in input mode it only touches PUS.
+    if (fake::gRstMode == OUTPUT || fake::gRstMode == OUTPUT_OPENDRAIN) {
+      fake::gRstDr = val;
+    }
     updateRstBusLevel();
     return;
   }
@@ -400,6 +418,9 @@ void delayMicroseconds(uint32_t us) {
   if (fake::gCsWaitingForSetupDelay && us >= 1u) fake::gCsWaitingForSetupDelay = false;
   fake::gMicros += us;
   fake::gMillis = fake::gMicros / 1000;
+}
+void delayNanoseconds(uint32_t ns) {
+  if (fake::gCsWaitingForSetupDelay && ns >= 100u) fake::gCsWaitingForSetupDelay = false;
 }
 
 SPIClass SPI;
@@ -496,6 +517,7 @@ int main() {
   fake::gRxQueue.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::pushPacket(fake::makeAdvert(1));
   fake::pushPacket(fake::makeResetComplete(1));
   fake::pushPacket(fake::makeUnsolicitedInit(1));
@@ -523,6 +545,7 @@ int main() {
   fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::gOnHardwareReset = []() {
     fake::schedulePacket(90000u, fake::makeAdvert(3));
     fake::schedulePacket(100000u, fake::makeResetComplete(3));
@@ -556,6 +579,7 @@ int main() {
   fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::gOnHardwareReset = []() {
     fake::schedulePacket(90000u, fake::makeAdvert(8));
     fake::schedulePacket(92000u, fake::makeResetComplete(8));
@@ -581,6 +605,7 @@ int main() {
   fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::gOnHardwareReset = []() {
     fake::schedulePacket(90000u, fake::makeAdvert(14));
     fake::schedulePacket(240000u, fake::makeResetComplete(14));
@@ -606,6 +631,7 @@ int main() {
   fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::gOnHardwareReset = []() {
     fake::schedulePacket(90000u, fake::makeAdvert(16));
     fake::schedulePacket(92000u, fake::makeResetComplete(16));
@@ -631,6 +657,7 @@ int main() {
   fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::gOnHardwareReset = nullptr;
   fake::pushPacket(fake::makeAdvert(18));
   fake::pushPacket(fake::makeResetComplete(18));
@@ -656,6 +683,7 @@ int main() {
   fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::gOnHardwareReset = []() {
     fake::schedulePacket(90000u, fake::makeAdvert(10));
     fake::schedulePacket(100000u, fake::makeResetComplete(10));
@@ -683,6 +711,7 @@ int main() {
   fake::gScheduledRx.clear();
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   fake::gOnHardwareReset = []() {
     fake::gStuckLowJunk = false;
     fake::schedulePacket(90000u, fake::makeAdvert(12));
@@ -783,6 +812,7 @@ int main() {
   CHECK(fake::countSetFeature(0x08) == 1u, "OPUS-R5-1(a): begin() must send initial SetFeature(0x08)");
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   const uint32_t bootDropStartUs = fake::gMicros;
   bool recoveredGrv = false;
   roll = 0.0f;
@@ -828,6 +858,7 @@ int main() {
   CHECK(dog1::imuhw::begin(2u), "OPUS-R5-1(b): begin() should succeed");
   fake::gDelayCalls = 0;
   fake::gRstLowPulses = 0;
+  fake::gRstDr = HIGH;  // Re-poison latch before mid-run async RST (NEON-R11-1 / CARBON-R11-1)
   bool honouredGrv = false;
   roll = 0.0f;
   pitch = 0.0f;
@@ -842,6 +873,10 @@ int main() {
   CHECK(fake::gDelayCalls == 0u, "OPUS-R5-1(b): honoured boot polling must never call delay()");
   CHECK(fake::gRstPushPullViolations == 0u,
         "NEON-R10-1: kImuRst must NEVER be configured push-pull OUTPUT or driven push-pull HIGH");
+#if defined(TEENSYDUINO)
+  CHECK(fake::gRstOpenDrainHighEntryGlitches == 0u,
+        "NEON-R11-1 / CARBON-R11-1: digitalWriteFast(LOW) must pre-clear GPIO_DR before pinMode(OUTPUT_OPENDRAIN)");
+#endif
   CHECK(fake::gRstMode == INPUT_PULLUP,
         "NEON-R10-1: idle kImuRst must stay released in INPUT_PULLUP so external grounding is safe");
   fake::gOnTxPacket = nullptr;
@@ -863,11 +898,13 @@ FAKE_ARDUINO_H = r"""#pragma once
 #define OUTPUT_OPENDRAIN 4
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
+void digitalWriteFast(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
 uint32_t millis();
 uint32_t micros();
 void delay(uint32_t ms);
 void delayMicroseconds(uint32_t us);
+void delayNanoseconds(uint32_t ns);
 """
 
 FAKE_SPI_H = r"""#pragma once
@@ -915,19 +952,22 @@ def test_imu_hw_host_behavior_non_blocking_and_async_reset(tmp_path, sh2_src_dir
         objs.append(obj)
 
     imu_cpp = ROOT / "firmware" / "lib" / "sensors_hw" / "src" / "imu_hw.cpp"
-    subprocess.run(
-        [
-            cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-            f"-I{inc}",
-            f"-I{sh2_src_dir}",
-            f"-I{ROOT / 'firmware' / 'include'}",
-            f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
-            str(imu_cpp), str(harness), *map(str, objs), "-o", str(exe),
-        ],
-        check=True,
-    )
-    res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
-    assert res.returncode == 0 and res.stdout.strip() == "OK", (res.stdout, res.stderr)
+    for label, extra_flags in (("generic", []), ("teensy", ["-DTEENSYDUINO"])):
+        exe_i = tmp_path / f"imu_test_{label}"
+        subprocess.run(
+            [
+                cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+                *extra_flags,
+                f"-I{inc}",
+                f"-I{sh2_src_dir}",
+                f"-I{ROOT / 'firmware' / 'include'}",
+                f"-I{ROOT / 'firmware' / 'lib' / 'sensors_hw' / 'src'}",
+                str(imu_cpp), str(harness), *map(str, objs), "-o", str(exe_i),
+            ],
+            check=True,
+        )
+        res = subprocess.run([str(exe_i)], capture_output=True, text=True, timeout=5)
+        assert res.returncode == 0 and res.stdout.strip() == "OK", (label, res.stdout, res.stderr)
 
 
 def test_sh2_sources_auto_install_on_clean_checkout(tmp_path):
