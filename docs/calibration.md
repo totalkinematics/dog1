@@ -214,7 +214,9 @@ the IMU unplugged: stop (D45).
 
 Also run a **mid-run BNO086 reset recovery check** on the stand (drivers idle
 or armed on stand, live telemetry running): momentarily ground the BNO086
-`RST` line (Teensy pin 8) for ~10 ms while the Teensy is running and confirm
+`RST` line (Teensy pin 8, held pull-up-only / open-drain in `imu_hw.cpp` so
+momentary grounding draws <= 0.5 mA with no push-pull contention) for ~10 ms
+while the Teensy is running and confirm
 that roll/pitch telemetry resumes automatically within ~0.3 s via the
 firmware's non-blocking reset recovery (`kReenableGraceUs = 100 ms` in
 `firmware/lib/sensors_hw/src/imu_hw.cpp`) without rebooting the Teensy or

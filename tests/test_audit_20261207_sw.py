@@ -136,6 +136,9 @@ uint32_t gLastSpiHz = 0;
 uint8_t gLastSpiMode = 0;
 int gIntLevel = HIGH;
 int gRstLevel = HIGH;
+uint8_t gRstMode = INPUT;
+uint8_t gRstDr = LOW;
+uint32_t gRstPushPullViolations = 0;
 uint32_t gRstLowPulses = 0;
 bool gStuckLowJunk = false;
 uint8_t gJunkByte = 0xFF;
@@ -316,18 +319,33 @@ size_t countSetFeature(uint8_t reportId) {
 bool sawSetFeature(uint8_t reportId) { return countSetFeature(reportId) > 0; }
 } // namespace fake
 
-void pinMode(uint8_t, uint8_t) {}
+void updateRstBusLevel() {
+  const bool drivenLow =
+      (fake::gRstMode == OUTPUT_OPENDRAIN || fake::gRstMode == OUTPUT) && fake::gRstDr == LOW;
+  const int nextLevel = drivenLow ? LOW : HIGH;
+  if (fake::gRstLevel == HIGH && nextLevel == LOW) {
+    ++fake::gRstLowPulses;
+    fake::gRxQueue.clear();
+    fake::gScheduledRx.clear();
+    fake::gIntLevel = HIGH;
+  } else if (fake::gRstLevel == LOW && nextLevel == HIGH) {
+    if (fake::gOnHardwareReset) fake::gOnHardwareReset();
+  }
+  fake::gRstLevel = nextLevel;
+}
+
+void pinMode(uint8_t pin, uint8_t mode) {
+  if (pin == dog1::pins::kImuRst) {
+    if (mode == OUTPUT) ++fake::gRstPushPullViolations;
+    fake::gRstMode = mode;
+    updateRstBusLevel();
+  }
+}
 void digitalWrite(uint8_t pin, uint8_t val) {
   if (pin == dog1::pins::kImuRst) {
-    if (fake::gRstLevel == HIGH && val == LOW) {
-      ++fake::gRstLowPulses;
-      fake::gRxQueue.clear();
-      fake::gScheduledRx.clear();
-      fake::gIntLevel = HIGH;
-    } else if (fake::gRstLevel == LOW && val == HIGH) {
-      if (fake::gOnHardwareReset) fake::gOnHardwareReset();
-    }
-    fake::gRstLevel = val;
+    if (fake::gRstMode == OUTPUT && val == HIGH) ++fake::gRstPushPullViolations;
+    fake::gRstDr = val;
+    updateRstBusLevel();
     return;
   }
   if (pin == dog1::pins::kImuCs) {
@@ -822,6 +840,10 @@ int main() {
   CHECK(fake::gRstLowPulses == 0u, "OPUS-R5-1(b): honoured boot SetFeature must emit 0 RST pulses");
   CHECK(fake::countSetFeature(0x08) == 1u, "OPUS-R5-1(b): honoured boot SetFeature must not re-send SetFeature");
   CHECK(fake::gDelayCalls == 0u, "OPUS-R5-1(b): honoured boot polling must never call delay()");
+  CHECK(fake::gRstPushPullViolations == 0u,
+        "NEON-R10-1: kImuRst must NEVER be configured push-pull OUTPUT or driven push-pull HIGH");
+  CHECK(fake::gRstMode == INPUT_PULLUP,
+        "NEON-R10-1: idle kImuRst must stay released in INPUT_PULLUP so external grounding is safe");
   fake::gOnTxPacket = nullptr;
   fake::gOnHardwareReset = nullptr;
 
@@ -835,8 +857,10 @@ FAKE_ARDUINO_H = r"""#pragma once
 #include <stddef.h>
 #define HIGH 1
 #define LOW 0
+#define INPUT 0
 #define INPUT_PULLUP 2
 #define OUTPUT 1
+#define OUTPUT_OPENDRAIN 4
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);

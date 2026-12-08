@@ -65,12 +65,22 @@ bool waitForIntUs(uint32_t timeout_us) {
   return true;
 }
 
-int spihalOpen(sh2_Hal_t*) {
-  digitalWrite(pins::kImuRst, HIGH);
-  delay(10);
+// Open-drain / pull-up-only BNO086 RST helpers (NEON-R10-1): never configure kImuRst as push-pull
+// OUTPUT or drive it push-pull HIGH, so momentarily grounding pin 8 during bench checks draws <= 0.5 mA
+// through the pull-ups instead of dead-shorting the i.MX RT1062 DSE(7) pMOS output driver.
+inline void releaseRst() { pinMode(pins::kImuRst, INPUT_PULLUP); }
+
+inline void assertRstLow() {
   digitalWrite(pins::kImuRst, LOW);
+  pinMode(pins::kImuRst, OUTPUT_OPENDRAIN);
+}
+
+int spihalOpen(sh2_Hal_t*) {
+  releaseRst();
   delay(10);
-  digitalWrite(pins::kImuRst, HIGH);
+  assertRstLow();
+  delay(10);
+  releaseRst();
   delay(10);
   (void)waitForIntUs(kBeginOpenTimeoutUs);
   return 0;
@@ -174,7 +184,7 @@ uint32_t reenableTimeoutUs() {
 }
 
 void startRstPulse(uint32_t now_us) {
-  digitalWrite(pins::kImuRst, LOW);
+  assertRstLow();
   gResetState = ResetState::PulseLow;
   gResetStateStartUs = now_us;
   gReenableWaitStartUs = now_us;
@@ -190,8 +200,7 @@ bool begin(uint16_t interval_ms) {
   pinMode(pins::kImuCs, OUTPUT);
   digitalWrite(pins::kImuCs, HIGH);
   pinMode(pins::kImuInt, INPUT_PULLUP);
-  pinMode(pins::kImuRst, OUTPUT);
-  digitalWrite(pins::kImuRst, HIGH);
+  releaseRst();
   SPI.begin();
 
   gHal.open = spihalOpen;
@@ -263,7 +272,7 @@ bool poll(float& roll_rad, float& pitch_rad) {
   // packets with INT HIGH), pulse kImuRst across successive 1 kHz ticks for a fresh boot burst.
   if (gResetState == ResetState::PulseLow) {
     if ((now_us - gResetStateStartUs) >= kRstPulseUs) {
-      digitalWrite(pins::kImuRst, HIGH);
+      releaseRst();
       gResetState = ResetState::WaitBoot;
       gResetStateStartUs = now_us;
     }
