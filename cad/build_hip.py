@@ -182,17 +182,27 @@ def hip_block_front() -> cq.Workplane:
         body = body.cut(_xcyl(X0 - 1, X0 + w, ya, za, seat / 2))
         body = body.cut(_xcyl(X0 + P.ABAD_BOSS_L - w, X0 + P.ABAD_BOSS_L + 1, ya, za, seat / 2))
 
-    # Motor pilot and 4x M3 (heads on the drum side, clear of the strut); 693 seat and shoulder.
+    # Motor pilot and 4x M3 (heads on the drum side, clear of the strut) + straight coaxial 6.0 mm socket-head/hex-key
+    # access corridors through obstructing portal walls, -Y keel, opposite plate and end plate (NEON-R4-2); 693 seat.
     seat693 = P.BEARING_693[1] - 2 * P.PRESS_FIT
+    r_key_corridor = P.M3_HEAD_D / 2 + 0.25
     for side, v in st.items():
         ym, zm = v["motor_y"], v["motor_z"]
         p0, p1 = sorted(v["plate"])
+        s = v["facing"]
+        df = v["plate_inner_x"]
+        opp = st[-side]
+        opp_p0, opp_p1 = sorted(opp["plate"])
         body = body.cut(_xcyl(p0 - 1, p1 + 1, ym, zm, P.MOTOR_PILOT_D / 2))
         r = P.MOTOR_BOLT_CIRCLE / 2
         for i in range(P.MOTOR_BOLT_COUNT):
             a = 2 * math.pi * i / P.MOTOR_BOLT_COUNT + math.pi / 4
-            body = body.cut(_xcyl(p0 - 1, p1 + 1, ym + r * math.cos(a), zm + r * math.sin(a), P.M3_CLEAR / 2))
-        s = v["facing"]
+            by, bz = ym + r * math.cos(a), zm + r * math.sin(a)
+            body = body.cut(_xcyl(p0 - 1, p1 + 1, by, bz, P.M3_CLEAR / 2))
+            body = body.cut(_xcyl(df - s * 0.1, df - s * 100.0, by, bz, r_key_corridor))
+            # Clean rim breakout across the opposite motor plate so no 0.06 mm perimeter sliver forms.
+            if math.hypot(by - opp["motor_y"], bz - opp["motor_z"]) < P.ABAD_MOTOR_PLATE_D / 2 + r_key_corridor:
+                body = body.cut(_xcyl(opp_p0 - 0.5, opp_p1 + 0.5, by, bz, r_key_corridor + 0.25))
         body = body.cut(_xcyl(v["brg0"] + s * 1.0, v["brg1"], ym, zm, seat693 / 2))
         body = body.cut(_xcyl(v["brg1"], v["back"] - s * 1.0, ym, zm, P.OUTBOARD_SHOULDER_D / 2))
 
@@ -434,6 +444,7 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
         vm_pre <= 25.0 and vm_work <= 35.0
     )
     m3_washer_ok = True
+    m3_key_ok = True
     for side, v in st.items():
         ym, zm, sf, df = v["motor_y"], v["motor_z"], v["facing"], v["plate_inner_x"]
         r_bc = P.MOTOR_BOLT_CIRCLE / 2
@@ -443,6 +454,9 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
             wc = _xcyl(df - sf * 0.1, df - sf * 4.1, by, bz, P.TENSIONER_WASHER_D / 2 + 1.5)
             if not clear(wc):
                 m3_washer_ok = False
+            kc = _xcyl(df - sf * 0.1, df - sf * 100.0, by, bz, P.M3_HEAD_D / 2 + 0.25)
+            if not clear(kc):
+                m3_key_ok = False
     m4_washer_ok = True
     for sy in (-1, 1):
         for sz in (-1, 1):
@@ -451,6 +465,7 @@ def design_checks(front: cq.Workplane, rear: cq.Workplane) -> dict[str, bool]:
             if not clear(wc):
                 m4_washer_ok = False
     checks["hip block clears all 8 ab/ad motor M3 washers by >= 1.5 mm"] = m3_washer_ok
+    checks["hip block clears all 8 ab/ad motor M3 head/hex-key axial corridors"] = m3_key_ok
     checks["hip block clears all 4 end-plate M4 washers"] = m4_washer_ok
     return checks
 
@@ -618,6 +633,8 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
         [377.3 * s_th, +312.7 * c_th, 200.0 * s_th, 0.0],
         [377.3 * s_th, -312.7 * c_th, 377.3 * s_th, -312.7 * c_th],
         [377.3 * s_th, +312.7 * c_th, 377.3 * s_th, +312.7 * c_th],
+        [377.3 * s_th, -312.7 * c_th, 377.3 * s_th, +312.7 * c_th],
+        [377.3 * s_th, +312.7 * c_th, 377.3 * s_th, -312.7 * c_th],
     ]
 
     def _pin_gap_loss(u: np.ndarray) -> float:
@@ -666,6 +683,41 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
     cnt_pre_vm, _ = _max_vm(sgp_cnt, away_cnt, pre_vecs)
     cnt_lnd_vm, cnt_lnd_p995 = _max_vm(sgp_cnt, away_cnt, land_vecs)
 
+    # 3. Realistic 4x M4 bolt-washer pad boundary conditions (NEON-R4-5):
+    #    (a) 4x M4 washer pads fixed (r <= 7.0 mm at (+/-38, +/-40), x <= X0 + 0.5) + frictionless back-face X-bearing
+    #        (u_x = 0 across x <= X0 + 0.5, capturing physical end-plate seating against the core end wall);
+    #    (b) 4x M4 washer pads ONLY (worst-case prying upper bound without back-face X-bearing).
+    bolt_mask = np.zeros(nn, dtype=bool)
+    for sy in (-1, 1):
+        for sz in (-1, 1):
+            bolt_mask |= (
+                (node_xyz[:, 0] <= X0 + 0.5)
+                & (np.hypot(node_xyz[:, 1] - sy * P.HIP_BLOCK_BOLT_Y, node_xyz[:, 2] - sz * P.HIP_BLOCK_BOLT_Z) <= 7.0)
+            )
+    fix_bolts = np.where(bolt_mask)[0]
+
+    def _solve_bc(fd_dofs: np.ndarray) -> tuple[float, float, float, float, float, float]:
+        fr_bc = np.setdiff1d(np.arange(3 * nn), np.unique(fd_dofs))
+        u_bc = np.zeros((3 * nn, 8))
+        u_bc[fr_bc] = spla.splu(kmat[fr_bc][:, fr_bc].tocsc()).solve(f_all[fr_bc])
+        up_bc, uc_bc = u_bc[:, :4], u_bc[:, 4:]
+        pp = max(_pin_gap_loss(up_bc @ np.array(w)) for w in pre_vecs) / printed_e_factor
+        pl = max(_pin_gap_loss(up_bc @ np.array(w)) for w in land_vecs) / printed_e_factor
+        cp = max(_cnt_gap_loss(uc_bc @ np.array(w)) for w in pre_vecs) / printed_e_factor
+        cl = max(_cnt_gap_loss(uc_bc @ np.array(w)) for w in land_vecs) / printed_e_factor
+        sgp_p = [[up_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
+        sgp_c = [[uc_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
+        pv, _ = _max_vm(sgp_p, away_pin, land_vecs)
+        cv, _ = _max_vm(sgp_c, away_cnt, land_vecs)
+        return pp, pl, cp, cl, pv, cv
+
+    bx_pp, bx_pl, bx_cp, bx_cl, bx_pvm, bx_cvm = _solve_bc(
+        np.concatenate([3 * fix_end, 3 * fix_bolts, 3 * fix_bolts + 1, 3 * fix_bolts + 2])
+    )
+    bo_pp, bo_pl, bo_cp, bo_cl, bo_pvm, bo_cvm = _solve_bc(
+        np.concatenate([3 * fix_bolts, 3 * fix_bolts + 1, 3 * fix_bolts + 2])
+    )
+
     out.update({
         "pinned_preload_gap_loss_mm": pin_pre_gl,
         "pinned_preload_printed_gap_loss_mm": pin_pre_gl / printed_e_factor,
@@ -681,6 +733,18 @@ def hip_block_fea_metrics(wp: cq.Workplane | None = None, voxel_mm: float = 2.0)
         "cantilever_preload_stress_gp_mpa": cnt_pre_vm,
         "cantilever_landing_stress_gp_mpa": cnt_lnd_vm,
         "cantilever_landing_stress_p995_gp_mpa": cnt_lnd_p995,
+        "bolt_x_pinned_preload_printed_gap_loss_mm": bx_pp,
+        "bolt_x_pinned_landing_printed_gap_loss_mm": bx_pl,
+        "bolt_x_cantilever_preload_printed_gap_loss_mm": bx_cp,
+        "bolt_x_cantilever_landing_printed_gap_loss_mm": bx_cl,
+        "bolt_x_pinned_landing_stress_gp_mpa": bx_pvm,
+        "bolt_x_cantilever_landing_stress_gp_mpa": bx_cvm,
+        "bolt_only_pinned_preload_printed_gap_loss_mm": bo_pp,
+        "bolt_only_pinned_landing_printed_gap_loss_mm": bo_pl,
+        "bolt_only_cantilever_preload_printed_gap_loss_mm": bo_cp,
+        "bolt_only_cantilever_landing_printed_gap_loss_mm": bo_cl,
+        "bolt_only_pinned_landing_stress_gp_mpa": bo_pvm,
+        "bolt_only_cantilever_landing_stress_gp_mpa": bo_cvm,
     })
     return out
 
@@ -734,7 +798,10 @@ if __name__ == "__main__":
         f"pinned 0.75x gap_loss pre={mh['pinned_preload_printed_gap_loss_mm']:.3f} / land={mh['pinned_landing_printed_gap_loss_mm']:.3f} mm "
         f"(VM={mh['pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['pinned_landing_stress_p995_gp_mpa']:.1f}); "
         f"cantilever 0.75x gap_loss pre={mh['cantilever_preload_printed_gap_loss_mm']:.3f} / land={mh['cantilever_landing_printed_gap_loss_mm']:.3f} mm "
-        f"(VM={mh['cantilever_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['cantilever_landing_stress_p995_gp_mpa']:.1f})"
+        f"(VM={mh['cantilever_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['cantilever_landing_stress_p995_gp_mpa']:.1f}); "
+        f"4x M4 bolt-pads+X-bear 0.75x pin={mh['bolt_x_pinned_landing_printed_gap_loss_mm']:.3f} / "
+        f"cnt={mh['bolt_x_cantilever_landing_printed_gap_loss_mm']:.3f} mm "
+        f"(bolt-pads-only pin={mh['bolt_only_pinned_landing_printed_gap_loss_mm']:.3f} / cnt={mh['bolt_only_cantilever_landing_printed_gap_loss_mm']:.3f} mm)"
     )
     fea_ok = (
         mh["odd_ray_cols"] == 0.0 and abs(mh["vox_vol_ratio"] - 1.0) <= 0.04
@@ -746,6 +813,10 @@ if __name__ == "__main__":
         and mh["cantilever_preload_printed_gap_loss_mm"] <= 0.45
         and mh["cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
         and mh["cantilever_landing_stress_gp_mpa"] <= 30.0
+        and mh["bolt_x_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+        and mh["bolt_x_cantilever_preload_printed_gap_loss_mm"] <= 0.45
+        and mh["bolt_x_cantilever_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
+        and mh["bolt_only_pinned_landing_printed_gap_loss_mm"] <= 0.80 * P.CAPSTAN_RUNNING_GAP
     )
     checks_all["hip block passes exact-volume 3D Q6 FEA (693 pads, pinned & cantilever D50 landing @ 0.75x)"] = fea_ok
     for check, ok in checks_all.items():

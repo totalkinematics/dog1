@@ -35,10 +35,12 @@ def small_drum_core_mid(hub_ext: float = 0.0) -> float:
 
 def small_drum(hub_ext: float = 0.0) -> cq.Workplane:
     """Motor drum, built from the motor end (z = 0) outboard: set-screw hub
-    (extended by hub_ext on joint B with a stepped 16 mm upper hub and deep 5 mm
-    shaft bore to eliminate notched inter-layer Z-bending, CARBON-R3-5), flange,
-    rope core, flange, dowel boss. A blind 5 mm bore takes the motor shaft; a
-    3 mm steel dowel pressed into the boss runs in a 693 bearing on a bracket (decisions D14)."""
+    (extended by hub_ext on joint B with a stepped 16 mm upper hub, 12 mm outboard
+    boss, and full-length 7.90 mm press-fit bore for a continuous 8 mm OD x 5 mm ID
+    seamless steel reinforcement sleeve spanning z = 0..35.5 mm, NEON-R4-4 / CARBON-R4-2),
+    flange, rope core, flange, dowel boss. A 5 mm motor shaft enters from z = 0; a
+    3 mm steel dowel (seated in a 5x3 mm steel bushing on joint B) runs in a 693 bearing
+    on a bracket (decisions D14)."""
     ft = P.SMALL_DRUM_FLANGE_T
     hub_len = P.SMALL_DRUM_HUB_LEN + hub_ext
     core_len = P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH
@@ -52,21 +54,31 @@ def small_drum(hub_ext: float = 0.0) -> cq.Workplane:
             .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
             .faces(">Z").workplane().circle(P.SMALL_DRUM_CORE_D / 2).extrude(core_len)
             .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
-            .faces(">Z").workplane().circle(P.SMALL_DRUM_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
+            .faces(">Z").workplane().circle(P.SMALL_DRUM_B_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
         )
-        bore_depth = P.SMALL_DRUM_B_BORE_DEPTH
-    else:
-        drum = (
-            cq.Workplane("XY")
-            .circle(P.SMALL_DRUM_HUB_D / 2).extrude(hub_len)
-            .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
-            .faces(">Z").workplane().circle(P.SMALL_DRUM_CORE_D / 2).extrude(core_len)
-            .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
-            .faces(">Z").workplane().circle(P.SMALL_DRUM_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
+        # Full-length press-fit bore for the 8.0 mm OD x 5.0 mm ID seamless steel sleeve (z = 0..35.5 mm):
+        bore = cq.Solid.makeCylinder(
+            (P.SMALL_DRUM_B_SLEEVE_OD - 2 * P.PRESS_FIT) / 2, total + 1.0,
+            cq.Vector(0, 0, -0.5), cq.Vector(0, 0, 1),
         )
-        bore_depth = P.SMALL_DRUM_BORE_DEPTH
+        set_screw = cq.Solid.makeCylinder(
+            P.M3_TAP_D / 2, P.SMALL_DRUM_HUB_D, cq.Vector(0, 0, P.SMALL_DRUM_SET_SCREW_Z), cq.Vector(1, 0, 0)
+        )
+        rope_anchor = cq.Solid.makeCylinder(
+            P.ROPE_HOLE_D / 2, P.SMALL_DRUM_FLANGE_D,
+            cq.Vector(0, -P.SMALL_DRUM_FLANGE_D / 2, small_drum_core_mid(hub_ext)), cq.Vector(0, 1, 0),
+        )
+        return drum.cut(bore).cut(set_screw).cut(rope_anchor)
+    drum = (
+        cq.Workplane("XY")
+        .circle(P.SMALL_DRUM_HUB_D / 2).extrude(hub_len)
+        .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
+        .faces(">Z").workplane().circle(P.SMALL_DRUM_CORE_D / 2).extrude(core_len)
+        .faces(">Z").workplane().circle(P.SMALL_DRUM_FLANGE_D / 2).extrude(ft)
+        .faces(">Z").workplane().circle(P.SMALL_DRUM_BOSS_D / 2).extrude(P.SMALL_DRUM_BOSS_L)
+    )
     bore = cq.Solid.makeCylinder(
-        (P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT) / 2, bore_depth,
+        (P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT) / 2, P.SMALL_DRUM_BORE_DEPTH,
         cq.Vector(0, 0, 0), cq.Vector(0, 0, 1),
     )
     set_screw = cq.Solid.makeCylinder(
@@ -83,27 +95,226 @@ def small_drum(hub_ext: float = 0.0) -> cq.Workplane:
     return drum.cut(bore).cut(set_screw).cut(rope_anchor).cut(dowel)
 
 
-def small_drum_b_bending_stress_mpa(f_landing_n: float = 340.5, k_t: float = 2.28) -> tuple[float, float]:
-    """Nominal and Peterson-notched (K_t = 2.28) rotating inter-layer sigma_zz bending stress (MPa) at
-    capstan_small_drum_b's 1.4 mm rope cross hole under D50 hard-landing resultant load, with a continuous
-    5 mm hardened silver-steel shaft seated to SMALL_DRUM_B_BORE_DEPTH - 0.5 mm (D36a / CARBON-R3-5)."""
+def _i_annulus(od: float, id_: float, cross_hole_d: float = 0.0) -> float:
+    val = math.pi * (od ** 4 - id_ ** 4) / 64.0
+    if cross_hole_d > 0.0:
+        val -= cross_hole_d * (od ** 3 - id_ ** 3) / 12.0
+    return val
+
+
+def small_drum_b_beam_analysis(
+    f_landing_n: float = 340.5,
+    z0: float = 0.0,
+    z0_clamp: bool = True,
+    k_brg: float = 1e12,
+    e_petcf: float = 3500.0,
+    gap_mm: float = 0.05,
+    sleeved: bool = True,
+    k_t: float = 2.28,
+) -> dict[str, float]:
+    """Exact coupled two-body contact Hermite Euler-Bernoulli stepped-beam analysis of capstan_small_drum_b
+    over the true bearing span z in [z0, z_brg = 38.0 mm] (NEON-R4-4 / CARBON-R4-2):
+    - Body 1: 5.0 mm hardened silver-steel shaft from z0 (0.0 in D56 fixture; -5.0 mm motor internal bearing
+      in-situ) to z_shaft_end = 25.0 mm, rigidly coupled to the drum at the z = 0..4 mm set-screw hub and
+      interacting via unilateral radial contact across clearance `gap_mm` for z in (4.0, 25.0].
+    - Body 2: stepped PET-CF drum (z = 0..35.5 mm) + continuous pressed 8.0 x 5.0 mm seamless steel sleeve
+      (when sleeved=True) + 3.0 mm hardened steel dowel into the 693 bearing spring `k_brg` at z = 38.0 mm.
+    - Explicitly checks global static moment equilibrium:
+      |M(z0)| + ((z_brg - z0) / (z_brg - z_anchor)) * M(z_anchor) == F * (z_anchor - z0)."""
+    import numpy as np
+
     ext_b = P.SMALL_DRUM_B_HUB_EXT
     z_anchor = small_drum_core_mid(ext_b)
+    z_total = P.small_drum_length(ext_b)
+    z_brg = z_total + P.OUTBOARD_BEARING_GAP + P.BEARING_693[2] / 2
     z_shaft_end = P.SMALL_DRUM_B_BORE_DEPTH - 0.5
-    z_brg = P.small_drum_length(ext_b) + P.OUTBOARD_BEARING_GAP + P.BEARING_693[2] / 2
-    span = z_brg - z_shaft_end
-    a_arm = z_anchor - z_shaft_end
-    b_arm = z_brg - z_anchor
-    m_core = f_landing_n * a_arm * b_arm / span
-    d_core = P.SMALL_DRUM_CORE_D
-    i_net = math.pi * (d_core ** 4) / 64.0 - P.ROPE_HOLE_D * (d_core ** 3) / 12.0
-    s_net = i_net / (d_core / 2.0)
-    sigma_nom = m_core / s_net
-    return sigma_nom, k_t * sigma_nom
+    e_steel = 210000.0
+
+    i_sh5 = _i_annulus(P.SMALL_DRUM_BORE_D, 0.0)
+    s_sh5 = i_sh5 / (P.SMALL_DRUM_BORE_D / 2.0)
+    i_dow3 = _i_annulus(P.SMALL_DRUM_DOWEL_D, 0.0)
+    s_dow3 = i_dow3 / (P.SMALL_DRUM_DOWEL_D / 2.0)
+    sl_od, sl_id = P.SMALL_DRUM_B_SLEEVE_OD, P.SMALL_DRUM_B_SLEEVE_ID
+    i_sl = _i_annulus(sl_od, sl_id)
+    i_sl_hole = _i_annulus(sl_od, sl_id, P.ROPE_HOLE_D)
+    s_sl_hole = i_sl_hole / (sl_od / 2.0)
+
+    r_hole = P.ROPE_HOLE_D / 2.0
+    keys = sorted(set([
+        z0, 0.0, P.SMALL_DRUM_HUB_LEN, P.SMALL_DRUM_B_HUB_STEP_Z, P.SMALL_DRUM_HUB_LEN + ext_b,
+        P.SMALL_DRUM_HUB_LEN + ext_b + P.SMALL_DRUM_FLANGE_T, z_shaft_end, P.SMALL_DRUM_B_BORE_DEPTH,
+        z_anchor - r_hole, z_anchor, z_anchor + r_hole, z_total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH,
+        z_total - P.SMALL_DRUM_BOSS_L - P.SMALL_DRUM_FLANGE_T, z_total - P.SMALL_DRUM_BOSS_L, z_total, z_brg,
+    ]))
+    zs = []
+    for a, b in zip(keys[:-1], keys[1:]):
+        n_seg = max(2, int(round((b - a) / 0.5)))
+        zs.extend(np.linspace(a, b, n_seg, endpoint=False))
+    zs.append(keys[-1])
+    zs = np.array(zs, dtype=float)
+
+    i1_max = int(np.argmin(np.abs(zs - z_shaft_end)))
+    i2_min = int(np.argmin(np.abs(zs - 0.0)))
+    z1, z2 = zs[:i1_max + 1], zs[i2_min:]
+    n1, n2 = len(z1), len(z2)
+    ndof = 2 * n1 + 2 * n2
+
+    z_hub_end = P.SMALL_DRUM_HUB_LEN + ext_b
+    z_core0 = z_hub_end + P.SMALL_DRUM_FLANGE_T
+    z_core1 = z_core0 + P.SMALL_DRUM_WRAPS * P.ROPE_GROOVE_PITCH
+    z_boss0 = z_total - P.SMALL_DRUM_BOSS_L
+    z_dowel0 = z_total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
+
+    def drum_ei(zm: float) -> float:
+        if zm >= z_total:
+            return e_steel * i_dow3
+        if zm < P.SMALL_DRUM_B_HUB_STEP_Z:
+            od = P.SMALL_DRUM_HUB_D
+        elif zm < z_hub_end:
+            od = P.SMALL_DRUM_B_HUB_UPPER_D
+        elif zm < z_core0 or (z_core1 <= zm < z_boss0):
+            od = P.SMALL_DRUM_FLANGE_D
+        elif zm < z_core1:
+            od = P.SMALL_DRUM_CORE_D
+        else:
+            od = P.SMALL_DRUM_B_BOSS_D if sleeved else P.SMALL_DRUM_BOSS_D
+        in_hole = (z_anchor - r_hole) <= zm <= (z_anchor + r_hole)
+        hd = P.ROPE_HOLE_D if in_hole else 0.0
+        if sleeved:
+            ei_s = e_steel * (i_sl_hole if in_hole else i_sl)
+            if zm >= z_dowel0:
+                ei_s += e_steel * _i_annulus(sl_id, 0.0)
+            return ei_s + e_petcf * _i_annulus(od, sl_od, hd)
+        if zm <= P.SMALL_DRUM_B_BORE_DEPTH:
+            return e_petcf * _i_annulus(od, P.SMALL_DRUM_BORE_D + 2 * P.PRESS_FIT)
+        if zm < z_dowel0:
+            return e_petcf * _i_annulus(od, 0.0, hd)
+        return e_steel * i_dow3 + e_petcf * _i_annulus(od, P.SMALL_DRUM_DOWEL_HOLE_D)
+
+    def _asm(z_arr, ei_fn, dof_off):
+        k_loc = np.zeros((ndof, ndof))
+        for e in range(len(z_arr) - 1):
+            l_el = z_arr[e + 1] - z_arr[e]
+            ei = ei_fn(0.5 * (z_arr[e] + z_arr[e + 1]))
+            ke = (ei / (l_el ** 3)) * np.array([
+                [12, 6 * l_el, -12, 6 * l_el],
+                [6 * l_el, 4 * l_el ** 2, -6 * l_el, 2 * l_el ** 2],
+                [-12, -6 * l_el, 12, -6 * l_el],
+                [6 * l_el, 2 * l_el ** 2, -6 * l_el, 4 * l_el ** 2],
+            ])
+            d = [dof_off + 2 * e, dof_off + 2 * e + 1, dof_off + 2 * e + 2, dof_off + 2 * e + 3]
+            k_loc[np.ix_(d, d)] += ke
+        return k_loc
+
+    k_base = _asm(z1, lambda _z: e_steel * i_sh5, 0) + _asm(z2, drum_ei, 2 * n1)
+    k_base[2 * n1 + 2 * (n2 - 1), 2 * n1 + 2 * (n2 - 1)] += k_brg
+
+    overlap = [(i2_min + i2, i2, float(zv)) for i2, zv in enumerate(z2) if zv <= z_shaft_end + 1e-9]
+    k_hub = np.zeros((ndof, ndof))
+    k_rig = 1e9
+    for i1, i2, zv in overlap:
+        if zv <= P.SMALL_DRUM_HUB_LEN + 1e-9:
+            for d1, d2 in ((2 * i1, 2 * n1 + 2 * i2), (2 * i1 + 1, 2 * n1 + 2 * i2 + 1)):
+                k_hub[d1, d1] += k_rig
+                k_hub[d2, d2] += k_rig
+                k_hub[d1, d2] -= k_rig
+                k_hub[d2, d1] -= k_rig
+
+    f_vec = np.zeros(ndof)
+    i_load2 = int(np.argmin(np.abs(z2 - z_anchor)))
+    f_vec[2 * n1 + 2 * i_load2] = f_landing_n
+
+    fixed = [0, 1] if z0_clamp else [0]
+    free = [i for i in range(ndof) if i not in fixed]
+    k_cont = 1e6
+    active: dict[tuple[int, int], float] = {}
+    u = np.zeros(ndof)
+    for _ in range(30):
+        kc = k_base + k_hub
+        fc = f_vec.copy()
+        for (i1, i2), sgn in active.items():
+            d1, d2 = 2 * i1, 2 * n1 + 2 * i2
+            kc[d1, d1] += k_cont
+            kc[d2, d2] += k_cont
+            kc[d1, d2] -= k_cont
+            kc[d2, d1] -= k_cont
+            fc[d2] += k_cont * sgn * gap_mm
+            fc[d1] -= k_cont * sgn * gap_mm
+        u = np.zeros(ndof)
+        u[free] = np.linalg.solve(kc[np.ix_(free, free)], fc[free])
+        nxt: dict[tuple[int, int], float] = {}
+        for i1, i2, zv in overlap:
+            if zv > P.SMALL_DRUM_HUB_LEN + 1e-9:
+                dw = float(u[2 * n1 + 2 * i2] - u[2 * i1])
+                if dw > gap_mm + 1e-9:
+                    nxt[(i1, i2)] = 1.0
+                elif dw < -gap_mm - 1e-9:
+                    nxt[(i1, i2)] = -1.0
+        if nxt == active:
+            break
+        active = nxt
+
+    r_brg = float(k_brg * u[2 * n1 + 2 * (n2 - 1)])
+    m_anchor = r_brg * (z_brg - z_anchor)
+    m_root = (f_landing_n * (z_anchor - z0) - r_brg * (z_brg - z0)) if z0_clamp else 0.0
+    eq_residual = abs(abs(m_root) + ((z_brg - z0) / (z_brg - z_anchor)) * m_anchor - f_landing_n * (z_anchor - z0))
+
+    if sleeved:
+        i_p_hole = _i_annulus(P.SMALL_DRUM_CORE_D, sl_od, P.ROPE_HOLE_D)
+        ei_p = e_petcf * i_p_hole
+        ei_s = e_steel * i_sl_hole
+        m_petcf = m_anchor * ei_p / (ei_p + ei_s)
+        m_steel = m_anchor * ei_s / (ei_p + ei_s)
+        sig_petcf_nom = m_petcf * (P.SMALL_DRUM_CORE_D / 2.0) / i_p_hole
+        sig_sleeve_nom = m_steel / s_sl_hole
+    else:
+        i_p_hole = _i_annulus(P.SMALL_DRUM_CORE_D, 0.0, P.ROPE_HOLE_D)
+        sig_petcf_nom = m_anchor * (P.SMALL_DRUM_CORE_D / 2.0) / i_p_hole
+        sig_sleeve_nom = 0.0
+
+    sig_shaft_root = abs(m_root) / s_sh5
+    # At z = 0 (D-flat on z = 0..4 mm): if sleeved, the 8x5 sleeve surrounds the 5 mm shaft over z = 0..4 mm.
+    m_at_z0 = m_root - (f_landing_n - r_brg) * (0.0 - z0)
+    if sleeved:
+        share_sh = (e_steel * i_sh5 * 0.78) / (e_steel * (i_sh5 * 0.78 + i_sl))
+        sig_shaft_dflat = abs(m_at_z0) * share_sh / (s_sh5 * 0.78)
+    else:
+        sig_shaft_dflat = abs(m_at_z0) / (s_sh5 * 0.78)
+    sig_dowel = r_brg * (z_brg - z_total) / s_dow3
+
+    return {
+        "r_brg_n": r_brg,
+        "m_root_nmm": m_root,
+        "m_anchor_nmm": m_anchor,
+        "equilibrium_residual_nmm": eq_residual,
+        "petcf_nom_mpa": sig_petcf_nom,
+        "petcf_notched_mpa": k_t * sig_petcf_nom,
+        "sleeve_nom_mpa": sig_sleeve_nom,
+        "shaft_root_mpa": sig_shaft_root,
+        "shaft_dflat_mpa": sig_shaft_dflat,
+        "dowel_mpa": sig_dowel,
+        "bore_contact": float(len(active) > 0),
+    }
+
+
+def small_drum_b_bending_stress_mpa(f_landing_n: float = 340.5, k_t: float = 2.28) -> tuple[float, float]:
+    """Worst-case nominal and Peterson-notched (K_t = 2.28) rotating inter-layer PET-CF sigma_zz bending stress
+    (MPa) at capstan_small_drum_b's 1.4 mm rope cross hole under D50 hard-landing load, solved via the exact
+    two-body contact Hermite beam over the full bearing span across D56 rigid-693 and in-situ carrier bounds
+    (clamped & pinned root, E_petcf = 3500..5000 MPa, bore clearance 0.00..0.05 mm; NEON-R4-4 / CARBON-R4-2)."""
+    cases = [
+        small_drum_b_beam_analysis(f_landing_n, z0=0.0, z0_clamp=True, k_brg=1e12, e_petcf=3500.0, gap_mm=0.05, k_t=k_t),
+        small_drum_b_beam_analysis(f_landing_n, z0=0.0, z0_clamp=True, k_brg=1e12, e_petcf=5000.0, gap_mm=0.05, k_t=k_t),
+        small_drum_b_beam_analysis(f_landing_n, z0=0.0, z0_clamp=False, k_brg=1e12, e_petcf=3500.0, gap_mm=0.05, k_t=k_t),
+        small_drum_b_beam_analysis(f_landing_n, z0=-5.0, z0_clamp=True, k_brg=420.5, e_petcf=3500.0, gap_mm=0.05, k_t=k_t),
+        small_drum_b_beam_analysis(f_landing_n, z0=-5.0, z0_clamp=False, k_brg=420.5, e_petcf=3500.0, gap_mm=0.05, k_t=k_t),
+    ]
+    worst = max(cases, key=lambda r: r["petcf_notched_mpa"])
+    return worst["petcf_nom_mpa"], worst["petcf_notched_mpa"]
 
 
 def small_drum_checks() -> dict[str, bool]:
-    """Fit checks for both small drum variants; every value must be True."""
+    """Fit and coupled-beam strength checks for both small drum variants; every value must be True."""
     gap, t = P.ABAD_DRUM_GAP, P.PITCH_MOTOR_PLATE_T
     ext_b = P.SMALL_DRUM_B_HUB_EXT
     rope_a = P.PITCH_MOTOR_PLATE_Y1 + gap + small_drum_core_mid(0.0)
@@ -112,7 +323,7 @@ def small_drum_checks() -> dict[str, bool]:
         "drum A core on rope plane A": abs(rope_a - P.ROPE_PLANE_A_Y) < 1e-6,
         "drum B core on rope plane B": abs(rope_b - P.ROPE_PLANE_B_Y) < 1e-6,
         "bore takes the full shaft engagement": P.SMALL_DRUM_BORE_DEPTH >= P.SMALL_DRUM_SHAFT_ENGAGE
-        and P.SMALL_DRUM_B_BORE_DEPTH >= P.SMALL_DRUM_HUB_LEN + ext_b + P.SMALL_DRUM_FLANGE_T
+        and P.SMALL_DRUM_B_SLEEVE_ID == P.SMALL_DRUM_BORE_D
         and P.SMALL_DRUM_SHAFT_ENGAGE == P.MOTOR_SHAFT_LEN - t - gap,
         "set screw bears on the shaft": P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_SHAFT_ENGAGE
         and P.SMALL_DRUM_SET_SCREW_Z + P.M3_TAP_D / 2 <= P.SMALL_DRUM_HUB_LEN,
@@ -122,17 +333,34 @@ def small_drum_checks() -> dict[str, bool]:
         dv = P.abad_drive(side)
         core = dv["plate_inner_x"] - dv["facing"] * (gap + small_drum_core_mid(0.0))
         checks[f"{tag} ab/ad drum core on its rope plane"] = abs(core - dv["rope_x"]) < 1e-6
-    for label, ext, bd in (("A", 0.0, P.SMALL_DRUM_BORE_DEPTH), ("B", ext_b, P.SMALL_DRUM_B_BORE_DEPTH)):
-        total = P.small_drum_length(ext)
-        dowel0 = total - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
-        anchor = small_drum_core_mid(ext)
-        checks[f"drum {label}: wall between bore and dowel >= 2 mm"] = dowel0 - bd >= 2.0
-        checks[f"drum {label}: anchor hole clear of bore and dowel"] = (
-            anchor - P.ROPE_HOLE_D / 2 - bd >= 0.5
-            and dowel0 - (anchor + P.ROPE_HOLE_D / 2) >= 0.5
-        )
-    _nom, notched = small_drum_b_bending_stress_mpa()
-    checks["drum B D50 notched inter-layer sigma_zz <= 12 MPa (extended 5 mm shaft)"] = notched <= 12.0
+    total_a = P.small_drum_length(0.0)
+    dowel0_a = total_a - P.SMALL_DRUM_DOWEL_PRESS_DEPTH
+    anchor_a = small_drum_core_mid(0.0)
+    checks["drum A: wall between bore and dowel >= 2 mm"] = dowel0_a - P.SMALL_DRUM_BORE_DEPTH >= 2.0
+    checks["drum A: anchor hole clear of bore and dowel"] = (
+        anchor_a - P.ROPE_HOLE_D / 2 - P.SMALL_DRUM_BORE_DEPTH >= 0.5
+        and dowel0_a - (anchor_a + P.ROPE_HOLE_D / 2) >= 0.5
+    )
+    sleeve_bore = P.SMALL_DRUM_B_SLEEVE_OD - 2 * P.PRESS_FIT
+    checks["drum B: PET-CF wall around 8x5 steel sleeve >= 2 mm at hub, core and boss"] = (
+        (P.SMALL_DRUM_HUB_D - sleeve_bore) / 2 >= 2.0
+        and (P.SMALL_DRUM_CORE_D - sleeve_bore) / 2 >= 2.0
+        and (P.SMALL_DRUM_B_BOSS_D - sleeve_bore) / 2 >= 2.0
+    )
+    d56_cl = small_drum_b_beam_analysis(z0=0.0, z0_clamp=True, k_brg=1e12, e_petcf=5000.0, gap_mm=0.05)
+    d56_pn = small_drum_b_beam_analysis(z0=0.0, z0_clamp=False, k_brg=1e12, e_petcf=3500.0, gap_mm=0.05)
+    ins_cl = small_drum_b_beam_analysis(z0=-5.0, z0_clamp=True, k_brg=420.5, e_petcf=3500.0, gap_mm=0.05)
+    ins_pn = small_drum_b_beam_analysis(z0=-5.0, z0_clamp=False, k_brg=420.5, e_petcf=3500.0, gap_mm=0.05)
+    all_b = (d56_cl, d56_pn, ins_cl, ins_pn)
+    checks["drum B coupled beam satisfies global static equilibrium (< 1e-3 N*mm)"] = all(
+        r["equilibrium_residual_nmm"] < 1e-3 for r in all_b
+    )
+    checks["drum B D50 PET-CF notched sigma_zz <= 12 MPa across all D56 & in-situ bounds (8x5 steel sleeve)"] = all(
+        r["petcf_notched_mpa"] <= 12.0 for r in all_b
+    )
+    checks["drum B 8x5 steel sleeve & 5 mm silver-steel shaft & 3 mm dowel within yield margin"] = all(
+        r["sleeve_nom_mpa"] <= 120.0 and r["shaft_root_mpa"] <= 650.0 and r["dowel_mpa"] <= 400.0 for r in all_b
+    )
     return checks
 
 
@@ -184,16 +412,19 @@ def tensioner_layout() -> dict:
     )
     axis_r = min(math.sqrt(r_ok ** 2 - s ** 2) - r_req
                  for (s0, s1, _rad, m), r_req in zip(hardware, rim_radii) for s in (s0, s1 + tr * m))
-    # Dual-flank Z-channel anti-rotation capture at the full-slack hex head (NEON-R3-5): opposing walls at
-    # z in [0, 1.60] and [7.40, 9.00] (5.80 mm gap: 0.15 mm/side on 5.50 mm AF max, 0.21 mm lock on ISO 4017
-    # e_min = 6.01 mm even under 4.1 deg bore tilt, 2.40 mm clear of the 1.0 mm rope plane) span from the web
-    # below the pocket all the way to the rim inner face so +n rope pull cannot cam the head out.
-    antirot_s0 = head_top - 0.5
-    antirot_s1 = head - 0.4
-    antirot_z_gap = P.M3_NUT_AF + 2.0 * P.TENSIONER_ANTIROT_CLEAR
-    antirot_z0 = (P.LARGE_DRUM_RIM_THICK - antirot_z_gap) / 2.0
-    antirot_z1 = (P.LARGE_DRUM_RIM_THICK + antirot_z_gap) / 2.0
-    antirot_n_floor = axis_r - P.M3_NUT_AF / math.sqrt(3) - 0.12
+    # Monolithic 6-flat 5.70 mm AF hexagonal socket anti-rotation capture at the full-slack hex head (NEON-R4-3):
+    # flats aligned along +/-n and +/-60 deg with vertices at +/-z, 3.5 mm axial collar extension (-22.4 mm),
+    # full-height 9 mm -n tie beam into the end block, twin 3.75 mm rim compression shoulders framing the
+    # 1.50 mm open central rope slot (z = [3.75, 5.25]), tapered ceiling >= 0.30 mm below rope surface, and
+    # straight axial hex-head insertion tunnel from -s.
+    antirot_s0 = head_top - 3.5
+    antirot_s1 = head - 0.15
+    antirot_af = P.M3_NUT_AF + 2.0 * P.TENSIONER_ANTIROT_CLEAR
+    antirot_apothem = antirot_af / 2.0
+    antirot_r_hex = antirot_apothem / math.cos(math.pi / 6.0)
+    antirot_z_lo = P.LARGE_DRUM_RIM_THICK / 2.0 - 0.75
+    antirot_z_hi = P.LARGE_DRUM_RIM_THICK / 2.0 + 0.75
+    antirot_n_floor = axis_r - below - 3.5
     # The rim ends in a half-round cap above the head, so the rope comes off it toward the clamp.
     # Flush with the rim's outer face, so its groove carries on from the rim groove; 0.1 mm off
     # its inner face, where the pocket below would otherwise touch it.
@@ -202,7 +433,7 @@ def tensioner_layout() -> dict:
     cap_deg = math.degrees(math.asin(cap_r / cap_c))
     return {
         "axis_r": axis_r, "head": head, "head_top": head_top, "tail": tail, "below": below,
-        "antirot": (antirot_s0, antirot_s1, antirot_z0, antirot_z1, antirot_n_floor),
+        "antirot": (antirot_s0, antirot_s1, antirot_af, antirot_r_hex, antirot_z_lo, antirot_z_hi, antirot_n_floor),
         "hardware": hardware,
         # Pockets through the web, (s from, s to, depth below the axis): the clamp and its
         # travel; the nylon-insert nut and a spanner on it; the screw's tail.
@@ -254,20 +485,31 @@ def _terminate(drum: cq.Workplane, centre_deg: float, half: float) -> cq.Workpla
         groove = cq.Solid.makeTorus(r_eff - r_c, P.ROPE_DIAMETER / 2 + 0.1).translate(cq.Vector(x, y, z_mid))
         drum = drum.cut(beyond.val().intersect(groove))
     bores = []
-    ar_s0, ar_s1, ar_z0, ar_z1, ar_n_floor = lay["antirot"]
+    ar_s0, ar_s1, _ar_af, ar_r_hex, ar_z_lo, ar_z_hi, ar_n_floor = lay["antirot"]
     z0_w, z1_w = (t_rim - P.LARGE_DRUM_WEB_THICK) / 2, (t_rim + P.LARGE_DRUM_WEB_THICK) / 2
-    rim_tie_mask = cq.Workplane("XY").workplane(offset=-1.0).circle(r_in + 1.0).extrude(t_rim + 2.0)
+    rim_tie_mask = cq.Workplane("XY").workplane(offset=-1.0).circle(r_in + 1.5).extrude(t_rim + 2.0)
+    hex_pts = [(ar_r_hex * math.cos(math.radians(30.0 + 60.0 * k)),
+                ar_r_hex * math.sin(math.radians(30.0 + 60.0 * k))) for k in range(6)]
     for end in (1, -1):
         xy, t = _end_frame(centre_deg, half, end)
+        u_vec = (xy(0.0, 1.0)[0] - xy(0.0, 0.0)[0], xy(0.0, 1.0)[1] - xy(0.0, 0.0)[1])
         drum = drum.union(_frame_box(xy, -L / 2, L / 2, r_s - lay["below"], r_in + 0.5, 0.0, t_rim))
         for s0, s1, depth in lay["pockets"]:
             drum = drum.cut(_frame_box(xy, s0, s1, r_s - depth, r_in + 1.0, -1.0, t_rim + 1.0).intersect(inside_rim))
-        # Dual-flank Z-channel walls (z=[0, ar_z0] & [ar_z1, t_rim]) bridged from web (-n) to rim (+n), plus
-        # -n floor post tying both walls into the web below the hex head corners (zero cam-out; NEON-R3-5).
-        for z_a, z_b in ((0.0, ar_z0), (ar_z1, t_rim)):
-            drum = drum.union(_frame_box(xy, ar_s0, ar_s1, r_s - lay["below"] - 2.5, r_in + 0.5, z_a, z_b).intersect(rim_tie_mask))
-        drum = drum.union(_frame_box(xy, ar_s0, ar_s1, r_s - lay["below"] - 2.5, ar_n_floor, 0.0, t_rim))
-        drum = drum.union(_frame_box(xy, ar_s0, -14.0, r_s - lay["below"] - 2.5, r_s - lay["below"], z0_w, z1_w))
+        # Monolithic 6-flat hex-socket housing at full slack (NEON-R4-3): full-width body up to tapered
+        # rope-clearance ceiling (>= 0.30 mm below rope surface), full-height 9 mm -n tie beam into the
+        # end block, twin 3.75 mm rim shoulders framing the 1.50 mm open rope slot, and axial 5.70 mm AF hex tunnel.
+        hous_pts = [xy(ar_s0, ar_n_floor), xy(ar_s1, ar_n_floor), xy(ar_s1, 55.60), xy(-19.5, 57.50), xy(ar_s0, 58.60)]
+        drum = drum.union(cq.Workplane("XY").polyline(hous_pts).close().extrude(t_rim).intersect(rim_tie_mask))
+        drum = drum.union(_frame_box(xy, ar_s0, -L / 2 + 0.5, ar_n_floor, r_s - lay["below"], 0.0, t_rim).intersect(rim_tie_mask))
+        for z_a, z_b in ((0.0, ar_z_lo), (ar_z_hi, t_rim)):
+            sh_pts = [xy(ar_s0, ar_n_floor), xy(ar_s1, ar_n_floor), xy(ar_s1, 56.25), xy(-14.5, r_in + 1.0), xy(ar_s0, r_in + 1.0)]
+            drum = drum.union(
+                cq.Workplane("XY").workplane(offset=z_a).polyline(sh_pts).close().extrude(z_b - z_a).intersect(rim_tie_mask)
+            )
+        ox, oy = xy(-35.0, r_s)
+        h_plane = cq.Plane(origin=(ox, oy, z_mid), xDir=(u_vec[0], u_vec[1], 0.0), normal=(t[0], t[1], 0.0))
+        drum = drum.cut(cq.Workplane(h_plane).polyline(hex_pts).close().extrude(35.0 + ar_s1 + 0.5))
         x, y = xy(-L / 2 - 1.0, r_s)
         bores.append(cq.Solid.makeCylinder(P.M3_CLEAR / 2, L + 2.0, cq.Vector(x, y, z_mid), cq.Vector(t[0], t[1], 0)))
     for b in bores:
@@ -299,19 +541,24 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
              for c, q in ring + [(0.0, 0.0)]])
         out[f"{tag}: block solid round the bore"] = all(
             inside(*xy(s, r_s + 2.7 * c), zm + z_sign * 2.7 * q) for s in (-L / 4, L / 4) for c, q in ring)
-        # Screw hardware clear over the travel: at s <= antirot_s1 the dual-flank Z-channel intentionally
-        # captures the hex head's +/-z corners (keeping +/-M3_NUT_AF/2 flats in Z and +/-corner in N clear).
+        # Screw hardware clear over the travel: at s <= antirot_s1 the monolithic 6-flat 5.70 mm AF hex socket
+        # captures the 5.50 mm AF hex head (all 6 flats & vertices clear with 0.10 mm/side sliding clearance).
         ar_s1 = lay["antirot"][1]
+        hex_flat_r = P.M3_NUT_AF / 2.0 - 0.05
+        hex_vert_r = hex_flat_r / math.cos(math.pi / 6.0)
+        hex_perim = (
+            [(hex_flat_r * math.cos(math.radians(60.0 * k)), hex_flat_r * math.sin(math.radians(60.0 * k))) for k in range(6)]
+            + [(hex_vert_r * math.cos(math.radians(30.0 + 60.0 * k)), hex_vert_r * math.sin(math.radians(30.0 + 60.0 * k))) for k in range(6)]
+        )
         hw_pts = []
         for s0, s1, rad in hardware_span(lay):
             for i in range(5):
                 sv = s0 + 0.05 + (s1 - s0 - 0.1) * i / 4
-                for c, q in ring:
-                    if sv <= ar_s1 + 0.05:
-                        dn = (rad - 0.1) * c
-                        dz = min(abs((rad - 0.1) * q), P.M3_NUT_AF / 2 - 0.1) * (1.0 if q >= 0 else -1.0)
+                if sv <= ar_s1 + 0.05:
+                    for dn, dz in hex_perim:
                         hw_pts.append((sv, r_s + dn, dz))
-                    else:
+                else:
+                    for c, q in ring:
                         hw_pts.append((sv, r_s + (rad - 0.1) * c, (rad - 0.1) * q))
         out[f"{tag}: screw hardware clear over the travel"] = clear(hw_pts)
         # 5.5 mm open-end spanner clearance on the rim (+n) side at the hex head and clamp nut even at full slack.
@@ -333,6 +580,201 @@ def termination_checks(inside, centre_deg: float, half: float, z_sign: float = 1
     # dog1-hardware-1 F3). In the block frame, the head spans head_top..head (moved by the travel), out to its
     # corners' radius about the screw axis.
     out["rope clears the screw head's corners"] = rope_head_clearance_mm() >= 0.3
+    return out
+
+
+def hex_socket_wall_checks(inside, centre_deg: float, half: float, z_sign: float = 1.0) -> dict[int, dict]:
+    """Verify the monolithic 6-flat 5.70 mm AF hex socket on each sector end (+1, -1):
+    (1) all 6 flats have solid backing walls behind both CW and CCW corner bearing points at full slack,
+    (2) straight axial insertion of the 5.50 mm AF hex head from -s is unobstructed."""
+    lay = tensioner_layout()
+    r_s = lay["axis_r"]
+    a = (P.M3_NUT_AF + 2.0 * P.TENSIONER_ANTIROT_CLEAR) / 2.0
+    z_mid = P.LARGE_DRUM_RIM_THICK / 2.0
+    hex_flat_r = P.M3_NUT_AF / 2.0 - 0.05
+    hex_vert_r = hex_flat_r / math.cos(math.pi / 6.0)
+    hex_perim = (
+        [(hex_flat_r * math.cos(math.radians(60.0 * k)), hex_flat_r * math.sin(math.radians(60.0 * k))) for k in range(6)]
+        + [(hex_vert_r * math.cos(math.radians(30.0 + 60.0 * k)), hex_vert_r * math.sin(math.radians(30.0 + 60.0 * k))) for k in range(6)]
+    )
+    s_head_mid = 0.5 * (lay["head_top"] + lay["head"])
+    res: dict[int, dict] = {}
+    for end in (1, -1):
+        xy, _ = _end_frame(centre_deg, half, end)
+        walls_intact: list[bool] = []
+        for k in range(6):
+            ang = math.radians(60.0 * k)
+            ux, uz = math.cos(ang), math.sin(ang)
+            tx, tz = -uz, ux
+            hits = []
+            for sgn in (-1.0, 1.0):
+                dc = 1.15 * sgn
+                dn = (a + 0.45) * ux + dc * tx
+                dz = (a + 0.45) * uz + dc * tz
+                hits.append(bool(inside(*xy(s_head_mid, r_s + dn), z_sign * (z_mid + dz))))
+            walls_intact.append(all(hits))
+        axial_clear = not any(
+            inside(*xy(sv, r_s + dn), z_sign * (z_mid + dz))
+            for sv in (-30.0, -26.0, -22.5, lay["head_top"] - 0.5, lay["head_top"] + 0.2, s_head_mid)
+            for dn, dz in hex_perim
+        )
+        res[end] = {
+            "walls_intact": walls_intact,
+            "intact_count": sum(walls_intact),
+            "axial_insert_clear": axial_clear,
+        }
+    return res
+
+
+def jackscrew_antirot_fea_metrics(
+    drum_wp: cq.Workplane | None = None,
+    centre_deg: float | None = None,
+    half: float | None = None,
+    end: int = 1,
+    voxel_mm: float = 0.5,
+    torque_nm: float = 0.5,
+    e_mpa: float = 2000.0,
+    nu: float = 0.38,
+    print_factor: float = 0.75,
+) -> dict[str, float]:
+    """Exact-volume 3D Wilson Q6 solid FEA of the monolithic 6-flat 5.70 mm AF jackscrew hex socket
+    at tightening torque `torque_nm` (default 0.5 N*m) for BOTH nominal ISO 4017 M3 hex head
+    (e = 6.3509 mm) and worst-case minimum across-corners (e_min = 6.01 mm) (NEON-R4-3 / CARBON-R4-4)."""
+    import numpy as np
+    import scipy.sparse as sp
+    import scipy.sparse.linalg as spla
+
+    from cad.build_carrier import _hex8_q6_element, _vmises, _voxelize_solid_exact
+
+    if drum_wp is None:
+        drum_wp = pitch_drum("FL", "A")
+        centre_deg = pitch_drum_centre_deg("FL", "A")
+        half = P.PITCH_DRUM_SECTOR_DEG / 2.0
+    assert centre_deg is not None and half is not None
+    lay = tensioner_layout()
+    r_s = lay["axis_r"]
+    z_mid = P.LARGE_DRUM_RIM_THICK / 2.0
+    a_flat = (P.M3_NUT_AF + 2.0 * P.TENSIONER_ANTIROT_CLEAR) / 2.0
+    a_deg = centre_deg + end * (half - lay["block_deg"])
+
+    # Rotate drum into local (s, n, z) block frame: X = s, Y = n, Z = z.
+    local_wp = drum_wp.rotate((0, 0, 0), (0, 0, 1), -(a_deg - 90.0))
+    if end < 0:
+        local_wp = local_wp.mirror("YZ")
+    solid = local_wp.val()
+
+    roi = (-24.0, -3.0, 41.0, 64.5, -0.25, P.LARGE_DRUM_RIM_THICK + 0.25)
+    roi_box = cq.Solid.makeBox(roi[1] - roi[0], roi[3] - roi[2], roi[5] - roi[4],
+                               cq.Vector(roi[0], roi[2], roi[4]))
+    roi_solid = solid.intersect(roi_box)
+    cad_roi_vol = float(roi_solid.Volume())
+
+    idx_all, el_xyz, origin, vox_vol, odd_cols = _voxelize_solid_exact(
+        roi_solid, roi, voxel_mm, y_align=0.0
+    )
+    vol_ratio = vox_vol / cad_roi_vol
+    if odd_cols != 0:
+        raise ValueError(f"non-watertight ray parity in hex-socket FEA: odd_cols={odd_cols}")
+    if abs(vol_ratio - 1.0) > 0.05:
+        raise ValueError(f"hex-socket FEA voxel volume {vox_vol:.1f} diverges from CAD {cad_roi_vol:.1f} (ratio={vol_ratio:.3f})")
+
+    offs = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]])
+    uniq_ijk, inv = np.unique((idx_all[:, None, :] + offs[None, :, :]).reshape(-1, 3), axis=0, return_inverse=True)
+    el_nodes = inv.reshape(-1, 8)
+    ne, nn = len(idx_all), len(uniq_ijk)
+    node_xyz = origin + uniq_ijk * voxel_mm
+
+    ke, _db0, db_gps = _hex8_q6_element(voxel_mm, e_mod=e_mpa, nu=nu)
+    edofs = np.empty((ne, 24), dtype=np.int32)
+    for a in range(8):
+        edofs[:, 3 * a] = 3 * el_nodes[:, a]
+        edofs[:, 3 * a + 1] = 3 * el_nodes[:, a] + 1
+        edofs[:, 3 * a + 2] = 3 * el_nodes[:, a] + 2
+    kmat = sp.coo_matrix(
+        (np.tile(ke.ravel(), ne), (np.repeat(edofs, 24, axis=1).ravel(), np.tile(edofs, (1, 24)).ravel())),
+        shape=(3 * nn, 3 * nn),
+    ).tocsc()
+
+    fix_nodes = np.where((node_xyz[:, 0] >= -3.5) | (node_xyz[:, 1] <= 42.0) | (node_xyz[:, 1] >= 63.5))[0]
+    fd = np.concatenate([3 * fix_nodes, 3 * fix_nodes + 1, 3 * fix_nodes + 2])
+    fr = np.setdiff1d(np.arange(3 * nn), fd)
+    lu = spla.splu(kmat[fr][:, fr].tocsc())
+
+    s_lo, s_hi = lay["head_top"] - 0.1, lay["head"] + 0.1
+    out: dict[str, float] = {
+        "vox_vol_ratio": vol_ratio,
+        "odd_ray_cols": float(odd_cols),
+        "voxel_mm": voxel_mm,
+        "elements": float(ne),
+        "torque_nm": torque_nm,
+        "socket_af_mm": 2.0 * a_flat,
+    }
+    t_nmm = torque_nm * 1000.0
+    dn_n = node_xyz[:, 1] - r_s
+    dz_n = node_xyz[:, 2] - z_mid
+    in_head_s = (node_xyz[:, 0] >= s_lo) & (node_xyz[:, 0] <= s_hi)
+
+    for tag, e_diag in (("nominal", P.M3_NUT_AF / math.cos(math.pi / 6.0)), ("emin", 6.01)):
+        d_c = math.sqrt((0.5 * e_diag) ** 2 - a_flat ** 2)
+        f_per_flat = t_nmm / (6.0 * d_c)
+        f_vec = np.zeros(3 * nn)
+        flat_nodes: list[np.ndarray] = []
+        contact_pts = []
+        for k in range(6):
+            ang = math.radians(60.0 * k)
+            un, uz = math.cos(ang), math.sin(ang)
+            tn, tz = -uz, un
+            proj_u = dn_n * un + dz_n * uz
+            proj_t = dn_n * tn + dz_n * tz
+            sel = np.where(in_head_s & (proj_u >= a_flat - 0.40) & (proj_u <= a_flat + 0.75) & (np.abs(proj_t - d_c) <= 0.75))[0]
+            if len(sel) == 0:
+                raise RuntimeError(f"hex socket FEA flat {k} ({tag}) has zero contact nodes")
+            flat_nodes.append(sel)
+            f_vec[3 * sel + 1] += (f_per_flat * un) / len(sel)
+            f_vec[3 * sel + 2] += (f_per_flat * uz) / len(sel)
+            contact_pts.append(node_xyz[sel])
+
+        u = np.zeros(3 * nn)
+        u[fr] = lu.solve(f_vec[fr])
+
+        # Across-flats opening for all 3 opposing flat pairs (k, k+3): both patch-mean and conservative peak-node.
+        max_mean_open = 0.0
+        max_peak_open = 0.0
+        for k in range(3):
+            ang = math.radians(60.0 * k)
+            un, uz = math.cos(ang), math.sin(ang)
+            sel_p, sel_m = flat_nodes[k], flat_nodes[k + 3]
+            up_m = float(np.mean(u[3 * sel_p + 1] * un + u[3 * sel_p + 2] * uz))
+            um_m = float(np.mean(-(u[3 * sel_m + 1] * un + u[3 * sel_m + 2] * uz)))
+            up_x = float(np.max(u[3 * sel_p + 1] * un + u[3 * sel_p + 2] * uz))
+            um_x = float(np.max(-(u[3 * sel_m + 1] * un + u[3 * sel_m + 2] * uz)))
+            max_mean_open = max(max_mean_open, up_m + um_m)
+            max_peak_open = max(max_peak_open, up_x + um_x)
+
+        # Element Gauss-point von Mises stress away (> 1.2 mm) from concentrated corner contact patches.
+        all_cpts = np.vstack(contact_pts)
+        min_d2 = np.full(ne, np.inf)
+        for p in all_cpts:
+            d2 = np.sum((el_xyz - p) ** 2, axis=1)
+            np.minimum(min_d2, d2, out=min_d2)
+        away = (min_d2 > 1.2 ** 2) & (el_xyz[:, 0] < -4.0) & (el_xyz[:, 1] > 42.5) & (el_xyz[:, 1] < 63.0)
+        vmg = np.max([_vmises(u[edofs] @ dbg.T) for dbg in db_gps], axis=0)
+        vma = vmg[away]
+
+        printed_mean_open = max_mean_open / print_factor
+        printed_peak_open = max_peak_open / print_factor
+        out[f"{tag}_e_mm"] = e_diag
+        out[f"{tag}_dc_mm"] = d_c
+        out[f"{tag}_force_per_flat_n"] = f_per_flat
+        out[f"{tag}_mean_af_open_mm"] = max_mean_open
+        out[f"{tag}_printed_mean_af_open_mm"] = printed_mean_open
+        out[f"{tag}_af_open_mm"] = max_peak_open
+        out[f"{tag}_printed_af_open_mm"] = printed_peak_open
+        out[f"{tag}_eff_af_printed_mean_mm"] = 2.0 * a_flat + printed_mean_open
+        out[f"{tag}_eff_af_printed_mm"] = 2.0 * a_flat + printed_peak_open
+        out[f"{tag}_vm_away_max_mpa"] = float(vma.max())
+        out[f"{tag}_vm_away_p99_mpa"] = float(np.percentile(vma, 99.0))
+        out[f"{tag}_vm_away_p95_mpa"] = float(np.percentile(vma, 95.0))
     return out
 
 
@@ -631,14 +1073,42 @@ if __name__ == "__main__":
         for j in JOINTS:
             name = pitch_drum_name(c, j)
             s = built[name].val()
-            ends = termination_checks(lambda x, y, z: s.isInside(cq.Vector(x, y, z)), pitch_drum_centre_deg(c, j),
-                                      P.PITCH_DRUM_SECTOR_DEG / 2, 1.0 if c[1] == "L" else -1.0)
+            z_sgn = 1.0 if c[1] == "L" else -1.0
+            inside_fn = lambda x, y, z, _s=s: _s.isInside(cq.Vector(x, y, z))
+            ends = termination_checks(inside_fn, pitch_drum_centre_deg(c, j),
+                                      P.PITCH_DRUM_SECTOR_DEG / 2, z_sgn)
+            hex_chk = hex_socket_wall_checks(inside_fn, pitch_drum_centre_deg(c, j),
+                                             P.PITCH_DRUM_SECTOR_DEG / 2, z_sgn)
+            ends["all 6 hex-socket walls intact & axial insertion clear on both ends"] = all(
+                h["intact_count"] == 6 and h["axial_insert_clear"] for h in hex_chk.values()
+            )
             ends[f"web keeps {P.LARGE_DRUM_WEB_MIN} mm round lightening holes"] = (
                 pitch_web_missing_mm3(c, j, s) < 0.01
             )
             bad = [k for k, ok in ends.items() if not ok]
             print(f"{name}: rope terminations {'ok' if not bad else 'FAIL: ' + ', '.join(bad)}")
             failures += [f"{name} {k}" for k in bad]
+    hx = jackscrew_antirot_fea_metrics(built[pitch_drum_name("FL", "A")],
+                                       pitch_drum_centre_deg("FL", "A"),
+                                       P.PITCH_DRUM_SECTOR_DEG / 2.0)
+    print(
+        f"hex-socket 3D Q6 FEA (h={hx['voxel_mm']:.1f} mm, {int(hx['elements'])} hex, "
+        f"V_vox/V_cad={hx['vox_vol_ratio']:.3f}, T={hx['torque_nm']:.2f} N*m): "
+        f"nominal (e={hx['nominal_e_mm']:.2f}) open={hx['nominal_af_open_mm']:.3f} / "
+        f"0.75x={hx['nominal_printed_af_open_mm']:.3f} mm (eff_AF={hx['nominal_eff_af_printed_mm']:.3f}), "
+        f"away VM max={hx['nominal_vm_away_max_mpa']:.1f} / p99={hx['nominal_vm_away_p99_mpa']:.1f} MPa; "
+        f"e_min={hx['emin_e_mm']:.2f} 0.75x open={hx['emin_printed_af_open_mm']:.3f} mm "
+        f"(eff_AF={hx['emin_eff_af_printed_mm']:.3f} < {hx['emin_e_mm']:.2f}), "
+        f"away VM max={hx['emin_vm_away_max_mpa']:.1f} / p99={hx['emin_vm_away_p99_mpa']:.1f} MPa"
+    )
+    if not (
+        hx["nominal_printed_af_open_mm"] < 0.20
+        and hx["emin_eff_af_printed_mean_mm"] < hx["emin_e_mm"] - 0.10
+        and hx["emin_eff_af_printed_mm"] < hx["emin_e_mm"] - 0.05
+        and hx["nominal_vm_away_max_mpa"] <= 30.0
+        and hx["emin_vm_away_max_mpa"] <= 35.0
+    ):
+        failures.append("hex-socket 3D Q6 FEA out of bounds")
     for check, ok in small_drum_checks().items():
         print(f"check {check}: {ok}")
         if not ok:

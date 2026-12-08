@@ -196,7 +196,7 @@ TENSIONER_NYLOCK_H = 4.0                   # DIN 985 M3 nylon-insert nut
 TENSIONER_THREAD_OUT = 1.0                 # thread past the nylon-insert nut at full slack
 TENSIONER_SPANNER_JAW = 3.0                # 5.5 mm open spanner jaw beside a nut flat
 TENSIONER_CLEAR = 0.5                      # screw hardware to the rim's inner face
-TENSIONER_ANTIROT_CLEAR = 0.15             # sliding clearance from hex flat to full-slack anti-rotation stop
+TENSIONER_ANTIROT_CLEAR = 0.10             # sliding clearance per side from M3 hex flat to 5.70 mm AF monolithic hex socket
 LARGE_DRUM_WEB_MIN = 2.4                   # PETG left between a tensioner pocket and a lightening hole (D49)
 ROPE_CORNER_BOUND = 0.6
 """mm the rope's surface may overlap the rim's inner corner off the cap, measured toward the drum's axis, while D55
@@ -508,6 +508,8 @@ M3_CLEAR = 3.4
 M3_HEAD_D = 5.5                # ISO 4762 socket head diameter
 M3_HEAD_H = 3.0                # ISO 4762 socket head height
 M4_CLEAR = 4.5
+M4_HEAD_D = 7.0                # ISO 4762 M4 socket head diameter
+M4_HEAD_H = 4.0                # ISO 4762 M4 socket head height
 M3_TAP_D = 2.5                 # M3 tapped (self-threading) hole
 M3_INSERT_D = 4.0              # heat-set insert pilot hole
 M3_INSERT_DEPTH = 5.7
@@ -530,18 +532,25 @@ PRINT_BED_Z = 250.0
 # --------------------------------------------------------------------------
 # Mass estimate inputs for the simulator (kg)
 # --------------------------------------------------------------------------
-MASS_TOTAL_TARGET = 8.3        # CARA 2.0 class (spec 2: 8.26 kg)
-MASS_MOTOR = 0.13              # MAD 5008 EEE V2.0, 130 g (D33)
-MASS_MOTOR_BASELINE = 0.20     # motor mass assumed in MASS_TOTAL_TARGET (D33)
+# Bottom-up CAD + hardware mass basis at 75% effective print fill (1.27 g/cm^3 PETG,
+# 1.24 g/cm^3 PLA+) and 100% PET-CF (1.30 g/cm^3), synced to stl/manifest.csv (D59):
+#   4x corner (1.115 kg) + 2x hip (0.560 kg) + battery (0.940 kg) + ebox (0.506 kg)
+#   + core/cradle/ebox plastic & misc hardware (1.274 kg) = 8.30 kg total.
+# MASS_TOTAL_TARGET is stated on the D33 baseline-motor convention so sim/model.py:masses()
+# evaluates total = MASS_TOTAL_TARGET + (MASS_SBC_PACKAGE - MASS_PI_ZERO_PACKAGE)
+#                   - 12 * (MASS_MOTOR_BASELINE - MASS_MOTOR) = 8.30 kg.
+MASS_TOTAL_TARGET = 9.07          # yields 8.30 kg bottom-up total with D33 130 g motors (D59)
+MASS_MOTOR = 0.13                 # MAD 5008 EEE V2.0, 130 g (D33)
+MASS_MOTOR_BASELINE = 0.20        # motor mass assumed in MASS_TOTAL_TARGET (D33)
 MASS_XDRIVE = 0.03
 MASS_BATTERY = 0.82
 # Pi 4 46 g + heatsink 8 g + fan 7 g + 5 V buck 12 g + USB-C lead 13 g = 86 g,
 # +70 g over the spec's Pi Zero 2 W (16 g). decisions D2.
 MASS_SBC_PACKAGE = 0.086
 MASS_PI_ZERO_PACKAGE = 0.016      # the spec's SBC that the Pi 4 replaced (D2)
-MASS_HIP_BLOCK = 0.12             # printed hip block, without its two ab/ad motors
+MASS_HIP_BLOCK = 0.30             # 262.2 cm^3 PETG @ 75% (250 g) + 4x 6801 + 2x 693 + 2x small drum A + bolts (D59)
 MASS_EBOX_ELECTRONICS = 0.42      # 12 XDrives, Teensy, bucks, CAN board, wiring
-MASS_CARRIER_STRUCTURE = 0.25     # carrier, pitch drums, small drums, shafts, bearings
+MASS_CARRIER_STRUCTURE = 0.67     # 309.4 cm^3 carrier (295 g) + 2 pitch drums (114 g) + small drums/sleeves (19 g) + shafts/collar/bearings (240 g) (D59)
 MASS_LEG_LINK = 0.035             # each crank and distal link
 MASS_FOOT = 0.045                 # squash ball, TPU cup, bolts
 
@@ -621,9 +630,12 @@ SMALL_DRUM_OUTBOARD_PIN_D = BEARING_693[0]                       # stub into a 6
 # motor end: hub (+ SMALL_DRUM_B_HUB_EXT on joint B), flange, core, flange, boss.
 SMALL_DRUM_SHAFT_ENGAGE = MOTOR_SHAFT_LEN - PITCH_MOTOR_PLATE_T - ABAD_DRUM_GAP
 SMALL_DRUM_BORE_DEPTH = SMALL_DRUM_SHAFT_ENGAGE + 0.5           # blind 5 mm bore (drum A & ab/ad)
-SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # extended 5 mm bore past hub shoulder to 1.05 mm inboard of cross hole (D36a / CARBON-R3-5)
+SMALL_DRUM_B_BORE_DEPTH = 25.5                                  # 5 mm shaft insertion depth inside 8x5 steel sleeve (1.05 mm inboard of cross hole)
+SMALL_DRUM_B_SLEEVE_OD = 8.0                                    # pressed 8 mm OD x 5 mm ID seamless steel reinforcement sleeve (z = 0..35.5 mm, NEON-R4-4/CARBON-R4-2)
+SMALL_DRUM_B_SLEEVE_ID = 5.0
+SMALL_DRUM_B_BOSS_D = 12.0                                      # outboard boss OD on joint B (2.05 mm PET-CF wall around 7.90 mm sleeve press bore)
 SMALL_DRUM_B_HUB_STEP_Z = SMALL_DRUM_HUB_LEN + 1.0              # z = 5.0 mm: above set-screw boss & M3 bolt heads
-SMALL_DRUM_B_HUB_UPPER_D = 16.0                                 # stepped upper hub OD on joint B (2.35x section modulus; clears M3 heads & 20.5 mm flange)
+SMALL_DRUM_B_HUB_UPPER_D = 16.0                                 # stepped upper hub OD on joint B (clears M3 heads & 20.5 mm flange)
 SMALL_DRUM_SET_SCREW_Z = SMALL_DRUM_HUB_LEN / 2                  # from the motor end
 SMALL_DRUM_BOSS_D = 8.0                                          # outboard dowel boss
 SMALL_DRUM_BOSS_L = 3.0
@@ -724,7 +736,7 @@ HIP_PORTAL_WALL_Y_IN = 2.5        # inner |y| face of cross-tied 693-to-opposite
 HIP_PORTAL_WALL_Z0 = -78.0        # bottom of cross-tied shear walls (eliminates z = -45 mm 4 mm motor-plate hinge)
 HIP_PORTAL_COLLAR_Y_OUT = 18.5    # outer |y| wrap around each ab/ad 693 housing
 HIP_PORTAL_COLLAR_Z0 = -67.0
-HIP_KEEL_Z0 = -55.0               # lower longitudinal keel on -Y side from end plate into right 693 shear wall
+HIP_KEEL_Z0 = -65.0               # deepened lower longitudinal keel on -Y side from end plate into right 693 shear wall (clears left motor by 2.3 mm)
 HIP_OUTBOARD_STRUT_EXTRA_D = 2.0  # deeper lower 693 strut (8.0 mm radial depth, keeping 8.0 mm width clear of M3 washers)
 # Outboard 693 support for each ab/ad small drum: a strut parallel to X from the
 # motor plate to a bearing housing past the drum's dowel boss. Clock around the
@@ -757,7 +769,8 @@ PITCH_B_CHEEK_U0_HI = 2.0         # upper cheek edge (y=126..stB.back, clears Ro
 PITCH_B_CHEEK_Y_RAMP = 126.0      # Y station where cheek ramp meets upper vertical edge below Rope B
 PITCH_B_PORTAL_BRIDGE_U = 9.0     # u_b width of closed portal cross-bridge at y=brg0..back (clears M3 heads by 1.59 mm)
 PITCH_B_REAR_TIE_DEPTH = 14.0     # full-height rear flange tying both cheeks solidly into Joint B's spine to stB.back
-PITCH_B_BYPASS_HALF_W = 36.0      # +/-v_b half-width of continuous boss-to-Motor-B bypass beams (6.0 mm solid arch past 30 mm motor cut)
+PITCH_B_BYPASS_HALF_W = 36.0      # +/-v_b half-width of continuous boss-to-Motor-B bypass beams
+PITCH_B_NEG_BYPASS_W = 43.0       # forward (-v_b) inboard bypass extension compensating upper aft M4 relief pocket (NEON-R4-1)
 PITCH_B_INBOARD_U0 = -86.0        # inboard bypass beam root U behind pitch boss centre
 PITCH_B_INBOARD_U1 = 36.0         # inboard bypass beam tip U past Motor B
 PITCH_AB_INBOARD_W = 32.0         # inboard bridge web width tying Motor A and Motor B at y = CARRIER_PITCH_BOSS_Y0..PITCH_MOTOR_FACE_Y
@@ -779,7 +792,11 @@ ROPE_STRAND_MARGIN = 1.0          # hip block to the ab/ad rope strands
 # Leg carriers (decisions D17). Front end, left leg; side -1 builds the right
 # carriers, and the rear carriers are the front ones mirrored fore-aft.
 CARRIER_X0 = HIP_BLOCK_X0 + ABAD_BOSS_L + 0.5     # hub aft face, 0.5 mm ahead of the hip boss (applied for z <= CARRIER_HUB_TRIM_Z)
-CARRIER_UPPER_X0 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T  # 168.0 mm: upper aft trim flush with hip end plate so Motor B's +v_b arch stays continuous
+CARRIER_UPPER_X0 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T + 1.0  # 169.0 mm: >= 1.0 mm axial running gap to stationary hip end plate (x = 168.0 mm; NEON-R4-1 / CARBON-R4-1)
+CARRIER_M4_POCKET_X1 = HIP_BLOCK_X0 + HIP_BLOCK_PLATE_T + M4_WASHER_T + M4_HEAD_H + 1.8  # 174.6 mm: clears upper M4x25 head + DIN 125 washer by >= 1.8 mm across +/-30 deg
+CARRIER_M4_POCKET_Y1 = 89.0                       # inboard |y| bound of upper M4 fastener relief pocket (bolt reaches |y| = 87.0 mm at +/-30 deg)
+CARRIER_M4_POCKET_Z0 = 46.8                       # lower Z bound of upper M4 fastener relief pocket in carrier frame
+CARRIER_M4_POCKET_Z1 = 63.5                       # upper Z bound of upper M4 fastener relief pocket in carrier frame
 CARRIER_HUB_TRIM_Z = -8.0                         # Z ceiling for the CARRIER_X0 hip-boss cut (hip boss spans z = [-50, -20])
 CARRIER_HUB_R = ABAD_ENVELOPE_R                   # ab/ad hub and ab/ad drum hub radius
 # Boss around the pitch shaft seat. Must differ from CARRIER_HUB_R: two equal
