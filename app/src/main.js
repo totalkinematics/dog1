@@ -437,21 +437,23 @@ function connect() {
         state.lastCommand = null;
         state.readoutCommand = null;
         if (!wasDriver && state.telemetry && !DISARMED_MODES.has(state.telemetry.mode)) {
-          resetArmedJointEdits(true);
+          resetArmedJointEdits();
         } else {
-          resetInFlightArmedJointEdits(true);
+          resetInFlightArmedJointEdits();
         }
-        if (
-          hadViewerDisarm &&
-          !state.demotedUnconfirmed &&
-          state.telemetry !== null &&
-          DISARMED_MODES.has(state.telemetry.mode) &&
-          (seqNum(state.telemetry.ack) !== null || seqNum(state.telemetry.sync_ack) !== null)
-        ) {
-          const helloEpoch = epochNum(e.detail.driver_epoch);
-          const telEpoch = epochNum(state.telemetry.driver_epoch);
-          if (helloEpoch === null || (telEpoch !== null && telEpoch >= helloEpoch)) {
+        if (hadViewerDisarm && state.telemetry !== null) {
+          if (state.telemetry.mode === "fault") {
             clearPowerRisk();
+          } else if (
+            !state.demotedUnconfirmed &&
+            state.telemetry.mode === "idle" &&
+            (seqNum(state.telemetry.ack) !== null || seqNum(state.telemetry.sync_ack) !== null)
+          ) {
+            const helloEpoch = epochNum(e.detail.driver_epoch);
+            const telEpoch = epochNum(state.telemetry.driver_epoch);
+            if (helloEpoch === null || (telEpoch !== null && telEpoch >= helloEpoch)) {
+              clearPowerRisk();
+            }
           }
         }
       }
@@ -645,7 +647,7 @@ function connect() {
       state.armNotice = "";
       if (!state.localDisarmPending) {
         clearPowerRisk();
-        resetInFlightArmedJointEdits(true);
+        resetInFlightArmedJointEdits();
       }
     } else {
       state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
@@ -678,9 +680,9 @@ function connect() {
             pendingMode === "holding" || (prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode))
           );
           if (resetResumeEdits && !wasLocalDisarmPending) {
-            resetArmedJointEdits(true);
+            resetArmedJointEdits();
           } else if (mode === "idle" && !wasLocalDisarmPending) {
-            resetInFlightArmedJointEdits(true);
+            resetInFlightArmedJointEdits();
           }
           resolvedCausalIdleOrHolding = true;
         }
@@ -703,7 +705,6 @@ function connect() {
       if (confirmedArmed && ((!requireSync && pendingMode === "idle" && cmdSeq === null) || causallyProven)) {
         clearArmLatches();
         dropDrive();
-        state.readoutCommand = null;
         state.armUnconfirmed = true;
         state.priorLinkPowerRisk = null;
         if (syncProven) {
@@ -717,7 +718,6 @@ function connect() {
       } else if (causallyProven && (mode === "idle" || mode === "holding")) {
         clearArmLatches();
         dropDrive();
-        state.readoutCommand = null;
         state.allowDisarmSend = isDriver && mode === "idle";
         if (mode === "idle") {
           clearPowerRisk();
@@ -729,9 +729,9 @@ function connect() {
           : "Arm not confirmed: robot still Idle";
         if (mode === "idle" && !wasLocalDisarmPending) {
           if (prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode)) {
-            resetArmedJointEdits(true);
+            resetArmedJointEdits();
           } else {
-            resetInFlightArmedJointEdits(true);
+            resetInFlightArmedJointEdits();
           }
         }
         state.lastConfirmedMode = mode;
@@ -815,7 +815,7 @@ function connect() {
         const pendingSeq = state.unconfirmedPowerSeq;
         clearArmLatches();
         pauseForCausalSync("idle", pendingSeq, "Arm not confirmed: waiting for robot state", now);
-        if (!wasLocalDisarmPending) resetArmedJointEdits(true);
+        if (!wasLocalDisarmPending) resetArmedJointEdits();
       } else {
         arm.disarm();
         clearArmLatches();
@@ -827,7 +827,7 @@ function connect() {
         state.armNotice = (hadArmConfirm || wasResuming) && mode === "idle"
           ? "Arm not confirmed: robot still Idle"
           : "";
-        if (!wasLocalDisarmPending) resetArmedJointEdits(true);
+        if (!wasLocalDisarmPending) resetArmedJointEdits();
       }
     } else if (
       !resolvedCausalIdleOrHolding &&
@@ -890,7 +890,7 @@ function connect() {
       state.clearFault = 0;
       state.lastCommand = null;
       state.readoutCommand = null;
-      resetInFlightArmedJointEdits(true);
+      resetInFlightArmedJointEdits();
     }
     renderStatus(e.detail);
     syncJointsFromTelemetry();
@@ -1056,9 +1056,9 @@ function legTelemetry(l) {
   return raw.every(Number.isFinite) ? raw : null;
 }
 
-function legWarningText(l, forceDisarmed = false) {
+function legWarningText(l) {
   if (state.gait !== "joint") return "";
-  const disarmed = forceDisarmed || driverDisarmPending() || DISARMED_MODES.has(state.telemetry?.mode);
+  const disarmed = driverDisarmPending() || DISARMED_MODES.has(state.telemetry?.mode);
   const raw = disarmed ? legTelemetry(l) : null;
   // While disarmed, a physical leg outside the D44 arming band always faults pose on Arm regardless
   // of slider edits or coupled-slider blocks (CARBON-R14-2 / OPUS-R14-1). Account for the +-0.5 mrad
@@ -1079,8 +1079,8 @@ function legWarningText(l, forceDisarmed = false) {
     : "reading outside the joint limits: arming moves it to the nearest allowed pose";
 }
 
-function updateLegWarning(l, forceDisarmed = false) {
-  $(`leg-${LEGS[l]}-warn`).textContent = legWarningText(l, forceDisarmed);
+function updateLegWarning(l) {
+  $(`leg-${LEGS[l]}-warn`).textContent = legWarningText(l);
 }
 
 function setJoint(i, rad) {
@@ -1103,7 +1103,7 @@ function setJoint(i, rad) {
 }
 
 // A leg outside the limits keeps sending its last allowed pose (D32, CARBON-R10-1).
-function checkLeg(l, forceDisarmed = false) {
+function checkLeg(l) {
   const q = state.joints.slice(3 * l, 3 * l + 3);
   const ok = jointPoseAllowed(state.limits, legEnd(l), q);
   if (ok) {
@@ -1111,10 +1111,10 @@ function checkLeg(l, forceDisarmed = false) {
     for (let k = 0; k < 3; k++) state.sentJoints[3 * l + k] = safe[k];
   }
   state.blocked[l] = !ok;
-  updateLegWarning(l, forceDisarmed);
+  updateLegWarning(l);
 }
 
-function applyProjectedLegPose(l, raw, forceDisarmed = false) {
+function applyProjectedLegPose(l, raw) {
   const safe = clampLegPoseToAllowed(state.limits, legEnd(l), raw);
   for (let k = 0; k < 3; k += 1) {
     const i = 3 * l + k;
@@ -1122,54 +1122,54 @@ function applyProjectedLegPose(l, raw, forceDisarmed = false) {
     state.sentJoints[i] = safe[k];
     showJoint(i);
   }
-  checkLeg(l, forceDisarmed);
+  checkLeg(l);
 }
 
-function resetJointLegToTelemetry(l, forceDisarmed = false) {
+function resetJointLegToTelemetry(l) {
   const joints = state.telemetry?.joints;
   const raw = legTelemetry(l);
   const fallback = [0, 1, 2].map((k) => {
     const v = Array.isArray(joints) ? joints[3 * l + k] : null;
     return Number.isFinite(v) ? v : 0;
   });
-  applyProjectedLegPose(l, raw ?? fallback, forceDisarmed);
+  applyProjectedLegPose(l, raw ?? fallback);
 }
 
 // Clear armed slider edits on leaving active/holding control (Disarm, remote stop, Fault).
 // For legs with a missing/null reading (driver_silent / turn_lost), project any finite sibling
 // readings with 0 fallback so stale armed targets never survive into Fault or across Clear fault,
 // while leaving legEdited[l] = false so live telemetry takes over once all 3 readings return (CARBON-R15-1).
-function resetArmedJointEdits(forceDisarmed = false) {
+function resetArmedJointEdits() {
   state.legEdited.fill(false);
   state.armedLegEdited.fill(false);
   if (state.gait !== "joint") return;
   for (let l = 0; l < LEGS.length; l += 1) {
-    resetJointLegToTelemetry(l, forceDisarmed);
+    resetJointLegToTelemetry(l);
   }
 }
 
 // Clear only slider edits made while armed or arm/resume/sync in flight (preserving disarmed
 // pre-arm edits per D32, OPUS-R15-6, NEON-R32-2, CARBON-R29-3) when an arm attempt terminates
 // before the first Active/Holding frame arrives (CARBON-R36-1).
-function resetInFlightArmedJointEdits(forceDisarmed = false) {
+function resetInFlightArmedJointEdits() {
   for (let l = 0; l < LEGS.length; l += 1) {
     if (!state.armedLegEdited[l]) continue;
     state.armedLegEdited[l] = false;
     state.legEdited[l] = false;
-    if (state.gait === "joint") resetJointLegToTelemetry(l, forceDisarmed);
+    if (state.gait === "joint") resetJointLegToTelemetry(l);
   }
 }
 
-function syncJointsFromTelemetry(forceDisarmed = false) {
+function syncJointsFromTelemetry() {
   if (state.gait !== "joint") return;
-  const disarmed = forceDisarmed || driverDisarmPending() || DISARMED_MODES.has(state.telemetry?.mode);
+  const disarmed = driverDisarmPending() || DISARMED_MODES.has(state.telemetry?.mode);
   for (let l = 0; l < LEGS.length; l += 1) {
     if (disarmed && !state.legEdited[l]) {
       const raw = legTelemetry(l);
-      if (raw) applyProjectedLegPose(l, raw, forceDisarmed);
-      else checkLeg(l, forceDisarmed);
+      if (raw) applyProjectedLegPose(l, raw);
+      else checkLeg(l);
     } else {
-      updateLegWarning(l, forceDisarmed);
+      updateLegWarning(l);
     }
   }
 }
@@ -1286,7 +1286,7 @@ function disarmNow() {
     // state (even if telemetry is still lagging Idle before the first Active frame arrives, CARBON-R28-3),
     // while preserving disarmed pre-arm edits on a viewer Idle takeover (NEON-R32-2) and intentional
     // post-Disarm edits on a repeat Disarm press (wasPending === true, CARBON-R15-1).
-    if (!wasPending && needsSliderReset) resetArmedJointEdits(true);
+    if (!wasPending && needsSliderReset) resetArmedJointEdits();
   }
   state.link?.sendNow();
   updateActionButtons();

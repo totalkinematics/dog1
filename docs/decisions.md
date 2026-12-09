@@ -1696,8 +1696,11 @@ losing the link stops the commands, so the robot holds (D22).
   keeping `unconfirmedPowerRisk` and `localDisarmPending` intact until Block 6 or
   grace-rejection `hello`, `CARBON-R37-2`, `CARBON-R38-1`), and immediately
   calling `clearPowerRisk()` on grace-rejection `hello(driver: false, demoted: true)`
-  when `demotedUnconfirmed` is already retired and `state.telemetry` holds a causal
-  `Idle`/`Fault` frame at or after `helloEpoch` (whether the in-flight unconfirmed
+  unconditionally when `state.telemetry.mode === "fault"` (FIFO WebSocket delivery
+  from `Bridge` plus `_demoted.clear()` on any peer `enable: true` after **Clear fault**
+  makes post-rearm grace rejection impossible, `CARBON-R40-1`), or when
+  `demotedUnconfirmed` is already retired and `state.telemetry` holds a causal
+  `Idle` frame with `ack`/`sync_ack` at or after `helloEpoch` (whether the in-flight unconfirmed
   `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
   never conflating `unconfirmedArm` with `label === null`), so lagging pre-Arm
   `Idle(ack: null)` or buffered `[Holding/Active, Idle(ack: null)]` frames
@@ -1807,7 +1810,10 @@ edited its sliders) and warns according to D44: within the D44 arming band
 (`ARM_POSE_SCALE`), arming will settle it to that nearest allowed pose (or to
 the edited slider pose); outside the D44 arming band, arming will refuse and
 fault `pose` so the leg must be moved back by hand first. The pre-arm warning
-derives directly from live telemetry while disarmed, so moving a leg back inside
+derives directly from live telemetry while disarmed (`driverDisarmPending() || DISARMED_MODES.has(mode)`,
+without `forceDisarmed` overrides so a viewer clicking **Disarm** during `Active`/`Holding`
+never flashes or flickers a D44 pose-fault warning before `hello(driver: true)` seats it as
+driver, `CARBON-R40-2`), so moving a leg back inside
 the limits clears it (and re-syncs an unedited leg's sliders and target), moving
 it back outside re-warns, and arming or leaving joint mode clears it. While
 adjusting sliders, a leg moved outside the limits keeps sending its last allowed
@@ -1838,6 +1844,14 @@ stop, the four foot contacts, roll and pitch, range and self-test.
 
 **Tests.**
 
+- `app/test/main_guards.test.mjs` covers the control-app safety state machine,
+  reconnect cleanup, joint-slider guards, and exhaustive causal/viewer/slider BFS
+  harnesses; Part A models `Bridge._reset_acks(link_reset=True)` on serial loss
+  and reopen (unrestricted post-ack `Holding(ack: null, sync_ack: null)` at the
+  same `driver_epoch`) with precise FIFO + quarantine channel floors (`cmd` floor
+  = highest pre-reset acked command seq; `sync` floor = `max(pre-reset sync acks,
+  syncs sent before that command)`) so serial-reopen interleavings are verified
+  exhaustively without re-acking quarantined pre-reset seqs (`OPUS-R40-1`).
 - `app/test/protocol.test.mjs` covers the limits, command clamping, the arm
   edge and the input mapping.
 - `app/test/sim_link.test.mjs` drives `sim/sim_server.py` with the app's own
