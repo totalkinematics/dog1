@@ -83,7 +83,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=360, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 112" in r.stdout, tail(r)
+    assert "# pass 115" in r.stdout, tail(r)
 
 
 class CDP:

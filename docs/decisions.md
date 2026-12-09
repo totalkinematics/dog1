@@ -1605,13 +1605,19 @@ losing the link stops the commands, so the robot holds (D22).
   1. **Confirmed:** telemetry reports the post-command armed mode
      (`Active`/`Holding` for `pendingMode === "idle"`, or `Active` for
      `pendingMode === "holding"`) **with causal `ack >= cmdSeq`**, clearing
-     `armConfirm`, settling `ArmSequencer` out of `"resuming"` into `"on"` via
-     `arm.confirm()` (`CARBON-R46-1`, so stale telemetry, `Idle`, or fresh
-     `Holding` arriving before Tick 4 never abort an already-confirmed `Active`
-     session, leave `#drive-readout` stuck on `"resuming"`, disable `#arm`, or
-     fabricate `"Arm not confirmed"` / `"Arm confirmed late"` notices), and
-     recording `armConfirmedAck = true` (so a subsequent `ack: null` `Idle`
-     still disarms on genuine Teensy brownout/reset, MAJOR-3). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
+     `armConfirm`; and whenever causal `Active(ack >= armStartSeq)` arrives
+     (during `resuming` Ticks 1–2 for `arm("active")` / `adoptHolding()` or
+     after the Tick-3 resume edge, strictly on `Active` and never on causal
+     `Holding` or pre-Tick-1 frames), `arm.confirm()` settles `ArmSequencer`
+     out of `"resuming"` into `"on"` (`CARBON-R46-1`, `CARBON-R47-1`,
+     `OPUS-R47-2`, so no late unsolicited `resume: true` edge can fire into a
+     subsequent `Holding` stall past D22's 300 ms watchdog, and stale
+     telemetry, `Idle`, or fresh `Holding` never abort an already-confirmed
+     `Active` session, leave `#drive-readout` stuck on `"resuming"`, disable
+     `#arm`, or fabricate `"Arm not confirmed"` / `"Arm confirmed late"`
+     notices), while `armConfirmedAck = true` latches on `ack >= armFirstSeq`
+     (so a subsequent `ack: null` `Idle` still disarms on genuine Teensy
+     brownout/reset, MAJOR-3). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
      before confirmation of an initial Arm from `Idle`) never confirm `armConfirm`,
      never trigger `leftArmed`, and never re-enable automatic `enable: false`
      keepalives; a Teensy brownout/reboot `Idle` (`ack: null`) arriving after
@@ -1683,10 +1689,12 @@ losing the link stops the commands, so the robot holds (D22).
   or `"Disarm not confirmed: telemetry lost"` when prior telemetry goes stale, `OPUS-R29-3`,
   `CARBON-R30-1`, `NEON-R31-2`), appends `"robot Holding: press Arm to resume"` if fresh
   `Holding` arrives while `arm.state === "on"` with no in-flight `armConfirm`
-  (prioritizing `"robot state unknown: telemetry lost"` over stale `Arm not
-  confirmed` / `press Arm` notices whenever telemetry goes stale and clearing
-  contradictory `robot still Idle/Holding` notices on powered telemetry,
-  `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`), tracks `unconfirmedPowerRisk` once
+  (prioritizing `"robot state unknown: telemetry lost"` over any stale
+  non-`"telemetry lost"` `armNotice` — and over powered `Active`/`Holding`
+  readouts whether `arm.state` is `"on"` or `"off"` — whenever telemetry goes
+  stale, and clearing contradictory `robot still Idle/Holding` notices on
+  powered telemetry, `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`, `NEON-R47-1`,
+  `CARBON-R47-3`), tracks `unconfirmedPowerRisk` once
   `enable: true` leaves onto the wire (or `Active`/`Holding` telemetry arrives)
   and `unconfirmedPowerSeq` (paired with `powerArmEdgeSeq` on every rising
   Idle->Active `enable` or Holding->Active `resume` edge — retired immediately
@@ -1941,26 +1949,35 @@ stop, the four foot contacts, roll and pitch, range and self-test.
 
 - `app/test/main_guards.test.mjs` covers the control-app safety state machine,
   reconnect cleanup, joint-slider guards, and bounded abstract-state BFS
-  harnesses over finite quotients (not concrete bisimulations: timers collapse
-  to the 500 ms telemetry-freshness bit and sequence numbers to causal-order
-  and floor predicates; all three close without truncation, `truncated === false`:
-  Part A 23-action causal/reconnect/demotion 19,623 abstract states / 451,329
-  transitions (237,511 non-self-loop transitions) at max depth 19 < 99 (7,579
-  post-reset pre-existing cmd acks, 13 post-reopen `Holding -> Arm -> Idle(ack <
-  unconfirmedPowerSeq)` pause edges, 2,064 post-serial-reopen `Holding(ack: null)
-  -> Fault(ack: null)` edges, and 2,598 total driver `Holding(ack: null) ->
-  Fault(ack: null)` edges), plus 6,000-step seeded Part B fuzzing; Part C passive
-  viewer 72 states / 792 transitions (368 non-self-loop transitions); Part D joint
-  sliders 5,280 states / 79,200 transitions (35,721 non-self-loop transitions);
+  harnesses over finite quotients (sequence numbers collapse to causal-order
+  and floor predicates; Part A tracks exact saturated timer ages — telemetry
+  age capped at `500 ms` on all connected links including viewers, `armConfirm`
+  deadline age capped at `arm_confirm_ms = 500 ms`, and `awaitingSync` retry
+  age capped at `250 ms` — alongside `armNotice` and `readoutCommand !== null`
+  for a forward-stable simulation quotient with 0 observable splits across all
+  transitions and 0 quotient splits across Part B's 6,000-step fuzzer, while
+  Part D's `sliderKey` preserves the `500 ms` telemetry-freshness bit across
+  all connected links including viewers, `OPUS-R47-1`, `CARBON-R47-2`; all
+  three close without truncation, `truncated === false`:
+  Part A 23-action causal/reconnect/demotion 236,081 abstract states / 5,429,863
+  transitions (3,744,713 non-self-loop transitions) at max depth 37 < 99
+  (180,970 post-reset pre-existing cmd acks, 105 post-reopen `Holding -> Arm ->
+  Idle(ack < unconfirmedPowerSeq)` pause edges, 35,505 post-serial-reopen
+  `Holding(ack: null) -> Fault(ack: null)` edges, 44,139 total driver
+  `Holding(ack: null) -> Fault(ack: null)` edges, and 38,278 fresh-telemetry
+  `arm_confirm_ms` deadline expiry edges), plus 6,000-step seeded Part B
+  fuzzing; Part C passive viewer 72 states / 792 transitions (368 non-self-loop
+  transitions); Part D joint sliders 6,109 states / 91,635 transitions (43,526
+  non-self-loop transitions);
   both Part A `abstractKey` and Part D `sliderKey` distinguish
   `resuming:${count}:${resumeHigh}` and `lastCommand.resume` (`CARBON-R46-1`);
   exact deterministic equality assertions on these state counts, non-self-loop
-  edge counts, and post-reset transition counters — plus a doc-parity test pinning
-  these figures in `docs/decisions.md` against `BFS_PINS` (`NEON-R45-2`,
-  `CARBON-R45-1`) and pure wire-level oracle
+  edge counts, and post-reset/deadline transition counters — plus a doc-parity
+  test pinning these figures in `docs/decisions.md` against `BFS_PINS`
+  (`NEON-R45-2`, `CARBON-R45-1`) and pure wire-level oracle
   `!env.ownEnableUnresolved` equivalence checks on `demote`, `reconnectDriver`,
   `reconnectViewerSameEpoch`, and causal driver `Fault`/`Idle` mid-Disarm without
-  `main.js`-latch carve-outs) reject narrower environment models, unreviewed
+  `main.js`-latch carve-outs — reject narrower environment models, unreviewed
   model-size drift, and oracle regressions — `OPUS-R41-1`, `OPUS-R42-1`,
   `CARBON-R43-3`, `OPUS-R43-2`). Part A models
   `Bridge._reset_acks(link_reset=True)` on serial loss and reopen
@@ -1976,7 +1993,7 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
   `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
   discriminator in `abstractKey` (directly computed and asserted inside Part A:
-  the remaining `abstractKey` components already distinguish all 5,070 reachable
+  the remaining `abstractKey` components already distinguish all 51,316 reachable
   states where `powPreSeq > env.cmdAckFloor` differs from `powPreSeq > pf.cmdFloor`,
   so adding `powPreSeq > env.cmdAckFloor` splits 0 additional abstract states,
   `OPUS-R42-2`, `OPUS-R46-1`) so post-reopen
