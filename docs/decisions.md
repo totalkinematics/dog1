@@ -1277,8 +1277,14 @@ telemetry. Passive viewers are **never auto-promoted** when the driver
 disconnects (Audit 2026-12-07, NEON-4): auto-promoting a disarmed viewer would
 send `enable: false` within 50 ms and collapse an armed robot to limp `Idle`
 instead of D22 closed-loop `Holding`. Instead, remaining viewers receive a
-`hello` with `driver: false, has_driver: false` and must explicitly click
-**Disarm** or reconnect (**Connect**) to claim control. The bridge never makes
+`hello` with `driver: false, has_driver: false, demoted: false` and must explicitly click
+**Disarm** or reconnect (**Connect**) to claim control. The bridge stamps a
+monotonic `driver_epoch` (incremented on every driver claim, takeover, driver
+disconnect, and serial reset) on both `hello` and telemetry messages, and sets
+`demoted: true` only on explicit driver demotions and demoted-grace rejections
+so reconnecting or bystander viewers never confuse prior-session acks or passive
+broadcasts with post-takeover confirmation or demotion (`NEON-R33-1`,
+`OPUS-R33-1`, `CARBON-R33-2`). The bridge never makes
 commands of its own, so if the app or the Wi-Fi drops, commands stop and the
 Teensy holds within 300 ms (D22). A malformed text command, non-finite number,
 or unexpected binary `/control` frame is dropped and counted in
@@ -1583,7 +1589,10 @@ losing the link stops the commands, so the robot holds (D22).
      the current driver session observed a valid causal ack (`sawDriverAck`) in
      confirmed `Active`/`Holding` during an unconfirmed `Holding -> Active`
      resume is never suppressed as `isPreArmFrame` — it disarms local `arm.state`
-     immediately and resets armed joint edits (`CARBON-R29-3`, `CARBON-R31-3`), while
+     immediately via `leftArmed` (even when preceded by a suppressed pre-resume
+     `Idle` frame with `ack < armStartSeq`, since pre-resume frames preserve
+     `lastConfirmedMode`) and resets armed joint edits (`CARBON-R29-3`,
+     `CARBON-R31-3`, `CARBON-R33-3`), while
      `lastConfirmedMode` also clears stale armed edits on pre-resume `Idle`
      frames (`ack < armStartSeq`) and during `awaitingSync` while preserving
      disarmed pre-arm edits across stale pre-Arm `Active -> Idle` frames
@@ -1620,9 +1629,10 @@ losing the link stops the commands, so the robot holds (D22).
   abort any `"arming"` prelude immediately if `Active`/`Holding` arrives
   (CARBON-R25-2, CARBON-R26-2, NEON-R26-1). Every explicit **Disarm** while
   armed, before first telemetry arrives (`telemetry === null`, `NEON-R31-2`),
-  as a non-driver viewer outside `Fault` (even while observing lagging `Idle`
-  that may race an active driver's concurrent Arm, preserving disarmed pre-arm
-  slider edits, `NEON-R32-2`),
+  as a non-driver viewer in any mode (even while observing lagging `Idle` or
+  `Fault` that may race an active driver's concurrent Clear fault + Arm,
+  preserving disarmed pre-arm slider edits, `NEON-R32-2`, `NEON-R33-2`,
+  `CARBON-R33-1`),
   arming, resuming, `armConfirm`, `awaitingSync`, `armUnconfirmed`, or
   `unconfirmedPowerRisk`
   (even when telemetry is still lagging `Idle`) latches `localDisarmPending`
@@ -1650,7 +1660,9 @@ losing the link stops the commands, so the robot holds (D22).
   `Idle(ack: null)` frames (including first telemetry with `prevMode === undefined`)
   never clear power warnings, unlock **Arm**, or emit uncommanded `enable: false`
   limp drops (`NEON-R32-1`), requiring
-  an armed-to-`Idle` transition, post-takeover causal `ack`/`sync_ack`, or `Fault`
+  an armed-to-`Idle` transition, post-takeover / post-`driver_epoch` causal
+  `ack`/`sync_ack` (never same-epoch pre-Arm acks or stale `sync_ack` while the
+  prior socket is still `Bridge.driver`, `NEON-R33-1`, `OPUS-R33-1`), or `Fault`
   for demoted/reconnected viewers rather than a wall-clock debounce (`NEON-R31-3`,
   `NEON-R32-1`), and guarding
   `leftArmed` clears on `ack >= unconfirmedPowerSeq` (`CARBON-R31-3`) — so
@@ -1659,13 +1671,17 @@ losing the link stops the commands, so the robot holds (D22).
   only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
   warnings even before the first `Active` frame returns (`NEON-R29-3`,
   `CARBON-R30-1`), ignores unrelated `/video` socket `open`/`error`/`close`
-  status events while already a connected viewer so in-flight viewer Disarm
-  takeover latches survive until `hello(driver: true)` (`NEON-R30-1`), clears
-  non-driver `localDisarmPending` on `hello(driver: false)` or `Fault` telemetry
-  (never on pre-takeover `Idle` arriving before `hello(driver: true)`,
-  `NEON-R29-4`, `CARBON-R29-2`, `NEON-R31-4`), and keeps **Arm** disabled until causal `Idle`
-  with `ack >= localDisarmSeq` (or `Fault`) confirms the disarm took effect
-  (`NEON-R27-2`, `CARBON-R27-1`, `OPUS-R27-1`).
+  status events and unsolicited bystander `hello(driver: false, demoted: false)`
+  broadcasts while already a connected viewer so in-flight viewer Disarm
+  takeover latches survive until `hello(driver: true)` (`NEON-R30-1`,
+  `CARBON-R33-2`), clears
+  non-driver `localDisarmPending` on driver demotion or explicit
+  `hello(driver: false, demoted: true)` (never on pre-takeover `Idle` or `Fault`
+  arriving before `hello(driver: true)` without causal `ack >= localDisarmSeq`,
+  `NEON-R29-4`, `CARBON-R29-2`, `NEON-R31-4`, `CARBON-R33-1`), and keeps **Arm**
+  disabled until causal `Idle` or `Fault` with `ack >= localDisarmSeq` confirms
+  the disarm took effect (`NEON-R27-2`, `CARBON-R27-1`, `OPUS-R27-1`,
+  `CARBON-R33-1`).
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection
   also disarms the app, so reconnecting never re-enables by itself; when
   reconnecting to a standing robot in `Holding`, the app suppresses automatic

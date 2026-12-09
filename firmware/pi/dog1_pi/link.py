@@ -198,7 +198,13 @@ class Telemetry:
         f = _TELEMETRY.unpack_from(p)
         return cls(*f[1:10], tuple(f[10:22]), f[22], f[23], f[24])
 
-    def to_json(self, *, ack: int | None = None, sync_ack: int | None = None) -> dict:
+    def to_json(
+        self,
+        *,
+        ack: int | None = None,
+        sync_ack: int | None = None,
+        driver_epoch: int | None = None,
+    ) -> dict:
         return {
             "type": "telemetry",
             "seq": self.seq,
@@ -217,6 +223,7 @@ class Telemetry:
             "joints": [None if m == NO_READING_MRAD else m / 1000.0 for m in self.joint_mrad],
             "ack": ack,
             "sync_ack": sync_ack,
+            "driver_epoch": driver_epoch,
         }
 
 

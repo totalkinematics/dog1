@@ -140,6 +140,7 @@ class Bridge:
         self.decoder = SlipDecoder()
         self.controls: set[ServerConnection] = set()
         self.driver: ServerConnection | None = None
+        self._driver_epoch = 0
         self.seq = 1
         self.sync_seq = 1
         self._ack_synced = False
@@ -332,6 +333,10 @@ class Bridge:
         return last_uart, overflow_seq, overflow_at
 
     def _reset_acks(self, *, link_reset: bool = False) -> None:
+        # Advance driver_epoch on every driver transition and serial reset so viewers/reconnecting
+        # tabs never mistake a previous driver session's ack/sync_ack for post-reset confirmation
+        # (NEON-R33-1, OPUS-R33-1).
+        self._driver_epoch += 1
         # Preserve Teensy's last observed ack byte and all still-in-flight / overflow wire seq
         # bytes across driver changes, disconnects, and serial loss/reopen so unapplied frames
         # never alias new commands, while keeping any overflow drain barrier alive and bounded
@@ -664,7 +669,12 @@ class Bridge:
                 bool(t.ack_flags & ACK_CMD_VALID), t.cmd_ack,
                 bool(t.ack_flags & ACK_SYNC_VALID), t.sync_ack,
             )
-            broadcast(self._readers(), json.dumps(t.to_json(ack=self._cmd_acked, sync_ack=self._sync_acked)))
+            broadcast(
+                self._readers(),
+                json.dumps(
+                    t.to_json(ack=self._cmd_acked, sync_ack=self._sync_acked, driver_epoch=self._driver_epoch)
+                ),
+            )
 
     def _readers(self) -> list:
         """The /control clients keeping up: telemetry is not queued without bound for one that stopped reading
@@ -975,8 +985,15 @@ class Bridge:
                 if task.done() and not task.cancelled():
                     task.exception()
 
-    def _hello(self, driver: bool, has_driver: bool) -> str:
-        return json.dumps({"type": "hello", **self.info, "driver": driver, "has_driver": has_driver})
+    def _hello(self, driver: bool, has_driver: bool, *, demoted: bool = False) -> str:
+        return json.dumps({
+            "type": "hello",
+            **self.info,
+            "driver": driver,
+            "has_driver": has_driver,
+            "driver_epoch": self._driver_epoch,
+            "demoted": demoted,
+        })
 
     async def _control(self, ws: ServerConnection) -> None:
         became_driver = self.driver is None
@@ -1041,9 +1058,10 @@ class Bridge:
                     # supervisor arms on (Neon review 2026-12-02, M25).
                     self._take_over(ws)
                 elif is_demoted:
-                    # Re-confirm viewer role so a demoted client that pressed Disarm inside DEMOTED_GRACE_S
-                    # deterministically clears any speculative localDisarmPending latch (CARBON-R29-2, NEON-R29-4).
-                    broadcast([ws], self._hello(False, self.driver is not None))
+                    # Re-confirm viewer role with demoted=True so a demoted client that pressed Disarm
+                    # inside DEMOTED_GRACE_S deterministically clears any speculative localDisarmPending
+                    # latch without confusing passive bystander hellos (CARBON-R29-2, NEON-R29-4, CARBON-R33-2).
+                    broadcast([ws], self._hello(False, self.driver is not None, demoted=True))
         finally:
             self.controls.discard(ws)
             self._demoted.pop(ws, None)
@@ -1075,9 +1093,9 @@ class Bridge:
         self._demoted = {c: t for c, t in self._demoted.items() if now - t < DEMOTED_GRACE_S and c is not ws}
         if old is not None:
             self._demoted[old] = now
-        for c, driving in ((old, False), (ws, True)):
-            if c is not None:
-                broadcast([c], self._hello(driving, True))
+        if old is not None:
+            broadcast([old], self._hello(False, True, demoted=True))
+        broadcast([ws], self._hello(True, True))
         others = [c for c in self.controls if c not in (old, ws)]
         if others:
             broadcast(others, self._hello(False, True))

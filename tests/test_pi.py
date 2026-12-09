@@ -3393,3 +3393,135 @@ def test_r33_pi_bridge_rejects_raw_bytes_and_scrubs_all_queued_items():
     flags_kept, item_kept = b.tx[0]
     assert flags_kept == 0 and isinstance(item_kept, _QueuedCommand)
     assert item_kept.cmd.flags == 0 and item_kept.client_seq is None and item_kept.demoted is True
+
+
+def test_r34_bridge_driver_epoch_and_demoted_hello_semantics():
+    """NEON-R33-1 / OPUS-R33-1 / CARBON-R33-2:
+    (1) Bridge stamps a monotonic driver_epoch on every hello and telemetry frame, advancing on
+        initial driver claim, takeover, driver disconnect, and serial link reset, while staying
+        unchanged when a viewer connects alongside an existing driver.
+    (2) Bridge sets demoted=True in hello ONLY when demoting the prior driver in _take_over() or
+        answering a demoted client's stop inside DEMOTED_GRACE_S, and demoted=False on all passive
+        bystander hellos (initial connect, empty-seat claim, driver disconnect, third-client takeover)."""
+    import socket
+
+    from websockets.asyncio.client import connect
+
+    from dog1_pi.link import ACK_CMD_VALID, Mode, Telemetry
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        a, b = socket.socketpair()
+        for s in (a, b):
+            s.setblocking(False)
+        br = Bridge(LatestFrame(loop), a.fileno(), {"robot": "dog1", "source": "sim"}, owns_fd=False)
+        assert br._driver_epoch == 0
+        srv = await start_server(br, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        url = f"ws://127.0.0.1:{port}/control"
+        try:
+            async def recv_until_type(ws, want_type: str) -> dict:
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    msg = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                    if msg.get("type") == want_type:
+                        return msg
+                raise AssertionError(f"timed out waiting for {want_type}")
+
+            stop_msg = json.dumps({"type": "command", "enable": False})
+
+            # (1) c1 connects as initial driver -> driver_epoch == 1, demoted == False.
+            c1 = await connect(url)
+            try:
+                h1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                assert h1["type"] == "hello" and h1["driver"] is True and h1["has_driver"] is True
+                assert h1["driver_epoch"] == 1 and h1["demoted"] is False
+
+                # Seed ack tracking and confirm c1's seq=2 reaches ack=2 at driver_epoch=1.
+                b.send(Telemetry(seq=1, mode=Mode.IDLE).encode())
+                t0 = await recv_until_type(c1, "telemetry")
+                assert t0["driver_epoch"] == 1 and t0["ack"] is None
+
+                await c1.send(json.dumps({"type": "command", "seq": 2, "enable": False}))
+                dec = SlipDecoder()
+                cmd = None
+                for _ in range(50):
+                    try:
+                        chunk = b.recv(4096)
+                    except BlockingIOError:
+                        await asyncio.sleep(0.005)
+                        continue
+                    for pkt in dec.feed(chunk):
+                        c = Command.decode(pkt)
+                        if c is not None:
+                            cmd = c
+                    if cmd is not None:
+                        break
+                assert cmd is not None
+                b.send(Telemetry(seq=2, mode=Mode.IDLE, ack_flags=ACK_CMD_VALID, cmd_ack=cmd.seq).encode())
+                t1 = await recv_until_type(c1, "telemetry")
+                assert t1["driver_epoch"] == 1 and t1["ack"] == 2
+
+                # (2) Viewer c2 joins while c1 is still driver -> driver_epoch MUST stay 1, demoted == False;
+                #     telemetry carrying c1's pre-Arm ack=2 also carries driver_epoch=1!
+                c2 = await connect(url)
+                c3 = await connect(url)
+                try:
+                    h2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                    h3 = json.loads(await asyncio.wait_for(c3.recv(), 2.0))
+                    assert h2["driver"] is False and h2["has_driver"] is True
+                    assert h2["driver_epoch"] == 1 and h2["demoted"] is False
+                    assert h3["driver"] is False and h3["has_driver"] is True
+                    assert h3["driver_epoch"] == 1 and h3["demoted"] is False
+
+                    b.send(Telemetry(seq=3, mode=Mode.IDLE, ack_flags=ACK_CMD_VALID, cmd_ack=cmd.seq).encode())
+                    t2 = await recv_until_type(c2, "telemetry")
+                    assert t2["driver_epoch"] == 1 and t2["ack"] == 2
+
+                    # (3) c2 takes over from c1 while c3 watches -> epoch advances 1 -> 2;
+                    #     c1 gets demoted=True, c2 gets driver=True/demoted=False, bystander c3 gets demoted=False!
+                    await c2.send(stop_msg)
+                    h1_dem = await recv_until_type(c1, "hello")
+                    h2_win = await recv_until_type(c2, "hello")
+                    h3_bys = await recv_until_type(c3, "hello")
+                    assert h1_dem["driver"] is False and h1_dem["driver_epoch"] == 2 and h1_dem["demoted"] is True
+                    assert h2_win["driver"] is True and h2_win["driver_epoch"] == 2 and h2_win["demoted"] is False
+                    assert h3_bys["driver"] is False and h3_bys["driver_epoch"] == 2 and h3_bys["demoted"] is False
+
+                    # (4) Demoted c1 sends stop inside DEMOTED_GRACE_S -> rejected with demoted=True, epoch stays 2.
+                    await c1.send(stop_msg)
+                    h1_rej = await recv_until_type(c1, "hello")
+                    assert h1_rej["driver"] is False and h1_rej["has_driver"] is True
+                    assert h1_rej["driver_epoch"] == 2 and h1_rej["demoted"] is True
+
+                    # (5) Driver c2 disconnects -> epoch advances 2 -> 3, bystander c3 gets has_driver=False, demoted=False;
+                    #     c3's stop then promotes c3 at epoch 4 with demoted=False!
+                    await c2.close()
+                    h3_drop = await recv_until_type(c3, "hello")
+                    assert h3_drop["driver"] is False and h3_drop["has_driver"] is False
+                    assert h3_drop["driver_epoch"] == 3 and h3_drop["demoted"] is False
+
+                    await c3.send(stop_msg)
+                    h3_drv = await recv_until_type(c3, "hello")
+                    assert h3_drv["driver"] is True and h3_drv["has_driver"] is True
+                    assert h3_drv["driver_epoch"] == 4 and h3_drv["demoted"] is False
+
+                    # (6) Serial link reset increments driver_epoch and stamps telemetry with the new epoch.
+                    br._reset_acks(link_reset=True)
+                    assert br._driver_epoch == 5
+                    b.send(Telemetry(seq=4, mode=Mode.IDLE).encode())
+                    t_post = await recv_until_type(c3, "telemetry")
+                    assert t_post["driver_epoch"] == 5 and t_post["ack"] is None
+                finally:
+                    await c2.close()
+                    await c3.close()
+            finally:
+                await c1.close()
+        finally:
+            srv.close()
+            await srv.wait_closed()
+            br.detach(loop)
+            a.close()
+            b.close()
+
+    asyncio.run(body())
