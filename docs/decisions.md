@@ -1578,7 +1578,9 @@ losing the link stops the commands, so the robot holds (D22).
   `armStartSeq` (also latched immediately on Ticks 1–2 of `"resuming"` as soon as
   `enable: true` leaves onto the wire, with `armIfNeutral()` clearing stale
   `armStartSeq` and `expireUnconfirmedArm()` passing `unconfirmedPowerSeq` on
-  stale abort, `CARBON-R31-3`) that keeps **Arm** idempotent and suppresses pre-command stale
+  stale abort — never falling back to already-acked `armStartSeq`, so pre-outage
+  buffered `Holding`/`Active` frames cannot bypass `awaitingSync` without
+  `sync_ack`, `CARBON-R31-3`, `NEON-R45-1`) that keeps **Arm** idempotent and suppresses pre-command stale
   `Idle`/`Active`/`Holding` frames until resolved (OPUS-R21-2, OPUS-R26-1,
   CARBON-R26-1, OPUS-R27-1, CARBON-R27-1, NEON-R27-1, CARBON-R27-2):
   1. **Confirmed:** telemetry reports the post-command armed mode
@@ -1645,8 +1647,8 @@ losing the link stops the commands, so the robot holds (D22).
   `Fault` that may race an active driver's concurrent Clear fault + Arm,
   preserving disarmed pre-arm slider edits, `NEON-R32-2`, `NEON-R33-2`,
   `CARBON-R33-1`),
-  arming, resuming, `armConfirm`, `awaitingSync`, `armUnconfirmed`, or
-  `unconfirmedPowerRisk`
+  arming, resuming, armed (`arm.state !== "off"`), paused (`armUnconfirmed`), or
+  carrying `unconfirmedPowerRisk`
   (even when telemetry is still lagging `Idle`) latches `localDisarmPending`
   and `localDisarmSeq`, clears armed joint-slider edits immediately on the first
   Disarm click (preserving post-Disarm edits on repeat presses, CARBON-R15-1,
@@ -1677,15 +1679,21 @@ losing the link stops the commands, so the robot holds (D22).
   `Idle(ack >= powerArmEdgeSeq)`, or `isRebootIdleFromArmed` (gated on
   `powerSyncSeq === null`, with `sawDriverAck` gated on
   `unconfirmedPowerSeq === null`, `CARBON-R43-2`) — latches
-  `armConfirmedAck = true` on any `Active`/`Holding` frame with
+  `armConfirmedAck = true` on any non-`Fault` frame with
   `ack >= armFirstSeq` (where `armFirstSeq` anchors the current Arm/Resume
   attempt's first energizing `cmdSeq` from resume Tick 1 and is preserved —
   along with any Tick 1–2 `armConfirmedAck` — across the Tick 3 resume edge
   while `armStartSeq` advances to Tick 3 to keep gating non-null pre-resume
-  acks, so every pre- and post-Tick-3 serial-bounce or Teensy-reboot
-  `Idle(ack: null)` across all RTT timings is never misclassified as
-  `isPreArmFrame`, triggers `leftArmed` disarm cleanly, and emits zero
-  post-`Idle` `enable: true` frames, `CARBON-R43-1`, `OPUS-R44-1`), clears
+  acks, so once a non-`Fault` frame with `ack >= armFirstSeq` or
+  `isRebootIdleFromArmed` via `sawDriverAck` has been observed, every pre- and
+  post-Tick-3 serial-bounce or Teensy-reboot `Idle(ack: null)` across all RTT
+  timings is never misclassified as `isPreArmFrame`, triggers `leftArmed` disarm
+  cleanly, and emits zero post-`Idle` `enable: true` frames; otherwise a
+  pre-causal-ack reboot `Idle(ack: null)` stays `isPreArmFrame`, the attempt
+  continues for at most `arm_confirm_ms`, and then pauses for `sync_ack`
+  recovery with `unconfirmedPowerRisk` cleared while the bounded `enable: true`
+  stream is absorbed by the firmware rising-edge guards in D22, `CARBON-R43-1`,
+  `OPUS-R44-1`, `OPUS-R45-1`), clears
   `unconfirmedPowerRisk` only on strict causal `Idle`/`Fault` confirmation
   through the single unified `Fault` and Block 6 paths (with `disarmConfirmed`
   and Blocks 1–2 clearing their latches and letting `Fault`/Block 6 perform the
@@ -1899,16 +1907,18 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   harnesses over finite quotients (not concrete bisimulations: timers collapse
   to the 500 ms telemetry-freshness bit and sequence numbers to causal-order
   and floor predicates; all three close without truncation, `truncated === false`:
-  Part A causal/reconnect/demotion 17,189 abstract states / 360,969 transitions
-  (202,009 non-self-loop transitions) at max depth 19 < 99 (6,153 post-reset
-  pre-existing cmd acks, 5 post-reopen `Holding -> Arm -> Idle(ack <
-  unconfirmedPowerSeq)` pause edges, 1,848 post-serial-reopen `Holding(ack: null)
-  -> Fault(ack: null)` edges, and 2,378 total driver `Holding(ack: null) ->
+  Part A 23-action causal/reconnect/demotion 19,728 abstract states / 453,744
+  transitions (238,896 non-self-loop transitions) at max depth 19 < 99 (7,579
+  post-reset pre-existing cmd acks, 14 post-reopen `Holding -> Arm -> Idle(ack <
+  unconfirmedPowerSeq)` pause edges, 2,082 post-serial-reopen `Holding(ack: null)
+  -> Fault(ack: null)` edges, and 2,616 total driver `Holding(ack: null) ->
   Fault(ack: null)` edges), plus 6,000-step seeded Part B fuzzing; Part C passive
   viewer 72 states / 792 transitions (368 non-self-loop transitions); Part D joint
-  sliders 4,973 states / 74,595 transitions (33,483 non-self-loop transitions);
+  sliders 5,069 states / 76,035 transitions (33,646 non-self-loop transitions);
   exact deterministic equality assertions on these state counts, non-self-loop
-  edge counts, and post-reset transition counters (plus pure wire-level oracle
+  edge counts, and post-reset transition counters — plus a doc-parity test pinning
+  these figures in `docs/decisions.md` against `BFS_PINS` (`NEON-R45-2`,
+  `CARBON-R45-1`) and pure wire-level oracle
   `!env.ownEnableUnresolved` equivalence checks on `demote`, `reconnectDriver`,
   `reconnectViewerSameEpoch`, and causal driver `Fault`/`Idle` mid-Disarm without
   `main.js`-latch carve-outs) reject narrower environment models, unreviewed
@@ -1927,7 +1937,7 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
   `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
   discriminator in `abstractKey` (the remaining `abstractKey` components already
-  distinguish all 4,296 reachable states where `powPreSeq > env.cmdAckFloor`
+  distinguish all 5,143 reachable states where `powPreSeq > env.cmdAckFloor`
   differs from `powPreSeq > pf.cmdFloor`, so adding `powPreSeq > env.cmdAckFloor`
   splits 0 additional abstract states, `OPUS-R42-2`) so post-reopen
   `Holding -> Arm -> Idle(ack < unconfirmedPowerSeq)` pause edges are not pruned

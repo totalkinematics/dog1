@@ -45,7 +45,7 @@ export class RobotLink extends EventTarget {
     this.video = v;
     // A replaced connection's sockets close late; their events must not touch the new one (Neon review
     // 2026-12-02, M25: a late close stopped the new link's commands and reported it disconnected).
-    const live = () => this.control === c && this.video === v;
+    const live = () => this.control === c;
     for (const ws of [c, v]) {
       ws.addEventListener("open", () => { if (live()) this.#status(); });
       ws.addEventListener("error", () => { if (live()) this.#status(); });

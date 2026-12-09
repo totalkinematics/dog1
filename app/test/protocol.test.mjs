@@ -556,12 +556,55 @@ test("OPUS-R26-1: buildCommand optional seq, buildSync, and RobotLink.sendSync d
     // Driver can send sync without incrementing link.sent (command counter).
     ctrl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true }) }));
     assert.equal(link.sendSync(0), false);
+    assert.equal(link.sendSync(1.5), false);
     assert.equal(link.sendSync(1), true);
     assert.equal(link.sent, 0);
     assert.equal(link.syncSent, 1);
     assert.deepEqual(sent, [{ type: "sync", seq: 1 }]);
+
+    // Disconnected/closing socket must block both sendNow() and sendSync() even if driver===true.
+    ctrl.readyState = 2;
+    assert.equal(link.sendSync(2), false);
+    assert.equal(link.syncSent, 1);
+    assert.equal(sent.length, 1);
   } finally {
     link.close();
+    globalThis.WebSocket = saved;
+  }
+
+  // sendNow() must no-op before connect(), while CONNECTING, and after close() even with a non-null command.
+  const sent2 = [];
+  class FakeWS2 extends EventTarget {
+    static OPEN = 1;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 0;
+      FakeWS2.all.push(this);
+    }
+    close() { this.readyState = 3; }
+    send(data) { sent2.push(JSON.parse(data)); }
+  }
+  FakeWS2.all = [];
+  globalThis.WebSocket = FakeWS2;
+  const link2 = new RobotLink("ws://robot", () => buildCommand(L, { enable: false, gait: "stand" }), 50);
+  try {
+    link2.sendNow();
+    assert.equal(sent2.length, 0);
+    link2.connect();
+    link2.sendNow();  // readyState === 0 (CONNECTING)
+    assert.equal(sent2.length, 0);
+    assert.equal(link2.sent, 0);
+    FakeWS2.all[0].readyState = 1;
+    link2.sendNow();
+    assert.equal(sent2.length, 1);
+    assert.equal(link2.sent, 1);
+    FakeWS2.all[0].readyState = 3;
+    link2.sendNow();
+    assert.equal(sent2.length, 1);
+    assert.equal(link2.sent, 1);
+  } finally {
+    link2.close();
     globalThis.WebSocket = saved;
   }
 });

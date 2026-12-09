@@ -238,14 +238,11 @@ function expireUnconfirmedArm(now = performance.now()) {
   const fresh = telemetryFresh(now);
   const idlePrelude =
     arm.state === "arming" ||
-    (arm.state === "on" && !state.lastCommand?.enable && !state.armConfirm && state.telemetry?.mode === "idle");
-  if (!fresh && (idlePrelude || (arm.state === "resuming" && !state.armConfirm))) {
+    (arm.state === "on" && !state.lastCommand?.enable);
+  if (!fresh && (idlePrelude || arm.state === "resuming")) {
     const pendingMode = arm.state === "resuming" ? "holding" : "idle";
-    const cmdSeq = arm.state === "resuming" && state.armStartSeq !== null
-      ? (state.unconfirmedPowerSeq ?? state.armStartSeq)
-      : null;
-    pauseForCausalSync(pendingMode, cmdSeq, "Arm not confirmed: telemetry lost", now);
-    return true;
+    pauseForCausalSync(pendingMode, state.unconfirmedPowerSeq, "Arm not confirmed: telemetry lost", now);
+    return;
   }
   if (state.armConfirm) {
     const expired = !fresh || now - state.armConfirm.sinceAt >= state.limits.arm_confirm_ms;
@@ -254,43 +251,37 @@ function expireUnconfirmedArm(now = performance.now()) {
         ? "Arm not confirmed: telemetry lost"
         : "Arm not confirmed: waiting for robot state";
       pauseForCausalSync(state.armConfirm.pendingMode, state.armConfirm.cmdSeq, notice, now);
-      return true;
+      return;
     }
   }
   if (state.awaitingSync) {
     if (state.telemetry && !fresh) state.armNotice = "Arm not confirmed: telemetry lost";
     maybeRetrySync(now);
   }
-  return false;
 }
 
 function currentCommand(driver = Boolean(state.link?.driver)) {
   const now = performance.now();
-  if (driver) maybeRetrySync(now);
-  if (backgroundDisarmBlocked()) return null;
   // Check driver status before stepping arm/clearFault or overwriting state.lastCommand so
   // a non-driver viewer can only emit a plain stop and never mutates local state (CARBON-R15-2).
   if (!driver && (arm.state !== "off" || state.clearFault > 0)) return null;
-  const expired = expireUnconfirmedArm(now);
+  expireUnconfirmedArm(now);
   if (backgroundDisarmBlocked()) return null;
   const drive = currentDrive();
   const wasEnable = Boolean(state.lastCommand?.enable);
   const wasResume = Boolean(state.lastCommand?.resume);
   const { enable, resume } = arm.step();
   const seq = driver ? ++state.cmdSeq : undefined;
-  if (!enable && state.localDisarmPending && state.localDisarmSeq === null && seq !== undefined) {
+  if (state.localDisarmPending && state.localDisarmSeq === null && seq !== undefined) {
     state.localDisarmSeq = seq;
   }
-  if (enable && !wasEnable && !state.armConfirm && arm.state === "on" && state.telemetry?.mode === "idle") {
+  if (enable && !wasEnable && state.telemetry?.mode === "idle") {
     state.armConfirm = { pendingMode: "idle", cmdSeq: seq, sinceAt: now };
     state.armStartSeq = seq;
     state.armFirstSeq = seq;
-    state.armConfirmedAck = false;
-    state.armNotice = "";
-  } else if (resume && !wasResume && !state.armConfirm) {
+  } else if (resume && !wasResume) {
     state.armConfirm = { pendingMode: "holding", cmdSeq: seq, sinceAt: now };
     state.armStartSeq = seq;
-    state.armNotice = "";
   } else if (enable && state.armStartSeq === null) {
     // Ticks 1-2 of arm.state === "resuming" already emit enable:true before resume rises on Tick 3
     // (CARBON-R31-3): latch armStartSeq and armFirstSeq on Tick 1 so lagging pre-command Idle frames
@@ -298,7 +289,6 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
     // drop, while preserving armFirstSeq and any Tick 1-2 armConfirmedAck across Tick 3 (OPUS-R44-1).
     state.armStartSeq = seq;
     state.armFirstSeq = seq;
-    state.armConfirmedAck = false;
   }
   const cmd = buildCommand(state.limits, {
     seq,
@@ -312,7 +302,7 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
     joints: state.sentJoints,
   });
   if (state.clearFault > 0) state.clearFault -= 1;
-  if (driver && cmd.enable) {
+  if (cmd.enable) {
     state.unconfirmedPowerRisk = true;
     state.unconfirmedPowerSeq = seq;
     state.powerSyncSeq = null;
@@ -324,7 +314,6 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   }
   state.lastCommand = cmd;
   state.readoutCommand = cmd;
-  if (expired) renderDriveReadout();
   return cmd;
 }
 
@@ -500,7 +489,6 @@ function connect() {
   });
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
-    const prevMode = state.telemetry?.mode;
     const prevConfirmedMode = state.lastConfirmedMode;
     const wasLocalDisarmPending = state.localDisarmPending;
     const hadDriverAck = state.sawDriverAck;
@@ -616,12 +604,7 @@ function connect() {
       syncAck !== null &&
       syncAck >= state.awaitingSync.syncSeq,
     );
-    if (
-      (mode === "active" || mode === "holding") &&
-      state.armFirstSeq !== null &&
-      ack !== null &&
-      ack >= state.armFirstSeq
-    ) {
+    if (state.armFirstSeq !== null && ack !== null && ack >= state.armFirstSeq) {
       state.armConfirmedAck = true;
     }
     const isPreArmFrame =
@@ -650,7 +633,6 @@ function connect() {
       !state.localDisarmPending &&
       !hadAwaitingSync,
     );
-    let resolvedCausalIdleOrHolding = false;
 
     // Fault e-stops the robot: sync local arm state to disarmed (keeping clearFault intact) so
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
@@ -686,8 +668,6 @@ function connect() {
             : mode === "active";
         if (confirmed) {
           state.armConfirm = null;
-          state.armUnconfirmed = false;
-          state.armNotice = "";
         } else if (mode === "idle" || mode === "holding") {
           arm.disarm();
           clearArmLatches();
@@ -696,15 +676,7 @@ function connect() {
           state.armNotice = mode === "holding"
             ? "Arm not confirmed: robot still Holding"
             : "Arm not confirmed: robot still Idle";
-          const resetResumeEdits = mode === "idle" && (
-            pendingMode === "holding" || (prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode))
-          );
-          if (resetResumeEdits) {
-            resetArmedJointEdits();
-          } else if (mode === "idle") {
-            resetInFlightArmedJointEdits();
-          }
-          resolvedCausalIdleOrHolding = true;
+          if (mode === "idle") resetInFlightArmedJointEdits();
         }
       }
     }
@@ -737,15 +709,8 @@ function connect() {
         state.armNotice = mode === "holding"
           ? "Arm not confirmed: robot still Holding"
           : "Arm not confirmed: robot still Idle";
-        if (mode === "idle") {
-          if (prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode)) {
-            resetArmedJointEdits();
-          } else {
-            resetInFlightArmedJointEdits();
-          }
-        }
+        if (mode === "idle") resetInFlightArmedJointEdits();
         state.lastConfirmedMode = mode;
-        resolvedCausalIdleOrHolding = true;
       } else {
         state.allowDisarmSend = false;
         state.armNotice = "Arm not confirmed: waiting for robot state";
@@ -772,12 +737,10 @@ function connect() {
         // limp drops, emits a rising resume edge if Teensy entered Holding on the wire, and pauses
         // cleanly under expireUnconfirmedArm() if downlink dies before causal confirmation.
         arm.adoptHolding();
-        clearArmLatches();
         state.allowDisarmSend = false;
-        state.armNotice = "";
       } else if (
         (arm.state === "arming" && arm.count < arm.low) ||
-        (arm.state === "on" && !state.lastCommand?.enable && !hadArmConfirm && prevMode === "idle")
+        (arm.state === "on" && !state.lastCommand?.enable)
       ) {
         arm.disarm();
         clearArmLatches();
@@ -795,14 +758,11 @@ function connect() {
             ? "Arm confirmed late (link stall): robot Holding; press Arm to resume or Disarm"
             : "Arm confirmed late (link stall): commands paused; press Arm to resume or Disarm";
         } else if (
-          !state.awaitingSync &&
-          (state.armNotice === "Arm not confirmed: robot still Idle" ||
-            (mode === "active" && state.armNotice === "Arm not confirmed: robot still Holding"))
+          state.armNotice === "Arm not confirmed: robot still Idle" ||
+          (mode === "active" && state.armNotice === "Arm not confirmed: robot still Holding")
         ) {
           state.armNotice = "";
         }
-      } else if (arm.state !== "off") {
-        state.armNotice = "";
       }
     }
 
@@ -817,7 +777,7 @@ function connect() {
     //    (CARBON-R37-2). Preserve idle -> fault and fault -> idle so intentional disarmed pre-arm
     //    edits survive per D32 (OPUS-R15-6). Never clear state.blocked blindly:
     //    syncJointsFromTelemetry() derives blocked[l] via checkLeg(l) (NEON-R15-2).
-    if (leftArmed && !resolvedCausalIdleOrHolding) {
+    if (leftArmed) {
       if (isDriver && mode === "idle" && !driverIdleSafe) {
         const pendingSeq = state.unconfirmedPowerSeq;
         clearArmLatches();
@@ -837,11 +797,9 @@ function connect() {
         if (!wasLocalDisarmPending) resetArmedJointEdits();
       }
     } else if (
-      !resolvedCausalIdleOrHolding &&
       prevConfirmedMode &&
       !DISARMED_MODES.has(prevConfirmedMode) &&
       DISARMED_MODES.has(mode) &&
-      !state.localDisarmPending &&
       !wasLocalDisarmPending
     ) {
       // Decouple armed joint-edit reset from isPreArmFrame (OPUS-R28-1, NEON-R28-3): a Teensy
@@ -856,10 +814,10 @@ function connect() {
     // 6. Single unified causal Idle power-risk clear (CARBON-R30-1, OPUS-R31-3, CARBON-R31-3,
     //    OPUS-R35-1, CARBON-R37-2, NEON-R43-2, OPUS-R43-1): Blocks 3, 5, and 6 share driverIdleSafe /
     //    viewerIdleSafe so allowDisarmSend, armNotice, and unconfirmedPowerRisk never diverge.
-    //    Under CARBON-R43-1 / OPUS-R44-1 (armConfirmedAck latched on Holding/Active ack >= armFirstSeq),
+    //    Under CARBON-R43-1 / OPUS-R44-1 (armConfirmedAck latched on ack >= armFirstSeq),
     //    driverIdleSafe already guarantees no unresolved pre-arm Idle clears power risk; causal driver Idle
-    //    mid-Disarm mirrors Fault at :672-674 by clearing power risk while keeping localDisarmPending active
-    //    until ack >= localDisarmSeq.
+    //    mid-Disarm mirrors the Fault handler above by clearing power risk while keeping localDisarmPending
+    //    active until ack >= localDisarmSeq.
     if (
       mode === "idle" &&
       !state.localDisarmPending &&
@@ -884,7 +842,7 @@ function connect() {
     }
     if (isDriver) {
       if (ack === null && syncAck === null) state.sawDriverAck = false;
-      else if (!isPreArmFrame && state.unconfirmedPowerSeq === null) state.sawDriverAck = true;
+      else if (state.unconfirmedPowerSeq === null) state.sawDriverAck = true;
     }
     expireUnconfirmedArm(state.telemetryAt);
     syncJointsFromTelemetry();
@@ -1272,10 +1230,7 @@ function disarmNow() {
   const needsSliderReset = Boolean(
     wasArmedOrUnknown ||
     arm.state !== "off" ||
-    state.armConfirm !== null ||
-    state.awaitingSync !== null ||
     state.armUnconfirmed ||
-    state.armStartSeq !== null ||
     state.unconfirmedPowerRisk,
   );
   // A non-driver viewer clicking Disarm while observing lagging Idle or Fault may be racing an
