@@ -672,7 +672,7 @@ SMALL_DRUM_BOSS_D = 12.0                                        # outboard dowel
 SMALL_DRUM_B_BOSS_D = SMALL_DRUM_BOSS_D                         # 12.0 mm outboard boss OD on joint B
 JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                    # carrier Joint A 693 printed stiffness gate floor (FL live 532.3 N/mm; m13)
 JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM = 400.0                    # carrier Joint B 693 printed stiffness gate floor (FL/FR live 423.6/422.8 N/mm; coupled to small-drum beam gate, m13)
-ABAD_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                       # hip ab/ad 693 printed stiffness gate floor (live h=2.0 479.2/497.8, h=1.5 475.9/458.6 N/mm; coupled to Drum A beam gate, NEON-R11-1 / OPUS-R11-2)
+ABAD_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                       # hip ab/ad 693 printed stiffness gate floor (live h=2.0 493.3/530.1, h=1.5 488.2/483.2 N/mm; coupled to Drum A beam gate, NEON-R11-1 / OPUS-R11-2 / NEON-R12-3)
 SMALL_DRUM_B_HUB_STEP_Z = SMALL_DRUM_HUB_LEN + 1.0              # z = 5.0 mm: above set-screw boss & M3 bolt heads
 SMALL_DRUM_B_HUB_UPPER_D = 16.0                                 # stepped upper hub OD on joint B (clears M3 heads & 20.5 mm flange)
 SMALL_DRUM_SET_SCREW_Z = SMALL_DRUM_HUB_LEN / 2                  # from the motor end

@@ -697,10 +697,10 @@ def small_drum_a_interlayer_metrics(
 ) -> dict[str, float]:
     """Explicit PET-CF notched interlayer tension audit of capstan_small_drum_a across working (164.8 N) and D50
     landing (345/32.3 N & 345/0 N slack-out) loads across Joint A (k=450.0 floor), Ab/Ad (k=450.0 floor; live
-    h=1.5/2.0 hip pads 458.6-497.8 N/mm), elastic motor bearings (k_r = 20,000 & series internal-shaft compliance),
-    and D56 clamped/pinned bounds (NEON-R6-3 / NEON-R11-1 / OPUS-R11-2).
+    h=1.5/2.0 hip pads 483.2-530.1 N/mm), elastic motor bearings (k_r = 20,000 & series internal-shaft compliance),
+    and D56 clamped/pinned bounds (NEON-R6-3 / NEON-R11-1 / OPUS-R11-2 / NEON-R12-3).
     Evaluates BOTH the un-sleeved PET-CF baseline (which fails at 13.18-23.90 MPa > 12 MPa across elast20k/D56/pinned,
-    with clamped ab/ad 11.63 MPa at the 450 N/mm floor / 11.79 MPa at live h=1.5 Right 458.6 N/mm) AND the live bonded
+    with clamped ab/ad 11.63 MPa at the 450 N/mm floor / 12.25 MPa at live h=1.5 Right 483.2 N/mm) AND the live bonded
     8x5 mm 304 SS sleeved capstan_small_drum_a (<= 4.01 MPa at E_petcf = 3500 MPa, <= 5.39 MPa at E_petcf = 5000 MPa; <= 12 MPa)."""
     z_mid = small_drum_core_mid(0.0)
     grooves = (z_mid - 2.0 * P.ROPE_GROOVE_PITCH, z_mid, z_mid + 2.0 * P.ROPE_GROOVE_PITCH)
