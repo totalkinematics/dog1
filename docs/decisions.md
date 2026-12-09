@@ -1617,14 +1617,20 @@ losing the link stops the commands, so the robot holds (D22).
      **Arm** disabled behind `awaitingSync`, and sends a side-effect-free
      `{"type": "sync", "seq": ...}` probe (retried every 250 ms while paused).
      **Arm** stays disabled across any lagging pre-command `Idle`/`Holding`/
-     `Active` frames until causal proof (`ack >= cmdSeq` or
-     `sync_ack >= awaitingSync.syncSeq`, or `Active`/`Holding` after an aborted
-     zero-command `Idle` prelude) resolves either (a) late armed confirmation
-     (clearing `awaitingSync`, keeping commands paused with `"Arm confirmed late
-     (link stall): ..."` and letting **Arm** resume without `enable: false`), or
-     (b) confirmed `Idle`/`Holding` (clearing `awaitingSync`, setting `"Arm not
-     confirmed: robot still Idle"` or `"robot still Holding"`, and re-enabling
-     **Arm**).
+     `Active` frames (with `awaitingSync` exclusively owning resolution so
+     `leftArmed` never preempts causal `Idle` resolution and non-causal frames
+     never overwrite `lastConfirmedMode`, `NEON-R35-1`, `CARBON-R35-1`) until
+     causal proof (`ack >= cmdSeq` or `sync_ack >= awaitingSync.syncSeq`, or
+     `Active`/`Holding` after an aborted zero-command `Idle` prelude / `Idle`
+     reconnect with `requireSync: false`) resolves either (a) late armed
+     confirmation (clearing `awaitingSync` and `armStartSeq` — plus
+     `unconfirmedPowerSeq` once `sync_ack`- or `ack`-proven — so subsequent
+     `Idle` frames with `ack < old armStartSeq` still transition cleanly via
+     `leftArmed`, keeping commands paused with `"Arm confirmed late (link stall):
+     ..."` and letting **Arm** resume without `enable: false`, `CARBON-R35-2`),
+     or (b) confirmed `Idle`/`Holding` (clearing `awaitingSync` and, on `Idle`,
+     clearing `unconfirmedPowerRisk`, setting `"Arm not confirmed: robot still
+     Idle"` or `"robot still Holding"`, and re-enabling **Arm**, `NEON-R35-1`).
   Structurally, `currentCommand()` never emits an automatic background
   `enable: false` keepalive while `arm.state === "off"` and live telemetry
   reports `Active` or `Holding` unless the operator explicitly pressed
@@ -1654,21 +1660,34 @@ losing the link stops the commands, so the robot holds (D22).
   contradictory `robot still Idle/Holding` notices on powered telemetry,
   `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`), tracks `unconfirmedPowerRisk` once
   `enable: true` leaves onto the wire (or `Active`/`Holding` telemetry arrives)
-  until strict causal `Idle`/`Fault` confirmation — preserving `priorLinkPowerRisk`
-  across `connect()` clicks (`"reconnecting: ... (may still be powered)"`) until
-  fresh `Idle`/`Fault` telemetry arrives on the new link (`OPUS-R31-1`) — arming
-  a side-effect-free causal `sync` barrier on driver `hello` and latching
-  `demotedUnconfirmed` on viewer `hello` whenever `priorLinkPowerRisk` carries an
-  unconfirmed Arm from `Idle` (`label === null`) so lagging pre-Arm
-  `Idle(ack: null)` frames (including first telemetry with `prevMode === undefined`)
-  never clear power warnings, unlock **Arm**, or emit uncommanded `enable: false`
-  limp drops (`NEON-R32-1`), requiring
-  an armed-to-`Idle` transition, post-takeover / post-`driver_epoch` causal
-  `ack`/`sync_ack` (never same-epoch pre-Arm acks or stale `sync_ack` while the
-  prior socket is still `Bridge.driver`, `NEON-R33-1`, `OPUS-R33-1`), or `Fault`
-  for demoted/reconnected viewers rather than a wall-clock debounce (`NEON-R31-3`,
-  `NEON-R32-1`), and guarding
-  `leftArmed` clears on `ack >= unconfirmedPowerSeq` (`CARBON-R31-3`) — so
+  and `unconfirmedPowerSeq` until driver telemetry causally proves
+  `ack >= unconfirmedPowerSeq` (or `sync_ack >= awaitingSync.syncSeq`, so
+  `unconfirmedPowerSeq !== null` always reflects an unacked `enable: true`
+  still in flight across serial ack resets), clearing `unconfirmedPowerRisk`
+  only on strict causal `Idle`/`Fault` confirmation — preserving `priorLinkPowerRisk`
+  (`{ label, driverEpoch, unconfirmedArm }`) across `connect()` clicks
+  (`"reconnecting: ... (may still be powered)"`) until fresh causal `Idle`/`Fault`
+  telemetry arrives on the new link (`OPUS-R31-1`, `CARBON-R35-1`) — arming
+  a side-effect-free causal `sync` barrier on driver `hello` (with
+  `requireSync: label !== null` so buffered pre-stop `Holding`/`Active` frames
+  followed by lagging `Idle(ack: null)` cannot prematurely clear the barrier
+  before `sync_ack >= syncSeq`) and latching `demotedUnconfirmed` on viewer
+  `hello` whenever `priorLinkPowerRisk.unconfirmedArm` is true (whether the
+  in-flight unconfirmed `enable: true` / Arm / Resume originated from `Idle`,
+  `Holding`, or `Active`, never conflating `unconfirmedArm` with
+  `label === null`) so lagging pre-Arm `Idle(ack: null)` or same-epoch
+  `[Holding/Active, Idle]` frames (including first telemetry with
+  `prevMode === undefined`) never clear power warnings, unlock **Arm**, or emit
+  uncommanded `enable: false` limp drops (`NEON-R32-1`, `CARBON-R35-1`),
+  requiring a post-epoch armed-to-`Idle` transition, post-takeover /
+  post-`driver_epoch` causal `ack`/`sync_ack` (never same-epoch pre-Arm acks or
+  stale `sync_ack` while the prior socket is still `Bridge.driver`, `NEON-R33-1`,
+  `OPUS-R33-1`), or `Fault` for demoted/reconnected viewers rather than a
+  wall-clock debounce (`NEON-R31-3`, `NEON-R32-1`), and routing both `leftArmed`
+  and general `Idle` through one unified power-risk clear predicate
+  (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`, and
+  `isRebootIdleFromArmed || resumingIdleCausal || ack >= unconfirmedPowerSeq`
+  for drivers, `CARBON-R31-3`) — so
   WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
   Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
   only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
