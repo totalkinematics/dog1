@@ -5651,10 +5651,12 @@ test("R33 (NEON-R32-2): viewer Disarm on lagging Idle latches localDisarmPending
     const dSeqF = sentControl[1].seq;
     assert.equal(window.dog1.state.localDisarmPending, true);
     // Un-acked Fault does not clear prematurely; causal Fault(ack: dSeqF) clears immediately.
+    // NEON-R39-1: #clear-fault stays disabled while localDisarmPending is active so no premature
+    // clear_fault: true is emitted before Disarm is causally confirmed.
     nowMs += 20;
     sendTelemetry(wsF, "fault", { ack: null });
     assert.equal(window.dog1.state.localDisarmPending, true);
-    assert.equal(el("clear-fault").disabled, false);
+    assert.equal(el("clear-fault").disabled, true);
     nowMs += 20;
     sendTelemetry(wsF, "fault", { ack: dSeqF });
     assert.equal(window.dog1.state.localDisarmPending, false);
@@ -6764,6 +6766,11 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
       assert.equal(el("arm").disabled, true, `${ctx}: #arm enabled in unsafe state`);
     }
 
+    // Invariant 1b (NEON-R39-1): #clear-fault must NEVER be enabled while localDisarmPending is active.
+    if (s.localDisarmPending) {
+      assert.equal(el("clear-fault").disabled, true, `${ctx}: #clear-fault enabled during localDisarmPending`);
+    }
+
     // Invariant 2: A non-driver without localDisarmPending must NEVER have allowDisarmSend === true.
     if (!isDriver && !s.localDisarmPending) {
       assert.equal(s.allowDisarmSend, false, `${ctx}: viewer allowDisarmSend === true without localDisarmPending`);
@@ -6828,13 +6835,28 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
       );
     }
 
-    // Invariant 9 (OPUS-R37-2 structural proof): armConfirm !== null => arm.state !== "off"
-    // and awaitingSync !== null => armUnconfirmed === true across every reachable state.
+    // Invariant 9 (OPUS-R37-2, OPUS-R39-1): armConfirm !== null => arm.state !== "off"
+    // and awaitingSync !== null => armUnconfirmed === true across every explored abstract state
+    // under Part A's 21-action causal/reconnect/demotion model and Part B's 6,000-step fuzzer.
     if (s.armConfirm !== null) {
       assert.notEqual(window.dog1.arm.state, "off", `${ctx}: armConfirm active with arm.state==='off'`);
     }
     if (s.awaitingSync !== null) {
       assert.equal(s.armUnconfirmed, true, `${ctx}: awaitingSync active with armUnconfirmed===false`);
+    }
+
+    // Invariant 10 (OPUS-R39-1): Oracle Disarm latch and sequence must stay aligned with main.js.
+    if (env) {
+      assert.equal(
+        s.localDisarmPending,
+        env.localDisarmPending,
+        `${ctx}: localDisarmPending diverged (app=${s.localDisarmPending}, oracle=${env.localDisarmPending})`,
+      );
+      assert.equal(
+        s.localDisarmSeq,
+        env.localDisarmSeq,
+        `${ctx}: localDisarmSeq diverged (app=${s.localDisarmSeq}, oracle=${env.localDisarmSeq})`,
+      );
     }
   }
 
@@ -7101,7 +7123,10 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
         }
         break;
       case "lagHoldingNull":
-        if (env.ws.readyState === FakeWS.OPEN) {
+        // FIFO Bridge/Teensy guarantee: once a driver session has received a valid ack or sync_ack,
+        // ack:null && sync_ack:null can only come from a Teensy reboot, which always boots into Idle,
+        // never Holding. Pre-ack Holding(ack:null) remains reachable before first ack and on viewers.
+        if (env.ws.readyState === FakeWS.OPEN && !(env.isDriver && (env.maxWireAck !== null || env.wireSyncAck !== null))) {
           nowMs += 20;
           emitTel(env, "holding", { ack: null, sync_ack: null });
           if (beforeAwaiting?.requireSync) {
@@ -7158,6 +7183,9 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
           env.isDriver = false;
           env.wirePrevEnable = false;
           env.wirePrevResume = false;
+          env.ownUnackedEnableSeq = null;
+          env.ownArmEdgeSeq = null;
+          env.prevArmedConfirmed = false;
           env.localDisarmPending = false;
           env.localDisarmSeq = null;
           env.sawDriverAck = false;
@@ -7220,13 +7248,27 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
         break;
       case "disarm":
         if (env.ws.readyState === FakeWS.OPEN) {
+          const wasPending = env.localDisarmPending && env.isDriver;
+          const prevDisarmSeq = env.localDisarmSeq;
+          // OPUS-R39-1: mirror main.js:1242-1260 (wire/oracle preconditions plus conservative
+          // app-side disarm latches) and preserve the first Disarm seq on repeat presses (main.js:1273).
           const needsCausal =
             !env.isDriver ||
+            wasPending ||
             env.ownEnableUnresolved ||
             env.prevTelMode === null ||
             env.prevTelMode === "active" ||
-            env.prevTelMode === "holding";
-          if (needsCausal) env.localDisarmPending = true;
+            env.prevTelMode === "holding" ||
+            window.dog1.arm.state !== "off" ||
+            s.armConfirm !== null ||
+            s.awaitingSync !== null ||
+            s.armUnconfirmed ||
+            s.armStartSeq !== null ||
+            s.unconfirmedPowerRisk;
+          if (needsCausal) {
+            env.localDisarmPending = true;
+            env.localDisarmSeq = wasPending ? prevDisarmSeq : null;
+          }
         }
         el("disarm").click();
         break;
@@ -7291,6 +7333,9 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
           env.isDriver = false;
           env.wirePrevEnable = false;
           env.wirePrevResume = false;
+          env.ownUnackedEnableSeq = null;
+          env.ownArmEdgeSeq = null;
+          env.prevArmedConfirmed = false;
           env.sawDriverAck = false;
           env.localDisarmPending = false;
           env.localDisarmSeq = null;
@@ -7306,16 +7351,38 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
     checkUniversalInvariants(`BFS(${label})`, newCmds, prev, action === "disarm", env);
   }
 
+  function relSeq(seq, ref) {
+    if (seq === null) return "null";
+    if (ref === null) return "unacked";
+    return ref < seq ? "lt" : "ge";
+  }
+  function relEpoch(ep, cur) {
+    if (ep === null) return "null";
+    if (cur === null) return "set";
+    return ep < cur ? "lt" : (ep === cur ? "eq" : "gt");
+  }
+
   function abstractKey(env = null) {
     const s = window.dog1.state;
+    const telAck = s.telemetry?.ack ?? null;
+    const curEpoch = env ? env.epoch : (s.hello?.driver_epoch ?? null);
+    const preAckUpper = s.armStartSeq !== null && s.armStartSeq > 1
+      ? s.armStartSeq - 1
+      : (s.unconfirmedPowerSeq !== null && s.unconfirmedPowerSeq > 1 ? s.unconfirmedPowerSeq - 1 : 1);
     const ackRel = s.unconfirmedPowerSeq === null
-      ? "none"
-      : ((s.telemetry?.ack ?? null) === null ? "unacked" : (s.telemetry.ack < s.unconfirmedPowerSeq ? "lt" : "ge"));
-    return [
+      ? "null"
+      : `${relSeq(s.unconfirmedPowerSeq, telAck)}:${s.unconfirmedPowerSeq <= preAckUpper ? "lePre" : "gtPre"}`;
+    const armPhase = window.dog1.arm.state === "arming"
+      ? (window.dog1.arm.count < window.dog1.arm.low ? "arming:lt" : "arming:eq")
+      : (window.dog1.arm.state === "resuming" ? `resuming:${window.dog1.arm.count}` : window.dog1.arm.state);
+    const disarmSeqRel = s.localDisarmSeq === null
+      ? "null"
+      : `${relSeq(s.localDisarmSeq, telAck)}:${s.localDisarmSeq <= preAckUpper ? "lePre" : "gtPre"}`;
+    const parts = [
       Boolean(s.link?.connected) ? 1 : 0,
       Boolean(s.link?.driver) ? 1 : 0,
       s.gait === "joint" ? 1 : 0,
-      window.dog1.arm.state,
+      armPhase,
       s.telemetry?.mode ?? "null",
       s.lastConfirmedMode ?? "null",
       s.armConfirm ? s.armConfirm.pendingMode : "none",
@@ -7323,21 +7390,72 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
       s.armUnconfirmed ? 1 : 0,
       s.unconfirmedPowerRisk ? 1 : 0,
       ackRel,
+      relEpoch(s.unconfirmedPowerEpoch, curEpoch),
       s.demotedUnconfirmed ? 1 : 0,
-      s.priorLinkPowerRisk ? `${s.priorLinkPowerRisk.label ?? "null"}:${s.priorLinkPowerRisk.unconfirmedArm ? 1 : 0}` : "none",
+      s.priorLinkPowerRisk
+        ? `${s.priorLinkPowerRisk.label ?? "null"}:${s.priorLinkPowerRisk.unconfirmedArm ? 1 : 0}:${relEpoch(s.priorLinkPowerRisk.driverEpoch ?? null, curEpoch)}`
+        : "none",
       s.localDisarmPending ? 1 : 0,
-      s.armStartSeq !== null ? 1 : 0,
+      disarmSeqRel,
+      s.allowDisarmSend ? 1 : 0,
+      s.armStartSeq !== null ? `${relSeq(s.armStartSeq, telAck)}:${s.armStartSeq > 1 ? "gt1" : "1"}` : "null",
+      s.armConfirmedAck ? 1 : 0,
       s.sawDriverAck ? 1 : 0,
-      env ? (env.ownEnableUnresolved ? 1 : 0) : 0,
-      env ? (env.syncAfterEnable !== null ? 1 : 0) : 0,
-    ].join("|");
+      s.clearFault > 0 ? 1 : 0,
+      Boolean(s.lastCommand?.enable) ? 1 : 0,
+      Boolean(s.lastCommand?.resume) ? 1 : 0,
+      s.cmdSeq > 0 ? 1 : 0,
+      s.syncSeq > 0 ? 1 : 0,
+      telAck !== null ? 1 : 0,
+      (s.telemetry?.sync_ack ?? null) !== null ? 1 : 0,
+      (Boolean(s.link?.connected && s.link?.driver) && s.telemetry !== null && nowMs - s.telemetryAt < 500) ? 1 : 0,
+      relEpoch(s.telemetry?.driver_epoch ?? null, curEpoch),
+    ];
+    if (env) {
+      const envDisarmRel = env.localDisarmSeq === null
+        ? "null"
+        : `${relSeq(env.localDisarmSeq, env.wireAck)}:${env.localDisarmSeq <= preAckUpper ? "lePre" : "gtPre"}:${env.localDisarmSeq === s.localDisarmSeq ? "same" : "diff"}`;
+      const envArmEdgeRel = env.ownArmEdgeSeq === null
+        ? "null"
+        : `${relSeq(env.ownArmEdgeSeq, env.wireAck)}:${env.ownArmEdgeSeq <= preAckUpper ? "lePre" : "gtPre"}:${env.ownUnackedEnableSeq !== null && env.ownArmEdgeSeq < env.ownUnackedEnableSeq ? "ltUnacked" : "eqUnacked"}`;
+      parts.push(
+        env.ownEnableUnresolved ? 1 : 0,
+        relEpoch(env.ownEnableEpoch, env.epoch),
+        relSeq(env.syncAfterEnable, env.wireSyncAck),
+        env.localDisarmPending ? 1 : 0,
+        envDisarmRel,
+        env.prevArmedConfirmed ? 1 : 0,
+        env.sawDriverAck ? 1 : 0,
+        env.prevTelMode ?? "null",
+        env.wirePrevEnable ? 1 : 0,
+        env.wirePrevResume ? 1 : 0,
+        env.maxWireAck !== null ? 1 : 0,
+        relSeq(env.ownUnackedEnableSeq, env.wireAck),
+        envArmEdgeRel,
+      );
+    }
+    return parts.join("|");
+  }
+
+  // OPUS-R39-1 explicit regression trace: arm -> disarm -> lagHoldingNull -> disarm ->
+  // lagIdlePreAck -> arm -> tick3 -> fault must stay aligned between app and oracle with zero false failures.
+  {
+    const trace = ["arm", "disarm", "lagHoldingNull", "disarm", "lagIdlePreAck", "arm", "tick3", "fault"];
+    const traceEnv = createSession(1990000);
+    for (let i = 0; i < trace.length; i += 1) {
+      applyAction(traceEnv, trace[i], trace.slice(0, i).join("->"));
+    }
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(traceEnv.localDisarmPending, false);
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    assert.equal(traceEnv.ownEnableUnresolved, false);
   }
 
   const visited = new Set();
   const queue = [[]];
   let bfsTransitions = 0;
   let bfsBase = 2000000;
-  const MAX_STATES = 4000;
+  const MAX_STATES = 30000;
   const MAX_DEPTH = 99;
 
   // Seed initial state.
@@ -7514,10 +7632,10 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
   const vVisited = new Set();
   const vQueue = [[]];
   let vBase = 6500000;
-  const V_MAX_STATES = 1000;
-  const viewerKey = () => `${abstractKey()}|hd:${window.dog1.state.hello?.has_driver === false ? 0 : 1}`;
-  createViewerSession(vBase);
-  vVisited.add(viewerKey());
+  const V_MAX_STATES = 2000;
+  const viewerKey = (env) => `${abstractKey()}|hd:${window.dog1.state.hello?.has_driver === false ? 0 : 1}|cd:${env.claimedDriver ? 1 : 0}`;
+  const initViewerEnv = createViewerSession(vBase);
+  vVisited.add(viewerKey(initViewerEnv));
   while (vQueue.length > 0 && vVisited.size < V_MAX_STATES) {
     const path = vQueue.shift();
     if (path.length >= 99) continue;
@@ -7526,7 +7644,7 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
       const env = createViewerSession(vBase);
       for (const step of path) applyViewerAction(env, step, path.join("->"));
       applyViewerAction(env, action, path.join("->"));
-      const key = viewerKey();
+      const key = viewerKey(env);
       if (!vVisited.has(key)) {
         vVisited.add(key);
         vQueue.push([...path, action]);
@@ -7537,7 +7655,7 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
   assert.equal(vQueue.length, 0, `ViewerBFS truncated at ${vVisited.size} states with ${vQueue.length} queued`);
   assert.ok(vVisited.size >= 25, `ViewerBFS explored too few distinct states: ${vVisited.size}`);
 
-  // ---- Part D: 100% Exhaustive Joint-Slider BFS (NEON-R37-2, CARBON-R37-1, CARBON-R37-4, NEON-R38-2) ----
+  // ---- Part D: Bounded-Closure Joint-Slider BFS over 15 modeled slider/arm/link actions (NEON-R37-2, CARBON-R37-1, CARBON-R37-4, NEON-R38-2, OPUS-R39-1) ----
   const SLIDER_ACTIONS = [
     "editFL",
     "enterJoint",
@@ -7707,7 +7825,7 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
         }
         break;
     }
-    // Universal slider invariants at EVERY reachable state:
+    // Slider invariants checked at every explored abstract state under Part D's 15 modeled actions:
     // (S1) armedLegEdited[l] === true always implies legEdited[l] === true.
     for (let l = 0; l < 4; l += 1) {
       if (s.armedLegEdited[l]) {
@@ -7750,29 +7868,51 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
   const sQueue = [[]];
   let sTransitions = 0;
   let sBase = 8000000;
-  const S_MAX_STATES = 5000;
+  const S_MAX_STATES = 15000;
   const S_MAX_DEPTH = 99;
-  const sliderKey = () => {
+  const sliderKey = (env) => {
     const s = window.dog1.state;
+    const telAck = s.telemetry?.ack ?? null;
+    const armPhase = window.dog1.arm.state === "arming"
+      ? (window.dog1.arm.count < window.dog1.arm.low ? "arming:lt" : "arming:eq")
+      : (window.dog1.arm.state === "resuming" ? `resuming:${window.dog1.arm.count}` : window.dog1.arm.state);
     return [
       Boolean(s.link?.connected) ? 1 : 0,
       Boolean(s.link?.driver) ? 1 : 0,
       s.gait === "joint" ? 1 : 0,
-      window.dog1.arm.state,
+      armPhase,
       s.telemetry?.mode ?? "null",
       s.lastConfirmedMode ?? "null",
-      s.armConfirm ? 1 : 0,
-      s.awaitingSync ? 1 : 0,
+      s.armConfirm ? s.armConfirm.pendingMode : "none",
+      s.awaitingSync ? `${s.awaitingSync.pendingMode}:${s.awaitingSync.requireSync ? 1 : 0}:${s.awaitingSync.cmdSeq !== null ? 1 : 0}` : "none",
       s.armUnconfirmed ? 1 : 0,
+      s.unconfirmedPowerRisk ? 1 : 0,
+      relSeq(s.unconfirmedPowerSeq, telAck),
+      relEpoch(s.unconfirmedPowerEpoch, env.epoch),
+      s.demotedUnconfirmed ? 1 : 0,
+      s.priorLinkPowerRisk
+        ? `${s.priorLinkPowerRisk.label ?? "null"}:${s.priorLinkPowerRisk.unconfirmedArm ? 1 : 0}:${relEpoch(s.priorLinkPowerRisk.driverEpoch ?? null, env.epoch)}`
+        : "none",
       s.localDisarmPending ? 1 : 0,
+      relSeq(s.localDisarmSeq, telAck),
+      s.allowDisarmSend ? 1 : 0,
       s.armStartSeq !== null ? 1 : 0,
+      s.armConfirmedAck ? 1 : 0,
       s.sawDriverAck ? 1 : 0,
+      Boolean(s.lastCommand?.enable) ? 1 : 0,
+      telAck !== null ? 1 : 0,
+      (s.telemetry?.sync_ack ?? null) !== null ? 1 : 0,
+      ((Boolean(s.link?.connected && s.link?.driver) || s.gait !== "joint") && s.telemetry !== null && nowMs - s.telemetryAt < 500) ? 1 : 0,
+      s.cmdSeq > 0 ? 1 : 0,
+      s.syncSeq > 0 ? 1 : 0,
+      s.armNotice,
+      el("j1").value,
       s.legEdited[0] ? 1 : 0,
       s.armedLegEdited[0] ? 1 : 0,
     ].join("|");
   };
-  createSliderSession(sBase);
-  sVisited.add(sliderKey());
+  const initSliderEnv = createSliderSession(sBase);
+  sVisited.add(sliderKey(initSliderEnv));
   while (sQueue.length > 0 && sVisited.size < S_MAX_STATES) {
     const path = sQueue.shift();
     if (path.length >= S_MAX_DEPTH) continue;
@@ -7782,7 +7922,7 @@ test("R36 (Property / BFS): deterministic BFS and seeded adversarial fuzzer veri
       for (const step of path) applySliderAction(env, step, path.join("->"));
       applySliderAction(env, action, path.join("->"));
       sTransitions += 1;
-      const key = sliderKey();
+      const key = sliderKey(env);
       if (!sVisited.has(key)) {
         sVisited.add(key);
         sQueue.push([...path, action]);
@@ -9692,5 +9832,281 @@ test("R39 (NEON-R38-3 / CARBON-R38-3 / OPUS-R38-2): Block 1 causal non-confirmat
     assert.equal(sentControl[0].clear_fault, true);
     assert.equal(sentControl[0].vx, 0, `OPUS-R38-2: Clear fault tick kept stale vx=${sentControl[0].vx}`);
     assert.doesNotMatch(el("drive-readout").textContent, /vx [1-9]/);
+  }
+});
+
+test("R40 (NEON-R39-1): canClearFault() stays disabled during localDisarmPending on unconfirmed Fault frames and unlocks on causal Disarm ack", () => {
+  const allZero = new Array(12).fill(0);
+
+  // (1) Pre-takeover viewer Disarm + buffered Fault(ack: null) after hello(driver: true):
+  //     #clear-fault MUST stay disabled and clicking it MUST emit zero clear_fault: true frames
+  //     until causal Fault(ack >= localDisarmSeq) confirms Disarm.
+  {
+    resetPageState();
+    nowMs = 9900000;
+    sentControl.length = 0;
+    el("connect").click();
+    const ws = latestControlWS();
+    ws.readyState = FakeWS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, driver_epoch: 1, demoted: false, source: "sim" }),
+    }));
+    sendTelemetry(ws, "active", { joints: allZero, ack: 5, driver_epoch: 1 });
+
+    // Viewer clicks Disarm to take over; server grants driver seat and app sends sequenced Disarm.
+    el("disarm").click();
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, demoted: false, source: "sim" }),
+    }));
+    const disarmSeq = window.dog1.state.localDisarmSeq;
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(typeof disarmSeq, "number");
+
+    // Buffered pre-takeover Fault(ack: null) arrives before Teensy acks disarmSeq.
+    nowMs += 20;
+    sendTelemetry(ws, "fault", { joints: allZero, ack: null, driver_epoch: 2 });
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(el("arm").disabled, true);
+    assert.equal(el("clear-fault").disabled, true,
+      "NEON-R39-1: #clear-fault enabled on unconfirmed pre-takeover Fault(ack:null) during localDisarmPending");
+    assert.match(el("drive-readout").textContent, /Disarm not confirmed: waiting for robot state/);
+
+    // Clicking #clear-fault while localDisarmPending MUST NOT latch clearFault or emit clear_fault: true.
+    sentControl.length = 0;
+    el("clear-fault").dispatchEvent(new Event("click"));
+    assert.equal(window.dog1.state.clearFault, 0);
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl.filter((c) => c.clear_fault === true).length, 0,
+      "NEON-R39-1: clicking #clear-fault during localDisarmPending emitted clear_fault: true");
+
+    // Causal Fault(ack >= disarmSeq) confirms Disarm and unlocks #clear-fault cleanly.
+    nowMs += 20;
+    sendTelemetry(ws, "fault", { joints: allZero, ack: disarmSeq, driver_epoch: 2 });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(el("clear-fault").disabled, false);
+    assert.doesNotMatch(el("drive-readout").textContent, /Disarm not confirmed/);
+    sentControl.length = 0;
+    el("clear-fault").click();
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl.length, 1);
+    assert.equal(sentControl[0].clear_fault, true);
+  }
+
+  // (2) Active driver Disarm + pre-Disarm Fault(ack < localDisarmSeq):
+  //     #clear-fault MUST stay disabled until Fault(ack >= localDisarmSeq) confirms Disarm.
+  {
+    resetPageState();
+    nowMs = 9920000;
+    sentControl.length = 0;
+    el("connect").click();
+    const ws = latestControlWS();
+    ws.readyState = FakeWS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 1, demoted: false, source: "sim" }),
+    }));
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    tickCommands(3);
+    const activeAck = lastSentSeq();
+    sendTelemetry(ws, "active", { joints: allZero, ack: activeAck, driver_epoch: 1 });
+
+    // Driver clicks Disarm -> localDisarmSeq > activeAck.
+    el("disarm").click();
+    const disarmSeq = window.dog1.state.localDisarmSeq;
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.ok(disarmSeq > activeAck);
+
+    // Pre-Disarm Fault(ack === activeAck < disarmSeq) must keep #clear-fault disabled and emit zero clear_fault.
+    nowMs += 20;
+    sendTelemetry(ws, "fault", { joints: allZero, ack: activeAck, driver_epoch: 1 });
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(el("clear-fault").disabled, true,
+      "NEON-R39-1: #clear-fault enabled on pre-Disarm Fault(ack < localDisarmSeq)");
+    sentControl.length = 0;
+    el("clear-fault").dispatchEvent(new Event("click"));
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl.filter((c) => c.clear_fault === true).length, 0);
+
+    // Causal Fault(ack === disarmSeq) unlocks #clear-fault.
+    nowMs += 20;
+    sendTelemetry(ws, "fault", { joints: allZero, ack: disarmSeq, driver_epoch: 1 });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(el("clear-fault").disabled, false);
+    sentControl.length = 0;
+    el("clear-fault").click();
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl[0].clear_fault, true);
+  }
+});
+
+test("R40 (NEON-R39-2): Block 2 awaitingSync resolution, Block 4 prelude abort, and Block 5 leftArmed else all drop held drive keys", () => {
+  const allZero = new Array(12).fill(0);
+
+  function connectAsDriver() {
+    sentControl.length = 0;
+    sentSync.length = 0;
+    el("connect").click();
+    const ws = latestControlWS();
+    ws.readyState = FakeWS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 1, demoted: false, source: "sim" }),
+    }));
+    return ws;
+  }
+
+  // (1) Block 5 leftArmed else — REPRO 2A: Teensy brownout Active(trot + W) -> Idle(ack: null)
+  //     MUST call dropDrive() so post-brownout Idle ticks emit vx === 0, readout is clean, and #arm works.
+  {
+    resetPageState();
+    nowMs = 9940000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq(), driver_epoch: 1 });
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    window.dog1.state.keys.add("w");
+    nowMs += 50;
+    tickCommands(1);
+    assert.ok(window.dog1.state.lastCommand.vx > 0);
+    // Ack the steady-state command so sawDriverAck === true and brownout Idle(ack: null) hits Block 5 else.
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq(), driver_epoch: 1 });
+
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.keys.size, 0, "NEON-R39-2 (Block 5 brownout): held W survived Active -> Idle");
+    assert.equal(window.dog1.state.readoutCommand, null);
+    assert.equal(el("drive-readout").textContent, "disarmed");
+
+    sentControl.length = 0;
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl.length, 1);
+    assert.equal(sentControl[0].vx, 0, `NEON-R39-2 (Block 5 brownout): post-brownout Idle emitted vx=${sentControl[0].vx}`);
+    assert.doesNotMatch(el("drive-readout").textContent, /vx [1-9]/);
+
+    el("gait").value = "stand";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "arming", "NEON-R39-2 (Block 5 brownout): latched key blocked #arm");
+  }
+
+  // (2) Block 5 leftArmed else — REPRO 2B: Holding(trot) -> resuming Tick 1 + W -> causal Idle(ack: tick1Seq)
+  //     MUST call dropDrive() so Idle ticks emit vx === 0 and subsequent #arm is unblocked.
+  {
+    resetPageState();
+    nowMs = 9960000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "holding", { joints: allZero, ack: lastSentSeq(), driver_epoch: 1 });
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming");
+    nowMs += 50;
+    tickCommands(1);  // Tick 1 of resuming (armConfirm still null, armStartSeq = tick1Seq)
+    const tick1Seq = lastSentSeq();
+    window.dog1.state.keys.add("w");
+
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: tick1Seq, driver_epoch: 1 });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.keys.size, 0, "NEON-R39-2 (Block 5 resuming Tick 1): held W survived causal Holding -> Idle");
+    assert.equal(el("drive-readout").textContent, "disarmed — Arm not confirmed: robot still Idle");
+
+    sentControl.length = 0;
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl[0].vx, 0, `NEON-R39-2 (Block 5 resuming Tick 1): Idle emitted vx=${sentControl[0].vx}`);
+    assert.doesNotMatch(el("drive-readout").textContent, /vx [1-9]/);
+
+    el("gait").value = "stand";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "arming", "NEON-R39-2 (Block 5 resuming Tick 1): latched key blocked #arm");
+  }
+
+  // (3) Block 4 prelude abort — REPRO 2C: Idle -> arming Tick 1 + W -> late Active(ack: null)
+  //     MUST call dropDrive() so held W does not block #arm when resuming from armUnconfirmed pause.
+  {
+    resetPageState();
+    nowMs = 9980000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "arming");
+    nowMs += 50;
+    tickCommands(1);  // arm.count < arm.low -> Block 4 prelude abort on unexpected Active
+    window.dog1.state.keys.add("w");
+
+    nowMs += 20;
+    sendTelemetry(ws, "active", { joints: allZero, ack: null, driver_epoch: 1 });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.armUnconfirmed, true);
+    assert.equal(window.dog1.state.keys.size, 0, "NEON-R39-2 (Block 4 prelude abort): held W survived late Active pause");
+    assert.equal(window.dog1.state.readoutCommand, null);
+    assert.match(el("drive-readout").textContent, /Arm confirmed late \(link stall\): commands paused/);
+
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming", "NEON-R39-2 (Block 4 prelude abort): latched key blocked #arm resume");
+  }
+
+  // (4) Block 2 awaitingSync causal resolution — REPRO 2D:
+  //     (a) causal Idle resolution with W held during awaitingSync -> vx === 0, clean readout, #arm unblocked.
+  //     (b) late-arm Active resolution with W held during awaitingSync -> keys cleared, #arm resume unblocked.
+  for (const [idx, resolvedMode] of ["idle", "active"].entries()) {
+    resetPageState();
+    nowMs = 10000000 + idx * 20000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("gait").value = "trot";
+    el("gait").dispatchEvent(new Event("change"));
+    el("arm").click();
+    tickCommands(3);
+    const armSeq = lastSentSeq();
+    // Expire armConfirm -> enters awaitingSync.
+    nowMs += LIMITS.arm_confirm_ms + 50;
+    tickCommands(1);
+    assert.notEqual(window.dog1.state.awaitingSync, null);
+
+    // Operator presses W while paused in awaitingSync.
+    window.dog1.state.keys.add("w");
+
+    nowMs += 20;
+    sendTelemetry(ws, resolvedMode, { joints: allZero, ack: armSeq, driver_epoch: 1 });
+    assert.equal(window.dog1.state.awaitingSync, null);
+    assert.equal(window.dog1.state.keys.size, 0,
+      `NEON-R39-2 (Block 2 ${resolvedMode}): held W survived awaitingSync causal resolution`);
+    assert.equal(window.dog1.state.readoutCommand, null);
+
+    if (resolvedMode === "idle") {
+      assert.equal(el("drive-readout").textContent, "disarmed — Arm not confirmed: robot still Idle");
+      sentControl.length = 0;
+      nowMs += 50;
+      tickCommands(1);
+      assert.equal(sentControl[0].vx, 0, `NEON-R39-2 (Block 2 idle): post-resolution Idle emitted vx=${sentControl[0].vx}`);
+      assert.doesNotMatch(el("drive-readout").textContent, /vx [1-9]/);
+      el("gait").value = "stand";
+      el("gait").dispatchEvent(new Event("change"));
+      el("arm").click();
+      assert.equal(window.dog1.arm.state, "arming", "NEON-R39-2 (Block 2 idle): latched key blocked #arm");
+    } else {
+      assert.match(el("drive-readout").textContent, /Arm confirmed late \(link stall\): commands paused/);
+      el("arm").click();
+      assert.equal(window.dog1.arm.state, "resuming", "NEON-R39-2 (Block 2 active): latched key blocked #arm resume");
+    }
   }
 });

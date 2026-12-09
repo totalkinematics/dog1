@@ -1718,12 +1718,17 @@ losing the link stops the commands, so the robot holds (D22).
   (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`, `NEON-R37-1`, and
   `driverIdleCausal = isRebootIdleFromArmed || driverIdleSafe` for drivers,
   `CARBON-R31-3`, `CARBON-R37-2`) — while dropping held drive inputs (`dropDrive()`)
-  and clearing a dedicated `readoutCommand` across `pauseForCausalSync()`, Block 1
-  causal Arm non-confirmation, `Fault`, demotion, and disconnect (and clearing
-  `readoutCommand` unconditionally in `armIfNeutral()`) so stale pre-pause or
-  pre-abort gait/velocities never reappear in `#drive-readout` on subsequent
-  **Arm** or **Clear fault** clicks (`CARBON-R36-2`, `CARBON-R37-3`, `NEON-R38-3`,
-  `CARBON-R38-3`, `OPUS-R38-2`) — so
+  across every disarm, armed-exit, pause, and non-confirmation transition
+  (`pauseForCausalSync()`, `Fault`, Block 1 causal Arm non-confirmation, Block 2
+  `awaitingSync` causal resolution, Block 4 prelude abort, Block 5 `leftArmed`,
+  demotion, disconnect, `disarmNow()`, and `connect()`) and clearing a dedicated
+  `readoutCommand` across those transitions (with `disarmNow()` replacing it via
+  immediate `sendNow()` when connected, and `armIfNeutral()` clearing it
+  unconditionally) so held drive keys and stale pre-pause or pre-abort
+  gait/velocities never stay latched into Idle keepalives, block subsequent
+  **Arm** clicks, or reappear in `#drive-readout` on **Arm** or **Clear fault**
+  clicks (`CARBON-R36-2`, `CARBON-R37-3`, `NEON-R38-3`, `CARBON-R38-3`,
+  `OPUS-R38-2`, `NEON-R39-2`) — so
   WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
   Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
   only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
@@ -1737,9 +1742,9 @@ losing the link stops the commands, so the robot holds (D22).
   `hello(driver: false, demoted: true)` (never on pre-takeover `Idle` or `Fault`
   arriving before `hello(driver: true)` without causal `ack >= localDisarmSeq`,
   `NEON-R29-4`, `CARBON-R29-2`, `NEON-R31-4`, `CARBON-R33-1`), and keeps **Arm**
-  disabled until causal `Idle` or `Fault` with `ack >= localDisarmSeq` confirms
-  the disarm took effect (`NEON-R27-2`, `CARBON-R27-1`, `OPUS-R27-1`,
-  `CARBON-R33-1`).
+  and **Clear fault** disabled until causal `Idle` or `Fault` with
+  `ack >= localDisarmSeq` confirms the disarm took effect (`NEON-R27-2`,
+  `CARBON-R27-1`, `OPUS-R27-1`, `CARBON-R33-1`, `NEON-R39-1`).
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection
   also disarms the app, so reconnecting never re-enables by itself; when
   reconnecting to a standing robot in `Holding`, the app suppresses automatic

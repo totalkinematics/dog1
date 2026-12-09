@@ -395,8 +395,7 @@ function connect() {
   state.clearFault = 0;
   state.lastCommand = null;
   state.readoutCommand = null;
-  state.keys.clear();
-  state.pad = { ...NO_DRIVE };
+  dropDrive();
   state.padKey = null;
   state.joints.fill(0);
   state.sentJoints.fill(0);
@@ -703,6 +702,8 @@ function connect() {
           : mode === "active";
       if (confirmedArmed && ((!requireSync && pendingMode === "idle" && cmdSeq === null) || causallyProven)) {
         clearArmLatches();
+        dropDrive();
+        state.readoutCommand = null;
         state.armUnconfirmed = true;
         state.priorLinkPowerRisk = null;
         if (syncProven) {
@@ -715,6 +716,8 @@ function connect() {
         state.lastConfirmedMode = mode;
       } else if (causallyProven && (mode === "idle" || mode === "holding")) {
         clearArmLatches();
+        dropDrive();
+        state.readoutCommand = null;
         state.allowDisarmSend = isDriver && mode === "idle";
         if (mode === "idle") {
           clearPowerRisk();
@@ -771,6 +774,7 @@ function connect() {
       ) {
         arm.disarm();
         clearArmLatches();
+        dropDrive();
         state.readoutCommand = null;
         state.armUnconfirmed = true;
         state.allowDisarmSend = false;
@@ -815,6 +819,7 @@ function connect() {
       } else {
         arm.disarm();
         clearArmLatches();
+        dropDrive();
         state.readoutCommand = null;
         if (isDriver && mode === "idle" && !state.localDisarmPending) {
           state.allowDisarmSend = true;
@@ -1202,7 +1207,13 @@ function canArm() {
 }
 
 function canClearFault() {
-  return Boolean(state.link?.connected && state.link?.driver && telemetryFresh() && state.telemetry.mode === "fault");
+  return Boolean(
+    state.link?.connected &&
+    state.link?.driver &&
+    telemetryFresh() &&
+    !state.localDisarmPending &&
+    state.telemetry.mode === "fault",
+  );
 }
 
 function updateActionButtons() {

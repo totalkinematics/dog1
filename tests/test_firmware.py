@@ -2669,3 +2669,148 @@ def test_r28_supervisor_disarm_latch_and_same_pass_bursts():
     s_h2.command(t_hb2, False, False)
     s_h2.command(t_hb2, True, True)
     assert s_h2.update(t_hb2) == 0, "explicit Disarm in Holding must dominate trailing resume in same pass"
+
+
+def test_r40_fault_clear_requires_post_clear_enable_rising_edge_in_idle():
+    """OPUS-R39-2(b) / D22: pins firmware/src/safety.cpp:45-46 + :331 (and :320).
+    An enable rising edge read while still in Fault (before update() clears Fault to Idle)
+    must NOT leave arm_request_ latched after the clear, and holding enable=True once every
+    driver's post-clear heartbeat arrives must NEVER arm without a fresh False->True edge in Idle."""
+    estop = 0x4000
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def drivers(s, t, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err)
+            s.encoder(n, t)
+
+    def enter_fault(stale_before_clear=False):
+        s = fw.Supervisor(timeout, feedback)
+        drivers(s, 0)
+        s.command(0, False, False)
+        s.command(10, True, False)
+        assert s.update(10) == 1
+        drivers(s, 20, err=1)
+        assert s.update(20) == 3
+        t_clear = 40 if not stale_before_clear else (20 + timeout + 20)
+        drivers(s, t_clear - 10, err=estop)
+        s.command(t_clear, False, False)
+        s.clear_fault(t_clear)
+        return s, t_clear
+
+    for stale_before_clear in (False, True):
+        s, t_clear = enter_fault(stale_before_clear=stale_before_clear)
+        # Rising enable edge arrives in Fault BEFORE update() runs the Fault -> Idle clear.
+        t1 = t_clear + 1
+        s.command(t1, True, False)
+        assert s.update(t1) == 0, "Fault clear tick must enter Idle"
+        assert s.arm_pending() is False, (
+            "OPUS-R39-2(b): enable rising edge read in Fault left arm_request_ latched after clear"
+        )
+        assert s.update(t1 + 1) == 0
+        assert s.arm_pending() is False
+
+        # Send clean post-clear heartbeats past kClearDrainMs with enable held high (NO new edge).
+        for dt in (20, 40, 60, 80):
+            t = t_clear + dt
+            drivers(s, t, err=0)
+            s.command(t, True, False)
+            assert s.update(t) == 0, (
+                f"OPUS-R39-2(b): robot armed at dt={dt} with no enable rising edge after Fault clear"
+            )
+            assert s.arm_pending() is False
+
+        # Sanity check: a genuine fresh False -> True edge in Idle arms cleanly once drivers reported.
+        t_low = t_clear + 90
+        drivers(s, t_low, err=0)
+        s.command(t_low, False, False)
+        assert s.update(t_low) == 0
+        t_rise = t_clear + 100
+        drivers(s, t_rise, err=0)
+        s.command(t_rise, True, False)
+        assert s.update(t_rise) == 1
+        assert s.arm_pending() is False
+
+
+def test_r40_same_pass_final_disarm_cancels_idle_arm_and_holding_resume():
+    """OPUS-R39-2(c): pins firmware/src/safety.cpp:39-41 + :228.
+    (1) From Idle, a same-pass [enable=True, enable=False] burst before update() must cancel
+        arm_request_ and stay Idle (never energizing for one tick despite the final Disarm).
+    (2) From Idle right after Fault clear (before heardSinceClear()), the same burst leaves
+        armPending() False and never arms when post-clear heartbeats arrive.
+    (3) From Holding, a same-pass [resume=True, enable=False] final-Disarm burst immediately
+        enters Idle (0) with armPending() False (never stays powered for a tick)."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, axis_state=fw.AXIS_IDLE, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err, axis_state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    # (1) Idle same-pass [enable=True, enable=False] cancel (kills safety.cpp:39-41 + :228 pair).
+    s = fw.Supervisor(timeout, feedback)
+    healthy(s, 100, fw.AXIS_IDLE)
+    s.command(100, False, False)
+    assert s.update(100) == 0
+    healthy(s, 120, fw.AXIS_IDLE)
+    s.command(120, True, False)
+    s.command(120, False, False)
+    assert s.update(120) == 0, "OPUS-R39-2(c): same-pass [enable=True, enable=False] in Idle energized robot"
+    assert s.arm_pending() is False
+    healthy(s, 130, fw.AXIS_IDLE)
+    s.command(130, False, False)
+    assert s.update(130) == 0
+    assert s.arm_pending() is False
+
+    # (2) Post-Fault-clear Idle same-pass [enable=True, enable=False] before heardSinceClear().
+    s_fc = fw.Supervisor(timeout, feedback)
+    healthy(s_fc, 0, fw.AXIS_IDLE)
+    s_fc.command(0, False, False)
+    s_fc.command(10, True, False)
+    assert s_fc.update(10) == 1
+    healthy(s_fc, 20, fw.AXIS_IDLE, err=1)
+    assert s_fc.update(20) == 3
+    healthy(s_fc, 30, fw.AXIS_IDLE, err=0x4000)
+    s_fc.command(40, False, False)
+    s_fc.clear_fault(40)
+    assert s_fc.update(40) == 0
+    for n in range(1, 13):
+        s_fc.encoder(n, 45)
+    s_fc.command(45, True, False)
+    s_fc.command(45, False, False)
+    assert s_fc.update(45) == 0
+    assert s_fc.arm_pending() is False
+    healthy(s_fc, 90, fw.AXIS_IDLE, err=0)
+    s_fc.command(90, False, False)
+    assert s_fc.update(90) == 0
+    assert s_fc.arm_pending() is False
+
+    # (3) Holding same-pass final-Disarm bursts -> immediate Idle (0), never powered for one tick.
+    for burst in (
+        ((True, True), (False, False)),
+        ((True, False), (True, True), (False, False)),
+    ):
+        s_h = fw.Supervisor(timeout, feedback)
+        healthy(s_h, 100, fw.AXIS_IDLE)
+        s_h.command(100, False, False)
+        assert s_h.update(100) == 0
+        healthy(s_h, 120, fw.AXIS_IDLE)
+        s_h.command(120, True, False)
+        assert s_h.update(120) == 1
+        healthy(s_h, 120, fw.AXIS_CLOSED_LOOP)
+        assert s_h.update(120) == 1
+        t_hold = 120 + timeout + 10
+        healthy(s_h, t_hold, fw.AXIS_CLOSED_LOOP)
+        assert s_h.update(t_hold) == 2  # Mode::Holding
+        t_d = t_hold + 10
+        healthy(s_h, t_d, fw.AXIS_CLOSED_LOOP)
+        for en, res in burst:
+            s_h.command(t_d, en, res)
+        assert s_h.update(t_d) == 0, f"OPUS-R39-2(c): Holding final-Disarm burst {burst} stayed powered"
+        assert s_h.arm_pending() is False
+        healthy(s_h, t_d + 10, fw.AXIS_IDLE)
+        s_h.command(t_d + 10, False, False)
+        assert s_h.update(t_d + 10) == 0

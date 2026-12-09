@@ -3805,3 +3805,142 @@ def test_r38_bridge_id_unique_per_instance_and_stamped_on_hello_and_telemetry():
             await sim.stop()
 
     asyncio.run(run_restart())
+
+
+def test_r40_demoted_stop_with_idle_tx_never_advances_new_driver_ack():
+    """OPUS-R39-2(a) / NEON-R28-4: with TX idle (never blocking _flush so _write's collapse
+    branch is bypassed and server.py:1061 is reached), a demoted old driver's grace-period stop
+    (seq=99) reaches Teensy and is acked on UART, yet MUST NOT advance the new driver's ack at
+    driver_epoch=2 (neither after c2's seq=1 was acked nor before c2's first ack)."""
+    import socket
+    from websockets.asyncio.client import connect
+
+    from dog1_pi.link import ACK_CMD_VALID
+
+    def drain(fd: int) -> bytes:
+        chunks: list[bytes] = []
+        while True:
+            try:
+                data = os.read(fd, 4096)
+            except BlockingIOError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+        return b"".join(chunks)
+
+    async def body() -> None:
+        loop = asyncio.get_running_loop()
+
+        # (1) Post-ack case: c2 takes over with stop(seq=1) -> Teensy acks c2 (ack=1, driver_epoch=2) ->
+        #     TX is completely idle -> demoted c1 sends grace stop(seq=99) -> Teensy acks c1's frame ->
+        #     c2 telemetry MUST still report ack=1, driver_epoch=2 (NEVER ack=99).
+        a, b = socket.socketpair()
+        for s in (a, b):
+            s.setblocking(False)
+        br = Bridge(LatestFrame(loop), os.dup(a.fileno()), {"robot": "dog1", "source": "sock"})
+        a.close()
+        srv = await start_server(br, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        url = f"ws://127.0.0.1:{port}/control"
+        try:
+            async with connect(url) as c1, connect(url) as c2:
+                h1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                h2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert h1["driver"] is True and h1["driver_epoch"] == 1
+                assert h2["driver"] is False and h2["driver_epoch"] == 1
+
+                # Initial telemetry sync.
+                b.send(Telemetry(0, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, 0, 0, 0).encode())
+                await asyncio.wait_for(c1.recv(), 2.0)
+                await asyncio.wait_for(c2.recv(), 2.0)
+
+                # c2 takes over with stop(seq=1) while _flush is LIVE (TX idle).
+                await c2.send(json.dumps({"type": "command", "seq": 1, "enable": False}))
+                h1_dem = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                h2_drv = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert h1_dem["type"] == "hello" and h1_dem["driver"] is False and h1_dem["driver_epoch"] == 2
+                assert h2_drv["type"] == "hello" and h2_drv["driver"] is True and h2_drv["driver_epoch"] == 2
+                await asyncio.sleep(0.03)
+                pkts_c2 = [Command.decode(p) for p in SlipDecoder().feed(drain(b.fileno()))]
+                pkts_c2 = [p for p in pkts_c2 if p is not None]
+                assert len(pkts_c2) == 1 and pkts_c2[0].flags == 0
+                assert len(br.tx) == 0 and len(br.tx_buf) == 0, "expected TX completely idle before demoted stop"
+
+                # Teensy acks c2's stop(seq=1).
+                b.send(Telemetry(1, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, pkts_c2[0].seq, 0).encode())
+                t_c2_1 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                t_c1_1 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                assert t_c2_1["ack"] == 1 and t_c2_1["driver_epoch"] == 2
+                assert t_c1_1["ack"] == 1 and t_c1_1["driver_epoch"] == 2
+
+                # Now demoted c1 sends in-flight grace stop(seq=99) with TX idle -> reaches server.py:1061 directly!
+                await c1.send(json.dumps({"type": "command", "seq": 99, "enable": False}))
+                h1_grace = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                assert h1_grace["type"] == "hello" and h1_grace["driver"] is False and h1_grace["demoted"] is True
+                await asyncio.sleep(0.03)
+                pkts_c1 = [Command.decode(p) for p in SlipDecoder().feed(drain(b.fileno()))]
+                pkts_c1 = [p for p in pkts_c1 if p is not None]
+                assert len(pkts_c1) == 1 and pkts_c1[0].flags == 0
+                assert pkts_c1[0].seq != pkts_c2[0].seq
+
+                # Teensy acks c1's demoted UART stop frame: c2 MUST NOT receive ack=99!
+                b.send(Telemetry(2, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, pkts_c1[0].seq, 0).encode())
+                t_c2_2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                t_c1_2 = json.loads(await asyncio.wait_for(c1.recv(), 2.0))
+                assert t_c2_2["driver_epoch"] == 2
+                assert t_c2_2["ack"] == 1, (
+                    f"OPUS-R39-2(a) / NEON-R28-4: demoted c1 stop(seq=99) leaked into c2 telemetry: {t_c2_2}"
+                )
+                assert t_c1_2["ack"] == 1 and t_c1_2["driver_epoch"] == 2
+        finally:
+            srv.close()
+            await srv.wait_closed()
+            br.detach(loop)
+            b.close()
+
+        # (2) Pre-ack viewer-takeover case (exact real-app viewer Disarm): c2 takes over with an
+        #     unsequenced stop (no seq field), TX is idle, demoted c1 sends grace stop(seq=99),
+        #     Teensy acks c1's frame -> c2 telemetry MUST keep ack=None at driver_epoch=2 (NEVER ack=99)!
+        a2, b2 = socket.socketpair()
+        for s in (a2, b2):
+            s.setblocking(False)
+        br2 = Bridge(LatestFrame(loop), os.dup(a2.fileno()), {"robot": "dog1", "source": "sock"})
+        a2.close()
+        srv2 = await start_server(br2, "127.0.0.1", 0)
+        port2 = srv2.sockets[0].getsockname()[1]
+        url2 = f"ws://127.0.0.1:{port2}/control"
+        try:
+            async with connect(url2) as c1, connect(url2) as c2:
+                assert json.loads(await asyncio.wait_for(c1.recv(), 2.0))["driver"] is True
+                assert json.loads(await asyncio.wait_for(c2.recv(), 2.0))["driver"] is False
+
+                b2.send(Telemetry(0, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, 0, 0, 0).encode())
+                await asyncio.wait_for(c1.recv(), 2.0)
+                await asyncio.wait_for(c2.recv(), 2.0)
+
+                await c2.send(json.dumps({"type": "command", "enable": False}))
+                assert json.loads(await asyncio.wait_for(c1.recv(), 2.0))["driver"] is False
+                assert json.loads(await asyncio.wait_for(c2.recv(), 2.0))["driver"] is True
+                await asyncio.sleep(0.03)
+                pkts_c2 = [p for p in (Command.decode(p) for p in SlipDecoder().feed(drain(b2.fileno()))) if p is not None]
+                assert len(pkts_c2) == 1
+                assert len(br2.tx) == 0 and len(br2.tx_buf) == 0
+
+                await c1.send(json.dumps({"type": "command", "seq": 99, "enable": False}))
+                assert json.loads(await asyncio.wait_for(c1.recv(), 2.0))["demoted"] is True
+                await asyncio.sleep(0.03)
+                pkts_c1 = [p for p in (Command.decode(p) for p in SlipDecoder().feed(drain(b2.fileno()))) if p is not None]
+                assert len(pkts_c1) == 1 and pkts_c1[0].seq != pkts_c2[0].seq
+
+                b2.send(Telemetry(1, 0, 0, 0, 0, 0x20, 0, 0, 800, (0,) * 12, ACK_CMD_VALID, pkts_c1[0].seq, 0).encode())
+                t_c2 = json.loads(await asyncio.wait_for(c2.recv(), 2.0))
+                assert t_c2["driver_epoch"] == 2
+                assert t_c2["ack"] is None, f"OPUS-R39-2(a): demoted seq=99 fabricated pre-ack telemetry: {t_c2}"
+        finally:
+            srv2.close()
+            await srv2.wait_closed()
+            br2.detach(loop)
+            b2.close()
+
+    asyncio.run(body())
