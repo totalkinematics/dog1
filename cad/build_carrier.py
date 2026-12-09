@@ -1933,6 +1933,7 @@ def _solve_monolithic_4beam_unilateral(
             n_pin = len(pin_beams)
             b_mat = np.zeros((m_c, n_pin), dtype=float)
             f_null_vec = np.zeros(n_pin, dtype=float)
+            beam_pair_idx: list[list[int]] = [[] for _ in range(n_pin)]
             for p_idx, pk in enumerate(pin_beams):
                 sd = saddle_by_beam[pk]
                 assert sd is not None
@@ -1941,18 +1942,79 @@ def _solve_monolithic_4beam_unilateral(
                 for j, (kj, i1j, i2j) in enumerate(pairs):
                     if kj == pk:
                         b_mat[j, p_idx] = dw_phi[ov_map[(i1j, i2j)]]
+                        beam_pair_idx[p_idx].append(j)
                 f_null_vec[p_idx] = f_null_by_beam[pk]
             b_norms = np.linalg.norm(b_mat, axis=0)
             b_s = b_mat / b_norms[None, :]
             fn_s = f_null_vec / b_norms
+            # NEON-R11-2 / CARBON-R11-1: Warm-start each pinned beam's rigid-scissor multiplier alpha_s
+            # and initial contact force z_cur at the exact analytical first-wall-contact threshold
+            # (zero deadzone, exact initial B^T lam == f_null), so light and near-hyperplane pinned
+            # loads (0 < |f_null| <= 1e-5 N) converge cleanly without floating mid-gap.
             alpha_s = np.zeros(n_pin, dtype=float)
             z_cur = np.zeros(2 * m_c, dtype=float)
-            rho = 10.0
-            prev_eq = math.inf
-            lam = np.zeros(m_c, dtype=float)
-            eq_tol = 1e-11 * max(1.0, float(np.max(np.abs(f_null_vec))))
-            for _al in range(25):
-                def _al_obj(z_vec: np.ndarray, _a_s=alpha_s, _rho=rho) -> tuple[float, np.ndarray]:
+            seed_contact: dict[int, tuple[int, float]] = {}
+            for p_idx, pk in enumerate(pin_beams):
+                hi_cand: list[tuple[float, int, float]] = []
+                lo_cand: list[tuple[float, int, float]] = []
+                for j in beam_pair_idx[p_idx]:
+                    bs = b_s[j, p_idx]
+                    if abs(bs) <= 1e-12:
+                        continue
+                    if bs > 0.0:
+                        hi_cand.append(((ghi_s - d0_s[j]) / bs, j, g_hi))
+                        lo_cand.append(((glo_s - d0_s[j]) / bs, j, g_lo))
+                    else:
+                        hi_cand.append(((glo_s - d0_s[j]) / bs, j, g_lo))
+                        lo_cand.append(((ghi_s - d0_s[j]) / bs, j, g_hi))
+                a_hi_min = min(t[0] for t in hi_cand)
+                a_lo_max = max(t[0] for t in lo_cand)
+                a_hi, j_hi, bnd_hi = max(
+                    (t for t in hi_cand if t[0] <= a_hi_min + 1e-8 * max(1.0, abs(a_hi_min))),
+                    key=lambda t: abs(b_s[t[1], p_idx]),
+                )
+                a_lo, j_lo, bnd_lo = max(
+                    (t for t in lo_cand if t[0] >= a_lo_max - 1e-8 * max(1.0, abs(a_lo_max))),
+                    key=lambda t: abs(b_s[t[1], p_idx]),
+                )
+                fn_p = f_null_vec[p_idx]
+                if fn_p > 1e-12:
+                    alpha_s[p_idx] = a_hi
+                    seed_contact[pk] = (j_hi, bnd_hi)
+                    lam_0 = fn_p / b_mat[j_hi, p_idx]
+                    if lam_0 >= 0.0:
+                        z_cur[j_hi] = lam_0
+                    else:
+                        z_cur[m_c + j_hi] = -lam_0
+                elif fn_p < -1e-12:
+                    alpha_s[p_idx] = a_lo
+                    seed_contact[pk] = (j_lo, bnd_lo)
+                    lam_0 = fn_p / b_mat[j_lo, p_idx]
+                    if lam_0 >= 0.0:
+                        z_cur[j_lo] = lam_0
+                    else:
+                        z_cur[m_c + j_lo] = -lam_0
+                elif a_lo <= a_hi:
+                    alpha_s[p_idx] = min(max(0.0, a_lo), a_hi)
+                else:
+                    alpha_s[p_idx] = 0.5 * (a_lo + a_hi)
+            lam_init = z_cur[:m_c] - z_cur[m_c:]
+            al_init = a_s @ lam_init
+            for p_idx, pk in enumerate(pin_beams):
+                if pk in seed_contact:
+                    j_sd, _bnd_sd = seed_contact[pk]
+                    alpha_s[p_idx] += al_init[j_sd] / b_s[j_sd, p_idx]
+
+            # Per-beam equilibrium tolerances & per-beam penalties aligned with _pinned_guard_ok:
+            per_beam_tol = np.array([
+                min(1e-11 * max(1.0, abs(fn_p)), 1e-2 * abs(fn_p)) if abs(fn_p) > 1e-12 else 1e-12
+                for fn_p in f_null_vec
+            ], dtype=float)
+            rho_vec = np.full(n_pin, 10.0, dtype=float)
+            prev_eq = np.full(n_pin, math.inf, dtype=float)
+            lam = lam_init.copy()
+            for _al in range(35):
+                def _al_obj(z_vec: np.ndarray, _a_s=alpha_s, _rv=rho_vec) -> tuple[float, np.ndarray]:
                     u_v = z_vec[:m_c]
                     v_v = z_vec[m_c:]
                     lam_v = u_v - v_v
@@ -1964,9 +2026,9 @@ def _solve_monolithic_4beam_unilateral(
                         + ghi_s * float(u_v.sum())
                         - glo_s * float(v_v.sum())
                         - float(_a_s @ r_eq)
-                        + 0.5 * _rho * float(r_eq @ r_eq)
+                        + 0.5 * float(np.dot(_rv, r_eq * r_eq))
                     )
-                    w_g = al - d0_s + b_s @ (_rho * r_eq - _a_s)
+                    w_g = al - d0_s + b_s @ (_rv * r_eq - _a_s)
                     grad = np.concatenate([w_g + ghi_s, -w_g - glo_s])
                     return val, grad
 
@@ -1978,23 +2040,38 @@ def _solve_monolithic_4beam_unilateral(
                 z_cur = res_qp.x
                 lam = z_cur[:m_c] - z_cur[m_c:]
                 r_eq_s = b_s.T @ lam - fn_s
-                alpha_s = alpha_s - rho * r_eq_s
-                eq_err = float(np.max(np.abs(b_mat.T @ lam - f_null_vec)))
-                if eq_err <= eq_tol:
+                alpha_s = alpha_s - rho_vec * r_eq_s
+                eq_vec = np.abs(b_mat.T @ lam - f_null_vec)
+                if np.all(eq_vec <= per_beam_tol):
                     break
-                if eq_err > 0.25 * prev_eq:
-                    rho = min(rho * 10.0, 1e8)
-                prev_eq = eq_err
+                slow = (eq_vec > per_beam_tol) & (eq_vec > 0.25 * prev_eq)
+                rho_vec = np.where(slow, np.minimum(rho_vec * 10.0, 1e12), rho_vec)
+                prev_eq = eq_vec
             alpha_phys = (scale_a * alpha_s) / b_norms
             for p_idx, pk in enumerate(pin_beams):
                 alpha_pin_map[pk] = float(alpha_phys[p_idx])
 
         actives = [{} for _ in bms]
         for j, (k, i1, i2) in enumerate(pairs):
-            if lam[j] > 1e-12:
+            if k_theta_motor == 0.0 and abs(f_null_by_beam[k]) > 1e-12:
+                sd_k = saddle_by_beam[k]
+                assert sd_k is not None
+                lam_tol = min(1e-12, 1e-3 * abs(f_null_by_beam[k]) / max(1.0, float(np.max(np.abs(sd_k[7])))))
+            else:
+                lam_tol = 1e-12
+            if lam[j] > lam_tol:
                 actives[k][(i1, i2)] = g_hi
-            elif lam[j] < -1e-12:
+            elif lam[j] < -lam_tol:
                 actives[k][(i1, i2)] = g_lo
+        if pin_beams:
+            for pk in pin_beams:
+                if not actives[pk] and abs(f_null_by_beam[pk]) > 1e-12:
+                    if pk in seed_contact:
+                        j_sd, bnd_sd = seed_contact[pk]
+                        _kj, i1s, i2s = pairs[j_sd]
+                        actives[pk][(i1s, i2s)] = bnd_sd
+                    else:
+                        actives[pk] = _pinned_seed_contact(pk)
 
         # Final exact coupled linear solve + KKT polish (enforcing identical zero-artificial-spring pinned guard):
         for _pol in range(15):
@@ -2003,6 +2080,10 @@ def _solve_monolithic_4beam_unilateral(
             if not changed and max_viol <= 1e-9 and _pinned_guard_ok(actives):
                 converged = True
                 break
+            if pin_beams:
+                for pk in pin_beams:
+                    if not nxt_all[pk] and abs(f_null_by_beam[pk]) > 1e-12:
+                        nxt_all[pk] = _pinned_seed_contact(pk)
             actives = nxt_all
 
     return q, c_data, converged, max_viol
@@ -2338,7 +2419,7 @@ CARRIER_A_POS_GAP_KEYS: tuple[str, ...] = (
 def carrier_fea_gate_checks(m_a: dict[str, float], m_b: dict[str, float]) -> dict[str, bool]:
     """Importable self-check gate dictionary for Carrier Pitch Joint A & B 3D Q6 FEA, enforcing EVERY
     mandatory A+ outer-groove key in CARRIER_A_POS_GAP_KEYS (Drum B + Drum A + back-wall + slip025/slip05)
-    and active-set/PGS bore-slip convergence (OPUS-R8-4 / NEON-R8-1 / CARBON-R8-3 / OPUS-R9-1/2/3)."""
+    and PDAS / L-BFGS-B bounded-QP bore-slip convergence (OPUS-R8-4 / NEON-R8-1 / CARBON-R8-3 / OPUS-R9-1/2/3 / OPUS-R10-6)."""
     lim = 0.80 * P.CAPSTAN_RUNNING_GAP
     coupled_keys = tuple(k for k in CARRIER_A_POS_GAP_KEYS if "static_pinned" not in k)
     pinned_keys = tuple(k for k in CARRIER_A_POS_GAP_KEYS if "static_pinned" in k)
@@ -2475,29 +2556,42 @@ def joint_b_strut_metrics(
 
     fd_boss = np.concatenate([3 * boss_nodes, 3 * boss_nodes + 1, 3 * boss_nodes + 2])
     fr_boss = np.setdiff1d(np.arange(3 * nn), fd_boss)
-    y_mot = 0.5 * (P.PITCH_MOTOR_FACE_Y + P.PITCH_MOTOR_PLATE_Y1)
+    # CARBON-R11-2: Anchor u_boss on the single physical motor-mounting face (pad_b/pad_a at y = 98.75 mm,
+    # matching _solve_carrier_monolithic_og) and centroid-matched 693 bearing seats (lb_seat/la_seat at exact
+    # y_brg_b/a), eliminating midplane z0 = -3 mm bias and satisfying exact 3-axis moment equilibrium!
+    y_mot_b = float(node_xyz[pad_b, 1].mean())
+    y_mot_a = float(node_xyz[pad_a, 1].mean())
     y_brg_b = 0.5 * (st_b["brg0"] + st_b["brg1"])
     y_brg_a = 0.5 * (st_a["brg0"] + st_a["brg1"])
-    fb_rope = (P.ROPE_PLANE_B_Y - y_mot) / (y_brg_b - y_mot)
-    fa_rope = (P.ROPE_PLANE_A_Y - y_mot) / (y_brg_a - y_mot)
+    dist_a = np.hypot(node_xyz[:, 0] - c_a[0], node_xyz[:, 2] - c_a[1])
+    dist_b = np.hypot(node_xyz[:, 0] - c_b[0], node_xyz[:, 2] - c_b[1])
+    lb_seat = np.where((dist_b <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 1] >= st_b["brg0"] - 1.0)
+                       & (node_xyz[:, 1] <= st_b["brg1"] + 1.0))[0]
+    la_seat = np.where((dist_a <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 1] >= st_a["brg0"] - 1.0)
+                       & (node_xyz[:, 1] <= st_a["brg1"] + 1.0))[0]
+    wb_seat = _centroid_matched_weights(node_xyz[lb_seat, 1], y_brg_b)
+    wa_seat = _centroid_matched_weights(node_xyz[la_seat, 1], y_brg_a)
+    fb_rope = (P.ROPE_PLANE_B_Y - y_mot_b) / (y_brg_b - y_mot_b)
+    fa_rope = (P.ROPE_PLANE_A_Y - y_mot_a) / (y_brg_a - y_mot_a)
     y_flange_b = min(st_b["boss_end"] - P.SMALL_DRUM_BOSS_L, P.DRUM_B_Y0 + P.LARGE_DRUM_RIM_THICK)
     y_flange_a = min(st_a["boss_end"] - P.SMALL_DRUM_BOSS_L, P.PITCH_DRUM_INNER_Y + P.LARGE_DRUM_RIM_THICK)
-    fb_flange = (y_flange_b - y_mot) / (y_brg_b - y_mot)
-    fa_flange = (y_flange_a - y_mot) / (y_brg_a - y_mot)
+    fb_flange = (y_flange_b - y_mot_b) / (y_brg_b - y_mot_b)
+    fa_flange = (y_flange_a - y_mot_a) / (y_brg_a - y_mot_a)
 
     r_small = P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0
     r_large = P.CAPSTAN_LARGE_DRUM_D_EFF / 2.0
     f_boss = np.zeros((3 * nn, 4))
     m_eq_res = 0.0
-    for col, (l_n, p_n, c_j, e, fb, is_v) in enumerate((
-        (load_b, pad_b, c_b, e1b, fb_rope, False),
-        (load_b, pad_b, c_b, e2b, fb_rope, True),
-        (load_a, pad_a, c_a, e1a, fa_rope, False),
-        (load_a, pad_a, c_a, e2a, fa_rope, True),
+    m_eq_xz_res = 0.0
+    for col, (l_n, wl, p_n, c_j, e, fb, y_rp, is_v) in enumerate((
+        (lb_seat, wb_seat, pad_b, c_b, e1b, fb_rope, P.ROPE_PLANE_B_Y, False),
+        (lb_seat, wb_seat, pad_b, c_b, e2b, fb_rope, P.ROPE_PLANE_B_Y, True),
+        (la_seat, wa_seat, pad_a, c_a, e1a, fa_rope, P.ROPE_PLANE_A_Y, False),
+        (la_seat, wa_seat, pad_a, c_a, e2a, fa_rope, P.ROPE_PLANE_A_Y, True),
     )):
         fm = 1.0 - fb
-        f_boss[3 * l_n, col] = e[0] * fb / len(l_n)
-        f_boss[3 * l_n + 2, col] = e[1] * fb / len(l_n)
+        f_boss[3 * l_n, col] = e[0] * fb * wl
+        f_boss[3 * l_n + 2, col] = e[1] * fb * wl
         f_boss[3 * p_n, col] = e[0] * fm / len(p_n)
         f_boss[3 * p_n + 2, col] = e[1] * fm / len(p_n)
         if is_v and include_stator_torque:
@@ -2512,13 +2606,21 @@ def joint_b_strut_metrics(
             my_unit = -r_small / c_th
             f_boss[3 * p_n, col] += my_unit * rz_c / r2_sum
             f_boss[3 * p_n + 2, col] += -my_unit * rx_c / r2_sum
-            # Verify exact pitch-axis moment equilibrium about O = (XH, ZA) using true applied nodal forces:
-            all_n = np.concatenate([l_n, p_n])
+        # Verify exact 3-axis moment equilibrium (Mx, Mz about rope plane y_rp, and My about O = (XH, ZA)):
+        all_n = np.concatenate([l_n, p_n])
+        fx_a = f_boss[3 * all_n, col]
+        fz_a = f_boss[3 * all_n + 2, col]
+        mx_rp = float(np.sum((node_xyz[all_n, 1] - y_rp) * fz_a))
+        mz_rp = float(np.sum(-(node_xyz[all_n, 1] - y_rp) * fx_a))
+        m_eq_xz_res = max(m_eq_xz_res, abs(mx_rp), abs(mz_rp))
+        if is_v and include_stator_torque:
             m_y_o = float(np.sum(
-                (node_xyz[all_n, 2] - ZA) * f_boss[3 * all_n, col]
-                - (node_xyz[all_n, 0] - XH) * f_boss[3 * all_n + 2, col]
+                (node_xyz[all_n, 2] - ZA) * fx_a
+                - (node_xyz[all_n, 0] - XH) * fz_a
             ))
-            m_eq_res = max(m_eq_res, abs(m_y_o - (-r_large / c_th)))
+            m_eq_res = max(m_eq_res, abs(m_y_o - (-r_large / c_th)), abs(mx_rp), abs(mz_rp))
+        else:
+            m_eq_res = max(m_eq_res, abs(mx_rp), abs(mz_rp))
     lu_boss = _SAPCGSolver(ctx["kmat_csr"], ctx["uniq_ijk"], node_xyz, fd_boss, fr_boss, agg=5, rtol=1e-9)
     u_boss = np.zeros((3 * nn, 4))
     u_boss[fr_boss] = lu_boss.solve(f_boss[fr_boss])
@@ -2548,20 +2650,20 @@ def joint_b_strut_metrics(
     sdb_flex_cl = flex_cl[z_out_hi]
     sdb_flex_pn = flex_pn[z_out_hi]
 
-    def _gap_loss_joint(u: np.ndarray, p_n, l_n, e1, e2, frac: float) -> float:
+    def _gap_loss_joint(u: np.ndarray, p_n, l_n, wl, e1, e2, frac: float) -> float:
         dm1 = float(u[3 * p_n].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
-        db1 = float(u[3 * l_n].mean() * e1[0] + u[3 * l_n + 2].mean() * e1[1])
+        db1 = float(np.dot(wl, u[3 * l_n]) * e1[0] + np.dot(wl, u[3 * l_n + 2]) * e1[1])
         dm2 = float(u[3 * p_n].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
-        db2 = float(u[3 * l_n].mean() * e2[0] + u[3 * l_n + 2].mean() * e2[1])
+        db2 = float(np.dot(wl, u[3 * l_n]) * e2[0] + np.dot(wl, u[3 * l_n + 2]) * e2[1])
         du = dm1 + frac * (db1 - dm1)
         dv = dm2 + frac * (db2 - dm2)
         return R - math.hypot(R - du, dv)
 
     def _gap_loss_b(u: np.ndarray, frac: float) -> float:
-        return _gap_loss_joint(u, pad_b, load_b, e1b, e2b, frac)
+        return _gap_loss_joint(u, pad_b, lb_seat, wb_seat, e1b, e2b, frac)
 
     def _gap_loss_a(u: np.ndarray, frac: float) -> float:
-        return _gap_loss_joint(u, pad_a, load_a, e1a, e2a, frac)
+        return _gap_loss_joint(u, pad_a, la_seat, wa_seat, e1a, e2a, frac)
 
     u_c_pad = (node_xyz[pad_b, 0] - c_b[0]) * u_b[0] + (node_xyz[pad_b, 2] - c_b[1]) * u_b[1]
 
@@ -2601,7 +2703,7 @@ def joint_b_strut_metrics(
     tot_cl: dict[float, float] = {}
     tot_pn: dict[float, float] = {}
     for z_ev in (z_in_lo, z_in_hi, z_out_lo, z_out_hi):
-        frac_ev = (st_b["y_sd0"] + z_ev - y_mot) / (y_brg_b - y_mot)
+        frac_ev = (st_b["y_sd0"] + z_ev - y_mot_b) / (y_brg_b - y_mot_b)
         fea_ev = max(_gap_loss_b(u_boss @ w, frac_ev) for w in ab_full_vecs) / printed_e_factor
         tot_cl[z_ev] = fea_ev + flex_cl[z_ev]
         tot_pn[z_ev] = fea_ev + flex_pn[z_ev]
@@ -2618,14 +2720,6 @@ def joint_b_strut_metrics(
     # 2) Conservative back-wall-included sensitivity (original full-housing load_b/load_a with z_brg = 38.0 / 20.0 mm,
     #    confirming mandatory A+ outboard clears <= 0.800 mm even under worst-case back-wall lever & 0.05 mm bore slip).
     dy_out = 2.0 * P.ROPE_GROOVE_PITCH
-    dist_a = np.hypot(node_xyz[:, 0] - c_a[0], node_xyz[:, 2] - c_a[1])
-    dist_b = np.hypot(node_xyz[:, 0] - c_b[0], node_xyz[:, 2] - c_b[1])
-    lb_seat = np.where((dist_b <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 1] >= st_b["brg0"] - 1.0)
-                       & (node_xyz[:, 1] <= st_b["brg1"] + 1.0))[0]
-    la_seat = np.where((dist_a <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 1] >= st_a["brg0"] - 1.0)
-                       & (node_xyz[:, 1] <= st_a["brg1"] + 1.0))[0]
-    wb_seat = _centroid_matched_weights(node_xyz[lb_seat, 1], y_brg_b)
-    wa_seat = _centroid_matched_weights(node_xyz[la_seat, 1], y_brg_a)
     og_mono = _solve_carrier_monolithic_og(
         node_xyz, nn, fr_boss, lu_boss,
         lb_seat, wb_seat, la_seat, wa_seat,
@@ -2731,6 +2825,9 @@ def joint_b_strut_metrics(
         "boss_combined_ab_outer_groove_backwall_a_pos_out_static_pinned_slip05_drum_a_total_mm": og_bw["a_pos_out_static_pinned_slip05_drum_a_total_mm"],
         "stator_torque_included": float(include_stator_torque),
         "moment_equilibrium_residual_nmm": m_eq_res,
+        "boss_moment_eq_xz_res_nmm": m_eq_xz_res,
+        "boss_pad_y_mean_b_mm": y_mot_b,
+        "boss_pad_y_mean_a_mm": y_mot_a,
         "boss_joint_a_flange_preload_mm": collapse_a_flange_pre,
         "boss_joint_a_flange_printed_preload_mm": collapse_a_flange_pre / printed_e_factor,
         "boss_joint_a_flange_landing_mm": collapse_a_flange_land,

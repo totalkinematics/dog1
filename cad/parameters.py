@@ -548,6 +548,7 @@ M4_SEAT_TORQUE_MIN_NM = 0.50   # seating torque ABOVE each DIN 985 nut's measure
 M4_SEAT_TORQUE_MAX_NM = 0.70   # seating torque ABOVE T_p (875 N preload -> 18.34 MPa <= 20 MPa PETG creep on 4.5 mm hole; OPUS-R8-1 / NEON-R9-4)
 PETG_WASHER_CREEP_LIMIT_MPA = 20.0  # conservative PETG bearing creep limit under DIN 125 M4 flat washer
 PETG_INTERLAYER_TENSION_ALLOW_MPA = 10.0  # conservative printed PETG Z-axis interlayer tension allowable: 20 MPa conservative printed Z-axis strength / SF 2.0 static landing factor (OPUS-R10-1)
+PETG_INTERLAYER_HOT_VOL_MAX_CM3 = 0.25    # max total away-element volume exceeding PETG_INTERLAYER_TENSION_ALLOW_MPA (prevents sub-0.5% localized hot zones from hiding below element-max-GP p99.5; OPUS-R11-3)
 PRESS_FIT = 0.05               # bearing seat undersize (radial, per side)
 CLEARANCE = 0.3                # sliding fit
 FILLET = 1.0
@@ -671,6 +672,7 @@ SMALL_DRUM_BOSS_D = 12.0                                        # outboard dowel
 SMALL_DRUM_B_BOSS_D = SMALL_DRUM_BOSS_D                         # 12.0 mm outboard boss OD on joint B
 JOINT_A_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                    # carrier Joint A 693 printed stiffness gate floor (FL live 532.3 N/mm; m13)
 JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM = 400.0                    # carrier Joint B 693 printed stiffness gate floor (FL/FR live 423.6/422.8 N/mm; coupled to small-drum beam gate, m13)
+ABAD_693_STIFFNESS_FLOOR_N_PER_MM = 450.0                       # hip ab/ad 693 printed stiffness gate floor (live h=2.0 479.2/497.8, h=1.5 475.9/458.6 N/mm; coupled to Drum A beam gate, NEON-R11-1 / OPUS-R11-2)
 SMALL_DRUM_B_HUB_STEP_Z = SMALL_DRUM_HUB_LEN + 1.0              # z = 5.0 mm: above set-screw boss & M3 bolt heads
 SMALL_DRUM_B_HUB_UPPER_D = 16.0                                 # stepped upper hub OD on joint B (clears M3 heads & 20.5 mm flange)
 SMALL_DRUM_SET_SCREW_Z = SMALL_DRUM_HUB_LEN / 2                  # from the motor end

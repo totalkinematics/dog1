@@ -99,7 +99,8 @@ its shaft with 2.3 Nm and pushes it sideways with 345 N.
 For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`, and note all
 eight `capstan_small_drum_a` drums now use the same bonded `8 x 5 mm` 304 SS
 sleeve at `17.5 mm` length + `6.5 mm` `5 x 3 mm` dowel bushing + `12 mm` boss,
-cutting Drum A's D50 PET-CF notched `sigma_zz` from `13.95-23.90 MPa` un-sleeved
+cutting Drum A's D50 PET-CF notched `sigma_zz` from `13.18-23.90 MPa` un-sleeved
+(`elast20k`/D56/pinned; `11.63-11.79 MPa` clamped at `k = 450.0-458.6 N/mm`)
 down to `<= 4.01 MPa` at `E_petcf = 3500 MPa` (`<= 5.39 MPa` at `E_petcf = 5000 MPa`,
 `<= 12 MPa`), `SF = 6.86` bond shear, D59): Drum B's hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
@@ -124,7 +125,8 @@ live `423.6 N/mm`, swept across all rope grooves `z = 24.65..29.85 mm` and
 set-screw-seated one-sided/tight contact) shows an un-sleeved PET-CF drum
 reaches 29.4 MPa (D56 rigid-clamp `340.5 N` mid-groove; up to `31.9 MPa`
 in-situ pinned at `345/0 N`) notched rotating inter-layer bending at the cross
-hole (`13.95-23.90 MPa` on un-sleeved Drum A), whereas the full-length
+hole (`13.18-23.90 MPa` `elast20k`/D56/pinned on un-sleeved Drum A;
+`11.63-11.79 MPa` clamped at `k = 450.0-458.6 N/mm`), whereas the full-length
 8 x 5 mm 304 SS sleeve carries ~85-92% of the bending moment in the sleeved
 core and boss sections (0% at the hub mouth `z = 0^-`, where the bare 5 mm
 shaft carries 100%) and cuts notched PET-CF `sigma_zz` to **0.68 to 6.63 MPa**
@@ -276,8 +278,8 @@ turn freely; tape the large drum in place so it stays there.
      onto the outboard half** (away from the chassis core: `|x| = 222.1 mm`
      693-bearing side on left drives, `|x| = 232.1 mm` motor-plate side on
      right drives). This keeps rigid-core `bolt_only` outer-groove totals
-     strictly `<= 0.800 mm` across all three Q6 voxel levels (`h = 2.0, 1.5,
-     1.25 mm`) and all BCs (`static_pinned` + 0.05 mm bore slip,
+     strictly `<= 0.800 mm` across both gated Q6 voxel levels (`h = 2.0` and
+     `1.5 mm`) and all BCs (`static_pinned` + 0.05 mm bore slip,
      `coupled_clamped`, `coupled_elast20k`, `coupled_series`, and matched-X
      monolithic 3D+1D `series` and `pinned` coupling; D59).
 
