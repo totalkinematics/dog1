@@ -1380,6 +1380,8 @@ def test_r25_video_direct_task_cancellation_leaks_zero_tasks():
             self.first_recv = first_recv
             self.recv_gate = asyncio.Event()
             self.close_gate = asyncio.Event()
+            self.recv_entered = asyncio.Event()
+            self.close_entered = asyncio.Event()
             self.close_cancelled = False
             self.recv_cancelled = False
             self._returned_first = False
@@ -1389,6 +1391,7 @@ def test_r25_video_direct_task_cancellation_leaks_zero_tasks():
                 self._returned_first = True
                 return self.first_recv
             try:
+                self.recv_entered.set()
                 await self.recv_gate.wait()
             except asyncio.CancelledError:
                 self.recv_cancelled = True
@@ -1397,6 +1400,7 @@ def test_r25_video_direct_task_cancellation_leaks_zero_tasks():
 
         async def close(self, code: int = 1000, reason: str = ""):
             try:
+                self.close_entered.set()
                 await self.close_gate.wait()
             except asyncio.CancelledError:
                 self.close_cancelled = True
@@ -1421,7 +1425,7 @@ def test_r25_video_direct_task_cancellation_leaks_zero_tasks():
         br = Bridge(frames, None, {"robot": "dog1", "video": True})
         ws1 = ParkedVideoWS()
         t1 = asyncio.create_task(br._video(ws1))
-        await asyncio.sleep(0.02)
+        await asyncio.wait_for(ws1.recv_entered.wait(), 1.0)
         pending_while_parked = leaked_tasks()
         assert any("LatestFrame.next" in repr(t.get_coro()) for t in pending_while_parked), pending_while_parked
         t1.cancel()
@@ -1434,7 +1438,7 @@ def test_r25_video_direct_task_cancellation_leaks_zero_tasks():
         br_off = Bridge(frames, None, {"robot": "dog1", "video": False})
         ws2 = ParkedVideoWS()
         t2 = asyncio.create_task(br_off._video(ws2))
-        await asyncio.sleep(0.02)
+        await asyncio.wait_for(ws2.close_entered.wait(), 1.0)
         t2.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(t2, 1.0)
@@ -1444,7 +1448,7 @@ def test_r25_video_direct_task_cancellation_leaks_zero_tasks():
         # (3) Direct cancel while parked inside _close_and_drain() on read-only violation (1008 path)
         ws3 = ParkedVideoWS(first_recv=b"client_msg")
         t3 = asyncio.create_task(br._video(ws3))
-        await asyncio.sleep(0.02)
+        await asyncio.wait_for(ws3.close_entered.wait(), 1.0)
         t3.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(t3, 1.0)
@@ -2437,14 +2441,14 @@ def test_r30_pi_bridge_deadlock_free_seq_reboot_safety_mutant_kills_and_demoted_
     feed_tel(br_re, True, u_ok)
     assert br_re._cmd_acked == 2
 
-    # --- (3) NEON-R29-2 PROBE 2: Teensy reboot (valid=False) during saturated overflow NEVER fabricates ack ---
+    # --- (3) NEON-R29-2 PROBE 2: Teensy reboot (valid: True -> False) during saturated overflow NEVER fabricates ack ---
     now_box = [500.0]
     br_reb = Bridge(None, None, {}, clock=lambda: now_box[0])
-    feed_tel(br_reb, False, 0, False, 0)
-    wire_cmds = [alloc_cmd(br_reb, k) for k in range(1, 256)]
-    wire_syncs = [alloc_sync(br_reb, k) for k in range(1, 256)]
-    assert wire_cmds[0] == 1 and br_reb._cmd_overflow_seq == 255 and br_reb.seq == 1
-    assert wire_syncs[0] == 1 and br_reb._sync_overflow_seq == 255 and br_reb.sync_seq == 1
+    feed_tel(br_reb, True, 255, True, 255)
+    wire_cmds = [alloc_cmd(br_reb, k) for k in range(1, 255)]
+    wire_syncs = [alloc_sync(br_reb, k) for k in range(1, 255)]
+    assert wire_cmds[0] == 1 and br_reb._cmd_overflow_seq == 254 and br_reb.seq == 255
+    assert wire_syncs[0] == 1 and br_reb._sync_overflow_seq == 254 and br_reb.sync_seq == 255
     # Rebooted Teensy emits boot Telemetry(ack_flags=0) BEFORE draining buffered pre-reboot wire frames!
     feed_tel(br_reb, False, 0, False, 0)
     assert br_reb._cmd_acked is None and br_reb._sync_acked is None
@@ -2456,8 +2460,8 @@ def test_r30_pi_bridge_deadlock_free_seq_reboot_safety_mutant_kills_and_demoted_
     feed_tel(br_reb, True, 1, True, 1)
     assert br_reb._cmd_acked is None, f"NEON-R29-2: fabricated post-reboot cmd ack={br_reb._cmd_acked}"
     assert br_reb._sync_acked is None, f"NEON-R29-2: fabricated post-reboot sync ack={br_reb._sync_acked}"
-    # Once barrier drains (u=255), post-reboot commands/syncs recover cleanly!
-    feed_tel(br_reb, True, 255, True, 255)
+    # Once barrier drains (u=254), post-reboot commands/syncs recover cleanly!
+    feed_tel(br_reb, True, 254, True, 254)
     assert br_reb._cmd_overflow_seq is None and br_reb._sync_overflow_seq is None
     u_post_c, u_post_s = alloc_cmd(br_reb, 1000), alloc_sync(br_reb, 1000)
     feed_tel(br_reb, True, u_post_c, True, u_post_s)
@@ -3588,3 +3592,146 @@ def test_r34_bridge_driver_epoch_and_demoted_hello_semantics():
                 peer.close()
 
     asyncio.run(body())
+
+
+def test_r37_bridge_resolve_ack_preserves_inflight_when_last_uart_none_and_sim_server_first_sync():
+    """NEON-R36-1: Bridge._resolve_ack(valid=False) must only quarantine prior in-flight seqs on a
+    genuine valid -> invalid reboot edge (last_uart is not None), NEVER wiping freshly sent Sync or
+    post-reboot Command frames when last_uart is already None and an in-flight ack_flags==0 telemetry
+    frame arrives during the RTT."""
+    from websockets.asyncio.client import connect
+
+    from dog1_pi.link import Mode
+    from sim.sim_server import SimServer
+
+    def alloc_cmd(br: Bridge, client_seq: int | None) -> int:
+        (
+            u_seq, br.seq, br._cmd_overflow_seq, br._cmd_overflow_at, br._presync_cmd_seq,
+        ) = br._alloc_seq(
+            br.seq, br._cmd_inflight, br._cmd_sent_at, br._stale_cmd_acks,
+            br._last_uart_cmd_ack, br._cmd_overflow_seq, br._cmd_overflow_at,
+            br._presync_cmd_seq, client_seq,
+        )
+        return u_seq
+
+    def alloc_sync(br: Bridge, client_seq: int | None) -> int:
+        (
+            u_seq, br.sync_seq, br._sync_overflow_seq, br._sync_overflow_at, br._presync_sync_seq,
+        ) = br._alloc_seq(
+            br.sync_seq, br._sync_inflight, br._sync_sent_at, br._stale_sync_acks,
+            br._last_uart_sync_ack, br._sync_overflow_seq, br._sync_overflow_at,
+            br._presync_sync_seq, client_seq,
+        )
+        return u_seq
+
+    # (1) Unit Case B: fresh boot (valid_sync=False, last_uart_sync=None) -> Sync(seq=1) sent ->
+    #     in-flight 50 Hz telemetry with valid_sync=False arrives during RTT -> Teensy echoes u_sync=1.
+    now_box = [100.0]
+    br_boot = Bridge(None, None, {}, clock=lambda: now_box[0])
+    br_boot._process_telemetry_acks(False, 0, False, 0)
+    assert br_boot._ack_synced is True and br_boot._last_uart_sync_ack is None
+    u_cmd0 = alloc_cmd(br_boot, 1)
+    br_boot._process_telemetry_acks(True, u_cmd0, False, 0)
+    assert br_boot._cmd_acked == 1 and br_boot._last_uart_sync_ack is None
+    u_sync1 = alloc_sync(br_boot, 1)
+    assert u_sync1 == 1
+    # In-flight telemetry before Teensy echoes Sync(1) carries valid_sync=False: MUST NOT wipe u_sync1!
+    now_box[0] += 0.02
+    br_boot._process_telemetry_acks(True, u_cmd0, False, 0)
+    assert list(br_boot._sync_inflight) == [(u_sync1, 1)]
+    assert u_sync1 not in br_boot._stale_sync_acks
+    # Teensy echoes Sync(1) -> resolves immediately!
+    now_box[0] += 0.02
+    br_boot._process_telemetry_acks(True, u_cmd0, True, u_sync1)
+    assert br_boot._sync_acked == 1, f"NEON-R36-1 Case B: dropped first Sync ack: {br_boot._sync_acked}"
+    assert br_boot._last_uart_sync_ack == u_sync1
+
+    # (2) Unit Case A: genuine Teensy reboot (valid_cmd: True -> False) quarantines pre-reboot
+    #     in-flight commands, AND the first post-reboot Command(seq=1) survives a trailing
+    #     valid_cmd=False boot telemetry frame and resolves ack=1 on Teensy's first echo.
+    now_box = [200.0]
+    br_reb = Bridge(None, None, {}, clock=lambda: now_box[0])
+    br_reb._process_telemetry_acks(True, 5, False, 0)
+    assert br_reb._last_uart_cmd_ack == 5
+    u_pre = alloc_cmd(br_reb, 50)
+    assert u_pre not in (0, 5)
+    # Genuine reboot edge (last_uart=5 -> valid=False): MUST quarantine both 5 and u_pre!
+    now_box[0] += 0.02
+    br_reb._process_telemetry_acks(False, 0, False, 0)
+    assert br_reb._last_uart_cmd_ack is None and br_reb._cmd_acked is None
+    assert 5 in br_reb._stale_cmd_acks and u_pre in br_reb._stale_cmd_acks
+    assert list(br_reb._cmd_inflight) == []
+    # Post-reboot Command(seq=1) sent while last_uart is None: trailing valid=False MUST NOT wipe it!
+    u_post = alloc_cmd(br_reb, 1)
+    assert u_post not in (0, 5, u_pre)
+    now_box[0] += 0.02
+    br_reb._process_telemetry_acks(False, 0, False, 0)
+    assert list(br_reb._cmd_inflight) == [(u_post, 1)]
+    assert u_post not in br_reb._stale_cmd_acks
+    # Pre-reboot frame echo stays quarantined, then post-reboot u_post resolves ack=1!
+    now_box[0] += 0.02
+    br_reb._process_telemetry_acks(True, u_pre, False, 0)
+    assert br_reb._cmd_acked is None
+    now_box[0] += 0.02
+    br_reb._process_telemetry_acks(True, u_post, False, 0)
+    assert br_reb._cmd_acked == 1, f"NEON-R36-1 Case A: dropped post-reboot Command ack: {br_reb._cmd_acked}"
+
+    # (3) Live SimServer WebSocket probe reproducing Neon's exact in-flight 50 Hz telemetry race:
+    #     first {"type": "sync", "seq": 1} with a buffered ack_flags==0 telemetry frame arriving
+    #     during the RTT MUST resolve sync_ack == 1 on SimRobot's first echo (never quarantined!).
+    async def run_live_sim_sync() -> None:
+        srv = SimServer(host="127.0.0.1", port=0, fps=0)
+        port = await srv.start()
+        try:
+            assert srv.bridge is not None and srv._socks is not None
+            _, sim_sock = srv._socks
+            url = f"ws://127.0.0.1:{port}/control"
+            async with connect(url) as ws:
+                hello = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                assert hello["type"] == "hello" and hello["driver"] is True
+
+                # Wait for initial boot telemetry to seed Bridge._ack_synced with valid_sync=False.
+                t0 = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                assert t0["type"] == "telemetry" and t0["sync_ack"] is None
+                assert srv.bridge._ack_synced is True and srv.bridge._last_uart_sync_ack is None
+
+                # Send Sync(seq=1) and inject an in-flight ack_flags==0 telemetry frame right after
+                # Bridge._flush() queues Sync(seq=1) into _sync_inflight (reproducing the exact UART
+                # RTT race where a 50 Hz ack_flags==0 frame arrives before SimRobot echoes Sync(1)).
+                injected = False
+                orig_flush = srv.bridge._flush
+
+                def flush_then_inject_inflight_tel() -> None:
+                    nonlocal injected
+                    orig_flush()
+                    if not injected and srv.bridge._sync_inflight:
+                        injected = True
+                        sim_sock.send(
+                            Telemetry(seq=250, mode=Mode.IDLE, ack_flags=0, cmd_ack=0, sync_ack=0).encode()
+                        )
+
+                srv.bridge._flush = flush_then_inject_inflight_tel
+                try:
+                    await ws.send(json.dumps({"type": "sync", "seq": 1}))
+                    deadline = time.monotonic() + 2.0
+                    seen_sync_acks: list[int | None] = []
+                    while time.monotonic() < deadline:
+                        msg = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                        if msg.get("type") != "telemetry":
+                            continue
+                        seen_sync_acks.append(msg["sync_ack"])
+                        if msg["sync_ack"] == 1:
+                            break
+                finally:
+                    srv.bridge._flush = orig_flush
+                assert injected, "NEON-R36-1 live SimServer: Sync(seq=1) never entered _sync_inflight"
+                assert 1 in seen_sync_acks, (
+                    f"NEON-R36-1 live SimServer: first Sync(seq=1) dropped! "
+                    f"stale={list(srv.bridge._stale_sync_acks)} last_uart={srv.bridge._last_uart_sync_ack} "
+                    f"seen={seen_sync_acks}"
+                )
+                assert 1 not in srv.bridge._stale_sync_acks
+        finally:
+            await srv.stop()
+
+    asyncio.run(run_live_sim_sync())

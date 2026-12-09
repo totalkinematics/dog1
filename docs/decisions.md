@@ -1628,9 +1628,10 @@ losing the link stops the commands, so the robot holds (D22).
      `Idle` frames with `ack < old armStartSeq` still transition cleanly via
      `leftArmed`, keeping commands paused with `"Arm confirmed late (link stall):
      ..."` and letting **Arm** resume without `enable: false`, `CARBON-R35-2`),
-     or (b) confirmed `Idle`/`Holding` (clearing `awaitingSync` and, on `Idle`,
-     clearing `unconfirmedPowerRisk`, setting `"Arm not confirmed: robot still
-     Idle"` or `"robot still Holding"`, and re-enabling **Arm**, `NEON-R35-1`).
+     or (b) confirmed `Idle`/`Holding` (clearing `awaitingSync`, clearing
+     `unconfirmedPowerRisk` on `Idle` and `unconfirmedPowerSeq` on `sync_ack`-proven
+     `Holding`, setting `"Arm not confirmed: robot still Idle"` or `"robot still
+     Holding"`, and re-enabling **Arm**, `NEON-R35-1`, `NEON-R36-3`).
   Structurally, `currentCommand()` never emits an automatic background
   `enable: false` keepalive while `arm.state === "off"` and live telemetry
   reports `Active` or `Holding` unless the operator explicitly pressed
@@ -1672,13 +1673,19 @@ losing the link stops the commands, so the robot holds (D22).
   `requireSync: label !== null` so buffered pre-stop `Holding`/`Active` frames
   followed by lagging `Idle(ack: null)` cannot prematurely clear the barrier
   before `sync_ack >= syncSeq`) and latching `demotedUnconfirmed` on viewer
-  `hello` whenever `priorLinkPowerRisk.unconfirmedArm` is true (whether the
-  in-flight unconfirmed `enable: true` / Arm / Resume originated from `Idle`,
-  `Holding`, or `Active`, never conflating `unconfirmedArm` with
-  `label === null`) so lagging pre-Arm `Idle(ack: null)` or same-epoch
-  `[Holding/Active, Idle]` frames (including first telemetry with
-  `prevMode === undefined`) never clear power warnings, unlock **Arm**, or emit
-  uncommanded `enable: false` limp drops (`NEON-R32-1`, `CARBON-R35-1`),
+  `hello` strictly on driver demotion (`wasDriver || isDemoted`) or viewer
+  reconnect carrying own `priorLinkPowerRisk.unconfirmedArm` (never on passive
+  bystander broadcasts for viewers that merely observed power, `NEON-R36-2`,
+  `OPUS-R36-1`), keeping own-intent `unconfirmedPowerEpoch` separate from
+  passive viewer-observed `Active`/`Holding` frames and clearing stale
+  `demotedUnconfirmed` once a post-epoch causal `ack`/`sync_ack` arrives in
+  `Active`/`Holding` as well as `Idle` (whether the in-flight unconfirmed
+  `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
+  never conflating `unconfirmedArm` with `label === null`), so lagging pre-Arm
+  `Idle(ack: null)` or same-epoch `[Holding/Active, Idle]` frames (including
+  first telemetry with `prevMode === undefined`) never clear power warnings,
+  unlock **Arm**, or emit uncommanded `enable: false` limp drops (`NEON-R32-1`,
+  `CARBON-R35-1`, `OPUS-R36-1`),
   requiring a post-epoch armed-to-`Idle` transition, post-takeover /
   post-`driver_epoch` causal `ack`/`sync_ack` (never same-epoch pre-Arm acks or
   stale `sync_ack` while the prior socket is still `Bridge.driver`, `NEON-R33-1`,
@@ -1687,7 +1694,10 @@ losing the link stops the commands, so the robot holds (D22).
   and general `Idle` through one unified power-risk clear predicate
   (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`, and
   `isRebootIdleFromArmed || resumingIdleCausal || ack >= unconfirmedPowerSeq`
-  for drivers, `CARBON-R31-3`) — so
+  for drivers, `CARBON-R31-3`) — while dropping held drive inputs and omitting
+  stale `lastCommand` gait/velocities from `#drive-readout` whenever demoted,
+  disconnected, or paused behind `pauseForCausalSync()` / `Holding`
+  (`CARBON-R36-2`) — so
   WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
   Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
   only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
@@ -1747,7 +1757,11 @@ losing the link stops the commands, so the robot holds (D22).
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry
 joint readings and, while disarmed (`idle` or `fault`), follow live readings on
 each leg until the operator edits that leg's sliders (and resume following live
-readings whenever leaving armed control via Disarm or Fault). The app checks each leg
+readings whenever leaving armed control via Disarm or Fault, or whenever an
+in-flight arm attempt with armed slider edits terminates via Fault, remote
+Disarm demotion, disconnect, or causal `Idle` non-confirmation before the first
+`Active`/`Holding` frame arrives while still preserving intentional disarmed
+pre-arm edits, `CARBON-R36-1`). The app checks each leg
 against the same per-joint, D12 and D19 limits as the firmware. If a leg's
 measured reading while disarmed is outside the running limits, the app projects
 that leg's starting target to the nearest allowed pose (unless the operator has

@@ -539,27 +539,25 @@ class Bridge:
     ) -> tuple[int | None, int | None, int | None, float]:
         now = self._clock()
         if not valid:
-            # Teensy rebooted (ack_flags == 0): pre-reboot wire frames may still sit in the OS TX /
-            # Teensy RX FIFO (NEON-R29-2). Quarantine all prior in-flight bytes + last_uart into
-            # stale and preserve any overflow drain barrier (scrubbing client_seq) instead of
-            # wiping tracking so buffered pre-reboot wire frames can never alias post-reboot cmds.
-            if last_uart is not None and last_uart != 0 and last_uart != overflow_seq:
-                stale[last_uart] = now
-            for u_seq, _ in queue:
-                if u_seq != 0 and u_seq != overflow_seq:
-                    stale[u_seq] = sent_at.pop(u_seq, now)
-            sent_at.clear()
-            queue.clear()
-            if overflow_seq is not None:
-                queue.append((overflow_seq, None))
-                overflow_seq, overflow_at = self._prune_stale(
-                    stale, None, queue, overflow_seq, overflow_at, self._last_tel_at, pinned_seq,
-                )
-            else:
-                overflow_seq, overflow_at = self._prune_stale(
-                    stale, None, queue, None, 0.0, self._last_tel_at, pinned_seq,
-                )
-                self._bound_stale(stale, None, None, pinned_seq)
+            # Only a genuine valid -> invalid transition (last_uart is not None) proves Teensy
+            # rebooted and must quarantine prior in-flight wire frames into stale (NEON-R29-2).
+            # When last_uart is already None (freshly booted Teensy or post-reboot before the first
+            # valid echo on this channel), valid=False telemetry is routine in-flight RTT traffic
+            # and MUST NOT wipe newly transmitted Sync/Command frames into stale (NEON-R36-1).
+            if last_uart is not None:
+                if last_uart != 0 and last_uart != overflow_seq:
+                    stale[last_uart] = now
+                for u_seq, _ in queue:
+                    if u_seq != 0 and u_seq != overflow_seq:
+                        stale[u_seq] = sent_at.pop(u_seq, now)
+                sent_at.clear()
+                queue.clear()
+                if overflow_seq is not None:
+                    queue.append((overflow_seq, None))
+            overflow_seq, overflow_at = self._prune_stale(
+                stale, None, queue, overflow_seq, overflow_at, self._last_tel_at, pinned_seq,
+            )
+            self._bound_stale(stale, None, overflow_seq, pinned_seq)
             return None, None, overflow_seq, overflow_at
 
         overflow_seq, overflow_at = self._prune_stale(

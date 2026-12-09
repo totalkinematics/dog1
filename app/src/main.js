@@ -41,6 +41,7 @@ const state = {
   sentJoints: new Array(12).fill(0),
   blocked: [false, false, false, false],
   legEdited: [false, false, false, false],
+  armedLegEdited: [false, false, false, false],  // legs edited while armed or arm/resume/sync in flight (CARBON-R36-1)
   clearFault: 0,
   cmdSeq: 0,  // monotonically increasing positive integer attached to outgoing driver commands (OPUS-R26-1)
   syncSeq: 0,  // monotonically increasing positive integer for side-effect-free causal sync probes (OPUS-R26-1)
@@ -55,8 +56,8 @@ const state = {
   armUnconfirmed: false,  // latched on unconfirmed Arm/Resume pause; blocks uncommanded enable:false (OPUS-R24-1, CARBON-R24-1, NEON-R26-1)
   unconfirmedPowerRisk: false,  // latched once enable:true leaves from driver or robot reports Active/Holding; cleared only on causal Idle/Fault (CARBON-R30-1, OPUS-R31-1)
   unconfirmedPowerSeq: null,  // client cmdSeq of the latest unacked enable:true command on the wire (cleared once causally acked)
-  unconfirmedPowerEpoch: null,  // server driver_epoch when enable:true left onto the wire (NEON-R33-1, OPUS-R33-1)
-  demotedUnconfirmed: false,  // true when demoted/reconnected as viewer while unconfirmedPowerRisk was true; requires post-epoch causal Idle (NEON-R31-3, NEON-R33-1)
+  unconfirmedPowerEpoch: null,  // server driver_epoch of this client's own energizing session (never overwritten by passive viewer telemetry; NEON-R33-1, OPUS-R33-1, OPUS-R36-1)
+  demotedUnconfirmed: false,  // true when demoted from driver or reconnecting as viewer with own unconfirmedArm; requires post-epoch causal Idle/Active/Holding ack (NEON-R31-3, NEON-R33-1, NEON-R36-2, OPUS-R36-1)
   priorLinkPowerRisk: null,  // { label: "Active" | "Holding" | null, driverEpoch: number | null, unconfirmedArm: boolean } preserved across connect() until causal Idle/Fault telemetry (OPUS-R31-1, NEON-R33-1, CARBON-R35-1)
   sawDriverAck: false,  // true once current driver session observed a valid ack/sync_ack; gates isRebootIdleFromArmed (CARBON-R31-3)
   armNotice: "",
@@ -179,6 +180,7 @@ function pauseForCausalSync(pendingMode, cmdSeq, notice, now = performance.now()
   state.armConfirm = null;
   state.armUnconfirmed = true;
   state.allowDisarmSend = false;
+  dropDrive();
   const syncSeq = ++state.syncSeq;
   state.awaitingSync = { pendingMode, cmdSeq, syncSeq, sentAt: now, requireSync };
   state.link?.sendSync(syncSeq);
@@ -345,6 +347,7 @@ function connect() {
   state.sentJoints.fill(0);
   state.blocked.fill(false);
   state.legEdited.fill(false);
+  state.armedLegEdited.fill(false);
   const canvas = $("video");
   canvas?.getContext?.("2d")?.clearRect?.(0, 0, canvas.width, canvas.height);
   $("video-status").textContent = "no video";
@@ -363,11 +366,12 @@ function connect() {
     const isDemoted = e.detail.demoted === true;
     state.hello = e.detail;
     if (!isDriver) {
-      if (state.unconfirmedPowerRisk && (state.telemetry !== null || state.priorLinkPowerRisk?.unconfirmedArm)) {
+      if (state.unconfirmedPowerRisk && (wasDriver || isDemoted || state.priorLinkPowerRisk?.unconfirmedArm)) {
         state.demotedUnconfirmed = true;
       }
       arm.disarm();  // another client took over with a stop
       clearArmLatches();
+      dropDrive();
       state.sawDriverAck = false;
       // Preserve an in-flight viewer Disarm takeover latch across unsolicited bystander
       // hello(driver:false) broadcasts (driver disconnect, third-client takeover, initial hello);
@@ -375,6 +379,8 @@ function connect() {
       if (wasDriver || isDemoted) {
         state.localDisarmPending = false;
         state.localDisarmSeq = null;
+        state.lastCommand = null;
+        resetInFlightArmedJointEdits(true);
       }
       if (!state.localDisarmPending) state.allowDisarmSend = false;
       state.armNotice = "";
@@ -428,8 +434,7 @@ function connect() {
     const frameEpoch = epochNum(e.detail.driver_epoch) ?? epochNum(state.hello?.driver_epoch);
     const priorEpoch = state.priorLinkPowerRisk?.driverEpoch ?? state.unconfirmedPowerEpoch;
     const sameEpochArmedUnconfirmed = Boolean(
-      state.priorLinkPowerRisk?.label &&
-      state.priorLinkPowerRisk.unconfirmedArm &&
+      (state.priorLinkPowerRisk?.unconfirmedArm || state.demotedUnconfirmed) &&
       priorEpoch !== null &&
       frameEpoch !== null &&
       frameEpoch <= priorEpoch,
@@ -448,17 +453,28 @@ function connect() {
     const driverIdleSafe = state.unconfirmedPowerSeq === null;
     const idlePowerRiskSafe = isDriver ? driverIdleSafe : viewerIdleSafe;
 
-    if (isDriver && state.unconfirmedPowerRisk && frameEpoch !== null) {
-      state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, frameEpoch);
-    }
     if (mode === "active" || mode === "holding") {
       state.unconfirmedPowerRisk = true;
-      if (!sameEpochArmedUnconfirmed && !state.awaitingSync) {
+      if (
+        !isDriver &&
+        state.demotedUnconfirmed &&
+        !state.localDisarmPending &&
+        viewerAckCausal &&
+        (ack !== null || syncAck !== null)
+      ) {
+        // Post-epoch causal ack in Active/Holding proves a new driver's session has drained
+        // every pre-demotion frame from this client's old epoch (D25, D32, OPUS-R36-1): keep
+        // unconfirmedPowerRisk = true for the live powered state, but clear own-intent latches.
+        state.demotedUnconfirmed = false;
+        state.unconfirmedPowerSeq = null;
+        state.unconfirmedPowerEpoch = null;
+        state.priorLinkPowerRisk = null;
+      } else if (!sameEpochArmedUnconfirmed && !state.awaitingSync && !state.demotedUnconfirmed) {
         state.priorLinkPowerRisk = null;
       }
-      if (frameEpoch !== null) {
-        state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, frameEpoch);
-      }
+    }
+    if (isDriver && state.unconfirmedPowerRisk && frameEpoch !== null) {
+      state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, frameEpoch);
     }
 
     // Never let pre-takeover Idle or Fault clear localDisarmPending before hello(driver:true) sends
@@ -525,7 +541,10 @@ function connect() {
       arm.disarm();
       clearArmLatches();
       state.armNotice = "";
-      if (!state.localDisarmPending) clearPowerRisk();
+      if (!state.localDisarmPending) {
+        clearPowerRisk();
+        resetInFlightArmedJointEdits(true);
+      }
     } else {
       state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)
     }
@@ -554,7 +573,11 @@ function connect() {
           const resetResumeEdits = mode === "idle" && (
             pendingMode === "holding" || (prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode))
           );
-          if (resetResumeEdits && !wasLocalDisarmPending) resetArmedJointEdits(true);
+          if (resetResumeEdits && !wasLocalDisarmPending) {
+            resetArmedJointEdits(true);
+          } else if (mode === "idle" && !wasLocalDisarmPending) {
+            resetInFlightArmedJointEdits(true);
+          }
           resolvedCausalIdleOrHolding = true;
         }
       }
@@ -588,12 +611,20 @@ function connect() {
       } else if (causallyProven && (mode === "idle" || mode === "holding")) {
         clearArmLatches();
         state.allowDisarmSend = isDriver && mode === "idle";
-        if (mode === "idle") clearPowerRisk();
+        if (mode === "idle") {
+          clearPowerRisk();
+        } else if (syncProven) {
+          state.unconfirmedPowerSeq = null;
+        }
         state.armNotice = mode === "holding"
           ? "Arm not confirmed: robot still Holding"
           : "Arm not confirmed: robot still Idle";
-        if (mode === "idle" && prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode) && !wasLocalDisarmPending) {
-          resetArmedJointEdits(true);
+        if (mode === "idle" && !wasLocalDisarmPending) {
+          if (prevConfirmedMode && !DISARMED_MODES.has(prevConfirmedMode)) {
+            resetArmedJointEdits(true);
+          } else {
+            resetInFlightArmedJointEdits(true);
+          }
         }
         state.lastConfirmedMode = mode;
         resolvedCausalIdleOrHolding = true;
@@ -724,10 +755,13 @@ function connect() {
       state.allowDisarmSend = false;
       state.sawDriverAck = false;
       clearArmLatches();
+      dropDrive();
       state.localDisarmPending = false;
       state.localDisarmSeq = null;
       state.armNotice = "";
       state.clearFault = 0;
+      state.lastCommand = null;
+      resetInFlightArmedJointEdits(true);
     }
     renderStatus(e.detail);
     syncJointsFromTelemetry();
@@ -923,6 +957,13 @@ function updateLegWarning(l, forceDisarmed = false) {
 function setJoint(i, rad) {
   const l = Math.floor(i / 3);
   state.legEdited[l] = true;
+  const inFlightArmed =
+    arm.state !== "off" ||
+    state.armConfirm !== null ||
+    state.awaitingSync !== null ||
+    state.armUnconfirmed ||
+    (state.telemetry !== null && !DISARMED_MODES.has(state.telemetry.mode));
+  state.armedLegEdited[l] = Boolean(inFlightArmed && !driverDisarmPending());
   state.joints[i] = rad;
   $(`j${i}-value`).textContent = `${(rad * DEG_PER_RAD).toFixed(1)}°`;
   checkLeg(l);
@@ -951,21 +992,38 @@ function applyProjectedLegPose(l, raw, forceDisarmed = false) {
   checkLeg(l, forceDisarmed);
 }
 
+function resetJointLegToTelemetry(l, forceDisarmed = false) {
+  const joints = state.telemetry?.joints;
+  const raw = legTelemetry(l);
+  const fallback = [0, 1, 2].map((k) => {
+    const v = Array.isArray(joints) ? joints[3 * l + k] : null;
+    return Number.isFinite(v) ? v : 0;
+  });
+  applyProjectedLegPose(l, raw ?? fallback, forceDisarmed);
+}
+
 // Clear armed slider edits on leaving active/holding control (Disarm, remote stop, Fault).
 // For legs with a missing/null reading (driver_silent / turn_lost), project any finite sibling
 // readings with 0 fallback so stale armed targets never survive into Fault or across Clear fault,
 // while leaving legEdited[l] = false so live telemetry takes over once all 3 readings return (CARBON-R15-1).
 function resetArmedJointEdits(forceDisarmed = false) {
   state.legEdited.fill(false);
+  state.armedLegEdited.fill(false);
   if (state.gait !== "joint") return;
-  const joints = state.telemetry?.joints;
   for (let l = 0; l < LEGS.length; l += 1) {
-    const raw = legTelemetry(l);
-    const fallback = [0, 1, 2].map((k) => {
-      const v = Array.isArray(joints) ? joints[3 * l + k] : null;
-      return Number.isFinite(v) ? v : 0;
-    });
-    applyProjectedLegPose(l, raw ?? fallback, forceDisarmed);
+    resetJointLegToTelemetry(l, forceDisarmed);
+  }
+}
+
+// Clear only slider edits made while armed or arm/resume/sync in flight (preserving disarmed
+// pre-arm edits per D32, OPUS-R15-6, NEON-R32-2, CARBON-R29-3) when an arm attempt terminates
+// before the first Active/Holding frame arrives (CARBON-R36-1).
+function resetInFlightArmedJointEdits(forceDisarmed = false) {
+  for (let l = 0; l < LEGS.length; l += 1) {
+    if (!state.armedLegEdited[l]) continue;
+    state.armedLegEdited[l] = false;
+    state.legEdited[l] = false;
+    if (state.gait === "joint") resetJointLegToTelemetry(l, forceDisarmed);
   }
 }
 
@@ -985,6 +1043,7 @@ function syncJointsFromTelemetry(forceDisarmed = false) {
 
 function loadJointsFromTelemetry() {
   state.legEdited.fill(false);
+  state.armedLegEdited.fill(false);
   const t = state.telemetry;
   if (!t || !Array.isArray(t.joints)) return;
   for (let l = 0; l < LEGS.length; l += 1) {
@@ -1038,6 +1097,7 @@ function setGait(g) {
     loadJointsFromTelemetry();
   } else {
     state.legEdited.fill(false);
+    state.armedLegEdited.fill(false);
     state.blocked.fill(false);
     for (const leg of LEGS) $(`leg-${leg}-warn`).textContent = "";
   }
@@ -1076,6 +1136,7 @@ function disarmNow() {
   state.armNotice = "";
   state.clearFault = 0;
   dropDrive();
+  if (!state.link?.connected) state.lastCommand = null;
   if (needsCausalDisarm && state.link?.connected) {
     state.localDisarmPending = true;
     state.localDisarmSeq = wasPending ? prevDisarmSeq : null;
@@ -1239,12 +1300,12 @@ function everySecond() {
 }
 
 function renderDriveReadout() {
-  const c = state.lastCommand;
   const mode = state.telemetry?.mode;
   const powered = mode === "holding" || mode === "active";
   const modeLabel = mode === "holding" ? "Holding" : "Active";
   const connected = Boolean(state.link?.connected);
   const driver = Boolean(state.link?.driver);
+  const c = (connected && driver && !backgroundDisarmBlocked()) ? state.lastCommand : null;
   const fresh = telemetryFresh();
   const pendingDriverDisarm = driverDisarmPending();
   const armText = arm.state === "off"
