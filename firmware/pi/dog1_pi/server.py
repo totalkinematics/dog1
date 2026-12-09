@@ -165,7 +165,7 @@ class Bridge:
         self.reopen = reopen      # returns a new fd for the link after it is lost; None: stay down
         self.reconnect_s = 0.5
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.tx: deque[tuple[int, bytes | _QueuedCommand | _QueuedSync]] = deque()  # (flags, item) not yet started
+        self.tx: deque[tuple[int, _QueuedCommand | _QueuedSync]] = deque()  # (flags, item) not yet started
         self.tx_buf = bytearray()                    # the rest of the frame being written
         self._tx_buf_kind: int | None = None         # Command.flags (0..7) or _SYNC_TX_KEY (-1) for active tx_buf
         self._tx_buf_started = False                 # True once >= 1 byte of tx_buf has entered self.fd
@@ -369,19 +369,19 @@ class Bridge:
             self._ack_synced = False
             self._last_tel_at = None
         if self.tx:
-            # Drop old-driver syncs and any unsent energizing/clear-fault intents (NEON-R30-4),
+            # Drop old-driver syncs and any unsent energizing/clear-fault intents (NEON-R30-4, OPUS-R32-1),
             # keeping only plain stop frames (flags == 0) scrubbed of client_seq so they can
             # never arm the robot or resolve as the new driver's ack when flushed later.
-            scrubbed: deque[tuple[int, bytes | _QueuedCommand | _QueuedSync]] = deque()
+            scrubbed: deque[tuple[int, _QueuedCommand | _QueuedSync]] = deque()
             for flags, item in self.tx:
                 if isinstance(item, _QueuedSync):
                     continue
                 if isinstance(item, _QueuedCommand):
-                    if item.cmd.flags & (FLAG_ENABLE | FLAG_RESUME | FLAG_CLEAR_FAULT):
+                    if (flags | item.cmd.flags) & (FLAG_ENABLE | FLAG_RESUME | FLAG_CLEAR_FAULT):
                         continue
-                    scrubbed.append((flags, _QueuedCommand(item.cmd, None, demoted=True)))
+                    scrubbed.append((0, _QueuedCommand(item.cmd, None, demoted=True)))
                 else:
-                    scrubbed.append((flags, item))
+                    raise TypeError(f"unsupported tx item: {type(item).__name__}")
             self.tx = scrubbed
         if not self.tx_buf and not self.tx and self._writer and self.loop is not None and self.fd is not None:
             self.loop.remove_writer(self.fd)
@@ -721,7 +721,15 @@ class Bridge:
         self._reader = True
         log.info("serial link back")
 
-    def _write(self, data: bytes | _QueuedCommand | _QueuedSync, flags: int) -> None:
+    def _write(self, data: _QueuedCommand | _QueuedSync, flags: int) -> None:
+        if isinstance(data, _QueuedCommand):
+            if flags != data.cmd.flags:
+                raise ValueError(f"tx flags {flags} do not match Command.flags {data.cmd.flags}")
+        elif isinstance(data, _QueuedSync):
+            if flags != _SYNC_TX_KEY:
+                raise ValueError(f"tx flags {flags} must be _SYNC_TX_KEY for _QueuedSync")
+        else:
+            raise TypeError(f"unsupported tx item: {type(data).__name__}")
         if self.fd is None:
             self.stats["write_errors"] += 1
             return
@@ -809,9 +817,7 @@ class Bridge:
                         self._tx_buf_kind = _SYNC_TX_KEY
                         self._tx_buf_seq = u_seq
                     else:
-                        frame = item
-                        self._tx_buf_kind = None
-                        self._tx_buf_seq = None
+                        raise TypeError(f"unsupported tx item: {type(item).__name__}")
                     self._tx_buf_started = False
                     self.tx_buf += frame
                 n = os.write(self.fd, self.tx_buf)

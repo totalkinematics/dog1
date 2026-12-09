@@ -3979,7 +3979,7 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
     from conftest import PY, free_port, stop, wait_port
     from dog1_pi import link as pi_link
     from dog1_pi.protocol import command_from_json
-    from dog1_pi.server import Bridge
+    from dog1_pi.server import Bridge, _QueuedCommand
     from sim import firmware_lib as fw
     from sim import model as M
     from sim.sim_server import MODE_ACTIVE, MODE_HOLDING, MODE_IDLE, SimRobot
@@ -4115,14 +4115,15 @@ def test_holding_resume_never_drops_to_idle_and_reconnect_preserves_holding(tmp_
 
     b = Bridge(None, 999, {"robot": "dog1"})
     b._flush = lambda: None  # keep frames queued in b.tx to inspect collapsing
-    b._write(b"en", pi_link.FLAG_ENABLE)
-    b._write(b"res", pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME)
-    b._write(b"en2", pi_link.FLAG_ENABLE)
+    b._write(_QueuedCommand(c_nores, 1), c_nores.flags)
+    b._write(_QueuedCommand(c_res, 2), c_res.flags)
+    b._write(_QueuedCommand(c_nores, 3), c_nores.flags)
     assert [f for f, _ in b.tx] == [
         pi_link.FLAG_ENABLE,
         pi_link.FLAG_ENABLE | pi_link.FLAG_RESUME,
         pi_link.FLAG_ENABLE,
     ]
+    assert [item.client_seq for _, item in b.tx] == [1, 2, 3]
 
     # Viewer cannot send FLAG_RESUME (even with enable=False) to hijack or resume Holding.
     async def check_viewer_cannot_resume():

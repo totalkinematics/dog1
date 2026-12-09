@@ -175,7 +175,7 @@ function expireUnconfirmedArm(now = performance.now()) {
     }
   }
   if (state.awaitingSync) {
-    if (!fresh) state.armNotice = "Arm not confirmed: telemetry lost";
+    if (state.telemetry && !fresh) state.armNotice = "Arm not confirmed: telemetry lost";
     maybeRetrySync(now);
   }
   return false;
@@ -302,7 +302,7 @@ function connect() {
     state.hello = e.detail;
     const isDriver = e.detail.driver === true;
     if (!isDriver) {
-      if (state.unconfirmedPowerRisk && state.telemetry !== null) {
+      if (state.unconfirmedPowerRisk && (state.telemetry !== null || state.priorLinkPowerRisk?.label === null)) {
         state.demotedUnconfirmed = true;
       }
       arm.disarm();  // another client took over with a stop
@@ -321,6 +321,16 @@ function connect() {
       state.demotedUnconfirmed = false;
       if (state.localDisarmPending && state.localDisarmSeq === null) {
         link.sendNow();
+      } else if (
+        state.priorLinkPowerRisk !== null &&
+        state.priorLinkPowerRisk.label === null &&
+        !state.localDisarmPending &&
+        !state.awaitingSync
+      ) {
+        // Reconnecting as driver after an unconfirmed Arm from Idle (NEON-R32-1): arm a
+        // side-effect-free causal sync barrier so lagging pre-Arm Idle(ack:null) frames never
+        // wipe power warnings, unlock #arm, or emit an uncommanded enable:false limp drop.
+        pauseForCausalSync("idle", null, "reconnecting: prior Arm unconfirmed (robot may be powered)");
       }
     }
     if (e.detail.video === false && !state.frames) {
@@ -350,11 +360,15 @@ function connect() {
       state.demotedUnconfirmed = false;
       state.priorLinkPowerRisk = null;
     };
-    // Strictly causal post-demotion Idle confirmation (NEON-R31-3): when demoted after sending
-    // enable:true from Idle, lagging pre-takeover Idle(ack:null) frames never clear power risk;
-    // require either a real armed->Idle transition, a post-takeover causal ack/sync_ack, or Fault.
+    // Strictly causal post-demotion / viewer-reconnect Idle confirmation (NEON-R31-3, NEON-R32-1):
+    // when demoted or reconnecting as viewer after sending enable:true from Idle, lagging pre-Arm /
+    // pre-takeover Idle(ack:null) frames (including first telemetry where prevMode is undefined) never
+    // clear power risk; require a real armed->Idle transition, a causal ack/sync_ack, or Fault.
     const viewerIdleSafe =
-      prevMode !== "idle" || !state.demotedUnconfirmed || ack !== null || syncAck !== null;
+      !state.demotedUnconfirmed ||
+      Boolean(prevMode && !DISARMED_MODES.has(prevMode)) ||
+      ack !== null ||
+      syncAck !== null;
     if (mode === "active" || mode === "holding") {
       state.unconfirmedPowerRisk = true;
       state.priorLinkPowerRisk = null;
@@ -963,9 +977,8 @@ function disarmNow() {
   const wasArmedOrUnknown = !state.telemetry || !DISARMED_MODES.has(state.telemetry.mode);
   const wasPending = driverDisarmPending();
   const prevDisarmSeq = state.localDisarmSeq;
-  const needsCausalDisarm = Boolean(
+  const needsSliderReset = Boolean(
     wasArmedOrUnknown ||
-    wasPending ||
     arm.state !== "off" ||
     state.armConfirm !== null ||
     state.awaitingSync !== null ||
@@ -973,6 +986,12 @@ function disarmNow() {
     state.armStartSeq !== null ||
     state.unconfirmedPowerRisk,
   );
+  // A non-driver viewer clicking Disarm while observing lagging Idle may be racing an active
+  // driver's concurrent Arm (NEON-R32-2): latch localDisarmPending so hello(driver:true) sends a
+  // sequenced Disarm follow-up, locks #arm until causal confirmation, and keeps retrying
+  // enable:false if Active arrives; demoted grace stops are cleared by hello(driver:false).
+  const viewerTakeover = !state.link?.driver && state.telemetry?.mode !== "fault";
+  const needsCausalDisarm = needsSliderReset || wasPending || viewerTakeover;
   state.allowDisarmSend = Boolean(state.link?.connected);
   state.armUnconfirmed = false;
   arm.disarm();
@@ -986,10 +1005,11 @@ function disarmNow() {
   if (needsCausalDisarm && state.link?.connected) {
     state.localDisarmPending = true;
     state.localDisarmSeq = wasPending ? prevDisarmSeq : null;
-    // Clear armed slider edits whenever Disarm latches localDisarmPending (even if telemetry is
-    // still lagging Idle before the first Active frame arrives, CARBON-R28-3), while preserving
-    // intentional post-Disarm edits on a repeat Disarm press (wasPending === true, CARBON-R15-1).
-    if (!wasPending) resetArmedJointEdits(true);
+    // Clear armed slider edits whenever Disarm latches localDisarmPending from a powered/unconfirmed
+    // state (even if telemetry is still lagging Idle before the first Active frame arrives, CARBON-R28-3),
+    // while preserving disarmed pre-arm edits on a viewer Idle takeover (NEON-R32-2) and intentional
+    // post-Disarm edits on a repeat Disarm press (wasPending === true, CARBON-R15-1).
+    if (!wasPending && needsSliderReset) resetArmedJointEdits(true);
   }
   state.link?.sendNow();
   updateActionButtons();
@@ -1165,6 +1185,7 @@ function renderDriveReadout() {
   let noticeText = state.armNotice;
   if (
     noticeText &&
+    state.telemetry &&
     !fresh &&
     !noticeText.includes("telemetry lost") &&
     (powered || state.unconfirmedPowerRisk || noticeText.includes("press Arm") || noticeText.includes("robot still "))
@@ -1179,7 +1200,7 @@ function renderDriveReadout() {
     if (!connected && (powered || state.unconfirmedPowerRisk || state.priorLinkPowerRisk)) {
       noticeText = powered
         ? `link lost: last robot state ${modeLabel} (may still be powered)`
-        : state.priorLinkPowerRisk
+        : state.priorLinkPowerRisk && !state.telemetry
           ? reconnectPowerNotice()
           : "link lost: Arm was not confirmed (robot may be powered)";
     } else if (connected && !driver && (powered || state.unconfirmedPowerRisk || state.priorLinkPowerRisk)) {

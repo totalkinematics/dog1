@@ -18,7 +18,7 @@ from dog1_pi import config
 from dog1_pi.camera import LatestFrame, SyntheticSource
 from dog1_pi.link import Command, GaitMode, SlipDecoder, Telemetry
 from dog1_pi.serial_port import open_serial
-from dog1_pi.server import Bridge, start_server
+from dog1_pi.server import Bridge, _QueuedCommand, start_server
 
 
 def test_pi_config_matches_parameters():
@@ -976,7 +976,7 @@ def test_bridge_detach_closes_owned_and_reopened_fds_without_closing_borrowed_fd
         try:
             br1 = Bridge(LatestFrame(loop), r1, {"robot": "dog1"})
             br1.attach(loop)
-            br1.tx.append((0, b"queued"))
+            br1.tx.append((0, _QueuedCommand(Command(0, 0), 1)))
             br1.tx_buf.extend(b"partial")
             br1.detach(loop)
             assert br1.fd is None and br1.loop is None
@@ -3336,3 +3336,60 @@ def test_r32_pi_bridge_tx_buf_scrub_saturation_fifo_and_barrier_retirement():
                 break
             cseq += 1
         assert ok, f"seed={seed}: liveness failure after saturation + unmatched external acks"
+
+
+def test_r33_pi_bridge_rejects_raw_bytes_and_scrubs_all_queued_items():
+    """OPUS-R32-1: Bridge.tx / _write / _reset_acks / _flush only accept typed _QueuedCommand or
+    _QueuedSync items with matching flags so no raw-bytes frame can ever bypass either driver-change
+    safety scrub."""
+    from dog1_pi.link import FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME
+    from dog1_pi.server import _SYNC_TX_KEY, _QueuedSync
+
+    b = Bridge(None, 999, {"robot": "dog1"})
+    b._flush = lambda: None
+
+    # Raw bytes must be rejected outright by _write (both energizing and plain-stop flags).
+    with pytest.raises(TypeError):
+        b._write(b"raw-enable", FLAG_ENABLE)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        b._write(b"raw-stop", 0)  # type: ignore[arg-type]
+    assert len(b.tx) == 0
+
+    # Mismatched flags must be rejected by _write so an energizing Command cannot masquerade as flags==0.
+    with pytest.raises(ValueError):
+        b._write(_QueuedCommand(Command(0, FLAG_ENABLE), 1), 0)
+    with pytest.raises(ValueError):
+        b._write(_QueuedSync(1), 0)
+    assert len(b.tx) == 0
+
+    # Even direct injection into b.tx cannot bypass _reset_acks() or _flush().
+    b.tx.append((FLAG_ENABLE, b"raw-enable"))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        b._reset_acks()
+    b.tx.clear()
+
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    os.set_blocking(w_fd, False)
+    try:
+        bf = Bridge(None, w_fd, {"robot": "dog1"}, owns_fd=False)
+        bf.tx.append((FLAG_ENABLE, b"raw-enable"))  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            bf._flush()
+        assert len(bf.tx_buf) == 0 and bf._tx_buf_kind is None
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+    # Real typed production items pass through _write and are scrubbed strictly on _reset_acks().
+    b._write(_QueuedCommand(Command(0, 0), 1), 0)
+    b._write(_QueuedCommand(Command(0, FLAG_ENABLE), 2), FLAG_ENABLE)
+    b._write(_QueuedCommand(Command(0, FLAG_ENABLE | FLAG_RESUME), 3), FLAG_ENABLE | FLAG_RESUME)
+    b._write(_QueuedCommand(Command(0, FLAG_CLEAR_FAULT), 4), FLAG_CLEAR_FAULT)
+    b._write(_QueuedSync(5), _SYNC_TX_KEY)
+    assert len(b.tx) == 5
+    b._reset_acks()
+    assert len(b.tx) == 1
+    flags_kept, item_kept = b.tx[0]
+    assert flags_kept == 0 and isinstance(item_kept, _QueuedCommand)
+    assert item_kept.cmd.flags == 0 and item_kept.client_seq is None and item_kept.demoted is True

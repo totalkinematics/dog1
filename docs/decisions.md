@@ -1103,7 +1103,9 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   cleanly at every split offset, scrubbing `client_seq` from retained plain
   stops in `self.tx` and overflow barriers, and pinning retained plain stops in
   `self.tx_buf` against TTL expiry while refreshing their wire-emission
-  timestamp on write completion, `NEON-R30-4`, `NEON-R31-1`, `CARBON-R31-1`),
+  timestamp on write completion, rejecting untyped raw-bytes queue entries so
+  every wire frame passes through both driver-change safety scrubs, `NEON-R30-4`,
+  `NEON-R31-1`, `CARBON-R31-1`, `OPUS-R32-1`),
   and retire empty post-reset barriers once
   observation-gated TTL pruning frees bytes (keeping the retired sentinel
   quarantined until telemetry proves it cannot still be echoed) so permanent
@@ -1618,6 +1620,9 @@ losing the link stops the commands, so the robot holds (D22).
   abort any `"arming"` prelude immediately if `Active`/`Holding` arrives
   (CARBON-R25-2, CARBON-R26-2, NEON-R26-1). Every explicit **Disarm** while
   armed, before first telemetry arrives (`telemetry === null`, `NEON-R31-2`),
+  as a non-driver viewer outside `Fault` (even while observing lagging `Idle`
+  that may race an active driver's concurrent Arm, preserving disarmed pre-arm
+  slider edits, `NEON-R32-2`),
   arming, resuming, `armConfirm`, `awaitingSync`, `armUnconfirmed`, or
   `unconfirmedPowerRisk`
   (even when telemetry is still lagging `Idle`) latches `localDisarmPending`
@@ -1638,9 +1643,16 @@ losing the link stops the commands, so the robot holds (D22).
   `enable: true` leaves onto the wire (or `Active`/`Holding` telemetry arrives)
   until strict causal `Idle`/`Fault` confirmation — preserving `priorLinkPowerRisk`
   across `connect()` clicks (`"reconnecting: ... (may still be powered)"`) until
-  fresh `Idle`/`Fault` telemetry arrives on the new link (`OPUS-R31-1`), requiring
+  fresh `Idle`/`Fault` telemetry arrives on the new link (`OPUS-R31-1`) — arming
+  a side-effect-free causal `sync` barrier on driver `hello` and latching
+  `demotedUnconfirmed` on viewer `hello` whenever `priorLinkPowerRisk` carries an
+  unconfirmed Arm from `Idle` (`label === null`) so lagging pre-Arm
+  `Idle(ack: null)` frames (including first telemetry with `prevMode === undefined`)
+  never clear power warnings, unlock **Arm**, or emit uncommanded `enable: false`
+  limp drops (`NEON-R32-1`), requiring
   an armed-to-`Idle` transition, post-takeover causal `ack`/`sync_ack`, or `Fault`
-  for demoted viewers rather than a wall-clock debounce (`NEON-R31-3`), and guarding
+  for demoted/reconnected viewers rather than a wall-clock debounce (`NEON-R31-3`,
+  `NEON-R32-1`), and guarding
   `leftArmed` clears on `ack >= unconfirmedPowerSeq` (`CARBON-R31-3`) — so
   WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
   Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
