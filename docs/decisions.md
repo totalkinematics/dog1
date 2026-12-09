@@ -1605,9 +1605,13 @@ losing the link stops the commands, so the robot holds (D22).
   1. **Confirmed:** telemetry reports the post-command armed mode
      (`Active`/`Holding` for `pendingMode === "idle"`, or `Active` for
      `pendingMode === "holding"`) **with causal `ack >= cmdSeq`**, clearing
-     `armConfirm` and recording `armConfirmedAck = true` (so a subsequent
-     `ack: null` `Idle` still disarms on genuine Teensy brownout/reset,
-     MAJOR-3). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
+     `armConfirm`, settling `ArmSequencer` out of `"resuming"` into `"on"` via
+     `arm.confirm()` (`CARBON-R46-1`, so stale telemetry, `Idle`, or fresh
+     `Holding` arriving before Tick 4 never abort an already-confirmed `Active`
+     session, leave `#drive-readout` stuck on `"resuming"`, disable `#arm`, or
+     fabricate `"Arm not confirmed"` / `"Arm confirmed late"` notices), and
+     recording `armConfirmedAck = true` (so a subsequent `ack: null` `Idle`
+     still disarms on genuine Teensy brownout/reset, MAJOR-3). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
      before confirmation of an initial Arm from `Idle`) never confirm `armConfirm`,
      never trigger `leftArmed`, and never re-enable automatic `enable: false`
      keepalives; a Teensy brownout/reboot `Idle` (`ack: null`) arriving after
@@ -1709,10 +1713,19 @@ losing the link stops the commands, so the robot holds (D22).
   timings is never misclassified as `isPreArmFrame`, triggers `leftArmed` disarm
   cleanly, and emits zero post-`Idle` `enable: true` frames; otherwise a
   pre-causal-ack reboot `Idle(ack: null)` stays `isPreArmFrame`, the attempt
-  continues for at most `arm_confirm_ms`, and then pauses for `sync_ack`
-  recovery with `unconfirmedPowerRisk` cleared while the bounded `enable: true`
-  stream is absorbed by the firmware rising-edge guards in D22, `CARBON-R43-1`,
-  `OPUS-R44-1`, `OPUS-R45-1`), clears
+  continues until `arm_confirm_ms` after the Tick-3 resume edge (plus up to one
+  confirm-check tick — `telemetry_period_ms`, `command_period_ms`, or the
+  `100 ms` `everyTenth` poll — so up to `arm_confirm_ms` + 2 command periods +
+  confirm-check cadence after the reboot `Idle`: measured up to `590 ms` and
+  `<= 11` post-`Idle` `enable: true` frames under 20 ms telemetry / 50 ms
+  command cadence at current limits, or bounded by `arm_confirm_ms` + 2 command
+  periods + `100 ms` poll cadence), and then pauses for `sync_ack` recovery with
+  `unconfirmedPowerRisk` still latched until `sync_ack` resolves and clears
+  `unconfirmedPowerRisk` — while emitting zero `enable: false` frames and
+  relying on the Teensy firmware (`firmware/include/safety.h`,
+  `firmware/src/safety.cpp`, D22), which boots with `enable_ = true` and only
+  arms out of `Idle` on a rising edge so repeated `enable: true` frames never
+  re-arm (`CARBON-R43-1`, `OPUS-R44-1`, `OPUS-R45-1`, `OPUS-R46-3`), clears
   `unconfirmedPowerRisk` only on strict causal `Idle`/`Fault` confirmation
   through the single unified `Fault` and Block 6 paths (with `disarmConfirmed`
   and Blocks 1–2 clearing their latches and letting `Fault`/Block 6 perform the
@@ -1875,8 +1888,13 @@ settled `Idle` (`mode === "idle" && arm.state === "off" && !armUnconfirmed`,
 covering post-demotion viewer edits made while observing a pre-Arm `Active`
 frame) while gating armed classification in `setJoint()` on a connected link
 without `localDisarmPending` so post-Disarm and intentional disarmed pre-arm
-edits survive subsequent refused Arm attempts, `CARBON-R36-1`, `NEON-R37-2`,
-`CARBON-R37-1`, `OPUS-R37-2`, `OPUS-R38-1`). The app checks each leg
+edits survive subsequent refused Arm attempts, and resetting unedited
+null-reading legs via `resetJointLegToTelemetry()` whenever transitioning from
+a live powered `prevTelMode` (`Active`/`Holding`) into `Fault` or `Idle` even
+when `awaitingSync`/`isPreArmFrame` kept `lastConfirmedMode` `null`/`"idle"`
+or during `localDisarmPending` while preserving intentional disarmed edits
+where `legEdited[l] === true`, `CARBON-R36-1`, `NEON-R37-2`, `CARBON-R37-1`,
+`OPUS-R37-2`, `OPUS-R38-1`, `CARBON-R46-2`). The app checks each leg
 against the same per-joint, D12 and D19 limits as the firmware. If a leg's
 measured reading while disarmed is outside the running limits, the app projects
 that leg's starting target to the nearest allowed pose (unless the operator has
@@ -1926,14 +1944,16 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   harnesses over finite quotients (not concrete bisimulations: timers collapse
   to the 500 ms telemetry-freshness bit and sequence numbers to causal-order
   and floor predicates; all three close without truncation, `truncated === false`:
-  Part A 23-action causal/reconnect/demotion 19,728 abstract states / 453,744
-  transitions (238,896 non-self-loop transitions) at max depth 19 < 99 (7,579
-  post-reset pre-existing cmd acks, 14 post-reopen `Holding -> Arm -> Idle(ack <
-  unconfirmedPowerSeq)` pause edges, 2,082 post-serial-reopen `Holding(ack: null)
-  -> Fault(ack: null)` edges, and 2,616 total driver `Holding(ack: null) ->
+  Part A 23-action causal/reconnect/demotion 19,623 abstract states / 451,329
+  transitions (237,511 non-self-loop transitions) at max depth 19 < 99 (7,579
+  post-reset pre-existing cmd acks, 13 post-reopen `Holding -> Arm -> Idle(ack <
+  unconfirmedPowerSeq)` pause edges, 2,064 post-serial-reopen `Holding(ack: null)
+  -> Fault(ack: null)` edges, and 2,598 total driver `Holding(ack: null) ->
   Fault(ack: null)` edges), plus 6,000-step seeded Part B fuzzing; Part C passive
   viewer 72 states / 792 transitions (368 non-self-loop transitions); Part D joint
-  sliders 5,069 states / 76,035 transitions (33,646 non-self-loop transitions);
+  sliders 5,280 states / 79,200 transitions (35,721 non-self-loop transitions);
+  both Part A `abstractKey` and Part D `sliderKey` distinguish
+  `resuming:${count}:${resumeHigh}` and `lastCommand.resume` (`CARBON-R46-1`);
   exact deterministic equality assertions on these state counts, non-self-loop
   edge counts, and post-reset transition counters — plus a doc-parity test pinning
   these figures in `docs/decisions.md` against `BFS_PINS` (`NEON-R45-2`,
@@ -1955,10 +1975,11 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   post-reset ackable set (since `Bridge` also quarantines higher wire-written
   in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
   `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
-  discriminator in `abstractKey` (the remaining `abstractKey` components already
-  distinguish all 5,143 reachable states where `powPreSeq > env.cmdAckFloor`
-  differs from `powPreSeq > pf.cmdFloor`, so adding `powPreSeq > env.cmdAckFloor`
-  splits 0 additional abstract states, `OPUS-R42-2`) so post-reopen
+  discriminator in `abstractKey` (directly computed and asserted inside Part A:
+  the remaining `abstractKey` components already distinguish all 5,070 reachable
+  states where `powPreSeq > env.cmdAckFloor` differs from `powPreSeq > pf.cmdFloor`,
+  so adding `powPreSeq > env.cmdAckFloor` splits 0 additional abstract states,
+  `OPUS-R42-2`, `OPUS-R46-1`) so post-reopen
   `Holding -> Arm -> Idle(ack < unconfirmedPowerSeq)` pause edges are not pruned
   (`CARBON-R41-1`).
 - `app/test/protocol.test.mjs` covers the limits, command clamping, the arm

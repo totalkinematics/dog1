@@ -402,6 +402,14 @@ export class ArmSequencer {
     this.count = this.low;
     this.resumeHigh = this.low;
   }
+  // Settle an already-confirmed "resuming" sequence into "on" once causal Active(ack >= cmdSeq)
+  // telemetry proves the rising resume edge took effect before Tick 4 (CARBON-R46-1).
+  confirm() {
+    if (this.state !== "resuming") return;
+    this.state = "on";
+    this.count = 0;
+    this.resumeHigh = 0;
+  }
   get armed() {
     return this.state !== "off";
   }
