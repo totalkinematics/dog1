@@ -146,6 +146,37 @@ test("CARBON-R25-2 / NEON-R25-2 / NEON-R28-2 / CARBON-R28-2: adoptHolding aborts
   const aOff = new ArmSequencer(2);
   aOff.adoptHolding();
   assert.equal(aOff.state, "off");
+
+  // CARBON-R46-1: confirm() settles "resuming" straight into "on" (zeroing count & resumeHigh)
+  // and is a no-op in "off", "arming", and "on".
+  const aConf = new ArmSequencer(2);
+  aConf.confirm();
+  assert.equal(aConf.state, "off");
+  aConf.arm("idle");
+  aConf.confirm();
+  assert.equal(aConf.state, "arming");
+  assert.equal(aConf.count, 2);
+  aConf.disarm();
+  aConf.arm("holding");
+  assert.deepEqual(aConf.step(), { enable: true, resume: false });  // Tick 1
+  assert.deepEqual(aConf.step(), { enable: true, resume: false });  // Tick 2
+  assert.deepEqual(aConf.step(), { enable: true, resume: true });   // Tick 3 (count=0, resumeHigh=1)
+  assert.equal(aConf.state, "resuming");
+  assert.equal(aConf.resumeHigh, 1);
+  aConf.confirm();
+  assert.equal(aConf.state, "on");
+  assert.equal(aConf.count, 0);
+  assert.equal(aConf.resumeHigh, 0);
+  assert.deepEqual(aConf.step(), { enable: true, resume: false });
+
+  // confirm() also zeroes count if called while count > 0 in "resuming".
+  const aEarly = new ArmSequencer(2);
+  aEarly.arm("holding");
+  assert.equal(aEarly.count, 2);
+  aEarly.confirm();
+  assert.equal(aEarly.state, "on");
+  assert.equal(aEarly.count, 0);
+  assert.equal(aEarly.resumeHigh, 0);
 });
 
 test("keyboard and gamepad driving", () => {

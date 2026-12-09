@@ -50,7 +50,7 @@ const state = {
   localDisarmSeq: null,  // client cmdSeq of explicit enable:false disarm that must be acked before unlocking #arm
   armStartSeq: null,  // client cmdSeq of the active Arm/Resume rising edge; gates non-null pre-arm stale frames (OPUS-R27-1, CARBON-R27-1)
   armFirstSeq: null,  // first energizing cmdSeq of the current Arm/Resume attempt (resume Tick 1); anchors armConfirmedAck across Tick 3 (OPUS-R44-1)
-  armConfirmedAck: false,  // true once Active/Holding telemetry with ack >= armFirstSeq confirmed the current Arm/Resume attempt (CARBON-R43-1, OPUS-R44-1)
+  armConfirmedAck: false,  // true once any non-Fault telemetry with ack >= armFirstSeq has been observed for the current Arm/Resume attempt (Fault clears it via clearArmLatches) (CARBON-R43-1, OPUS-R44-1, OPUS-R45-1)
   lastConfirmedMode: null,  // last non-stale telemetry mode; preserves armed->Idle slider reset across pre-arm brownouts (OPUS-R28-1, NEON-R28-3)
   armConfirm: null,  // { pendingMode: "idle" | "holding", cmdSeq, sinceAt } causal ack-gated confirmation (OPUS-R26-1, CARBON-R26-1, NEON-R27-1)
   awaitingSync: null,  // { pendingMode, cmdSeq, syncSeq, sentAt, requireSync } causal barrier while paused; disables #arm until resolved
@@ -490,6 +490,7 @@ function connect() {
   link.addEventListener("telemetry", (e) => {
     if (state.link !== link) return;
     const prevConfirmedMode = state.lastConfirmedMode;
+    const prevTelMode = state.telemetry?.mode ?? null;
     const wasLocalDisarmPending = state.localDisarmPending;
     const hadDriverAck = state.sawDriverAck;
     const now = performance.now();
@@ -624,7 +625,6 @@ function connect() {
 
     const hadArmConfirm = Boolean(state.armConfirm);
     const hadAwaitingSync = Boolean(state.awaitingSync);
-    const wasResuming = arm.state === "resuming";
     const leftArmed = Boolean(
       prevConfirmedMode &&
       !DISARMED_MODES.has(prevConfirmedMode) &&
@@ -668,6 +668,7 @@ function connect() {
             : mode === "active";
         if (confirmed) {
           state.armConfirm = null;
+          arm.confirm();
         } else if (mode === "idle" || mode === "holding") {
           arm.disarm();
           clearArmLatches();
@@ -702,7 +703,6 @@ function connect() {
         state.armNotice = mode === "holding"
           ? "Arm confirmed late (link stall): robot Holding; press Arm to resume or Disarm"
           : "Arm confirmed late (link stall): commands paused; press Arm to resume or Disarm";
-        state.lastConfirmedMode = mode;
       } else if (causallyProven && (mode === "idle" || mode === "holding")) {
         clearArmLatches();
         dropDrive();
@@ -710,7 +710,6 @@ function connect() {
           ? "Arm not confirmed: robot still Holding"
           : "Arm not confirmed: robot still Idle";
         if (mode === "idle") resetInFlightArmedJointEdits();
-        state.lastConfirmedMode = mode;
       } else {
         state.allowDisarmSend = false;
         state.armNotice = "Arm not confirmed: waiting for robot state";
@@ -784,6 +783,7 @@ function connect() {
         pauseForCausalSync("idle", pendingSeq, "Arm not confirmed: waiting for robot state", now);
         resetArmedJointEdits();
       } else {
+        const armAttemptInFlight = hadArmConfirm || arm.state === "resuming";
         arm.disarm();
         clearArmLatches();
         dropDrive();
@@ -791,7 +791,7 @@ function connect() {
         if (isDriver && mode === "idle") {
           state.allowDisarmSend = true;
         }
-        state.armNotice = (hadArmConfirm || wasResuming) && mode === "idle"
+        state.armNotice = armAttemptInFlight && mode === "idle"
           ? "Arm not confirmed: robot still Idle"
           : "";
         if (!wasLocalDisarmPending) resetArmedJointEdits();
@@ -809,6 +809,19 @@ function connect() {
       // Preserve lastConfirmedMode while isPreArmFrame or awaitingSync is active so a subsequent
       // brownout Idle(ack:null) or causal sync_ack still resolves cleanly (CARBON-R33-3, CARBON-R35-1).
       resetArmedJointEdits();
+    }
+    // Clear stale unedited armed joint targets when leaving a live powered telemetry mode into
+    // Fault or Idle with null joint readings even if awaitingSync/isPreArmFrame kept
+    // lastConfirmedMode null or "idle" (or during localDisarmPending), while preserving
+    // intentional disarmed pre-arm / post-Disarm edits where legEdited[l] === true (CARBON-R46-2).
+    if (
+      state.gait === "joint" &&
+      (prevTelMode === "active" || prevTelMode === "holding") &&
+      DISARMED_MODES.has(mode)
+    ) {
+      for (let l = 0; l < LEGS.length; l += 1) {
+        if (!state.legEdited[l]) resetJointLegToTelemetry(l);
+      }
     }
 
     // 6. Single unified causal Idle power-risk clear (CARBON-R30-1, OPUS-R31-3, CARBON-R31-3,
