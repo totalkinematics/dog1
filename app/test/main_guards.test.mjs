@@ -183,10 +183,13 @@ function resetPageState() {
   s.awaitingSync = null;
   s.armUnconfirmed = false;
   s.armStartSeq = null;
+  s.armFirstSeq = null;
   s.armConfirmedAck = false;
   s.lastConfirmedMode = null;
   s.unconfirmedPowerRisk = false;
   s.unconfirmedPowerSeq = null;
+  s.powerArmEdgeSeq = null;
+  s.powerSyncSeq = null;
   s.unconfirmedPowerEpoch = null;
   s.unconfirmedPowerBridgeId = null;
   s.priorLinkPowerRisk = null;
@@ -6892,23 +6895,43 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       );
     }
 
-    // Invariant 11 (CARBON-R43-1): Holding/Active telemetry with ack >= armStartSeq always latches
-    // armConfirmedAck, unexpected confirmed-armed -> Idle transitions always disarm arm.state, and
-    // zero enable:true commands may be pumped into Idle after Holding resume was causally acked.
+    // Invariant 11 (CARBON-R43-1, OPUS-R44-1): Holding/Active telemetry with ack >= armFirstSeq
+    // always latches armConfirmedAck (surviving Tick 3 resume edge), unexpected confirmed-armed ->
+    // Idle transitions and post-causal-ack Idle(ack:null) always disarm arm.state, and zero
+    // enable:true commands may be pumped into Idle after causal arm/resume confirmation.
     if (
       s.telemetryCount > prevStateSnap.telemetryCount &&
-      s.armStartSeq !== null &&
+      s.armFirstSeq !== null &&
       (s.telemetry?.mode === "active" || s.telemetry?.mode === "holding") &&
       typeof s.telemetry.ack === "number" &&
-      s.telemetry.ack >= s.armStartSeq
+      s.telemetry.ack >= s.armFirstSeq
     ) {
-      assert.equal(s.armConfirmedAck, true, `${ctx}: ${s.telemetry.mode}(ack:${s.telemetry.ack}) >= armStartSeq(${s.armStartSeq}) left armConfirmedAck=false`);
+      assert.equal(s.armConfirmedAck, true, `${ctx}: ${s.telemetry.mode}(ack:${s.telemetry.ack}) >= armFirstSeq(${s.armFirstSeq}) left armConfirmedAck=false`);
     }
     if (
       (prevStateSnap.lastConfirmedMode === "active" || prevStateSnap.lastConfirmedMode === "holding") &&
       s.lastConfirmedMode === "idle"
     ) {
       assert.equal(window.dog1.arm.state, "off", `${ctx}: confirmed-${prevStateSnap.lastConfirmedMode}->Idle left arm.state=${window.dog1.arm.state}`);
+    }
+    if (
+      s.telemetryCount > prevStateSnap.telemetryCount &&
+      isDriver &&
+      s.telemetry?.mode === "idle" &&
+      s.telemetry.ack === null &&
+      s.telemetry.sync_ack === null &&
+      env?.causalResumeAckSeen
+    ) {
+      assert.equal(window.dog1.arm.state, "off", `${ctx}: post-causal-ack Idle(ack:null) left arm.state=${window.dog1.arm.state}`);
+    }
+    if (
+      prevStateSnap.isDriver &&
+      prevStateSnap.telMode === "idle" &&
+      prevStateSnap.telAck === null &&
+      prevStateSnap.telSyncAck === null &&
+      env?.causalResumeAckSeen
+    ) {
+      assert.equal(newCmds.some((c) => c.enable), false, `${ctx}: pumped enable:true into Idle after post-causal-ack Idle(ack:null)`);
     }
     if (
       prevStateSnap.isDriver &&
@@ -6941,8 +6964,11 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       telemetryCount: s.telemetryCount,
       armState: window.dog1.arm.state,
       telMode: s.telemetry?.mode ?? null,
+      telAck: s.telemetry?.ack ?? null,
+      telSyncAck: s.telemetry?.sync_ack ?? null,
       lastConfirmedMode: s.lastConfirmedMode,
       armStartSeq: s.armStartSeq,
+      armFirstSeq: s.armFirstSeq,
       armConfirmedAck: s.armConfirmedAck,
       hadAwaitingSync: s.awaitingSync !== null,
       armUnconfirmed: s.armUnconfirmed,
@@ -6967,6 +6993,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
     "causalIdleAck",
     "causalIdleSync",
     "causalActiveSyncOldAck",
+    "causalActiveEdgeAck",
+    "causalHoldingEdgeAck",
     "causalActiveAck",
     "causalHoldingAck",
     "fault",
@@ -7009,6 +7037,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       isDriver: true,
       ownUnackedEnableSeq: null,
       ownArmEdgeSeq: null,
+      attemptFirstEnableSeq: null,
+      causalResumeAckSeen: false,
       ownEnableEpoch: null,
       ownEnableUnresolved: false,
       wirePrevEnable: false,
@@ -7035,8 +7065,11 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
           // or steady-state enable:true ticks (CARBON-R37-4).
           const isIdleArmEdge = !wasEnable && env.prevTelMode === "idle";
           const isResumeEdge = c.resume === true && !wasResume;
-          if ((isIdleArmEdge || isResumeEdge) && env.ownArmEdgeSeq === null) {
+          if (isIdleArmEdge || isResumeEdge) {
             env.ownArmEdgeSeq = c.seq;
+          }
+          if (env.attemptFirstEnableSeq === null) {
+            env.attemptFirstEnableSeq = c.seq;
           }
           env.ownUnackedEnableSeq = c.seq;
         }
@@ -7146,6 +7179,11 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.syncAfterEnable = null;
       }
     }
+    if (mode === "fault") {
+      env.attemptFirstEnableSeq = null;
+      env.causalResumeAckSeen = false;
+    }
+    let edgeConfirmedThisFrame = false;
     if (mode === "fault" && !env.localDisarmPending) {
       env.ownUnackedEnableSeq = null;
       env.ownArmEdgeSeq = null;
@@ -7169,6 +7207,21 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.ownEnableUnresolved = false;
         env.syncAfterEnable = null;
         if (mode === "idle") env.ownEnableEpoch = null;
+        if (syncAcked || mode === "idle") {
+          env.attemptFirstEnableSeq = null;
+          env.causalResumeAckSeen = false;
+        }
+      } else if (env.ownArmEdgeSeq !== null && env.wireAck !== null && env.wireAck >= env.ownArmEdgeSeq) {
+        env.ownArmEdgeSeq = null;
+        edgeConfirmedThisFrame = true;
+      }
+      if (
+        (mode === "active" || mode === "holding") &&
+        env.attemptFirstEnableSeq !== null &&
+        env.wireAck !== null &&
+        env.wireAck >= env.attemptFirstEnableSeq
+      ) {
+        env.causalResumeAckSeen = true;
       }
       if (
         (mode === "fault" || mode === "idle") &&
@@ -7198,11 +7251,12 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.syncAfterEnable = null;
       }
     }
+    const oracleEdgeSeq = env.ownArmEdgeSeq ?? env.attemptFirstEnableSeq;
     const oraclePreArm =
       mode !== "fault" &&
-      ((env.ownArmEdgeSeq !== null && (env.wireAck === null || env.wireAck < env.ownArmEdgeSeq)) ||
-        (env.ownUnackedEnableSeq !== null && (env.wireAck === null || env.wireAck < env.ownUnackedEnableSeq)));
-    if (!oraclePreArm && !env.localDisarmPending && env.syncAfterEnable === null) {
+      oracleEdgeSeq !== null &&
+      (env.wireAck !== null ? env.wireAck < oracleEdgeSeq : !env.causalResumeAckSeen);
+    if (!oraclePreArm && !env.localDisarmPending && (env.syncAfterEnable === null || edgeConfirmedThisFrame)) {
       env.prevArmedConfirmed = mode === "active" || mode === "holding";
     }
     env.prevTelMode = mode;
@@ -7223,7 +7277,11 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
 
     switch (action) {
       case "arm":
-        if (!el("arm").disabled) el("arm").click();
+        if (!el("arm").disabled) {
+          env.attemptFirstEnableSeq = null;
+          env.causalResumeAckSeen = false;
+          el("arm").click();
+        }
         break;
       case "tick1":
         nowMs += 50;
@@ -7322,6 +7380,25 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
           emitTel(env, "active", { ack: oldAck, sync_ack: s.syncSeq });
         }
         break;
+      case "causalActiveEdgeAck":
+      case "causalHoldingEdgeAck":
+        if (env.ws.readyState === FakeWS.OPEN && env.isDriver && s.cmdSeq > 0) {
+          const edgeAck = [s.awaitingSync?.cmdSeq, s.armConfirm?.cmdSeq, s.armFirstSeq].find(
+            (v) => v !== null && v !== undefined && v < s.cmdSeq,
+          ) ?? null;
+          if (
+            edgeAck !== null &&
+            edgeAck > env.cmdAckFloor &&
+            (env.maxWireAck === null || edgeAck >= env.maxWireAck)
+          ) {
+            nowMs += 20;
+            emitTel(env, action === "causalActiveEdgeAck" ? "active" : "holding", {
+              ack: edgeAck,
+              sync_ack: env.wireSyncAck,
+            });
+          }
+        }
+        break;
       case "causalActiveAck":
         if (env.ws.readyState === FakeWS.OPEN && s.cmdSeq > 0 && (!env.isDriver || s.cmdSeq > env.cmdAckFloor)) {
           nowMs += 20;
@@ -7368,6 +7445,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
           env.wirePrevResume = false;
           env.ownUnackedEnableSeq = null;
           env.ownArmEdgeSeq = null;
+          env.attemptFirstEnableSeq = null;
+          env.causalResumeAckSeen = false;
           env.prevArmedConfirmed = false;
           env.localDisarmPending = false;
           env.localDisarmSeq = null;
@@ -7477,6 +7556,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
             env.localDisarmSeq = wasPending ? prevDisarmSeq : null;
           }
         }
+        env.attemptFirstEnableSeq = null;
+        env.causalResumeAckSeen = false;
         el("disarm").click();
         break;
       case "reconnectDriver": {
@@ -7495,6 +7576,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.wirePrevResume = false;
         env.ownUnackedEnableSeq = null;
         env.ownArmEdgeSeq = null;
+        env.attemptFirstEnableSeq = null;
+        env.causalResumeAckSeen = false;
         env.syncAfterEnable = null;
         env.prevTelMode = null;
         env.prevArmedConfirmed = false;
@@ -7532,6 +7615,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.wirePrevResume = false;
         env.ownUnackedEnableSeq = null;
         env.ownArmEdgeSeq = null;
+        env.attemptFirstEnableSeq = null;
+        env.causalResumeAckSeen = false;
         env.syncAfterEnable = null;
         env.prevTelMode = null;
         env.prevArmedConfirmed = false;
@@ -7564,6 +7649,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
           env.wirePrevResume = false;
           env.ownUnackedEnableSeq = null;
           env.ownArmEdgeSeq = null;
+          env.attemptFirstEnableSeq = null;
+          env.causalResumeAckSeen = false;
           env.prevArmedConfirmed = false;
           env.sawDriverAck = false;
           env.localDisarmPending = false;
@@ -7649,6 +7736,7 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       disarmSeqRel,
       s.allowDisarmSend ? 1 : 0,
       s.armStartSeq !== null ? `${relSeq(s.armStartSeq, telAck)}:${s.armStartSeq > 1 ? "gt1" : "1"}` : "null",
+      s.armFirstSeq !== null ? `${relSeq(s.armFirstSeq, telAck)}:${s.armStartSeq !== null && s.armFirstSeq < s.armStartSeq ? "ltStart" : "eqStart"}` : "null",
       s.armConfirmedAck ? 1 : 0,
       s.sawDriverAck ? 1 : 0,
       s.clearFault > 0 ? 1 : 0,
@@ -7677,6 +7765,9 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       const powPreSeq = env.maxWireAck !== null ? Math.max(env.maxWireAck, powPreUpper) : powPreUpper;
       const lastCmdOrd = sentControl.length > env.cmdBase ? sentControl[sentControl.length - 1].__ord : -1;
       const lastSyncOrd = sentSync.length > env.syncBase ? sentSync[sentSync.length - 1].__ord : -1;
+      const edgeAckVal = [s.awaitingSync?.cmdSeq, s.armConfirm?.cmdSeq, s.armFirstSeq].find(
+        (v) => v !== null && v !== undefined && v < s.cmdSeq,
+      ) ?? null;
       parts.push(
         env.ownEnableUnresolved ? 1 : 0,
         relEpoch(env.ownEnableEpoch, env.epoch),
@@ -7698,14 +7789,16 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.isDriver && preSeq > env.cmdAckFloor ? 1 : 0,
         env.isDriver && preSeq > pf.cmdFloor ? 1 : 0,
         // CARBON-R41-1 / OPUS-R42-2 / R44: powPreSeq > pf.cmdFloor keeps post-reopen Holding->Arm->Idle(ack<unconfirmedPowerSeq)
-        // pause edges unpruned; the remaining abstractKey components already distinguish all 4,296 reachable
-        // states where powPreSeq > env.cmdAckFloor differs from powPreSeq > pf.cmdFloor (adding powPreSeq >
-        // env.cmdAckFloor splits 0 additional abstract states).
+        // pause edges unpruned; the remaining abstractKey components already distinguish all reachable
+        // states where powPreSeq > env.cmdAckFloor differs from powPreSeq > pf.cmdFloor.
         env.isDriver && powPreSeq > pf.cmdFloor ? 1 : 0,
         env.isDriver && s.cmdSeq > idleAckVal ? 1 : 0,
         env.isDriver && lastSyncOrd > lastCmdOrd ? 1 : 0,
         relSeq(env.ownUnackedEnableSeq, env.wireAck),
         envArmEdgeRel,
+        env.causalResumeAckSeen ? 1 : 0,
+        relSeq(env.attemptFirstEnableSeq, env.wireAck),
+        env.isDriver && edgeAckVal !== null && edgeAckVal > env.cmdAckFloor && (env.maxWireAck === null || edgeAckVal >= env.maxWireAck) ? 1 : 0,
       );
     }
     return parts.join("|");
@@ -7843,17 +7936,17 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
   }
   const truncated = qHead < queue.length;
   assert.equal(truncated, false, `CARBON-R37-4: Causal BFS truncated at ${visited.size} states with ${queue.length - qHead} queued`);
-  // OPUS-R41-1 / OPUS-R42-1 / R44: Exact deterministic fixed-order BFS pins (re-baseline deliberately when
+  // OPUS-R41-1 / OPUS-R42-1 / R44 / R45: Exact deterministic fixed-order BFS pins (re-baseline deliberately when
   // the client state machine or environment model changes). Pinning exact state counts, non-self-loop
   // edge counts, and post-reset transition counters rejects narrower environment models (including
-  // dropping post-serial-reopen Holding(ack:null)->Fault(ack:null)) and unreviewed oracle drift.
-  assert.equal(visited.size, 17189, `OPUS-R42-1: Part A BFS abstract state count drifted: ${visited.size}`);
+  // dropping post-serial-reopen Holding(ack:null)->Fault(ack:null) or partial edge-ack actions) and unreviewed oracle drift.
+  assert.equal(visited.size, 19839, `OPUS-R42-1: Part A BFS abstract state count drifted: ${visited.size}`);
   assert.equal(bfsTransitions, visited.size * ACTIONS.length);
-  assert.equal(nonSelfLoopTransitions, 202009, `OPUS-R42-1: Part A BFS non-self-loop edge count drifted: ${nonSelfLoopTransitions}`);
-  assert.equal(postResetPreExistingCmdAcks, 6153, `OPUS-R42-1: Part A post-reset pre-existing cmd acks drifted: ${postResetPreExistingCmdAcks}`);
-  assert.equal(postResetPowPreEdges, 5, `CARBON-R41-1 / OPUS-R42-1: Part A post-reopen Holding->Arm->Idle(ack<unconfirmedPowerSeq) pause edges drifted: ${postResetPowPreEdges}`);
-  assert.equal(postResetHoldingFaultEdges, 1848, `OPUS-R42-1: Part A post-serial-reopen Holding(ack:null)->Fault(ack:null) edges drifted: ${postResetHoldingFaultEdges}`);
-  assert.equal(holdingNullFaultEdges, 2378, `OPUS-R42-1: Part A driver Holding(ack:null)->Fault(ack:null) edges drifted: ${holdingNullFaultEdges}`);
+  assert.equal(nonSelfLoopTransitions, 240692, `OPUS-R42-1: Part A BFS non-self-loop edge count drifted: ${nonSelfLoopTransitions}`);
+  assert.equal(postResetPreExistingCmdAcks, 7918, `OPUS-R42-1: Part A post-reset pre-existing cmd acks drifted: ${postResetPreExistingCmdAcks}`);
+  assert.equal(postResetPowPreEdges, 14, `CARBON-R41-1 / OPUS-R42-1: Part A post-reopen Holding->Arm->Idle(ack<unconfirmedPowerSeq) pause edges drifted: ${postResetPowPreEdges}`);
+  assert.equal(postResetHoldingFaultEdges, 2118, `OPUS-R42-1: Part A post-serial-reopen Holding(ack:null)->Fault(ack:null) edges drifted: ${postResetHoldingFaultEdges}`);
+  assert.equal(holdingNullFaultEdges, 2652, `OPUS-R42-1: Part A driver Holding(ack:null)->Fault(ack:null) edges drifted: ${holdingNullFaultEdges}`);
 
   // ---- Part B: Deterministic seeded adversarial fuzzer (100 seeds x 60 steps = 6,000 transitions) ----
   function mulberry32(seed) {
@@ -8284,6 +8377,7 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       relSeq(s.localDisarmSeq, telAck),
       s.allowDisarmSend ? 1 : 0,
       s.armStartSeq !== null ? 1 : 0,
+      s.armFirstSeq !== null ? 1 : 0,
       s.armConfirmedAck ? 1 : 0,
       s.sawDriverAck ? 1 : 0,
       Boolean(s.lastCommand?.enable) ? 1 : 0,
@@ -8325,10 +8419,10 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
     }
   }
   assert.equal(sQueue.length, 0, `SliderBFS truncated at ${sVisited.size} states with ${sQueue.length} queued`);
-  // OPUS-R42-1 / R44: Exact deterministic fixed-order SliderBFS pins (re-baseline deliberately on model change).
-  assert.equal(sVisited.size, 4973, `OPUS-R42-1: SliderBFS abstract state count drifted: ${sVisited.size}`);
+  // OPUS-R42-1 / R44 / R45: Exact deterministic fixed-order SliderBFS pins (re-baseline deliberately on model change).
+  assert.equal(sVisited.size, 5069, `OPUS-R42-1: SliderBFS abstract state count drifted: ${sVisited.size}`);
   assert.equal(sTransitions, sVisited.size * SLIDER_ACTIONS.length);
-  assert.equal(sNonSelfLoopTransitions, 33483, `OPUS-R42-1: SliderBFS non-self-loop edge count drifted: ${sNonSelfLoopTransitions}`);
+  assert.equal(sNonSelfLoopTransitions, 33646, `OPUS-R42-1: SliderBFS non-self-loop edge count drifted: ${sNonSelfLoopTransitions}`);
 });
 
 test("R37 (NEON-R36-2 / OPUS-R36-1): passive bystander hellos never latch demotedUnconfirmed and own-intent epoch clears all PROBE-1..5 cleanly", () => {
@@ -12027,7 +12121,7 @@ test("R44 (NEON-R43-2): readout/reconnect notices never claim unconfirmed Arm wh
     assert.equal(el("drive-readout").textContent, "disarmed — viewer only: waiting for robot state");
   }
 
-  // (2) Block 6 causal driver Idle mid-Disarm parity with Fault (main.js:661):
+  // (2) Block 6 causal driver Idle mid-Disarm parity with Fault (main.js:672-674):
   //     (a) causal ack, (b) causal sync_ack, and (c) Teensy reboot Idle(ack:null) all clear power risk while
   //     keeping localDisarmPending=true & #arm/#clear-fault disabled until ack >= localDisarmSeq;
   //     (d) negative: serial-reopen unacked Idle(ack:null, sawDriverAck=false) keeps power risk!
@@ -12133,4 +12227,550 @@ test("R44 (OPUS-R43-1): server-initiated control close resets link.driver so rec
     "OPUS-R43-1: inflated driverEpoch wedged viewer on epoch-3 causal Idle(ack:1)");
   assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
   assert.equal(el("drive-readout").textContent, "disarmed");
+});
+
+test("R45 (OPUS-R44-1): armFirstSeq preserves Tick 1-2 armConfirmedAck across Tick 3 so all post-Tick-3 reboot Idle(ack:null) variants disarm with zero enable:true", () => {
+  const allZero = new Array(12).fill(0);
+
+  // Parametrized over all Opus R44 post-Tick-3 variants (Tables A-D):
+  // F1a-holding: T, H1, T, T, Hn, In
+  // F1a-active:  T, A1, T, T, Hn, In
+  // F1c:         T, T, H1, T, Hn, In
+  // F1b:         T, T, T, H1, Hn, In
+  // F1e:         T, T, H1, T, In (RTT > 50 ms, no Hn)
+  // F1e-300ms:   T, T, H1, T, +300 ms ticks, In (Table D realistic Teensy boot gap)
+  // CTRL-f:      T, H1, T, T, In
+  const variants = [
+    { name: "F1a-holding", steps: ["T", "H1", "T", "T", "Hn", "In"] },
+    { name: "F1a-active", steps: ["T", "A1", "T", "T", "Hn", "In"] },
+    { name: "F1c", steps: ["T", "T", "H1", "T", "Hn", "In"] },
+    { name: "F1b", steps: ["T", "T", "T", "H1", "Hn", "In"] },
+    { name: "F1e", steps: ["T", "T", "H1", "T", "In"] },
+    { name: "F1e-300ms", steps: ["T", "T", "H1", "T", "T", "T", "T", "T", "T", "T", "In"] },
+    { name: "CTRL-f", steps: ["T", "H1", "T", "T", "In"] },
+  ];
+
+  for (const [idx, variant] of variants.entries()) {
+    resetPageState();
+    nowMs = 11100000 + idx * 10000;
+    sentControl.length = 0;
+    sentSync.length = 0;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "holding", { joints: allZero, ack: null, driver_epoch: 1 });
+    assert.equal(window.dog1.state.lastConfirmedMode, "holding");
+
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming");
+    let seq1 = null;
+    for (const step of variant.steps) {
+      if (step === "T") {
+        nowMs += 50;
+        tickCommands(1);
+        if (seq1 === null) seq1 = lastSentSeq();
+      } else if (step === "H1") {
+        nowMs += 20;
+        sendTelemetry(ws, "holding", { joints: allZero, ack: seq1, driver_epoch: 1 });
+      } else if (step === "A1") {
+        nowMs += 20;
+        sendTelemetry(ws, "active", { joints: allZero, ack: seq1, driver_epoch: 1 });
+      } else if (step === "Hn") {
+        nowMs += 20;
+        sendTelemetry(ws, "holding", { joints: allZero, ack: null, sync_ack: null, driver_epoch: 1 });
+      } else if (step === "In") {
+        nowMs += 20;
+        sendTelemetry(ws, "idle", { joints: allZero, ack: null, sync_ack: null, driver_epoch: 1 });
+      }
+    }
+
+    assert.equal(window.dog1.arm.state, "off",
+      `OPUS-R44-1 (${variant.name}): post-Tick-3 reboot Idle(ack:null) left arm.state=${window.dog1.arm.state}`);
+    const beforePostTicks = sentControl.length;
+    for (let i = 0; i < 3; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const postIdleCmds = sentControl.slice(beforePostTicks);
+    const postIdleEnables = postIdleCmds.filter((c) => c.enable);
+    assert.equal(postIdleEnables.length, 0,
+      `OPUS-R44-1 (${variant.name}): pumped enable:true into Idle: ${JSON.stringify(postIdleEnables)}`);
+
+    if (window.dog1.state.awaitingSync !== null) {
+      assert.equal(postIdleCmds.length, 0,
+        `OPUS-R44-1 (${variant.name}): emitted commands while awaitingSync paused`);
+      assert.equal(window.dog1.state.unconfirmedPowerRisk, true,
+        `OPUS-R44-1 (${variant.name}): dropped unconfirmedPowerRisk while awaitingSync`);
+      const sy = window.dog1.state.awaitingSync.syncSeq;
+      nowMs += 20;
+      sendTelemetry(ws, "idle", { joints: allZero, ack: null, sync_ack: sy, driver_epoch: 1 });
+      assert.equal(window.dog1.state.awaitingSync, null);
+      assert.equal(window.dog1.state.armNotice, "Arm not confirmed: robot still Idle");
+      assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+      assert.equal(el("arm").disabled, false);
+      const afterResolve = sentControl.length;
+      nowMs += 50;
+      tickCommands(1);
+      assert.equal(sentControl.slice(afterResolve).some((c) => c.enable), false,
+        `OPUS-R44-1 (${variant.name}): sent enable:true after sync_ack resolution`);
+    }
+  }
+
+  // Control F1g (T, H1, T, T, I2): non-null ack=2 < armStartSeq=3 stays classified as pre-resume (R29/R30/R34).
+  {
+    resetPageState();
+    nowMs = 11190000;
+    sentControl.length = 0;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "holding", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    nowMs += 50;
+    tickCommands(1);  // seq 1
+    const seq1 = lastSentSeq();
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: seq1, driver_epoch: 1 });
+    nowMs += 50;
+    tickCommands(1);  // seq 2
+    const seq2 = lastSentSeq();
+    nowMs += 50;
+    tickCommands(1);  // seq 3 (resume: true, armStartSeq = 3, armFirstSeq = 1)
+    assert.equal(window.dog1.state.armFirstSeq, seq1);
+    assert.equal(window.dog1.state.armStartSeq, seq2 + 1);
+    assert.equal(window.dog1.state.armConfirmedAck, true);
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: seq2, driver_epoch: 1 });
+    assert.notEqual(window.dog1.arm.state, "off",
+      "OPUS-R44-1 (F1g control): pre-resume Idle(ack=2 < armStartSeq=3) must remain pre-arm");
+
+    // clearArmLatches() resets armFirstSeq=null so a subsequent Disarm + post-Disarm Holding ack
+    // never spuriously re-latches armConfirmedAck (kills omitting armFirstSeq=null in clearArmLatches).
+    el("disarm").click();
+    assert.equal(window.dog1.state.armFirstSeq, null);
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: seq2, driver_epoch: 1 });
+    assert.equal(window.dog1.state.armConfirmedAck, false);
+  }
+});
+
+test("R45 (NEON-R44-1): fresh driver enable:true clears powerSyncSeq so stale sync_ack never breaks demotion, reconnect, or second-timeout barriers", () => {
+  const allZero = new Array(12).fill(0);
+
+  function setupLateConfirmAndResume(baseNow, startMode = "idle") {
+    resetPageState();
+    nowMs = baseNow;
+    sentControl.length = 0;
+    sentSync.length = 0;
+    el("connect").click();
+    const ws = latestControlWS();
+    ws.readyState = FakeWS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 1, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    sendTelemetry(ws, startMode, { joints: allZero, ack: null, driver_epoch: 1, bridge_id: "b1" });
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const seq4 = lastSentSeq();
+    const seq3 = seq4 - 1;
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, seq3);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4);
+
+    // Timeout -> pauseForCausalSync sends sync 1 and sets powerSyncSeq = 1.
+    nowMs += LIMITS.arm_confirm_ms + 50;
+    tickCommands(1);
+    const sy1 = window.dog1.state.awaitingSync.syncSeq;
+    assert.equal(window.dog1.state.powerSyncSeq, sy1);
+
+    // Late confirmation at ack=3 (sync_ack: null) resolves awaitingSync via cmdProven while seq 4 stays unacked.
+    nowMs += 20;
+    sendTelemetry(ws, startMode === "idle" ? "active" : "holding", {
+      joints: allZero, ack: seq3, sync_ack: null, driver_epoch: 1, bridge_id: "b1",
+    });
+    assert.equal(window.dog1.state.awaitingSync, null);
+    assert.equal(el("arm").disabled, false);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4);
+    assert.equal(window.dog1.state.powerSyncSeq, sy1);
+
+    // Operator clicks Arm to resume -> fresh enable:true (seq 5..7) MUST clear powerSyncSeq = null!
+    el("arm").click();
+    for (let i = 0; i < 3; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const seq7 = lastSentSeq();
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq7);
+    assert.equal(window.dog1.state.powerSyncSeq, null,
+      `NEON-R44-1 (${startMode}): fresh enable:true failed to clear stale powerSyncSeq`);
+    return { ws, seq3, seq4, seq7, sy1 };
+  }
+
+  // (1) PROBE 1A (demotion barrier): stale Active(ack:4, sync_ack:1) must NOT wipe unconfirmedPowerSeq=7.
+  for (const [idx, startMode] of ["idle", "holding"].entries()) {
+    const { ws, seq4, seq7, sy1 } = setupLateConfirmAndResume(11200000 + idx * 10000, startMode);
+    nowMs += 20;
+    sendTelemetry(ws, startMode === "idle" ? "active" : "holding", {
+      joints: allZero, ack: seq4, sync_ack: sy1, driver_epoch: 1, bridge_id: "b1",
+    });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq7,
+      `NEON-R44-1 PROBE 1A (${startMode}): stale sync_ack wiped unconfirmedPowerSeq mid-armConfirm`);
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, seq7);
+
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, driver_epoch: 2, bridge_id: "b1", demoted: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.demotedUnconfirmed, true,
+      `NEON-R44-1 PROBE 1A (${startMode}): demotion dropped demotedUnconfirmed`);
+    assert.equal(window.dog1.state.unconfirmedPowerEpoch, 1);
+
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, sync_ack: null, driver_epoch: 2, bridge_id: "b1" });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true,
+      `NEON-R44-1 PROBE 1A (${startMode}): lagging Idle(ack:null) cleared viewer power risk`);
+    assert.match(el("drive-readout").textContent, /viewer only: prior Arm unconfirmed/);
+  }
+
+  // (2) PROBE 1A-variant2 (reconnect limp drop): Holding(ack:4, sync_ack:1) -> Connect -> driver hello
+  //     must arm requireSync awaitingSync and emit 0 enable:false limp drops on lagging Idle(ack:null).
+  {
+    const { ws, seq4, seq7, sy1 } = setupLateConfirmAndResume(11220000, "idle");
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: seq4, sync_ack: sy1, driver_epoch: 1, bridge_id: "b1" });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq7);
+
+    el("connect").click();
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.unconfirmedArm, true,
+      "NEON-R44-1 PROBE 1A-variant2: Connect lost priorLinkPowerRisk.unconfirmedArm");
+    const ws2 = latestControlWS();
+    ws2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.awaitingSync?.requireSync, true,
+      "NEON-R44-1 PROBE 1A-variant2: Link 2 skipped requireSync barrier");
+
+    const beforeLag = sentControl.length;
+    nowMs += 20;
+    sendTelemetry(ws2, "idle", { joints: allZero, ack: null, sync_ack: null, driver_epoch: 2, bridge_id: "b1" });
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+    assert.equal(el("arm").disabled, true);
+    assert.equal(sentControl.slice(beforeLag).length, 0,
+      "NEON-R44-1 PROBE 1A-variant2: emitted uncommanded enable:false limp drop on reconnect");
+  }
+
+  // (3) PROBE 1A-variant3 (second timeout): timeout sends sync 2 -> powerSyncSeq MUST be 2 (not stale 1),
+  //     so late Idle(ack:4, sync_ack:1) does NOT retire unconfirmedPowerSeq=7 or awaitingSync!
+  {
+    const { ws, seq4, seq7, sy1 } = setupLateConfirmAndResume(11230000, "idle");
+    nowMs += LIMITS.arm_confirm_ms + 50;
+    tickCommands(1);
+    const sy2 = window.dog1.state.awaitingSync.syncSeq;
+    assert.ok(sy2 > sy1);
+    assert.equal(window.dog1.state.powerSyncSeq, sy2,
+      "NEON-R44-1 PROBE 1A-variant3: second timeout pinned powerSyncSeq to stale sync 1");
+
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: seq4, sync_ack: sy1, driver_epoch: 1, bridge_id: "b1" });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq7,
+      "NEON-R44-1 PROBE 1A-variant3: stale sync_ack:1 retired unconfirmedPowerSeq=7");
+    assert.equal(window.dog1.state.awaitingSync?.syncSeq, sy2);
+  }
+});
+
+test("R45 (NEON-R44-2 / OPUS-R44-3): powerArmEdgeSeq retires on non-Idle ack>=edge and updates on later resume edges so pre-arm Idle never wipes unconfirmedPowerSeq", () => {
+  const allZero = new Array(12).fill(0);
+
+  // (1) PROBE 1B (two-edge test, kills NEON-R44-2 & OPUS-R44-3 M07):
+  //     Idle -> Arm -> seq 3 (edge=3), seq 4 -> Active(ack:3) clears powerArmEdgeSeq=null while keeping
+  //     unconfirmedPowerSeq=4 -> Holding(ack:3) -> Arm -> seq 5, 6, 7 (resume:true sets powerArmEdgeSeq=7)
+  //     -> pre-arm Idle(ack:4 < armStartSeq=7) MUST NOT trigger idleEdgeRejected!
+  {
+    resetPageState();
+    nowMs = 11300000;
+    sentControl.length = 0;
+    el("connect").click();
+    const ws = latestControlWS();
+    ws.readyState = FakeWS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 1, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1, bridge_id: "b1" });
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const seq4 = lastSentSeq();
+    const seq3 = seq4 - 1;
+    assert.equal(window.dog1.state.powerArmEdgeSeq, seq3);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4);
+
+    // Active(ack: 3) proves seq 3 was accepted -> clears powerArmEdgeSeq while keeping unconfirmedPowerSeq=4.
+    nowMs += 20;
+    sendTelemetry(ws, "active", { joints: allZero, ack: seq3, driver_epoch: 1, bridge_id: "b1" });
+    assert.equal(window.dog1.state.armConfirm, null);
+    assert.equal(window.dog1.state.powerArmEdgeSeq, null,
+      "NEON-R44-2: Active(ack>=powerArmEdgeSeq) failed to retire powerArmEdgeSeq");
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4);
+
+    // Holding(ack: 3) -> Arm -> 3 ticks (seq 5, 6, 7 resume:true) sets powerArmEdgeSeq = 7.
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: seq3, driver_epoch: 1, bridge_id: "b1" });
+    el("arm").click();
+    for (let i = 0; i < 3; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const seq7 = lastSentSeq();
+    assert.equal(window.dog1.state.powerArmEdgeSeq, seq7,
+      "OPUS-R44-3 / NEON-R44-2: resume edge failed to update powerArmEdgeSeq to seq 7");
+    assert.equal(window.dog1.state.armStartSeq, seq7);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq7);
+
+    // Pre-arm Idle(ack: 4) (seq3 <= 4 < seq7) must NOT wipe unconfirmedPowerSeq mid-armConfirm!
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: seq4, driver_epoch: 1, bridge_id: "b1" });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq7,
+      "NEON-R44-2 PROBE 1B: pre-arm Idle(ack:4) wiped unconfirmedPowerSeq=7 mid-armConfirm");
+    assert.equal(window.dog1.state.armConfirm?.cmdSeq, seq7);
+    assert.equal(window.dog1.arm.state, "resuming");
+
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, driver_epoch: 2, bridge_id: "b1", demoted: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.demotedUnconfirmed, true,
+      "NEON-R44-2 PROBE 1B: demotion dropped demotedUnconfirmed with seq 5..7 unacked");
+  }
+
+  // (2) Direct non-Idle retirement kill test (kills deleting the else-if at main.js:565 even without set-once):
+  //     Idle -> Arm -> seq 3 (edge=3), seq 4 -> Active(ack:3) clears powerArmEdgeSeq=null ->
+  //     peer grace stop produces Idle(ack:3) while seq 4 (enable:true) is still on the wire ->
+  //     MUST NOT trigger idleEdgeRejected; MUST keep unconfirmedPowerSeq=4 and pause behind awaitingSync!
+  {
+    resetPageState();
+    nowMs = 11310000;
+    sentControl.length = 0;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const seq4 = lastSentSeq();
+    const seq3 = seq4 - 1;
+    nowMs += 20;
+    sendTelemetry(ws, "active", { joints: allZero, ack: seq3, driver_epoch: 1 });
+    assert.equal(window.dog1.state.powerArmEdgeSeq, null);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4);
+
+    const beforeIdle = sentControl.length;
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: seq3, driver_epoch: 1 });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4,
+      "NEON-R44-2: Idle(ack:3) after Active(ack:3) falsely triggered idleEdgeRejected with seq 4 in flight");
+    assert.notEqual(window.dog1.state.awaitingSync, null);
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl.slice(beforeIdle).length, 0);
+  }
+
+  // (3) Mid-resume Tick 5 variant (before Tick 7 sets new powerArmEdgeSeq):
+  //     Active(ack:3) -> Holding(ack:3) -> Arm -> Tick 5 (seq 5) -> Idle(ack:4) keeps unconfirmedPowerSeq=5!
+  {
+    resetPageState();
+    nowMs = 11320000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const seq4 = lastSentSeq();
+    const seq3 = seq4 - 1;
+    nowMs += 20;
+    sendTelemetry(ws, "active", { joints: allZero, ack: seq3, driver_epoch: 1 });
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { joints: allZero, ack: seq3, driver_epoch: 1 });
+    el("arm").click();
+    nowMs += 50;
+    tickCommands(1);  // Tick 5: seq 5 (enable:true, resume:false), powerArmEdgeSeq is still null
+    const seq5 = lastSentSeq();
+    assert.equal(window.dog1.state.powerArmEdgeSeq, null);
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: seq4, driver_epoch: 1 });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq5,
+      "NEON-R44-2: Idle(ack:4) during Tick 5 falsely retired unconfirmedPowerSeq=5");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+  }
+
+  // (4) Positive Holding-resume edge retirement: Holding -> Arm -> seq 1..4 (powerArmEdgeSeq=3) -> Disarm -> Idle(ack:3).
+  {
+    resetPageState();
+    nowMs = 11330000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "holding", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    for (let i = 0; i < 4; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    const seq4 = lastSentSeq();
+    const seq3 = seq4 - 1;
+    assert.equal(window.dog1.state.powerArmEdgeSeq, seq3);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4);
+    el("disarm").click();
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: seq3, driver_epoch: 1 });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, null,
+      "NEON-R44-2: causal Idle(ack>=resumeEdge) failed to retire unconfirmedPowerSeq");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+  }
+});
+
+test("R45 (NEON-R44-3): defensive bridge_id-without-epoch connect() carry and refreshed driver hello guards", () => {
+  const allZero = new Array(12).fill(0);
+
+  // (1) Epoch-less bridge_id provenance carry (kills removing `|| state.unconfirmedPowerBridgeId !== null` at main.js:346).
+  {
+    resetPageState();
+    nowMs = 11400000;
+    el("connect").click();
+    const ws1 = latestControlWS();
+    ws1.readyState = FakeWS.OPEN;
+    ws1.dispatchEvent(new Event("open"));
+    ws1.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    sendTelemetry(ws1, "idle", { joints: allZero, ack: null, bridge_id: "b1" });
+    el("arm").click();
+    tickCommands(3);
+    assert.equal(window.dog1.state.unconfirmedPowerEpoch, null);
+    assert.equal(window.dog1.state.unconfirmedPowerBridgeId, "b1");
+
+    // Demoted with unresolved Arm, then observes restarted bridge "b2" telemetry before clicking Connect.
+    ws1.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, bridge_id: "b1", demoted: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.demotedUnconfirmed, true);
+    ws1.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, bridge_id: "b2", demoted: false, source: "sim" }),
+    }));
+    nowMs += 20;
+    sendTelemetry(ws1, "active", { joints: allZero, ack: null, bridge_id: "b2" });
+    el("connect").click();
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.bridgeId, "b1",
+      "NEON-R44-3: epoch-less unconfirmedPowerBridgeId was overwritten by live bridge_id on connect()");
+  }
+
+  // (2) Refreshed driver hello while awaitingSync is active (kills removing `!state.awaitingSync` at main.js:483).
+  {
+    resetPageState();
+    nowMs = 11410000;
+    sentSync.length = 0;
+    el("connect").click();
+    const ws1 = latestControlWS();
+    ws1.readyState = FakeWS.OPEN;
+    ws1.dispatchEvent(new Event("open"));
+    ws1.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 1, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    sendTelemetry(ws1, "idle", { joints: allZero, ack: null, driver_epoch: 1, bridge_id: "b1" });
+    el("arm").click();
+    tickCommands(3);
+
+    el("connect").click();
+    const ws2 = latestControlWS();
+    ws2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    const sy1 = window.dog1.state.awaitingSync.syncSeq;
+    const syncCountBefore = sentSync.length;
+
+    // Refreshed driver hello must NOT overwrite awaitingSync.syncSeq or emit a duplicate sync.
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.awaitingSync?.syncSeq, sy1,
+      "NEON-R44-3: refreshed driver hello clobbered awaitingSync.syncSeq");
+    assert.equal(sentSync.length, syncCountBefore);
+  }
+
+  // (3) Refreshed driver hello during localDisarmPending after localDisarmSeq is already set
+  //     (kills removing `!state.localDisarmPending` at main.js:482).
+  {
+    resetPageState();
+    nowMs = 11420000;
+    sentSync.length = 0;
+    el("connect").click();
+    const ws1 = latestControlWS();
+    ws1.readyState = FakeWS.OPEN;
+    ws1.dispatchEvent(new Event("open"));
+    ws1.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 1, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    sendTelemetry(ws1, "idle", { joints: allZero, ack: null, driver_epoch: 1, bridge_id: "b1" });
+    el("arm").click();
+    tickCommands(3);
+
+    el("connect").click();
+    const ws2 = latestControlWS();
+    ws2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    el("disarm").click();
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.notEqual(window.dog1.state.localDisarmSeq, null);
+    assert.equal(window.dog1.state.awaitingSync, null);
+    const syncCountBefore = sentSync.length;
+
+    // Refreshed driver hello must NOT arm awaitingSync on top of localDisarmPending!
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, bridge_id: "b1", demoted: false, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.awaitingSync, null,
+      "NEON-R44-3: refreshed driver hello armed awaitingSync during localDisarmPending");
+    assert.equal(sentSync.length, syncCountBefore);
+  }
+
+  // (4) sendCausalSync preserves the first powerSyncSeq across SYNC_RETRY_MS retries
+  //     (kills removing `&& state.powerSyncSeq === null` at main.js:160).
+  {
+    resetPageState();
+    nowMs = 11430000;
+    sentSync.length = 0;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    tickCommands(3);
+    nowMs += LIMITS.arm_confirm_ms + 50;
+    tickCommands(1);  // sends sync 1 -> powerSyncSeq = 1
+    const sy1 = window.dog1.state.awaitingSync.syncSeq;
+    assert.equal(window.dog1.state.powerSyncSeq, sy1);
+
+    // After SYNC_RETRY_MS (250 ms), retry sends sync 2 while powerSyncSeq MUST remain sy1!
+    nowMs += 300;
+    tickUi();
+    assert.ok(sentSync.length >= 2);
+    assert.equal(window.dog1.state.powerSyncSeq, sy1,
+      "NEON-R44-3: sync retry overwrote first powerSyncSeq");
+
+    // Disarm, then Fault(sync_ack: sy1) MUST still retire unconfirmedPowerSeq via sy1!
+    el("disarm").click();
+    nowMs += 20;
+    sendTelemetry(ws, "fault", { joints: allZero, ack: null, sync_ack: sy1, driver_epoch: 1 });
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, null,
+      "NEON-R44-3: overwritten powerSyncSeq prevented sync_ack:sy1 from retiring unconfirmedPowerSeq");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+  }
 });

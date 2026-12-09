@@ -1663,25 +1663,34 @@ losing the link stops the commands, so the robot holds (D22).
   contradictory `robot still Idle/Holding` notices on powered telemetry,
   `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`), tracks `unconfirmedPowerRisk` once
   `enable: true` leaves onto the wire (or `Active`/`Holding` telemetry arrives)
-  and `unconfirmedPowerSeq` (paired with `powerArmEdgeSeq` on rising
-  Idle->Active `enable` / Holding->Active `resume` edges and `powerSyncSeq` on
-  the first driver `sync` probe sent while unresolved own-arm intent is active,
-  both preserved across `disarmNow()`) until driver telemetry causally retires
+  and `unconfirmedPowerSeq` (paired with `powerArmEdgeSeq` on every rising
+  Idle->Active `enable` or Holding->Active `resume` edge — retired immediately
+  on any non-`Idle` telemetry with `ack >= powerArmEdgeSeq` so an already-accepted
+  edge never trips `idleEdgeRejected` on later pre-arm `Idle` frames,
+  `NEON-R44-2`, `OPUS-R44-3` — and `powerSyncSeq` on the first driver `sync`
+  probe sent while unresolved own-arm intent is active, cleared whenever a
+  fresh driver `enable: true` leaves onto the wire so stale prior `sync_ack`
+  never breaks demotion/reconnect/timeout barriers, `NEON-R44-1`, with both
+  preserved across `disarmNow()`) until driver telemetry causally retires
   it via any of the four FIFO causal proofs — `ack >= unconfirmedPowerSeq`,
   `sync_ack >= powerSyncSeq` (also retiring `priorLinkPowerRisk`),
   `Idle(ack >= powerArmEdgeSeq)`, or `isRebootIdleFromArmed` (gated on
   `powerSyncSeq === null`, with `sawDriverAck` gated on
   `unconfirmedPowerSeq === null`, `CARBON-R43-2`) — latches
   `armConfirmedAck = true` on any `Active`/`Holding` frame with
-  `ack >= armStartSeq` (including `Holding` resume Ticks 1–2 before `armConfirm`
-  starts, so a post-serial-bounce `Idle(ack: null)` is never misclassified as
+  `ack >= armFirstSeq` (where `armFirstSeq` anchors the current Arm/Resume
+  attempt's first energizing `cmdSeq` from resume Tick 1 and is preserved —
+  along with any Tick 1–2 `armConfirmedAck` — across the Tick 3 resume edge
+  while `armStartSeq` advances to Tick 3 to keep gating non-null pre-resume
+  acks, so every pre- and post-Tick-3 serial-bounce or Teensy-reboot
+  `Idle(ack: null)` across all RTT timings is never misclassified as
   `isPreArmFrame`, triggers `leftArmed` disarm cleanly, and emits zero
-  post-`Idle` `enable: true` frames, `CARBON-R43-1`), clears `unconfirmedPowerRisk`
-  only on strict causal `Idle`/`Fault` confirmation (unconditionally inside
-  `disarmConfirmed`, where `localDisarmSeq !== null` structurally implies
-  `isDriver`, `CARBON-R43-3`, `OPUS-R43-2`; and in Block 6 under
-  `driverIdleSafe` without a redundant `!isPreArmFrame` conjunct, which has 0
-  infections once `CARBON-R43-1` is fixed, `OPUS-R43-1`) — preserving `priorLinkPowerRisk`
+  post-`Idle` `enable: true` frames, `CARBON-R43-1`, `OPUS-R44-1`), clears
+  `unconfirmedPowerRisk` only on strict causal `Idle`/`Fault` confirmation
+  through the single unified `Fault` and Block 6 paths (with `disarmConfirmed`
+  and Blocks 1–2 clearing their latches and letting `Fault`/Block 6 perform the
+  same-frame clear under `driverIdleSafe` / `viewerIdleSafe`, `CARBON-R43-3`,
+  `OPUS-R43-1`, `OPUS-R43-2`, `NEON-R44-3`) — preserving `priorLinkPowerRisk`
   (`{ label, driverEpoch, bridgeId, unconfirmedArm }`) across `connect()` clicks
   (`"reconnecting: ... (may still be powered)"`) without inflating an existing
   `priorLinkPowerRisk.driverEpoch` on links that sent no `enable: true`, until
