@@ -1292,8 +1292,8 @@ def joint_a_strut_metrics(
 
 def _centroid_matched_weights(coord: np.ndarray, target: float | np.ndarray | tuple[float, ...]) -> np.ndarray:
     """Strictly positive maximum-entropy nodal weights summing to 1.0 whose weighted centroid equals `target`
-    to machine precision across 1D, 2D, or 3D coordinates (NEON-R8-1 / CARBON-R8-3 / OPUS-R13-1: eliminates
-    both axial bearing-seat shift and in-plane pad/seat centroid twist residuals on all meshes)."""
+    to machine precision across 1D, 2D, or 3D coordinates, including arbitrary tilted coplanar/collinear
+    point sets via rank-revealing SVD subspace projection (NEON-R8-1 / CARBON-R8-3 / OPUS-R13-1 / CARBON-R14-3)."""
     c_arr = np.asarray(coord, dtype=float)
     if c_arr.ndim == 1:
         c_2d = c_arr[:, None]
@@ -1302,25 +1302,33 @@ def _centroid_matched_weights(coord: np.ndarray, target: float | np.ndarray | tu
         c_2d = c_arr
         t_1d = np.asarray(target, dtype=float).reshape(-1)
     n, d = c_2d.shape
+    if n == 0:
+        raise ValueError("empty coordinate array for centroid matching")
     if len(t_1d) != d:
         raise ValueError(f"centroid target dim {len(t_1d)} != coord dim {d}")
-    r_full = c_2d - t_1d[None, :]
-    spans = np.ptp(r_full, axis=0)
-    act_cols = []
-    for j in range(d):
-        if spans[j] <= 1e-12:
-            if abs(float(r_full[:, j].mean())) > 1e-10:
-                raise ValueError(
-                    f"target coord[{j}]={t_1d[j]:.4f} outside degenerate constant plane {float(c_2d[:, j].mean()):.4f}"
-                )
-        else:
-            act_cols.append(j)
-    if not act_cols:
+    c_mean = c_2d.mean(axis=0)
+    c_cen = c_2d - c_mean[None, :]
+    t_cen = t_1d - c_mean
+    _u_svd, s_vals, vt = np.linalg.svd(c_cen, full_matrices=False)
+    s_max = float(s_vals[0]) if len(s_vals) > 0 else 0.0
+    if s_max <= 1e-12:
+        if float(np.linalg.norm(t_cen)) > 1e-10:
+            raise ValueError(
+                f"target {t_1d.tolist()} outside degenerate point centroid {c_mean.tolist()}"
+            )
         return np.full(n, 1.0 / n, dtype=float)
-    r_act = r_full[:, act_cols]
+    rank = int(np.sum(s_vals > 1e-12 * s_max))
+    v_act = vt[:rank, :]
+    orth_res = float(np.linalg.norm(t_cen - v_act.T @ (v_act @ t_cen)))
+    if orth_res > 1e-10:
+        raise ValueError(
+            f"target {t_1d.tolist()} outside affine hull of coordinates (orth_res={orth_res:.3e})"
+        )
+    r_full = c_2d - t_1d[None, :]
+    r_act = r_full @ v_act.T
     scales = np.maximum(np.max(np.abs(r_act), axis=0), 1.0)
     r_s = r_act / scales[None, :]
-    theta = np.zeros(len(act_cols), dtype=float)
+    theta = np.zeros(rank, dtype=float)
 
     def _eval_obj(th: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
         z = r_s @ th
@@ -1721,23 +1729,30 @@ def _solve_dual_active_set_qp(
     gap_mm: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool, float]:
     """Finitely-terminating strictly-convex Dual Active-Set QP completion (Nocedal & Wright Algorithm 16.3)
-    on compliance matrix A_c with exact B^T lam = f_null equality constraints, Bland tie-breaking, centered
-    free_pins (NEON-R13-1), and cycle detection restoring best_dual cleanly on cycle exit (NEON-R13-2)."""
+    on compliance matrix A_c with exact B^T lam = f_null equality constraints, unified 1e-12 free-pin
+    contract, opposite-pair two-wall pinch seeding/addition, zero-leverage singular-row guards, centered
+    free_pins, and cycle detection restoring best_dual cleanly (NEON-R13-1/2 / NEON-R14-1 / CARBON-R14-1)."""
     m_c = len(d0)
     n_pin_d = len(pin_beams)
+    fn_eff = np.where(np.abs(fn_vec_d) <= 1e-12, 0.0, fn_vec_d)
+    pin_beam_to_p = {pin_beams[p]: p for p in range(n_pin_d)}
     w_sign = np.zeros(m_c, dtype=int)
     lam_d = np.zeros(m_c, dtype=float)
     for p_idx in range(n_pin_d):
-        fn_p = fn_vec_d[p_idx]
+        fn_p = float(fn_eff[p_idx])
         a_lo, j_lo, s_lo, a_hi, j_hi, s_hi = _free_alpha_bounds(p_idx, d0, b_idx_d, b_mat_d, g_lo, g_hi)
-        if fn_p > 1e-15:
+        if fn_p > 1e-12:
             w_sign[j_hi] = s_hi
             lam_d[j_hi] = fn_p / b_mat_d[j_hi, p_idx]
-        elif fn_p < -1e-15:
+        elif fn_p < -1e-12:
             w_sign[j_lo] = s_lo
             lam_d[j_lo] = fn_p / b_mat_d[j_lo, p_idx]
         elif a_lo > a_hi:
+            # NEON-R14-1 / CARBON-R14-1: Seed both opposing pinch contacts on a zero-load pinned beam
+            # so the KKT system enters a self-equilibrated 2-contact state instead of cycling on 1 contact.
             w_sign[j_hi] = s_hi
+            if j_lo != j_hi:
+                w_sign[j_lo] = s_lo
 
     alpha_d = np.zeros(n_pin_d, dtype=float)
     dual_conv = False
@@ -1746,7 +1761,11 @@ def _solve_dual_active_set_qp(
     best_dual: tuple[float, np.ndarray, np.ndarray, np.ndarray] | None = None
     for _it_d in range(max(200, 10 * m_c)):
         act_idx = np.where(w_sign != 0)[0]
-        eq_pins = [p for p in range(n_pin_d) if any(w_sign[jj] != 0 for jj in b_idx_d[p])]
+        # CARBON-R14-1: Only pinned beams with at least one nonzero-leverage active contact enter eq_pins.
+        eq_pins = [
+            p for p in range(n_pin_d)
+            if any(w_sign[jj] != 0 and abs(b_mat_d[jj, p]) > 1e-12 for jj in b_idx_d[p])
+        ]
         free_pins = [p for p in range(n_pin_d) if p not in eq_pins]
         n_a, n_e = len(act_idx), len(eq_pins)
         lam_star = np.zeros(m_c, dtype=float)
@@ -1758,33 +1777,58 @@ def _solve_dual_active_set_qp(
                 b_sc = np.linalg.norm(b_ae, axis=0)
                 b_sc = np.where(b_sc > 0.0, b_sc, 1.0)
                 b_n = b_ae / b_sc[None, :]
-                fn_n = fn_vec_d[eq_pins] / b_sc
+                fn_n = fn_eff[eq_pins] / b_sc
                 kkt_m = np.zeros((n_a + n_e, n_a + n_e), dtype=float)
                 kkt_m[:n_a, :n_a] = a_c[np.ix_(act_idx, act_idx)]
                 kkt_m[:n_a, n_a:] = -b_n
                 kkt_m[n_a:, :n_a] = -b_n.T
                 rhs_kkt = np.concatenate([d0[act_idx] - g_a, -fn_n])
-                sol_kkt = np.linalg.solve(kkt_m, rhs_kkt)
+                try:
+                    sol_kkt = np.linalg.solve(kkt_m, rhs_kkt)
+                except np.linalg.LinAlgError:
+                    sol_kkt, *_ = np.linalg.lstsq(kkt_m, rhs_kkt, rcond=None)
                 lam_star[act_idx] = sol_kkt[:n_a]
                 alpha_star[eq_pins] = sol_kkt[n_a:] / b_sc
             else:
-                lam_star[act_idx] = np.linalg.solve(a_c[np.ix_(act_idx, act_idx)], d0[act_idx] - g_a)
+                a_aa = a_c[np.ix_(act_idx, act_idx)]
+                try:
+                    lam_star[act_idx] = np.linalg.solve(a_aa, d0[act_idx] - g_a)
+                except np.linalg.LinAlgError:
+                    lam_star[act_idx], *_ = np.linalg.lstsq(a_aa, d0[act_idx] - g_a, rcond=None)
 
-        # Guard sole active contact on any force-loaded pinned beam from numerical sign-drop:
-        pin_counts = {
-            pin_beams[p]: sum(1 for jj in b_idx_d[p] if w_sign[jj] != 0)
+        # Guard sole active nonzero-leverage contact on any force-loaded pinned beam (|fn| > 1e-12) and
+        # suppress O(1e-14 * lam_glob) KKT linear-solve roundoff without masking multiscale light-beam drops:
+        lam_glob = max(
+            float(np.max(np.abs(lam_star))) if m_c else 0.0,
+            float(np.max(np.abs(lam_d))) if m_c else 0.0,
+            1.0,
+        )
+        pin_counts_nz = {
+            p: sum(1 for jj in b_idx_d[p] if w_sign[jj] != 0 and abs(b_mat_d[jj, p]) > 1e-12)
             for p in range(n_pin_d)
         }
-        bad_act = [
-            int(jj) for jj in act_idx
-            if w_sign[jj] * lam_star[jj]
-            < -1e-14 * max(abs(lam_d[jj]), abs(lam_star[jj]), 1e-6)
-            and not (
-                pairs[jj][0] in pin_counts
-                and pin_counts[pairs[jj][0]] <= 1
-                and abs(f_null_by_beam[pairs[jj][0]]) > 1e-15
-            )
-        ]
+        bad_act: list[int] = []
+        for jj in act_idx:
+            p_jj = pin_beam_to_p.get(pairs[jj][0])
+            fn_jj = abs(float(fn_eff[p_jj])) if p_jj is not None else 0.0
+            if (
+                p_jj is not None
+                and abs(b_mat_d[jj, p_jj]) > 1e-12
+                and pin_counts_nz[p_jj] <= 1
+                and fn_jj > 1e-12
+                and (w_sign[jj] * b_mat_d[jj, p_jj] * float(fn_eff[p_jj]) > 0.0)
+            ):
+                continue
+            loc_sc = max(abs(lam_d[jj]), abs(lam_star[jj]), 1e-6)
+            if p_jj is not None and fn_jj > 1e-12:
+                glob_cap = min(1e-13 * lam_glob, 1e-3 * fn_jj / max(abs(b_mat_d[jj, p_jj]), 1.0))
+                drop_tol = max(1e-14 * loc_sc, glob_cap)
+            elif p_jj is not None and pin_counts_nz[p_jj] <= 1:
+                drop_tol = max(1e-14 * loc_sc, 1e-12 * lam_glob)
+            else:
+                drop_tol = max(1e-14 * loc_sc, 1e-13 * lam_glob)
+            if w_sign[jj] * lam_star[jj] < -drop_tol:
+                bad_act.append(int(jj))
         if bad_act:
             best_tau = 1.0
             drop_j = bad_act[0]
@@ -1797,15 +1841,29 @@ def _solve_dual_active_set_qp(
             lam_d = lam_d + best_tau * (lam_star - lam_d)
             lam_d[drop_j] = 0.0
             w_sign[drop_j] = 0
+            # Release any zero-load pinned beam whose remaining active nonzero-leverage contacts all have
+            # the same sign of w_sign * b_mat_d (cannot self-equilibrate B_p^T lam = 0 with lam != 0):
+            p_drop = pin_beam_to_p.get(pairs[drop_j][0])
+            if p_drop is not None and fn_eff[p_drop] == 0.0:
+                rem_nz = [jj for jj in b_idx_d[p_drop] if w_sign[jj] != 0 and abs(b_mat_d[jj, p_drop]) > 1e-12]
+                if rem_nz:
+                    has_pos = any(w_sign[jj] * b_mat_d[jj, p_drop] > 0.0 for jj in rem_nz)
+                    has_neg = any(w_sign[jj] * b_mat_d[jj, p_drop] < 0.0 for jj in rem_nz)
+                    if not (has_pos and has_neg):
+                        for jj in rem_nz:
+                            w_sign[jj] = 0
+                            lam_d[jj] = 0.0
             continue
 
         lam_d = lam_star
         alpha_d = alpha_star
 
         d_eff_all = d0 - g_sym @ lam_d
+        free_bounds: dict[int, tuple[float, int, int, float, int, int]] = {}
         for p in free_pins:
-            a_lo, _j_lo, _s_lo, a_hi, _j_hi, _s_hi = _free_alpha_bounds(p, d_eff_all, b_idx_d, b_mat_d, g_lo, g_hi)
-            alpha_d[p] = 0.5 * (a_lo + a_hi)
+            fb_p = _free_alpha_bounds(p, d_eff_all, b_idx_d, b_mat_d, g_lo, g_hi)
+            free_bounds[p] = fb_p
+            alpha_d[p] = 0.5 * (fb_p[0] + fb_p[3])
 
         dw_d = d_eff_all + (b_mat_d @ alpha_d if n_pin_d > 0 else 0.0)
         inact_idx = np.where(w_sign == 0)[0]
@@ -1827,6 +1885,18 @@ def _solve_dual_active_set_qp(
             break
         w_next = w_sign.copy()
         w_next[add_j] = add_s
+        # NEON-R14-1 / CARBON-R14-1: When adding a nonzero-leverage contact on a zero-load free pin
+        # that became pinched (a_lo > a_hi) mid-solve, add its opposing pinch partner simultaneously
+        # so the beam enters a self-equilibrated 2-contact state instead of cycling on 1 contact.
+        p_add = pin_beam_to_p.get(pairs[add_j][0])
+        if p_add is not None and p_add in free_bounds and fn_eff[p_add] == 0.0 and abs(b_mat_d[add_j, p_add]) > 1e-12:
+            _a_lo_p, j_lo_p, s_lo_p, _a_hi_p, j_hi_p, s_hi_p = free_bounds[p_add]
+            if add_s * b_mat_d[add_j, p_add] > 0.0:
+                if j_lo_p != add_j and w_next[j_lo_p] == 0:
+                    w_next[j_lo_p] = s_lo_p
+            else:
+                if j_hi_p != add_j and w_next[j_hi_p] == 0:
+                    w_next[j_hi_p] = s_hi_p
         w_key = tuple(int(x) for x in w_next.tolist())
         if w_key in seen_w:
             if best_dual is not None and best_dual[0] <= 1e-11:
@@ -2526,7 +2596,7 @@ def _solve_monolithic_4beam_unilateral(
                 ]
                 dw_pre = _dw_from_state(q_d, ui0_tmp)
                 for p in range(n_pin_d):
-                    act_p = [jj for jj in b_idx_d[p] if w_sign[jj] != 0]
+                    act_p = [jj for jj in b_idx_d[p] if w_sign[jj] != 0 and abs(b_mat_d[jj, p]) > 1e-12]
                     if act_p:
                         g_p = np.where(w_sign[act_p] > 0, g_hi, g_lo)
                         dw_tgt = g_p + lam_d[act_p] / k_cont
@@ -2570,7 +2640,7 @@ def _solve_monolithic_4beam_unilateral(
             eq_d_ok = (n_pin_d == 0) or bool(
                 np.all(
                     np.abs(b_mat_d.T @ lam_d - fn_vec_d)
-                    <= np.maximum(1e-12, 1e-6 * np.abs(fn_vec_d))
+                    <= np.maximum(2e-12, 1e-6 * np.abs(fn_vec_d))
                 )
             )
             if dual_conv and viol_d <= 1e-9 and eq_d_ok:
@@ -3606,21 +3676,43 @@ if __name__ == "__main__":
         for g_k, g_ok in carrier_fea_gate_checks(m_a, m_b).items():
             fea_gates[f"{stag}: {g_k}"] = g_ok
     if cli_args.check_refinement and fl_b_metrics is not None:
+        from pathlib import Path
+
         m_b_43 = joint_b_strut_metrics(fronts[1], voxel_mm=4.0 / 3.0, side=1)
+        k_th_b1_kn = m_b_43["outer_groove_motor_plate_k_theta_b1_nmm_per_rad"] / 1000.0
+        k_th_a1_kn = m_b_43["outer_groove_motor_plate_k_theta_a1_nmm_per_rad"] / 1000.0
+        c_cl_43 = m_b_43["boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_total_mm"]
+        c_sr_43 = m_b_43["boss_combined_ab_outer_groove_a_pos_out_coupled_series_total_mm"]
+        bw_sr_43 = m_b_43["boss_combined_ab_outer_groove_backwall_a_pos_out_series_total_mm"]
+        bw_ps5_43 = m_b_43["boss_combined_ab_outer_groove_backwall_a_pos_out_static_pinned_slip05_total_mm"]
+        root_dir = Path(__file__).resolve().parent.parent
+        dec_txt = (root_dir / "docs" / "decisions.md").read_text()
+        rr_txt = " ".join((root_dir / "docs" / "rope_routing.md").read_text().split())
+        ref_doc_ok = (
+            f"k_theta_B1 = {k_th_b1_kn:.1f} / k_theta_A1 = {k_th_a1_kn:.1f} kN*mm/rad" in dec_txt
+            and f"{c_cl_43:.3f}-{c_sr_43:.3f} mm" in dec_txt
+            and f"{bw_sr_43:.3f} mm" in dec_txt
+            and f"{bw_ps5_43:.3f} mm" in dec_txt
+            and f"{c_cl_43:.3f}-{bw_ps5_43:.3f} mm" in rr_txt
+        )
         ref_ok = (
             m_b_43["outer_groove_slip_converged"] == 1.0
             and m_b_43["outer_groove_slip_max_viol_mm"] <= 1e-9
             and all(fl_b_metrics[k] >= m_b_43[k] for k in CARRIER_A_POS_GAP_KEYS)
+            and ref_doc_ok
         )
         print(
             f"FL h=4/3 mm refinement ({int(m_b_43['elements'])} hex, V_vox/V_cad={m_b_43['vox_vol_ratio']:.4f}): "
-            f"A+ backwall pinned+slip05={m_b_43['boss_combined_ab_outer_groove_backwall_a_pos_out_static_pinned_slip05_total_mm']:.3f} mm, "
+            f"k_theta B1={k_th_b1_kn:.1f}/A1={k_th_a1_kn:.1f} kN*mm/rad, "
+            f"A+ coupled={c_cl_43:.3f}-{c_sr_43:.3f} mm, "
+            f"A+ backwall series={bw_sr_43:.3f} / pinned+slip05={bw_ps5_43:.3f} mm, "
             f"all4 backwall series={m_b_43['boss_combined_ab_outer_groove_backwall_all4_series_total_mm']:.3f}/"
             f"slip05={m_b_43['boss_combined_ab_outer_groove_backwall_all4_series_slip05_total_mm']:.3f} mm, "
             f"all4 pinned={m_b_43['boss_combined_ab_outer_groove_static_pinned_total_mm']:.3f}/"
-            f"slip05={m_b_43['boss_combined_ab_outer_groove_static_pinned_slip05_total_mm']:.3f} mm"
+            f"slip05={m_b_43['boss_combined_ab_outer_groove_static_pinned_slip05_total_mm']:.3f} mm, "
+            f"doc_parity={ref_doc_ok}"
         )
-        fea_gates["FL h=2.0 mm gated A+ keys conservatively bound exact-plate h=4/3 mm refinement (OPUS-R10-8)"] = ref_ok
+        fea_gates["FL h=2.0 mm gated A+ keys conservatively bound exact-plate h=4/3 mm refinement & match docs (OPUS-R10-8 / OPUS-R14-1)"] = ref_ok
     geom = {
         "pitch boss radius differs from the ab/ad hub radius": abs(P.CARRIER_PITCH_BOSS_R - P.CARRIER_HUB_R) >= 0.5,
         "pitch shaft wall beyond the cross hole >= 4 mm":

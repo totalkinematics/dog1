@@ -100,7 +100,7 @@ For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`, and note all
 eight `capstan_small_drum_a` drums now use the same bonded `8 x 5 mm` 304 SS
 sleeve at `17.5 mm` length + `6.5 mm` `5 x 3 mm` dowel bushing + `12 mm` boss,
 cutting Drum A's D50 PET-CF notched `sigma_zz` from `13.18-23.90 MPa` un-sleeved
-(`elast20k`/D56/pinned; `11.63-12.25 MPa` clamped at `k = 450.0-483.2 N/mm`)
+(`elast20k`/D56/pinned; `11.63-12.24 MPa` clamped at `k = 450.0-482.6 N/mm`)
 down to `<= 4.01 MPa` at `E_petcf = 3500 MPa` (`<= 5.39 MPa` at `E_petcf = 5000 MPa`,
 `<= 12 MPa`), `SF = 6.86` bond shear, D59): Drum B's hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
@@ -126,7 +126,7 @@ set-screw-seated one-sided/tight contact) shows an un-sleeved PET-CF drum
 reaches 29.4 MPa (D56 rigid-clamp `340.5 N` mid-groove; up to `31.9 MPa`
 in-situ pinned at `345/0 N`) notched rotating inter-layer bending at the cross
 hole (`13.18-23.90 MPa` `elast20k`/D56/pinned on un-sleeved Drum A;
-`11.63-12.25 MPa` clamped at `k = 450.0-483.2 N/mm`), whereas the full-length
+`11.63-12.24 MPa` clamped at `k = 450.0-482.6 N/mm`), whereas the full-length
 8 x 5 mm 304 SS sleeve carries ~85-92% of the bending moment in the sleeved
 core and boss sections (0% at the hub mouth `z = 0^-`, where the bare 5 mm
 shaft carries 100%) and cuts notched PET-CF `sigma_zz` to **0.68 to 6.63 MPa**
@@ -267,8 +267,8 @@ turn freely; tape the large drum in place so it stays there.
      (`0.680-0.693 mm` coupled / `0.729-0.740 mm` pinned on exact bearing seat;
      `<= 0.740 mm` coupled / `0.787-0.788 mm` zero-gap / `0.798 mm` `slip05`
      pinned under back-wall sensitivity at `h = 2.0 mm`, dropping to
-     `0.561-0.630 mm` at finer exact-plate `h = 4/3 mm`; coupled Small Drum A
-     `0.475-0.656 mm` bearing seat / `0.502-0.720 mm` back-wall; D59).
+     `0.560-0.630 mm` at finer exact-plate `h = 4/3 mm`; coupled Small Drum A
+     `0.475-0.656 mm` bearing seat / `0.536-0.720 mm` back-wall; D59).
    - **Ab/ad drives (upper `+Z` strand inboard mandatory):** physically, on
      every ab/ad small drum (front and rear, left and right), you **MUST** wind
      the **upper (`+Z`, hip-spine-side) strand onto the inboard half** of the
