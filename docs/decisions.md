@@ -1671,20 +1671,33 @@ losing the link stops the commands, so the robot holds (D22).
   (`{ label, driverEpoch, bridgeId, unconfirmedArm }`) across `connect()` clicks
   (`"reconnecting: ... (may still be powered)"`) until fresh causal `Idle`/`Fault`
   telemetry arrives on the new link (`OPUS-R31-1`, `CARBON-R35-1`, `OPUS-R37-1`) — arming
-  a side-effect-free causal `sync` barrier on driver `hello` (with
-  `requireSync: label !== null` so buffered pre-stop `Holding`/`Active` frames
-  followed by lagging `Idle(ack: null)` cannot prematurely clear the barrier
-  before `sync_ack >= syncSeq`) and latching `demotedUnconfirmed` on viewer
+  a side-effect-free causal `sync` barrier on driver `hello` unconditionally with
+  `requireSync: true` for every `priorLinkPowerRisk.unconfirmedArm` reconnect
+  (whether `label` is `Active`/`Holding` or `null` after an unconfirmed `Arm` from
+  `Idle`, so buffered pre-sync `[Holding/Active(ack: null), Idle(ack: null)]` frames
+  cannot prematurely clear `awaitingSync`, drop power warnings, unlock **Arm**, or
+  emit an uncommanded `enable: false` limp drop before `sync_ack >= syncSeq`,
+  `NEON-R38-1`), excluding `awaitingSyncProven` (`sync_ack >= awaitingSync.syncSeq`)
+  from `isPreArmFrame` so late `sync_ack`-proven `Active`/`Holding` confirmations
+  promote pre-arm joint-slider edits and set `sawDriverAck = true` for subsequent
+  Teensy brownout detection (`NEON-R38-2`), and latching `demotedUnconfirmed` on viewer
   `hello` strictly when demoted with unresolved own energizing intent
-  (`wasDriver && hasUnconfirmedOwnArm()`) or on viewer reconnect carrying own
-  `priorLinkPowerRisk.unconfirmedArm` (never on passive bystander broadcasts or
-  grace-period `enable: false` rejections after causal retirement, `NEON-R36-2`,
-  `OPUS-R36-1`, `CARBON-R37-2`), keeping own-intent `(bridgeId, driverEpoch)`
-  separate from passive viewer-observed `Active`/`Holding` frames and retiring
-  stale `demotedUnconfirmed` once a post-epoch (or post-bridge-restart) causal
-  `ack`/`sync_ack` arrives in `Active`/`Holding` (even during a grace-period
-  viewer Disarm while keeping `unconfirmedPowerRisk` and `localDisarmPending`
-  intact, `CARBON-R37-2`) as well as `Idle` (whether the in-flight unconfirmed
+  (`wasDriver && hasUnconfirmedOwnArm()`, gating the disarmed `unconfirmedPowerRisk`
+  clause of `hasUnconfirmedOwnArm()` and driver telemetry epoch advancement on
+  `unconfirmedPowerEpoch !== null` so passive viewers who only clicked **Disarm**
+  or **Connect** never fabricate phantom own-arm latches, `CARBON-R38-2`) or on
+  viewer reconnect carrying own `priorLinkPowerRisk.unconfirmedArm` (never on
+  passive bystander broadcasts or grace-period `enable: false` rejections after
+  causal retirement, `NEON-R36-2`, `OPUS-R36-1`, `CARBON-R37-2`), keeping
+  own-intent `(bridgeId, driverEpoch)` separate from passive viewer-observed
+  `Active`/`Holding` frames, retiring stale `demotedUnconfirmed` once a post-epoch
+  (or post-bridge-restart) causal `ack`/`sync_ack` arrives in any mode (`Active`,
+  `Holding`, `Idle`, or `Fault`, even during a grace-period viewer Disarm while
+  keeping `unconfirmedPowerRisk` and `localDisarmPending` intact until Block 6 or
+  grace-rejection `hello`, `CARBON-R37-2`, `CARBON-R38-1`), and immediately
+  calling `clearPowerRisk()` on grace-rejection `hello(driver: false, demoted: true)`
+  when `demotedUnconfirmed` is already retired and `state.telemetry` holds a causal
+  `Idle`/`Fault` frame at or after `helloEpoch` (whether the in-flight unconfirmed
   `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
   never conflating `unconfirmedArm` with `label === null`), so lagging pre-Arm
   `Idle(ack: null)` or buffered `[Holding/Active, Idle(ack: null)]` frames
@@ -1697,15 +1710,20 @@ losing the link stops the commands, so the robot holds (D22).
   `OPUS-R33-1`, `NEON-R37-1`, `OPUS-R37-1`), or `Fault` for demoted/reconnected
   viewers rather than a wall-clock debounce (`NEON-R31-3`, `NEON-R32-1`), and
   routing `allowDisarmSend`, `leftArmed` (pausing behind `pauseForCausalSync`
-  whenever an unacked `enable: true` is still in flight behind `Idle`,
-  `CARBON-R37-2`), and general `Idle` power-risk clearing through one unified
-  causal predicate (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`,
-  `NEON-R37-1`, and `driverIdleCausal = isRebootIdleFromArmed || driverIdleSafe`
-  for drivers, `CARBON-R31-3`, `CARBON-R37-2`) — while dropping held drive inputs and clearing a dedicated
-  `readoutCommand` across `pauseForCausalSync()`, `Fault`, demotion, and
-  disconnect so stale pre-pause gait/velocities never reappear in
-  `#drive-readout` on subsequent **Arm** or **Clear fault** clicks
-  (`CARBON-R36-2`, `CARBON-R37-3`) — so
+  whenever an unacked `enable: true` is still in flight behind `Idle`, resetting
+  armed joint-slider edits to the `Idle` snapshot per D32 / `CARBON-R15-1` so a
+  subsequent late-confirm joint-mode resume targets that reset pose rather than
+  carrying pre-pause armed slider edits, `CARBON-R37-2`, `OPUS-R38-1`), and
+  general `Idle` power-risk clearing through one unified causal predicate
+  (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`, `NEON-R37-1`, and
+  `driverIdleCausal = isRebootIdleFromArmed || driverIdleSafe` for drivers,
+  `CARBON-R31-3`, `CARBON-R37-2`) — while dropping held drive inputs (`dropDrive()`)
+  and clearing a dedicated `readoutCommand` across `pauseForCausalSync()`, Block 1
+  causal Arm non-confirmation, `Fault`, demotion, and disconnect (and clearing
+  `readoutCommand` unconditionally in `armIfNeutral()`) so stale pre-pause or
+  pre-abort gait/velocities never reappear in `#drive-readout` on subsequent
+  **Arm** or **Clear fault** clicks (`CARBON-R36-2`, `CARBON-R37-3`, `NEON-R38-3`,
+  `CARBON-R38-3`, `OPUS-R38-2`) — so
   WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
   Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
   only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
@@ -1770,10 +1788,13 @@ edits promoted into live `Active`/`Holding` control terminate via remote Disarm
 demotion or disconnect, or whenever an in-flight arm attempt with armed slider
 edits terminates via Fault, remote Disarm demotion, disconnect, or causal
 `Idle` non-confirmation before the first `Active`/`Holding` frame arrives —
-while clearing `armedLegEdited` on confirmed `Disarm` / disarmed `Idle` and
-gating armed classification on a connected link without `localDisarmPending` so
-post-Disarm and intentional disarmed pre-arm edits survive subsequent refused
-Arm attempts, `CARBON-R36-1`, `NEON-R37-2`, `CARBON-R37-1`, `OPUS-R37-2`). The app checks each leg
+clearing `armedLegEdited` across every armed/in-flight termination path and on
+settled `Idle` (`mode === "idle" && arm.state === "off" && !armUnconfirmed`,
+covering post-demotion viewer edits made while observing a pre-Arm `Active`
+frame) while gating armed classification in `setJoint()` on a connected link
+without `localDisarmPending` so post-Disarm and intentional disarmed pre-arm
+edits survive subsequent refused Arm attempts, `CARBON-R36-1`, `NEON-R37-2`,
+`CARBON-R37-1`, `OPUS-R37-2`, `OPUS-R38-1`). The app checks each leg
 against the same per-joint, D12 and D19 limits as the firmware. If a leg's
 measured reading while disarmed is outside the running limits, the app projects
 that leg's starting target to the nearest allowed pose (unless the operator has
