@@ -1121,9 +1121,9 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   free bytes, never stealing an un-expired quarantined byte from `_stale_*_acks`
   (`CARBON-R31-2`) — instead of evicting or duplicating any
   tracked in-flight `u_seq`. When a demoted client sends a plain stop inside
-  `DEMOTED_GRACE_S`, the bridge re-sends `hello(driver: false)` so the viewer
-  deterministically clears any speculative local disarm latch (`CARBON-R29-2`,
-  `NEON-R29-4`).
+  `DEMOTED_GRACE_S`, the bridge re-sends `hello(driver: false, demoted: true)`
+  so the viewer deterministically clears any speculative local disarm latch
+  (`CARBON-R29-2`, `NEON-R29-4`, `CARBON-R33-2`).
   `INT16_MIN` (`-32768`, `kNoReadingMrad`) is reserved as **no reading** for
   any driver not yet heard, silent past `DRIVER_FEEDBACK_TIMEOUT_MS`, or with a
   lost turn, and for `roll` and `pitch` while IMU data is older than
@@ -1279,12 +1279,14 @@ send `enable: false` within 50 ms and collapse an armed robot to limp `Idle`
 instead of D22 closed-loop `Holding`. Instead, remaining viewers receive a
 `hello` with `driver: false, has_driver: false, demoted: false` and must explicitly click
 **Disarm** or reconnect (**Connect**) to claim control. The bridge stamps a
-monotonic `driver_epoch` (incremented on every driver claim, takeover, driver
-disconnect, and serial reset) on both `hello` and telemetry messages, and sets
+monotonic `driver_epoch` (incremented strictly on driver-seat transitions —
+driver claim, takeover, and driver disconnect — never on serial link resets
+while the same driver remains seated, so `hello` and telemetry epochs stay
+aligned within a driver session) on both `hello` and telemetry messages, and sets
 `demoted: true` only on explicit driver demotions and demoted-grace rejections
 so reconnecting or bystander viewers never confuse prior-session acks or passive
 broadcasts with post-takeover confirmation or demotion (`NEON-R33-1`,
-`OPUS-R33-1`, `CARBON-R33-2`). The bridge never makes
+`OPUS-R33-1`, `CARBON-R33-2`, `NEON-R34-1`, `CARBON-R34-1`, `OPUS-R34-1`). The bridge never makes
 commands of its own, so if the app or the Wi-Fi drops, commands stop and the
 Teensy holds within 300 ms (D22). A malformed text command, non-finite number,
 or unexpected binary `/control` frame is dropped and counted in
@@ -1590,9 +1592,10 @@ losing the link stops the commands, so the robot holds (D22).
      confirmed `Active`/`Holding` during an unconfirmed `Holding -> Active`
      resume is never suppressed as `isPreArmFrame` — it disarms local `arm.state`
      immediately via `leftArmed` (even when preceded by a suppressed pre-resume
-     `Idle` frame with `ack < armStartSeq`, since pre-resume frames preserve
-     `lastConfirmedMode`) and resets armed joint edits (`CARBON-R29-3`,
-     `CARBON-R31-3`, `CARBON-R33-3`), while
+     `Idle` frame, since `leftArmed` checks `prevConfirmedMode` and pre-resume
+     frames preserve `lastConfirmedMode`, covering both brownouts and causal
+     `Idle(ack >= armStartSeq)` during `resuming` Ticks 1–2) and resets armed
+     joint edits (`CARBON-R29-3`, `CARBON-R31-3`, `CARBON-R33-3`, `CARBON-R34-2`), while
      `lastConfirmedMode` also clears stale armed edits on pre-resume `Idle`
      frames (`ack < armStartSeq`) and during `awaitingSync` while preserving
      disarmed pre-arm edits across stale pre-Arm `Active -> Idle` frames

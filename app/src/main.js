@@ -111,6 +111,19 @@ function epochNum(v) {
   return Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
+function maxEpoch(...vals) {
+  let best = null;
+  for (const v of vals) {
+    const n = epochNum(v);
+    if (n !== null && (best === null || n > best)) best = n;
+  }
+  return best;
+}
+
+function currentDriverEpoch() {
+  return maxEpoch(state.hello?.driver_epoch, state.telemetry?.driver_epoch);
+}
+
 function driverDisarmPending() {
   return state.localDisarmPending && (Boolean(state.link?.driver) || state.localDisarmSeq !== null);
 }
@@ -235,7 +248,7 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   if (state.link?.connected && driver && cmd.enable) {
     state.unconfirmedPowerRisk = true;
     state.unconfirmedPowerSeq = seq ?? state.unconfirmedPowerSeq;
-    state.unconfirmedPowerEpoch = epochNum(state.hello?.driver_epoch);
+    state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, currentDriverEpoch());
     state.demotedUnconfirmed = false;
   }
   state.lastCommand = cmd;
@@ -246,11 +259,15 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
 // ---- connection -------------------------------------------------------------
 function connect() {
   connectGen += 1;
+  const wasDriver = Boolean(state.link?.driver);
   if (state.link) state.link.close();
-  // Preserve power-risk warning (and server driver_epoch) across reconnect clicks until causal Idle/Fault arrives (OPUS-R31-1, NEON-R33-1).
+  // Preserve power-risk warning (and server driver_epoch) across reconnect clicks until causal Idle/Fault arrives (OPUS-R31-1, NEON-R33-1, NEON-R34-1).
   const prevTelMode = state.telemetry?.mode;
   const prevPoweredLabel = prevTelMode === "holding" ? "Holding" : prevTelMode === "active" ? "Active" : null;
-  const prevPowerEpoch = state.unconfirmedPowerEpoch ?? state.priorLinkPowerRisk?.driverEpoch ?? epochNum(state.hello?.driver_epoch);
+  const liveEpoch = currentDriverEpoch();
+  const prevPowerEpoch = wasDriver
+    ? maxEpoch(state.unconfirmedPowerEpoch, state.priorLinkPowerRisk?.driverEpoch, liveEpoch)
+    : (state.unconfirmedPowerEpoch ?? state.priorLinkPowerRisk?.driverEpoch ?? liveEpoch);
   const carryPowerRisk = prevPoweredLabel
     ? { label: prevPoweredLabel, driverEpoch: prevPowerEpoch }
     : (state.unconfirmedPowerRisk || state.priorLinkPowerRisk)
@@ -391,9 +408,15 @@ function connect() {
       !state.demotedUnconfirmed ||
       Boolean(prevMode && !DISARMED_MODES.has(prevMode)) ||
       (viewerAckCausal && (ack !== null || syncAck !== null));
+    if (state.link?.driver && state.unconfirmedPowerRisk && frameEpoch !== null) {
+      state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, frameEpoch);
+    }
     if (mode === "active" || mode === "holding") {
       state.unconfirmedPowerRisk = true;
       state.priorLinkPowerRisk = null;
+      if (frameEpoch !== null) {
+        state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, frameEpoch);
+      }
     }
 
     // Never let pre-takeover Idle or Fault clear localDisarmPending before hello(driver:true) sends
@@ -431,7 +454,8 @@ function connect() {
       (ack !== null ? ack < state.armStartSeq : !state.armConfirmedAck);
 
     const leftArmed = Boolean(
-      ((prevMode && !DISARMED_MODES.has(prevMode)) || isRebootIdleFromArmed) &&
+      prevConfirmedMode &&
+      !DISARMED_MODES.has(prevConfirmedMode) &&
       DISARMED_MODES.has(mode) &&
       !isPreArmFrame &&
       !state.localDisarmPending,
@@ -512,6 +536,7 @@ function connect() {
         state.armNotice = mode === "holding"
           ? "Arm confirmed late (link stall): robot Holding; press Arm to resume or Disarm"
           : "Arm confirmed late (link stall): commands paused; press Arm to resume or Disarm";
+        state.lastConfirmedMode = mode;
       } else if (causallyProven && (mode === "idle" || mode === "holding")) {
         state.awaitingSync = null;
         state.armUnconfirmed = false;

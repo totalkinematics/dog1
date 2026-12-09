@@ -333,10 +333,13 @@ class Bridge:
         return last_uart, overflow_seq, overflow_at
 
     def _reset_acks(self, *, link_reset: bool = False) -> None:
-        # Advance driver_epoch on every driver transition and serial reset so viewers/reconnecting
-        # tabs never mistake a previous driver session's ack/sync_ack for post-reset confirmation
-        # (NEON-R33-1, OPUS-R33-1).
-        self._driver_epoch += 1
+        # Advance driver_epoch strictly on driver-seat transitions (claim, takeover, disconnect),
+        # never on serial link loss/reopen while the same driver stays seated, so hello and
+        # telemetry epochs stay aligned within a driver session and viewers/reconnecting tabs
+        # never mistake a prior-session ack/sync_ack for post-reset confirmation
+        # (NEON-R33-1, OPUS-R33-1, NEON-R34-1, CARBON-R34-1, OPUS-R34-1).
+        if not link_reset:
+            self._driver_epoch += 1
         # Preserve Teensy's last observed ack byte and all still-in-flight / overflow wire seq
         # bytes across driver changes, disconnects, and serial loss/reopen so unapplied frames
         # never alias new commands, while keeping any overflow drain barrier alive and bounded

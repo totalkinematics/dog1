@@ -3396,10 +3396,11 @@ def test_r33_pi_bridge_rejects_raw_bytes_and_scrubs_all_queued_items():
 
 
 def test_r34_bridge_driver_epoch_and_demoted_hello_semantics():
-    """NEON-R33-1 / OPUS-R33-1 / CARBON-R33-2:
-    (1) Bridge stamps a monotonic driver_epoch on every hello and telemetry frame, advancing on
-        initial driver claim, takeover, driver disconnect, and serial link reset, while staying
-        unchanged when a viewer connects alongside an existing driver.
+    """NEON-R33-1 / OPUS-R33-1 / CARBON-R33-2 / NEON-R34-1 / CARBON-R34-1 / OPUS-R34-1:
+    (1) Bridge stamps a monotonic driver_epoch on every hello and telemetry frame, advancing strictly
+        on driver-seat transitions (initial driver claim, takeover, driver disconnect), while staying
+        unchanged when a viewer connects alongside an existing driver AND across serial link loss /
+        reopen (_lost / _try_reopen) while the same driver remains seated.
     (2) Bridge sets demoted=True in hello ONLY when demoting the prior driver in _take_over() or
         answering a demoted client's stop inside DEMOTED_GRACE_S, and demoted=False on all passive
         bystander hellos (initial connect, empty-seat claim, driver disconnect, third-client takeover)."""
@@ -3414,7 +3415,20 @@ def test_r34_bridge_driver_epoch_and_demoted_hello_semantics():
         a, b = socket.socketpair()
         for s in (a, b):
             s.setblocking(False)
-        br = Bridge(LatestFrame(loop), a.fileno(), {"robot": "dog1", "source": "sim"}, owns_fd=False)
+        reopen_peers: list[socket.socket] = []
+
+        def reopen() -> int:
+            a2, b2 = socket.socketpair()
+            for s in (a2, b2):
+                s.setblocking(False)
+            reopen_peers.append(b2)
+            return a2.detach()
+
+        br = Bridge(
+            LatestFrame(loop), a.fileno(), {"robot": "dog1", "source": "sim"},
+            owns_fd=False, reopen=reopen,
+        )
+        br.reconnect_s = 0.01
         assert br._driver_epoch == 0
         srv = await start_server(br, "127.0.0.1", 0)
         port = srv.sockets[0].getsockname()[1]
@@ -3506,12 +3520,59 @@ def test_r34_bridge_driver_epoch_and_demoted_hello_semantics():
                     assert h3_drv["driver"] is True and h3_drv["has_driver"] is True
                     assert h3_drv["driver_epoch"] == 4 and h3_drv["demoted"] is False
 
-                    # (6) Serial link reset increments driver_epoch and stamps telemetry with the new epoch.
-                    br._reset_acks(link_reset=True)
-                    assert br._driver_epoch == 5
-                    b.send(Telemetry(seq=4, mode=Mode.IDLE).encode())
+                    # (6) Serial link loss (_lost) + reopen (_try_reopen) while c3 stays seated as driver
+                    #     resets ack state without bumping driver_epoch (NEON-R34-1, CARBON-R34-1, OPUS-R34-1).
+                    b.close()
+                    deadline = time.monotonic() + 2.0
+                    while (not reopen_peers or br.fd is None) and time.monotonic() < deadline:
+                        await asyncio.sleep(0.01)
+                    assert reopen_peers and br.fd is not None, "serial link did not reopen"
+                    b2 = reopen_peers[0]
+                    assert br.stats["link_lost"] == 1
+                    assert br._driver_epoch == 4
+                    assert br._cmd_acked is None and br._sync_acked is None and br._ack_synced is False
+
+                    b2.send(Telemetry(seq=4, mode=Mode.IDLE).encode())
                     t_post = await recv_until_type(c3, "telemetry")
-                    assert t_post["driver_epoch"] == 5 and t_post["ack"] is None
+                    assert t_post["driver_epoch"] == 4 and t_post["ack"] is None
+
+                    await c3.send(json.dumps({"type": "command", "seq": 1, "enable": False}))
+                    dec2 = SlipDecoder()
+                    cmd2 = None
+                    for _ in range(50):
+                        try:
+                            chunk = b2.recv(4096)
+                        except BlockingIOError:
+                            await asyncio.sleep(0.005)
+                            continue
+                        for pkt in dec2.feed(chunk):
+                            c = Command.decode(pkt)
+                            if c is not None:
+                                cmd2 = c
+                        if cmd2 is not None:
+                            break
+                    assert cmd2 is not None
+                    b2.send(Telemetry(seq=5, mode=Mode.IDLE, ack_flags=ACK_CMD_VALID, cmd_ack=cmd2.seq).encode())
+                    t_acked = await recv_until_type(c3, "telemetry")
+                    assert t_acked["driver_epoch"] == 4 and t_acked["ack"] == 1
+
+                    # Viewer c4 joining after serial reopen while c3 stays driver MUST see the same
+                    # driver_epoch == 4 in hello and telemetry; c3 disconnect then advances 4 -> 5.
+                    c4 = await connect(url)
+                    try:
+                        h4 = json.loads(await asyncio.wait_for(c4.recv(), 2.0))
+                        assert h4["driver"] is False and h4["has_driver"] is True
+                        assert h4["driver_epoch"] == 4 and h4["demoted"] is False
+                        b2.send(Telemetry(seq=6, mode=Mode.IDLE, ack_flags=ACK_CMD_VALID, cmd_ack=cmd2.seq).encode())
+                        t4 = await recv_until_type(c4, "telemetry")
+                        assert t4["driver_epoch"] == 4 and t4["ack"] == 1
+                        await c3.close()
+                        h4_drop = await recv_until_type(c4, "hello")
+                        assert h4_drop["driver"] is False and h4_drop["has_driver"] is False
+                        assert h4_drop["driver_epoch"] == 5 and h4_drop["demoted"] is False
+                        assert br._driver_epoch == 5
+                    finally:
+                        await c4.close()
                 finally:
                     await c2.close()
                     await c3.close()
@@ -3523,5 +3584,7 @@ def test_r34_bridge_driver_epoch_and_demoted_hello_semantics():
             br.detach(loop)
             a.close()
             b.close()
+            for peer in reopen_peers:
+                peer.close()
 
     asyncio.run(body())
