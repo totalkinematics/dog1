@@ -402,8 +402,9 @@ export class ArmSequencer {
     this.count = this.low;
     this.resumeHigh = this.low;
   }
-  // Settle an already-confirmed "resuming" sequence into "on" once causal Active(ack >= cmdSeq)
-  // telemetry proves the rising resume edge took effect before Tick 4 (CARBON-R46-1).
+  // Settle an already-confirmed "resuming" sequence into "on" once causal Active(ack >= armStartSeq)
+  // telemetry proves the robot is Active (during Ticks 1-2 or after the Tick-3 resume edge;
+  // CARBON-R46-1, CARBON-R47-1, OPUS-R47-2).
   confirm() {
     if (this.state !== "resuming") return;
     this.state = "on";
