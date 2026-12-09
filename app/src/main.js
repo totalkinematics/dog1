@@ -637,8 +637,10 @@ function connect() {
 
     // Fault e-stops the robot: sync local arm state to disarmed (keeping clearFault intact) so
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
-    // Preserve an in-flight localDisarmPending latch (and power risk) until causal ack >= localDisarmSeq
-    // so buffered pre-takeover Fault frames never drop Disarm retries across Clear fault + Arm races (CARBON-R33-1).
+    // Preserve an in-flight localDisarmPending latch until causal ack >= localDisarmSeq so buffered
+    // pre-takeover Fault frames never drop Disarm retries across Clear fault + Arm races (CARBON-R33-1),
+    // while clearing power risk on a causal same-session driver Fault with zero unresolved enable:true
+    // commands so demotion or Connect never fabricates demotedUnconfirmed / requireSync (NEON-R41-1).
     if (mode === "fault") {
       arm.disarm();
       clearArmLatches();
@@ -648,6 +650,8 @@ function connect() {
       if (!state.localDisarmPending) {
         clearPowerRisk();
         resetInFlightArmedJointEdits();
+      } else if (isDriver && state.unconfirmedPowerSeq === null && (ack !== null || syncAck !== null)) {
+        clearPowerRisk();
       }
     } else {
       state.clearFault = 0;  // Clear fault applies only while Fault is active (NEON-R6-2)

@@ -1698,7 +1698,11 @@ losing the link stops the commands, so the robot holds (D22).
   calling `clearPowerRisk()` on grace-rejection `hello(driver: false, demoted: true)`
   unconditionally when `state.telemetry.mode === "fault"` (FIFO WebSocket delivery
   from `Bridge` plus `_demoted.clear()` on any peer `enable: true` after **Clear fault**
-  makes post-rearm grace rejection impossible, `CARBON-R40-1`), or when
+  makes post-rearm grace rejection impossible, `CARBON-R40-1`), on a causal
+  same-session driver `Fault` (`ack !== null || sync_ack !== null`) with zero
+  unresolved `enable: true` commands (`unconfirmedPowerSeq === null`) while
+  keeping `localDisarmPending` and `#arm`/`#clear-fault` gating active until
+  `ack >= localDisarmSeq` (`NEON-R41-1`), or when
   `demotedUnconfirmed` is already retired and `state.telemetry` holds a causal
   `Idle` frame with `ack`/`sync_ack` at or after `helloEpoch` (whether the in-flight unconfirmed
   `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
@@ -1814,7 +1818,10 @@ derives directly from live telemetry while disarmed (`driverDisarmPending() || D
 without `forceDisarmed` overrides so a viewer clicking **Disarm** during `Active`/`Holding`
 never flashes or flickers a D44 pose-fault warning before `hello(driver: true)` seats it as
 driver, `CARBON-R40-2`), so moving a leg back inside
-the limits clears it (and re-syncs an unedited leg's sliders and target), moving
+the limits clears it (and `syncJointsFromTelemetry` re-syncs an unedited leg's
+sliders and target under the same `driverDisarmPending() || DISARMED_MODES.has(mode)`
+predicate so driver sliders track live readings mid-Disarm while unseated viewer
+sliders hold until `hello(driver: true)`, `OPUS-R41-2`), moving
 it back outside re-warns, and arming or leaving joint mode clears it. While
 adjusting sliders, a leg moved outside the limits keeps sending its last allowed
 pose, with a warning, instead of sending a pose the firmware guard would reject.
@@ -1845,13 +1852,28 @@ stop, the four foot contacts, roll and pitch, range and self-test.
 **Tests.**
 
 - `app/test/main_guards.test.mjs` covers the control-app safety state machine,
-  reconnect cleanup, joint-slider guards, and exhaustive causal/viewer/slider BFS
-  harnesses; Part A models `Bridge._reset_acks(link_reset=True)` on serial loss
-  and reopen (unrestricted post-ack `Holding(ack: null, sync_ack: null)` at the
-  same `driver_epoch`) with precise FIFO + quarantine channel floors (`cmd` floor
-  = highest pre-reset acked command seq; `sync` floor = `max(pre-reset sync acks,
-  syncs sent before that command)`) so serial-reopen interleavings are verified
-  exhaustively without re-acking quarantined pre-reset seqs (`OPUS-R40-1`).
+  reconnect cleanup, joint-slider guards, and bounded abstract-state BFS
+  harnesses over finite quotients (not concrete bisimulations: timers collapse
+  to the 500 ms telemetry-freshness bit and sequence numbers to causal-order
+  and floor predicates; all three close without truncation, `truncated === false`:
+  Part A causal/reconnect/demotion 24,687 abstract states / 518,427 transitions
+  at max depth 18 < 99, plus 6,000-step seeded Part B fuzzing; Part C passive
+  viewer 72 states; Part D joint sliders 5,295 states / 79,425 transitions;
+  pinned coverage floors and post-reset ack counters reject narrower
+  environment models, `OPUS-R41-1`). Part A models
+  `Bridge._reset_acks(link_reset=True)` on serial loss and reopen
+  (unrestricted post-ack `Holding(ack: null, sync_ack: null)` at unchanged
+  `driver_epoch`, `OPUS-R40-1`) using symmetric WebSocket/TX FIFO quarantine
+  lower-bound floors over send order `__ord` (`cmd` floor = `max(pre-reset
+  acked cmds, cmds sent before highest quarantined sync)`; `sync` floor =
+  `max(pre-reset acked syncs, syncs sent before highest quarantined cmd)`,
+  `NEON-R41-2`) — a sound over-approximation of the real `Bridge` post-reset
+  ackable set (since `Bridge` also quarantines wire-written in-flight seqs,
+  scrubs queued energizing/clear-fault/sync frames, and strips `client_seq`
+  from queued stops) — with the `powPreSeq > pf.cmdFloor` discriminator in `abstractKey`
+  (strictly subsuming `powPreSeq > env.cmdAckFloor`) so post-reopen
+  `Holding -> Arm -> Idle(ack < unconfirmedPowerSeq)` pause edges are not pruned
+  (`CARBON-R41-1`).
 - `app/test/protocol.test.mjs` covers the limits, command clamping, the arm
   edge and the input mapping.
 - `app/test/sim_link.test.mjs` drives `sim/sim_server.py` with the app's own
