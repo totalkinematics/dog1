@@ -4,15 +4,26 @@
 //
 // Events: "hello" (detail: hello message), "telemetry" (telemetry message),
 // "frame" (ArrayBuffer holding one JPEG), "status" ({control, video, driver}).
-import { parseMessage } from "./protocol.js";
+import { buildSync, parseMessage } from "./protocol.js";
+
+export function endpointUrl(baseUrl, endpoint, token = "") {
+  const url = new URL(baseUrl);
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") {
+    throw new Error(`expected ws:// or wss:// URL, got ${url.protocol}`);
+  }
+  const cleanPath = url.pathname.replace(/\/+$/, "").replace(/\/(control|video)$/, "");
+  url.pathname = `${cleanPath}/${endpoint}`;
+  if (token) url.searchParams.set("token", token);
+  return url.toString();
+}
 
 export class RobotLink extends EventTarget {
   // commandSource() returns the next command message; it is called every periodMs
   // while this client is the driver, and by sendNow() for a stop from any client. token is the Pi's access token (D41), if any.
   constructor(baseUrl, commandSource, periodMs, token = "") {
     super();
-    this.base = baseUrl.replace(/\/+$/, "");
-    this.query = token ? `?token=${encodeURIComponent(token)}` : "";
+    this.baseUrl = baseUrl;
+    this.token = token;
     this.commandSource = commandSource;
     this.periodMs = periodMs;
     this.control = null;
@@ -20,18 +31,21 @@ export class RobotLink extends EventTarget {
     this.timer = null;
     this.driver = false;
     this.sent = 0;
+    this.syncSent = 0;
   }
 
   connect() {
     this.close();
-    const c = new WebSocket(`${this.base}/control${this.query}`);
-    const v = new WebSocket(`${this.base}/video${this.query}`);
+    const controlUrl = endpointUrl(this.baseUrl, "control", this.token);
+    const videoUrl = endpointUrl(this.baseUrl, "video", this.token);
+    const c = new WebSocket(controlUrl);
+    const v = new WebSocket(videoUrl);
     v.binaryType = "arraybuffer";
     this.control = c;
     this.video = v;
     // A replaced connection's sockets close late; their events must not touch the new one (Neon review
     // 2026-12-02, M25: a late close stopped the new link's commands and reported it disconnected).
-    const live = () => this.control === c && this.video === v;
+    const live = () => this.control === c;
     for (const ws of [c, v]) {
       ws.addEventListener("open", () => { if (live()) this.#status(); });
       ws.addEventListener("error", () => { if (live()) this.#status(); });
@@ -72,12 +86,24 @@ export class RobotLink extends EventTarget {
 
   // A client that is not the driver still sends a stop: the bridge forwards it and makes this client the
   // driver (Neon re-check 2026-12-02, dog1-code-4 F1: a second operator's Disarm never left the page).
+  // Non-drivers may never emit enable, resume, or clear_fault (CARBON-R15-2); driver status is passed
+  // to commandSource so viewer state is not mutated before dropping.
   sendNow() {
     if (!this.connected) return;
-    const cmd = this.commandSource();
-    if (!cmd || (!this.driver && cmd.enable)) return;
+    const isDriver = this.driver;
+    const cmd = this.commandSource(isDriver);
+    if (!cmd || (!isDriver && (cmd.enable || cmd.resume || cmd.clear_fault))) return;
     this.control.send(JSON.stringify(cmd));
     this.sent += 1;
+  }
+
+  // Side-effect-free causal barrier probe (D23, D32, OPUS-R26-1): driver-only, does not
+  // increment `this.sent` (which counts robot commands) and never touches Teensy actuator state.
+  sendSync(seq) {
+    if (!this.connected || !this.driver || !Number.isSafeInteger(seq) || seq <= 0) return false;
+    this.control.send(JSON.stringify(buildSync(seq)));
+    this.syncSent += 1;
+    return true;
   }
 
   close() {
@@ -92,7 +118,9 @@ export class RobotLink extends EventTarget {
 
   #startSending() {
     this.#stopSending();
-    this.timer = setInterval(() => this.sendNow(), this.periodMs);
+    this.timer = setInterval(() => {
+      if (this.driver) this.sendNow();
+    }, this.periodMs);
   }
 
   #stopSending() {

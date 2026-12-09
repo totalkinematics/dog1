@@ -6,6 +6,8 @@
 
 #include <stdint.h>
 
+#include "link.h"
+
 namespace dog1 {
 
 struct Shift {
@@ -38,6 +40,8 @@ class ObstacleStop {
   // Every completed measurement; valid is the sensor's range status. Only a valid,
   // finite reading counts as data (C29).
   void onReading(uint32_t now_ms, bool valid, float range_mm, float pitch_up_rad);
+  // True when a valid, finite in-range reading arrived within TOF_STALE_MS (uint32 wrap-safe, NEON-R9-1).
+  bool fresh(uint32_t now_ms) const;
   // Forward motion blocked: obstacle within OBSTACLE_CLEAR_MS, or the sensor
   // never gave a valid reading, or its last valid one is older than TOF_STALE_MS.
   bool blocked(uint32_t now_ms) const;
@@ -48,6 +52,47 @@ class ObstacleStop {
   bool reading_seen_ = false;
   bool obstacle_seen_ = false;
 };
+
+// Telemetry range in mm gated by ToF freshness (NEON-R9-1): returns 0 when stale/unseen/non-finite
+// so an unplugged or faulted VL53L1X never freezes the last pre-fault range beside Obstacle stop.
+uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_ms);
+
+// IMU freshness predicate (D45 / C31 / OPUS-R11-1): uint32 wrap-safe and host-tested.
+bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms);
+
+// True 3D body inclination from upright (rad): acosf(cosf(roll) * cosf(pitch_up)), or NaN when
+// IMU data is stale or either axis is non-finite (D45 / C31 / R16 / OPUS-R16-3).
+float bodyTiltRad(bool imu_fresh, float roll_rad, float pitch_up_rad);
+
+// Host-tested IMU poll tracker (OPUS-R12-3, OPUS-R13-1): latches signed attitude and stamps
+// last_ms_ strictly on a successful poll so alternating no-data ticks never overwrite roll/pitch.
+class ImuFreshness {
+ public:
+  void onPoll(bool ok, uint32_t now_ms, float raw_roll, float raw_pitch,
+              float roll_sign, float pitch_sign, float& roll_out, float& pitch_out);
+  bool fresh(bool ready, uint32_t now_ms) const;
+
+ private:
+  uint32_t last_ms_ = 0;
+  bool seen_ = false;
+};
+
+// Populate IMU stale status bit, roll/pitch mrad, and range_mm on Telemetry (NEON-R9-1, OPUS-R10-1).
+// Inline header helper so sensing.cpp stays link-independent of link.cpp for standalone ToF tests
+// while main.cpp::sendTelemetry() routes all sensor telemetry through one host-tested call.
+inline void fillSensorTelemetry(link::Telemetry& t, uint8_t& status, bool imu_fresh,
+                                float roll_rad, float pitch_up_rad, const ObstacleStop& obs,
+                                float range_mm, uint32_t now_ms) {
+  if (!imu_fresh) {
+    status = static_cast<uint8_t>(status | link::kStatusImuStale);
+  } else {
+    status = static_cast<uint8_t>(status & static_cast<uint8_t>(~link::kStatusImuStale));
+  }
+  t.status = status;
+  t.roll_mrad = link::toMradIfFresh(imu_fresh, roll_rad);
+  t.pitch_mrad = link::toMradIfFresh(imu_fresh, pitch_up_rad);
+  t.range_mm = telemetryRangeMm(obs, range_mm, now_ms);
+}
 
 // Joint torque magnitude from a motor's measured Iq, through the capstan at
 // CAPSTAN_EFFICIENCY; 0 for NaN.

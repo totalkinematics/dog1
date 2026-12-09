@@ -4,6 +4,7 @@
 // from the Pi 4 and trot gait (D23), IMU centre of mass shift, range sensor
 // obstacle stop and foot contact (D24).
 #include <Arduino.h>
+#include <cmath>
 #include <math.h>
 
 #include "board_pins.h"
@@ -18,6 +19,7 @@
 #include "sensing.h"
 #include "sensors_hw.h"
 #include "tx_pace.h"
+#include "usb_report.h"
 
 namespace {
 
@@ -41,24 +43,32 @@ constexpr float kDeg = 0.017453292519943295f;
 constexpr uint32_t kTelemetryPeriodMs = 1000u / pr::TELEMETRY_RATE_HZ;
 constexpr uint32_t kEstopRepeatMs = 100u;
 constexpr uint32_t kIdleRepeatMs = 100u;
-// The periodic frames go through a pacer (tx_pace.h) that keeps room for every other frame: the transmit path
-// FlexCAN_T4 holds as begun (8 mailboxes and can_hw's 32-frame queue); the room kept for frames sent outside the
-// pacer, the most of which is leaving Fault's 24 (clear and Idle), with a margin; and the least the bus is taken to
-// drain: 1 Mbit/s carries about 7.7 eight-byte frames a millisecond, of which the drivers' replies and heartbeats
-// take about a fifth (M24; Neon re-check 2026-12-02, dog1-code-3 F2). The periodic demand is 3.9 frames a ms.
+// The periodic frames go through a pacer (tx_pace.h) that keeps room for every other frame: can_hw holds 64
+// frames in strict FIFO order (one dedicated TX mailbox MB9 plus its 63-slot software ring, with MB8 reserved
+// TX_INACTIVE per ERR005829), and the pacer conservatively models a 40-frame ceiling (kTxHeld = 40); kTxReserve
+// keeps room for frames sent outside the pacer, the most of which is leaving Fault's 24 (clear and Idle), with a
+// margin; and kTxDrainPerMs is the least the bus is taken to drain: 1 Mbit/s carries about 7.7 eight-byte frames
+// a millisecond, of which the drivers' replies and heartbeats take about a fifth (M24; Neon re-check 2026-12-02,
+// dog1-code-3 F2). The periodic demand is 3.9 frames a ms.
 constexpr uint16_t kTxHeld = 40;
 constexpr uint16_t kTxReserve = 28;
 constexpr float kTxDrainPerMs = 5.0f;
-// Arming sends the targets first and the closed-loop requests this long after, once the targets have left: the
-// mailboxes send the lowest id first, and on each node Set_Axis_State (0x07) outranks Set_Input_Pos (0x0C)
-// (Neon re-check 2026-12-02, dog1-code-1 F4). 12 targets take under 2 ms at 1 Mbit/s: this is twice that.
+// Arming sends the 12 captured targets first and waits at least this settle delay (in addition to strict FIFO
+// ordering in can_hw and the gOutCount == 0 / pacer / canhw::txIdle() gate in loop()) before requesting closed
+// loop, giving every driver margin to latch its Set_Input_Pos before Set_Axis_State(CLOSED_LOOP). 12 targets
+// take under 2 ms at 1 Mbit/s: 4 ms is twice that.
 constexpr uint32_t kClosedLoopAfterUs = 4000u;
 // A flood on either link cannot hold off the supervisor and the e-stop repeat: each pass reads at most this many
 // (Neon review 2026-12-02, minor). Normal traffic is about 3 CAN frames and 50 link bytes a millisecond.
 constexpr uint16_t kCanReadsPerPass = 64;
 constexpr uint16_t kLinkBytesPerPass = 256;
-constexpr uint32_t kTofPollMs = 2u;
+constexpr uint32_t kTofPollMs = 4u;
+constexpr uint32_t kVbusStaleMs = 2000u;  // 4 missed 2 Hz Get_Vbus replies -> fail-safe battery_low (D45)
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
+// Teensy 4.1 Serial1 defaults to 64 B RX/TX rings, smaller than worst-case 74 B SLIP command
+// or 86 B SLIP telemetry frames (w4-dog1-fw-main M8, OPUS-R26-1). Expand both >= 256 B before begin().
+uint8_t gLinkRxBuf[256];
+uint8_t gLinkTxBuf[256];
 
 dog1::Supervisor gSupervisor(pr::COMMAND_TIMEOUT_MS, pr::DRIVER_FEEDBACK_TIMEOUT_MS);
 dog1::DriverJoint gJoint[dog1::kNodeCount];  // reads and commands, one conversion each way (D43)
@@ -69,33 +79,46 @@ lk::SlipDecoder gRx;
 lk::Command gCmd{};
 Mode gMode = Mode::Idle;
 uint8_t gTxSeq = 0;
+// Causal command/sync ack tracking (OPUS-R26-1): gRx* are stamped on receipt; gApplied* advance only
+// after gSupervisor.update() + syncMode() with !gSupervisor.armPending() so telemetry never reports
+// Idle with an ack for an arm request that has not yet been decided by the supervisor.
+uint8_t gRxCmdSeq = 0;
+bool gRxCmdValid = false;
+uint8_t gAppliedCmdSeq = 0;
+bool gAppliedCmdValid = false;
+uint8_t gRxSyncSeq = 0;
+bool gRxSyncValid = false;
+uint8_t gAppliedSyncSeq = 0;
+bool gAppliedSyncValid = false;
 uint32_t gRejected = 0;
 bool gSelfTestOk = false;
 dog1::Balance gBalance;
 dog1::ObstacleStop gObstacle;
 dog1::FootContact gContact[dog1::kLegCount];
 float gFsrZero[dog1::kLegCount];
-float gRoll = 0.0f;
-float gPitchUp = 0.0f;
+uint16_t gFsrRaw[dog1::kLegCount] = {};
+float gRoll = NAN;
+float gPitchUp = NAN;
 float gRangeMm = 0.0f;
-uint32_t gImuMs = 0;
-bool gImuSeen = false;
+dog1::ImuFreshness gImuTrack;
 bool gImuReady = false;
 float gVbus = 0.0f;  // V, from node 1 (D45)
 bool gVbusSeen = false;
+uint32_t gVbusMs = 0;
 bool gTofReady = false;
 
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
 
 uint32_t gTxDropped = 0;  // frames the transmit queue refused, on the self-test line
+uint32_t gUsbReportsDropped = 0;  // 1 Hz USB debug lines skipped when host is closed/stalled (D38, OPUS-R4-2)
 dog1::TxPacer gPacer(kTxHeld, kTxReserve, kTxDrainPerMs, kCmdPeriodUs, kEncoderPeriodUs, kIqPeriodUs, kVbusPeriodUs,
                      dog1::kNodeCount);
 void writeFrame(const od::Frame& f) {
   if (!dog1::canhw::write(f)) ++gTxDropped;
 }
-// Every frame outside the pacer waits here, in order, and goes out as the transmit path has room: two mode changes
-// or a change beside a repeat, a millisecond apart, overfilled the 40 places when they went straight out (Neon
-// re-check 2026-12-02, dog1-code-6 F1). The periodic frames wait until it is empty.
+// Every frame outside the pacer waits here, in order, and goes out as the pacer's conservative 40-frame transmit
+// budget has room: two mode changes or a change beside a repeat, a millisecond apart, would otherwise outrun the
+// budget (Neon re-check 2026-12-02, dog1-code-6 F1). The periodic frames wait until it is empty.
 constexpr uint16_t kOutboxSize = 64;
 od::Frame gOutbox[kOutboxSize];
 uint16_t gOutHead = 0;
@@ -140,14 +163,6 @@ void idleClearAll(uint32_t now_ms) {
   for (uint8_t node = 1; node <= dog1::kNodeCount; ++node) {
     if (gJoint[indexOf(node)].idleClearable(now_ms)) send(od::clearErrors(node));
   }
-}
-
-int16_t toMrad(float rad) {
-  const float v = rad * 1000.0f;
-  if (!(v == v)) return 0;
-  if (v > 32767.0f) return 32767;
-  if (v < -32768.0f) return -32768;
-  return static_cast<int16_t>(lroundf(v));
 }
 
 // From arming until every leg has reached its first request: slow, and the
@@ -214,13 +229,16 @@ od::Frame pacedFrame(uint16_t due) {
 void handleFrame(const od::Frame& f, uint32_t now_ms) {
   const uint8_t node = od::nodeOf(f.id);
   if (node < 1u || node > dog1::kNodeCount) return;
+  // Judge D51 silence/restart gaps by ISR arrival time (clamped <= now_ms across uint32 wrap)
+  // so a loop() stall draining queued frames never causes false TurnLost (R16 M2).
+  const uint32_t rx_ms = dog1::canhw::clampRxMs(f.rx_ms, now_ms);
   switch (od::cmdOf(f.id)) {
     case od::kHeartbeat: {
       uint32_t err = 0;
       uint8_t state = 0;
       if (od::parseHeartbeat(f, err, state)) {
-        gSupervisor.onHeartbeat(node, now_ms, err, state);
-        if (!gJoint[indexOf(node)].onHeartbeat(err, now_ms)) gSupervisor.onTurnLost(node);
+        gSupervisor.onHeartbeat(node, rx_ms, err, state);
+        if (!gJoint[indexOf(node)].onHeartbeat(err, rx_ms)) gSupervisor.onTurnLost(node);
       }
       break;
     }
@@ -228,8 +246,8 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       float pos = 0.0f;
       float vel = 0.0f;
       if (od::parseEncoder(f, pos, vel)) {
-        if (!gJoint[indexOf(node)].onReading(pos, vel, now_ms)) gSupervisor.onTurnLost(node);
-        if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, now_ms);
+        if (!gJoint[indexOf(node)].onReading(pos, vel, rx_ms)) gSupervisor.onTurnLost(node);
+        if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, rx_ms);
       }
       break;
     }
@@ -240,7 +258,10 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       break;
     }
     case od::kGetVbus:
-      if (od::parseVbus(f, gVbus)) gVbusSeen = true;
+      if (od::parseVbus(f, gVbus)) {
+        gVbusSeen = true;
+        gVbusMs = rx_ms;
+      }
       break;
     default:
       break;
@@ -251,11 +272,19 @@ void readLink(uint32_t now_ms) {
   for (uint16_t n = 0; n < kLinkBytesPerPass && Serial1.available() > 0; ++n) {
     const int b = Serial1.read();
     if (b < 0) break;
+    if (!gRx.feed(static_cast<uint8_t>(b))) continue;
     lk::Command c{};
-    if (gRx.feed(static_cast<uint8_t>(b)) && lk::decodeCommand(gRx.data(), gRx.size(), c)) {
+    lk::Sync s{};
+    if (lk::decodeCommand(gRx.data(), gRx.size(), c)) {
       gCmd = c;
-      gSupervisor.onCommand(now_ms, (c.flags & lk::kFlagEnable) != 0);
+      gRxCmdSeq = c.seq;
+      gRxCmdValid = true;
+      gSupervisor.onCommand(now_ms, (c.flags & lk::kFlagEnable) != 0, (c.flags & lk::kFlagResume) != 0);
       if (c.flags & lk::kFlagClearFault) gSupervisor.requestClearFault(now_ms);
+    } else if (lk::decodeSync(gRx.data(), gRx.size(), s)) {
+      // Side-effect-free causal barrier: never touches gSupervisor, gCmd, or actuator state (OPUS-R26-1).
+      gRxSyncSeq = s.seq;
+      gRxSyncValid = true;
     }
   }
 }
@@ -263,24 +292,18 @@ void readLink(uint32_t now_ms) {
 void pollImu(uint32_t now_ms) {
   float roll = 0.0f;
   float pitch = 0.0f;
-  if (gImuReady && dog1::imuhw::poll(roll, pitch)) {
-    gRoll = dog1::pins::kImuRollSign * roll;
-    gPitchUp = dog1::pins::kImuPitchUpSign * pitch;
-    gImuMs = now_ms;
-    gImuSeen = true;
-  }
+  const bool ok = gImuReady && dog1::imuhw::poll(roll, pitch);
+  gImuTrack.onPoll(ok, now_ms, roll, pitch, dog1::pins::kImuRollSign, dog1::pins::kImuPitchUpSign, gRoll, gPitchUp);
 }
 
-bool imuFresh(uint32_t now_ms) { return gImuReady && gImuSeen && (now_ms - gImuMs) < pr::IMU_STALE_MS; }
+bool imuFresh(uint32_t now_ms) { return gImuTrack.fresh(gImuReady, now_ms); }
 
 // Every control tick, before the supervisor: body tilt and the largest joint
 // following error, which it turns into a fault (D45).
 void checkMotion(uint32_t now_ms) {
-  // Stale or missing IMU: the tilt is unknown, not level (Neon review 2026-12-02, C31).
-  // fmaxf hands back the other operand when one is NaN: an axis that is not a number makes the tilt unknown
-  // (Neon re-check 2026-12-02, dog1-code-2 F3).
-  const bool readable = imuFresh(now_ms) && gRoll == gRoll && gPitchUp == gPitchUp;
-  const float tilt = readable ? fmaxf(fabsf(gRoll), fabsf(gPitchUp)) : NAN;
+  // Stale, missing, or non-finite IMU: tilt is unknown, not level (C31, R16, OPUS-R16-3).
+  // Single host-tested 3D inclination acosf(cosf(roll) * cosf(pitch)) shared with sim_server.py.
+  const float tilt = dog1::bodyTiltRad(imuFresh(now_ms), gRoll, gPitchUp);
   float worst = 0.0f;
   uint8_t worst_node = 0;
   if (gMode == Mode::Active || gMode == Mode::Holding) {
@@ -310,7 +333,7 @@ void pollTof(uint32_t now_ms) {
   float range = 0.0f;
   if (gTofReady && dog1::tofhw::poll(valid, range)) {
     gRangeMm = valid ? range : 0.0f;
-    gObstacle.onReading(now_ms, valid, range, gPitchUp);
+    gObstacle.onReading(now_ms, valid, range, imuFresh(now_ms) ? gPitchUp : NAN);
   }
 }
 
@@ -321,7 +344,9 @@ void senseTick(uint32_t now_ms) {
     const uint8_t ia = indexOf(dog1::canNode(kLegs[l], Joint::A));
     const uint8_t ib = indexOf(dog1::canNode(kLegs[l], Joint::B));
     const float torque = dog1::jointTorqueFromIq(gIqMeasured[ia]) + dog1::jointTorqueFromIq(gIqMeasured[ib]);
-    const float fsr = static_cast<float>(analogRead(dog1::pins::kFsr[l])) - gFsrZero[l];
+    const int raw = analogRead(dog1::pins::kFsr[l]);
+    gFsrRaw[l] = raw > 0 ? static_cast<uint16_t>(raw) : 0u;
+    const float fsr = static_cast<float>(raw) - gFsrZero[l];
     gContact[l].update(fsr, torque);
   }
 }
@@ -333,8 +358,9 @@ void controlTick(uint32_t now_ms) {
   // re-check 2026-12-02, dog1-code-1 F2). One that never says so faults DriverIdle.
   if (!gSupervisor.closedLoopConfirmed()) return;
   const bool joint_mode = gCmd.gait == lk::GaitMode::Joint;
-  // Out of joint mode the gait restarts from wherever the sliders left the legs: settle as on arming (minor).
-  if (gLastGait == lk::GaitMode::Joint && !joint_mode) {
+  // Entering or leaving joint mode jumps between the gait and the sliders (which start from telemetry): settle as
+  // on arming so neither direction snaps at 15 rad/s (Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-6).
+  if ((gLastGait == lk::GaitMode::Joint) != joint_mode) {
     gSettling = true;
     gGait.reset();
   }
@@ -363,8 +389,7 @@ void controlTick(uint32_t now_ms) {
       have[l] = dog1::inverseKinematics(kLegs[l], feet[l], req[l]);
     }
   }
-  const float speed = gSettling ? pr::ARM_SPEED_MAX_RAD_S : pr::JOINT_SPEED_MAX_RAD_S;
-  if (dog1::stepTargets(gTarget, req, have, speed * kDt, gRejected)) gSettling = false;
+  if (dog1::stepTargets(gTarget, req, have, kDt, gSettling, gRejected)) gSettling = false;
 }
 
 void sendTelemetry(uint32_t now_ms) {
@@ -379,13 +404,14 @@ void sendTelemetry(uint32_t now_ms) {
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     if (gContact[l].inContact()) status = static_cast<uint8_t>(status | (lk::kStatusContactFL << l));
   }
-  if (gVbusSeen && gVbus < pr::BATTERY_LOW_V) status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
-  if (!imuFresh(now_ms)) status = static_cast<uint8_t>(status | lk::kStatusImuStale);
-  t.status = status;
-  t.roll_mrad = toMrad(gRoll);
-  t.pitch_mrad = toMrad(gPitchUp);
-  t.range_mm = static_cast<uint16_t>(lroundf(fminf(fmaxf(gRangeMm, 0.0f), 65535.0f)));
-  for (uint8_t i = 0; i < dog1::kNodeCount; ++i) t.joint_mrad[i] = toMrad(gJoint[i].joint());
+  if (gVbusSeen && ((now_ms - gVbusMs) >= kVbusStaleMs || gVbus < pr::BATTERY_LOW_V))
+    status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
+  dog1::fillSensorTelemetry(t, status, imuFresh(now_ms), gRoll, gPitchUp, gObstacle, gRangeMm, now_ms);
+  dog1::fillJointTelemetry(gJoint, now_ms, t.joint_mrad);
+  t.ack_flags = static_cast<uint8_t>((gAppliedCmdValid ? lk::kAckCmdValid : 0u) |
+                                     (gAppliedSyncValid ? lk::kAckSyncValid : 0u));
+  t.cmd_ack = gAppliedCmdValid ? gAppliedCmdSeq : 0u;
+  t.sync_ack = gAppliedSyncValid ? gAppliedSyncSeq : 0u;
   uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeTelemetry(t, buf, sizeof(buf));
   if (n > 0) Serial1.write(buf, n);
@@ -422,12 +448,24 @@ void onModeChange(Mode from, Mode to, uint32_t now_ms) {
       gLastIdleMs = now_ms;
       break;
     case Mode::Fault:
-      gOutCount = 0;  // what still waits (a clear, Idle, targets) is superseded: nothing may follow the e-stops
+      // Abort pending CAN TX frames and drop queued outbox frames so stale Clear_Errors / ClosedLoop
+      // cannot trail or overtake estopAll() (w4-dog1-fw-main M1, R16).
+      dog1::canhw::abortTx();
+      gOutCount = 0;
+      gPacer.aborted(now_us);
       estopAll();
       gLastEstopMs = now_ms;
       break;
     case Mode::Holding:
       break;
+  }
+}
+
+void syncMode(uint32_t now_ms) {
+  const Mode m = gSupervisor.mode();
+  if (m != gMode) {
+    onModeChange(gMode, m, now_ms);
+    gMode = m;
   }
 }
 
@@ -477,7 +515,7 @@ bool linkSelfTest() {
   c.gait = lk::GaitMode::Trot;
   c.vx_mm_s = -300;
   c.joint_mrad[11] = -1234;
-  uint8_t buf[2 * (lk::kCommandLen + 2) + 2];
+  uint8_t buf[2 * (lk::kTelemetryLen + 2) + 2];
   const size_t n = lk::encodeCommand(c, buf, sizeof(buf));
   lk::SlipDecoder d;
   lk::Command o{};
@@ -485,7 +523,27 @@ bool linkSelfTest() {
   for (size_t i = 0; i < n; ++i) {
     if (d.feed(buf[i]) && lk::decodeCommand(d.data(), d.size(), o)) got = true;
   }
-  return got && o.seq == 7 && o.gait == lk::GaitMode::Trot && o.vx_mm_s == -300 && o.joint_mrad[11] == -1234;
+  lk::Sync s{42u};
+  const size_t sn = lk::encodeSync(s, buf, sizeof(buf));
+  lk::Sync so{};
+  bool gotSync = false;
+  for (size_t i = 0; i < sn; ++i) {
+    if (d.feed(buf[i]) && lk::decodeSync(d.data(), d.size(), so)) gotSync = true;
+  }
+  lk::Telemetry t{};
+  t.seq = 9u;
+  t.ack_flags = static_cast<uint8_t>(lk::kAckCmdValid | lk::kAckSyncValid);
+  t.cmd_ack = 7u;
+  t.sync_ack = 42u;
+  const size_t tn = lk::encodeTelemetry(t, buf, sizeof(buf));
+  lk::Telemetry to{};
+  bool gotTel = false;
+  for (size_t i = 0; i < tn; ++i) {
+    if (d.feed(buf[i]) && lk::decodeTelemetry(d.data(), d.size(), to)) gotTel = true;
+  }
+  return got && o.seq == 7 && o.gait == lk::GaitMode::Trot && o.vx_mm_s == -300 && o.joint_mrad[11] == -1234 &&
+         gotSync && so.seq == 42u && gotTel && to.ack_flags == t.ack_flags && to.cmd_ack == 7u && to.sync_ack == 42u &&
+         lk::toMrad(NAN) == lk::kNoReadingMrad && lk::toMrad(-100.0f) == lk::kMradMin;
 }
 
 bool gaitSelfTest() {
@@ -500,7 +558,10 @@ bool gaitSelfTest() {
 }  // namespace
 
 void setup() {
-  Serial.begin(115200);
+  // Teensy 4.1 initializes USB CDC early at startup; omit USB CDC begin so boot never blocks
+  // 750-2000 ms waiting for a PC host before CAN/Idle setup runs (R16).
+  Serial1.addMemoryForRead(gLinkRxBuf, sizeof(gLinkRxBuf));
+  Serial1.addMemoryForWrite(gLinkTxBuf, sizeof(gLinkTxBuf));
   Serial1.begin(pr::LINK_BAUD);
   for (uint8_t i = 0; i < dog1::kNodeCount; ++i) {
     gIqMeasured[i] = 0.0f;
@@ -512,7 +573,10 @@ void setup() {
   // their watchdog (the Idle repeat clears them once heard; D38, D51).
   setAllAxes(od::kIdle);
   analogReadResolution(pr::FSR_ADC_BITS);
-  for (uint8_t l = 0; l < dog1::kLegCount; ++l) gFsrZero[l] = 0.0f;
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+    gFsrZero[l] = 0.0f;
+    gFsrRaw[l] = 0u;
+  }
   gImuReady = dog1::imuhw::begin(static_cast<uint16_t>(pr::IMU_REPORT_INTERVAL_MS));
   gTofReady = dog1::tofhw::begin(pr::TOF_TIMING_BUDGET_US, pr::TOF_PERIOD_MS, static_cast<uint8_t>(pr::TOF_ROI_SPADS));
   gSelfTestOk = kinematicsSelfTest() && canSelfTest() && linkSelfTest() && gaitSelfTest();
@@ -529,18 +593,28 @@ void loop() {
 
   od::Frame f{};
   for (uint16_t n = 0; n < kCanReadsPerPass && dog1::canhw::read(f); ++n) handleFrame(f, nowMs);
+  // Immediately sync gMode if handleFrame() tripped gSupervisor.onTurnLost() (w4-dog1-fw-main M2).
+  syncMode(nowMs);
   readLink(nowMs);
 
   if (nowUs - lastCtrl >= kCtrlPeriodUs) {
     lastCtrl = nowUs;
+    // Poll IMU before checkMotion()/update() so safety checks and senseTick() see the same fresh sample (M4).
+    pollImu(nowMs);
     checkArmPose();
     checkMotion(nowMs);
-    const Mode m = gSupervisor.update(nowMs);
-    if (m != gMode) {
-      onModeChange(gMode, m, nowMs);
-      gMode = m;
+    (void)gSupervisor.update(nowMs);
+    syncMode(nowMs);
+    if (!gSupervisor.armPending()) {
+      if (gRxCmdValid) {
+        gAppliedCmdSeq = gRxCmdSeq;
+        gAppliedCmdValid = true;
+      }
+      if (gRxSyncValid) {
+        gAppliedSyncSeq = gRxSyncSeq;
+        gAppliedSyncValid = true;
+      }
     }
-    pollImu(nowMs);
     senseTick(nowMs);
     if (gMode == Mode::Active) controlTick(nowMs);
   }
@@ -549,11 +623,11 @@ void loop() {
     pollTof(nowMs);
   }
   flushOutbox();
-  // Closed loop goes once every target has left the transmit path, not at a fixed delay: frames queued before the
-  // arming could hold the targets past it, and a request in a mailbox beside its node's target overtakes it (CAN
-  // arbitration: 0x07 before 0x0C; dog1-code-6 F2).
+  // Closed loop goes once every target has physically cleared the CAN TX path (gOutCount == 0,
+  // pacer drained, and canhw::txIdle()), so CLOSED_LOOP can never overtake Set_Input_Pos (dog1-code-6 F2, R16).
   if (gClosedLoopPending && (gMode == Mode::Active || gMode == Mode::Holding) &&
-      static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0 && gOutCount == 0 && gPacer.queued(micros()) <= 0.0f) {
+      static_cast<int32_t>(micros() - gClosedLoopAtUs) >= 0 && gOutCount == 0 && gPacer.queued(micros()) <= 0.0f &&
+      dog1::canhw::txIdle()) {
     gClosedLoopPending = false;
     setAllAxes(od::kClosedLoop);
   }
@@ -567,8 +641,8 @@ void loop() {
   // In Idle, repeat Idle and clear the drivers' latched errors (a watchdog trip, the
   // e-stop's own bit), so a lost frame leaves no joint powered and a stale error does
   // not block arming. Arming still needs every driver error-free (D38). Each goes every
-  // 100 ms, the two 50 ms apart: together with the polls they overran the 40 frames
-  // the transmit queue holds.
+  // 100 ms, the two 50 ms apart so they stay well inside the pacer's transmit budget
+  // beside the periodic polls.
   // A repeat waits for the outbox to empty, so it never stacks on a change.
   if (gMode == Mode::Idle && gOutCount == 0 && nowMs - gLastIdleMs >= kIdleRepeatMs / 2u) {
     gLastIdleMs = nowMs;
@@ -589,22 +663,25 @@ void loop() {
   }
   if (nowMs - lastReport >= 1000u) {
     lastReport = nowMs;
-    Serial.print("dog1 self-test ");
-    Serial.print(gSelfTestOk ? "ok" : "FAILED");
-    Serial.print(", mode ");
-    Serial.print(modeName(gMode));
-    Serial.print(", rejected targets ");
-    Serial.print(gRejected);
-    Serial.print(", CAN frames dropped ");
-    Serial.print(gTxDropped);
-    Serial.print(", imu ");
-    Serial.print(gImuReady ? "ok" : "missing");
-    Serial.print(", range sensor ");
-    Serial.print(gTofReady ? "ok" : "missing");
-    // Commissioning reads this against FOLLOW_ERROR_MAX_RAD (D45; Neon review 2026-12-02, C31).
-    Serial.print(", follow peak ");
-    Serial.print(static_cast<double>(gSupervisor.followPeak()), 3);
-    Serial.print(" rad node ");
-    Serial.println(gSupervisor.followPeakNode());
+    // Non-blocking 1 Hz USB debug report (D38, OPUS-R4-2): never stall loop() past the 100 ms driver watchdog.
+    // Commissioning reads follow peak (D45; Neon review 2026-12-02, C31) and raw 12-bit FSR counts (docs/calibration.md).
+    dog1::UsbReport report{};
+    report.self_test_ok = gSelfTestOk;
+    report.mode = modeName(gMode);
+    report.rejected_targets = gRejected;
+    report.can_tx_dropped = gTxDropped;
+    report.can_rx_dropped = dog1::canhw::rxDropped();
+    report.imu_ready = gImuReady;
+    report.tof_ready = gTofReady;
+    report.tof_errors = dog1::tofhw::errorCount();
+    report.tof_bus_clears = dog1::tofhw::busClearCount();
+    report.follow_peak_rad = gSupervisor.followPeak();
+    report.follow_peak_node = gSupervisor.followPeakNode();
+    report.fsr_raw[0] = gFsrRaw[0];
+    report.fsr_raw[1] = gFsrRaw[1];
+    report.fsr_raw[2] = gFsrRaw[2];
+    report.fsr_raw[3] = gFsrRaw[3];
+    report.usb_reports_dropped = gUsbReportsDropped;
+    dog1::writeUsbReportNonBlocking(Serial, report, gUsbReportsDropped);
   }
 }

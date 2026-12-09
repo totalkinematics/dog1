@@ -129,9 +129,10 @@ encoding.
 - **Bluetooth stays on.** The primary PL011 on GPIO14/15 keeps serving
   Bluetooth, so a Bluetooth gamepad can pair with the Pi. Wi-Fi carries the
   camera stream and app traffic.
-- **Fallbacks.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8, 10) for the
-  link instead, at the cost of Bluetooth. A USB link (Pi 4 USB-A to the
-  Teensy's micro-USB) also works.
+- **Fallback.** `dtoverlay=disable-bt` frees GPIO14/15 (pins 8, 10) for the
+  link instead, at the cost of Bluetooth. The firmware runs the Pi–Teensy link
+  on `Serial1` (UART) only; the Teensy's micro-USB carries the 1 Hz debug text
+  report only (no USB link fallback is implemented).
 
 **Camera software target.**
 
@@ -1036,10 +1037,28 @@ intermediate target between two allowed poses is allowed too.
 | Holding | closed loop, holding the last targets, no gait motion | no command for 300 ms |
 | Fault | e-stop, repeated every 100 ms | a driver silent for 200 ms (heartbeat or encoder), or an axis error |
 
-- **Holding needs a re-arm.** A link that comes back does not restart motion
-  by itself, so a stuck key or stale joystick input can't drive the robot off.
-  The operator must send a fresh enable edge (disable, then enable). The app
-  does this with its arm button.
+- **Holding needs an explicit resume or disarm.** A link that comes back does
+  not restart motion by itself, so a stuck key or stale joystick input can't
+  drive the robot off. Pressing **Arm** in `Holding` sends a rising `resume`
+  edge (`kFlagResume`, bit 2) while keeping `enable` high so the robot
+  transitions directly `Holding -> Active` without dropping closed-loop torque
+  to limp `Idle` (Audit 2026-12-07, NEON-R5-1). Explicit **Disarm** (`enable`
+  off) drops `Holding -> Idle` immediately, and arming from `Idle` still
+  strictly requires an `enable` rising edge (`false -> true`). Whenever valid
+  commands stop for `COMMAND_TIMEOUT_MS` (300 ms) in `Idle` or `Holding` (or
+  `Fault`), the supervisor re-latches `enable` and `resume` high just as at
+  boot, so a single returning `enable: true` or `resume: true` frame after a
+  link or UART outage can never arm or resume without a fresh `false -> true`
+  edge within `COMMAND_TIMEOUT_MS` (NEON-R24-2, CARBON-R23-1). Likewise, if
+  `>= COMMAND_TIMEOUT_MS` elapses while `Active` before the next `update()`
+  tick, `Supervisor::onCommand()` latches `command_timed_out_` regardless of
+  `enable`, and any explicit `!enable` arriving while `Active` or `Holding`
+  latches `disarm_requested_` until `update()` visits `Idle` for at least one
+  tick (never honoring `arm_request_` in `Holding` and only arming on a rising
+  `enable` edge from `Idle`), so a same-pass `[enable=false, enable=true]` burst
+  can never swallow Disarm, bypass the Active timeout latch or D44
+  `armPoseAllowed`, or jump `Holding -> Active` without a fresh `resume` edge
+  (NEON-R26-2, NEON-R27-4, CARBON-R27-4).
 - **Holding lasts.** It keeps standing until the operator acts or the power
   key is pulled. Sitting down without a link would itself be motion nobody
   commanded.
@@ -1058,12 +1077,80 @@ lives in `firmware/lib/can_hw`, outside the `-Werror` sources.
 are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
 `firmware/include/link.h`.
 
-- **Command, Pi to Teensy:** enable and clear-fault bits, gait mode (stand,
-  trot, joint), vx and vy in mm/s, yaw rate in mrad/s, and 12 joint targets
-  in mrad (joint mode only).
-- **Telemetry, Teensy to Pi, 50 Hz:** mode, fault and fault node, gait, status
-  bits (obstacle stop, four foot contacts, self-test), roll, pitch, range, and
-  12 joint positions.
+- **Command, Pi to Teensy:** sequence byte `seq`, enable, clear-fault, and
+  resume-holding bits (`kFlagEnable = 0x01`, `kFlagClearFault = 0x02`,
+  `kFlagResume = 0x04`), gait mode (stand, trot, joint), vx and vy in mm/s, yaw
+  rate in mrad/s, and 12 joint targets in mrad (joint mode only).
+- **Sync, Pi to Teensy (`0x02`, 2 bytes + CRC):** side-effect-free causal
+  barrier carrying `seq` (`uint8_t`). Teensy never mutates `Supervisor`,
+  watchdog timers, or actuator state on `Sync`; it records `sync_ack` once
+  `Supervisor::update()` has settled with no pending post-clear arm request
+  (OPUS-R26-1).
+- **Telemetry, Teensy to Pi, 50 Hz (40 bytes + CRC):** mode, fault and fault
+  node, gait, status bits (obstacle stop, four foot contacts, self-test, battery
+  low, IMU data stale), roll, pitch, range, 12 joint positions in mrad
+  (`int16`), plus `ack_flags` (`kAckCmdValid = 0x01`, `kAckSyncValid = 0x02`;
+  both `0` at boot so Teensy resets are unambiguous), `cmd_ack` (last applied
+  `Command.seq`), and `sync_ack` (last applied `Sync.seq`). `cmd_ack` and
+  `sync_ack` advance only after `Supervisor::update()` + `syncMode()` with
+  `!Supervisor::armPending()`, so telemetry never echoes an ack for a deferred
+  arm request while still reporting `Idle` (OPUS-R26-1). On the Pi bridge, `self.tx`
+  stores unsequenced logical intents so same-flags collapse (which never lets a
+  demoted client's in-flight plain stop overwrite or evict the active driver's
+  queued stop, NEON-R28-4) and `TX_MAX` eviction are seq-free by construction; 8-bit
+  non-zero UART `seq` bytes are allocated and recorded in flight strictly at
+  wire-pop time inside `_flush()` (NEON-R28-1, CARBON-R28-1). Before the first valid
+  `Telemetry` packet arrives on a fresh or reopened serial `fd` (`_ack_synced`),
+  transmitted frames reuse a single non-zero pre-sync byte per channel (never
+  sending `seq == 0`, never binding a `client_seq`, advancing `seq`/`sync_seq`
+  past the pre-sync byte, and consuming at most 1 byte in `_stale_*_acks`
+  regardless of pre-sync duration), while the first telemetry packet seeds the
+  last-observed Teensy `cmd_ack`/`sync_ack` (`CARBON-R28-1`, `NEON-R29-1`,
+  `OPUS-R29-1`, `OPUS-R30-1`). `_reset_acks()` and Teensy-reboot `valid=False`
+  handling keep Teensy's live last-observed ack byte protected (never TTL-expired
+  while valid on Teensy), quarantine prior in-flight wire `seq` bytes with
+  monotonic send timestamps whose `STALE_ACK_TTL_S = 2.0 s` expiry is gated on
+  subsequent telemetry observation (`_last_tel_at >= ts + STALE_ACK_TTL_S`) so
+  unobserved sticky Teensy ack bytes can never expire during `> 2.0 s` telemetry
+  stalls (`NEON-R30-2`, `OPUS-R30-1`), preserve any active overflow sentinel as
+  an untracked FIFO drain barrier in `_cmd_inflight` / `_sync_inflight` across
+  driver changes, disconnects, serial loss/reopen, and Teensy reboots (dropping
+  unsent `FLAG_ENABLE` / `FLAG_RESUME` / `FLAG_CLEAR_FAULT` intents and old
+  `Sync`s from both `self.tx` and backpressured `self.tx_buf` — dropping
+  unstarted frames outright, aborting partially-written frames with an illegal
+  SLIP escape trailer `ESC 0x00 END` so Teensy's `SlipDecoder` discards them
+  cleanly at every split offset, scrubbing `client_seq` from retained plain
+  stops in `self.tx` and overflow barriers, and pinning retained plain stops in
+  `self.tx_buf` against TTL expiry while refreshing their wire-emission
+  timestamp on write completion, rejecting untyped raw-bytes queue entries so
+  every wire frame passes through both driver-change safety scrubs, `NEON-R30-4`,
+  `NEON-R31-1`, `CARBON-R31-1`, `OPUS-R32-1`),
+  and retire empty post-reset barriers once
+  observation-gated TTL pruning frees bytes (keeping the retired sentinel
+  quarantined until telemetry proves it cannot still be echoed) so permanent
+  255-byte deadlock is impossible while buffered pre-reboot, pre-sync, or
+  pre-takeover wire frames can never alias new commands (`NEON-R27-3`,
+  `CARBON-R27-3`, `OPUS-R27-2`, `NEON-R28-1`, `CARBON-R28-1`, `NEON-R29-1`,
+  `CARBON-R29-1`, `OPUS-R29-1`, `NEON-R29-2`, `NEON-R30-2`, `OPUS-R30-1`). `_alloc_seq()` strictly never
+  transmits `0`, skips all stale/last acks and still-in-flight `u_seq`s, tracks
+  the single free byte when the queue is empty (`stale_len == 254`,
+  `CARBON-R29-1`), and under 254+ unacked-frame saturation transmits a single
+  non-colliding overflow sentinel byte — or reuses `queue[-1][0]` directly at
+  the contiguous tail of the wire FIFO when external unmatched acks leave zero
+  free bytes, never stealing an un-expired quarantined byte from `_stale_*_acks`
+  (`CARBON-R31-2`) — instead of evicting or duplicating any
+  tracked in-flight `u_seq`. When a demoted client sends a plain stop inside
+  `DEMOTED_GRACE_S`, the bridge re-sends `hello(driver: false, demoted: true)`
+  so the viewer deterministically clears any speculative local disarm latch
+  (`CARBON-R29-2`, `NEON-R29-4`, `CARBON-R33-2`).
+  `INT16_MIN` (`-32768`, `kNoReadingMrad`) is reserved as **no reading** for
+  any driver not yet heard, silent past `DRIVER_FEEDBACK_TIMEOUT_MS`, or with a
+  lost turn, and for `roll` and `pitch` while IMU data is older than
+  `IMU_STALE_MS` (status bit 7 `kStatusImuStale` set; also any non-finite
+  angle); real readings clamp to `[-32767, 32767]`, the Pi bridge emits `null`,
+  and the app shows `—` (and refuses joint mode until all 12 drivers report,
+  D32). `range_mm = 0` means no fresh, valid ToF reading (sensor unseen, stale
+  past `TOF_STALE_MS`, covered, or non-finite), and the app renders `0` as `—`.
 
 Every valid command feeds the D22 watchdog, so a dropped Wi-Fi link or a dead
 app ends in Holding within 300 ms. The app, the Pi bridge and the simulator
@@ -1080,7 +1167,7 @@ C++ side.
 | Stance | foot moves linearly from +s to -s |
 | Swing | cycloid from -s to +s, lifted 40 mm |
 | s | (v + w x r) x stance time / 2, clamped to 100 mm |
-| Command limits | 600 mm/s, 1.0 rad/s, filtered with a 0.25 s time constant |
+| Command limits | 600 mm/s planar speed norm (||(vx, vy)|| <= 600 mm/s, scaled proportionally), 1.0 rad/s, filtered with a 0.25 s time constant |
 | Stop | on a stand request it keeps stepping until the speed has decayed, then stops at the next half-cycle boundary, where all four feet are down |
 
 The yaw term w x r moves each foot along the tangent to the turn centre, which
@@ -1147,15 +1234,19 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
   than 200 ms, forward motion is blocked. The sensor looks down at the floor, so a
   healthy one always has a return; a reading it marks invalid (covered, blinded, no
   return) is not counted as data (Neon review 2026-12-02, C29).
-- **Range.** 50 Hz, 15 ms timing budget, long distance mode. (Replaced by D59:
-  **25 Hz / 40 ms period**, **33 ms timing budget**, **Short distance mode**
-  (`TOF_DISTANCE_MODE = "short"` in `cad/parameters.py`) — 15 ms violates the
-  VL53L1X timing budget minimum + 4 ms inter-measurement guard, and per the ST
-  VL53L1X datasheet (88% white target, 100 ms timing budget, full 16 x 16 SPAD
-  array) Short mode reaches 136 cm dark / 135 cm in strong ambient light
-  whereas Long mode drops to 73 cm in strong ambient light; actual outdoor
-  range at 33 ms / 8 x 8 ROI / grazing dark ground is unmeasured and verified
-  in `docs/calibration.md` section 6 step 4.)
+- **Range.** 25 Hz (40 ms period), 33 ms timing budget, Short distance mode
+  (amended by D59 from the spec's 50 Hz / 15 ms / Long because ST UM2510 requires at
+  least 20 ms Short or 33 ms Long plus a 4 ms inter-measurement guard, and
+  Long drops to ~0.73 m in strong ambient, below the 0.965 m beam-centre
+  slant range). ST DS12385 Table 4's Short-mode figures (1.36 m dark /
+  1.35 m strong ambient) are measured at a **100 ms timing budget, full
+  16 x 16 SPAD ROI, and an 88% white target**, not dog1's 33 ms budget and
+  8 x 8 ROI (1/4 SPAD area) aimed at a floor 0.73–0.97 m away. Real floor
+  range margin in bright ambient light and on dark floors is **unmeasured**
+  until verified by the bench check in `docs/calibration.md` section 6
+  (if returns drop out, raise `TOF_TIMING_BUDGET_US` and `TOF_PERIOD_MS` or
+  widen `TOF_ROI_SPADS`, re-check the ground-clearance geometry above, and
+  set `TOF_RANGE_MAX_MM` from the measured reliable range).
 
 **Foot contact.** A foot is in contact when its FSR reads 400 counts (12-bit)
 above its calibrated zero, or when |tau_A| + |tau_B| from the measured Iq
@@ -1178,7 +1269,10 @@ server, port 8765:
   IMX708's 2304 x 1296 binned mode, which keeps the full 120 deg field of view,
   scaled to 1280 x 720 at 30 fps. The Pi 4's hardware encoder (picamera2
   `MJPEGEncoder`, V4L2 M2M) turns each frame into a JPEG, sent as one binary
-  message. Continuous autofocus is on.
+  message. Continuous autofocus is on. If the camera fails to start (missing
+  sensor or loose CSI ribbon), the service logs a warning, sets `"video": false`
+  in `hello`, closes `/video` with `1011 camera unavailable`, and keeps `/control`
+  running normally so telemetry and Disarm stay available (OPUS-R21-1).
 - **`/control`.** JSON from the app becomes D23 link commands on UART3, and
   telemetry from the Teensy becomes JSON for every connected client. The
   format is in `dog1_pi/protocol.py`. The tty is non-blocking: commands queue
@@ -1198,21 +1292,36 @@ Wi-Fi; on 2.4 GHz run `--fps 15`. The H.264 block on the same chip remains
 an option later.
 
 **Who drives.** The first `/control` client drives; later clients only receive
-telemetry while it holds control. When the driver disconnects, the bridge clears
-`driver = None` and notifies remaining viewers (`has_driver: false`) without
-auto-promoting a passive viewer (a passive viewer's disarmed keepalive would
-drop an armed robot to limp `Idle` within 50 ms instead of letting the Teensy's
-250/300 ms watchdog enter safe closed-loop `Holding` per D22); the next newly
-connected client takes control, or an existing viewer can take over by sending a
-disarm/stop. The bridge never makes commands of its own, so
-if the app or the Wi-Fi drops, commands stop and the Teensy holds within
-300 ms (D22). A malformed or non-finite command is dropped and counted. Any
-client can stop: a command with enable off from a viewer reaches the Teensy and
-makes that client the driver, so the old driver's next enable cannot re-arm on
-the rising edge the supervisor arms on; both are told by a new hello. A viewer's
-enable command still does nothing. Telemetry is skipped for a client with
-256 kB unsent, so one that stops reading cannot grow the bridge's memory (Neon
-review 2026-12-02, M25).
+telemetry. Passive viewers are **never auto-promoted** when the driver
+disconnects (Audit 2026-12-07, NEON-4): auto-promoting a disarmed viewer would
+send `enable: false` within 50 ms and collapse an armed robot to limp `Idle`
+instead of D22 closed-loop `Holding`. Instead, remaining viewers receive a
+`hello` with `driver: false, has_driver: false, demoted: false` and must explicitly click
+**Disarm** or reconnect (**Connect**) to claim control. The bridge stamps a per-process random `bridge_id` (`secrets.token_hex(8)`)
+and a monotonic `driver_epoch` (incremented strictly on driver-seat transitions —
+driver claim, takeover, and driver disconnect — never on serial link resets
+while the same driver remains seated, so `hello` and telemetry epochs stay
+aligned within a driver session) on both `hello` and telemetry messages, and sets
+`demoted: true` only on explicit driver demotions and demoted-grace rejections
+so reconnecting or bystander viewers never confuse prior-session acks or passive
+broadcasts with post-takeover confirmation or demotion — and still recognize
+fresh post-restart `ack`/`sync_ack` proof cleanly when `dog1-pi.service`
+restarts and resets `driver_epoch` to 0 (`NEON-R33-1`, `OPUS-R33-1`,
+`CARBON-R33-2`, `NEON-R34-1`, `CARBON-R34-1`, `OPUS-R34-1`, `OPUS-R37-1`). The bridge never makes
+commands of its own, so if the app or the Wi-Fi drops, commands stop and the
+Teensy holds within 300 ms (D22). A malformed text command, non-finite number,
+or unexpected binary `/control` frame is dropped and counted in
+`stats["rejected"]` without disconnecting the socket (OPUS-R4-5, CARBON-R5-5).
+Any client can stop: a command with enable, resume, and clear_fault all off from a viewer
+reaches the Teensy and makes that client the driver, so the old driver's next
+enable cannot re-arm on the rising edge the supervisor arms on; both are told
+by a new hello. A viewer's enable, resume, or clear_fault command still does nothing.
+Telemetry is skipped for a client with 16 kB unsent (below `websockets`' 32 KiB
+`write_limit`), so a stalled or vanished client cannot grow the bridge's memory
+or pause the transport and block WebSocket keepalive (`ping_interval=5`,
+`ping_timeout=5`, `close_timeout=2`), freeing a silent driver's seat in <= 12 s
+instead of waiting for the kernel TCP retransmit timeout (Neon review
+2026-12-02, M25; PI-MAJ-1).
 
 **UART.** The bridge finds the tty that `dtoverlay=uart3` created from the
 device-tree alias, so the `/dev/ttyAMA` number doesn't matter; `--serial`
@@ -1250,8 +1359,8 @@ obstacle rule are the Teensy's code, line for line.
   the sources, the headers (including the generated `dog1_params.h`) and the
   flags, so a change to `cad/parameters.py` rebuilds it.
 - **What the simulator replaces.** CAN, the Teensy timers, the vendor sensor
-  drivers and the XDrive position loops. MuJoCo position actuators with a
-  12 Nm limit *(amended to 9.4 Nm by D39)* stand in for the drivers; MuJoCo sensors stand in for the IMU,
+  drivers and the XDrive position loops. MuJoCo position actuators capped at
+  `JOINT_TORQUE_MAX` (9.4 Nm since D39; originally 12 Nm) stand in for the drivers; MuJoCo sensors stand in for the IMU,
   the range sensor and the foot contacts.
 - **Needs a C++ compiler** on the host (Xcode command line tools on macOS).
 
@@ -1269,12 +1378,14 @@ it out for inspection.
 carrier and both pitch motors at their D12 clocks (rear carriers mirrored
 fore-aft). Two coaxial crank hinges sit on the pitch axis, a passive hinge at
 each crank tip carries the distal links, and a MuJoCo `connect` equality closes
-the knee. The foot sphere sits at the D11 lateral offset. Joint ranges are the
-spec's per-joint ranges; the coupled D12/D19 limits are applied by the
-firmware guard, as on the robot.
+the knee. The foot sphere sits at the D11 lateral offset. The 12 actuated joints
+carry no MuJoCo `range` or `ctrlrange` hard stops (dog1 has no physical hard
+stops, D43; OPUS-R4-7): the firmware joint guard and D44 arm-pose check are the
+only joint limits, as on the robot, while actuator `forcerange` stays capped at
+`JOINT_TORQUE_MAX`.
 
 **Actuators.** Position actuators at the joints: kp 80 Nm/rad, kv 1 Nm s/rad,
-force limited to the spec's 12 Nm peak *(amended to 9.4 Nm by D39)*, with 0.003 kg m^2 of armature for the
+force limited to `JOINT_TORQUE_MAX` (9.4 Nm since D39; originally the spec's 12 Nm peak), with 0.003 kg m^2 of armature for the
 rotor inertia through the 9.6:1 capstan. They stand in for the XDrive position
 loops. Timestep 1 ms, implicit-fast integration.
 
@@ -1323,10 +1434,11 @@ wz = -1.0 x yaw error, stands in for the person steering; the firmware has no
 heading controller of its own.
 
 **Measured.** Forward distance along the starting heading; average speed =
-distance / walking time; peak |pitch| and |roll|; torso clearance = the lowest
+distance / walking time; peak |pitch| and |roll| (plus peak 3D tilt); torso clearance = the lowest
 point of any torso hull box (since D29 the hip block and ab/ad motor box) above the floor, the strictest
 reading; guard rejections. A fall is a hull box touching the floor, the torso
-below 150 mm or a tilt over 45 deg. The script exits non-zero unless every
+below 150 mm or a 3D tilt over `TILT_FAULT_DEG` (45 deg, using the shared firmware
+`bodyTiltRad`, D45). The script exits non-zero unless every
 spec criterion passes.
 
 ---
@@ -1435,7 +1547,9 @@ drives the robot.
 - **Same firmware logic.** The firmware's supervisor (D22) is added to the
   host library and runs the command watchdog, the enable-edge arming and the
   Holding state. Gait, IK, guard, CoM shift and obstacle stop run as in D28.
-  The simulated drivers always report healthy, so the sim never faults.
+  The simulated drivers always report healthy (no driver faults), while pose
+  (D44), tilt, and following-error (D45) faults run through the firmware
+  supervisor as on hardware.
 - **Real time.** Physics, firmware logic and the camera run on one thread
   paced to the wall clock. Rendering is skipped when the host is late, and if
   the host falls more than 250 ms behind, the time is dropped and counted.
@@ -1466,32 +1580,322 @@ the D25 protocol, so it can't tell the robot from the simulator.
 (`APP_COMMAND_PERIOD_MS`), six per 300 ms watchdog period. Closing the tab or
 losing the link stops the commands, so the robot holds (D22).
 
-- **Arm** sends two disabled commands, then enabled ones: the rising enable
-  edge the supervisor needs to leave Idle or Holding. Pressing Arm again is how
-  the operator resumes from Holding.
+- **Arm** from `Idle` sends two disabled commands, then enabled ones: the rising
+  enable edge the supervisor needs to leave `Idle`. Pressing **Arm** while in
+  `Holding` keeps `enable` true and sends a rising `resume` edge (`resume: false`
+  for two commands, then `resume: true` for two commands, then `false`) so the
+  robot transitions directly `Holding -> Active` without dropping to limp `Idle`
+  (NEON-R5-1). Every outgoing driver command carries a monotonic positive integer
+  `seq`, which the Pi bridge maps onto the D23 UART `seq` byte and translates
+  back from Teensy's `cmd_ack`/`sync_ack` into telemetry JSON `"ack"` and
+  `"sync_ack"` (emitting `null` before the active driver's first ack or across a
+  Teensy reset). Every rising `enable: false -> true` from `Idle` and every
+  rising `resume: false -> true` from `Holding` or paused/unstarted-prelude `Active`
+  (`arm.arm("holding")`, `arm.arm("active")`, `adoptHolding()` — `adoptActive()` is
+  removed so every armed entry is causally confirmed, NEON-R28-2, CARBON-R28-2) arms
+  a causal `armConfirm` record (`{ pendingMode, cmdSeq, sinceAt }`) and records
+  `armStartSeq` (also latched immediately on Ticks 1–2 of `"resuming"` as soon as
+  `enable: true` leaves onto the wire, with `armIfNeutral()` clearing stale
+  `armStartSeq` and `expireUnconfirmedArm()` passing `unconfirmedPowerSeq` on
+  stale abort — never falling back to already-acked `armStartSeq`, so pre-outage
+  buffered `Holding`/`Active` frames cannot bypass `awaitingSync` without
+  `sync_ack`, `CARBON-R31-3`, `NEON-R45-1`) that keeps **Arm** idempotent and suppresses pre-command stale
+  `Idle`/`Active`/`Holding` frames until resolved (OPUS-R21-2, OPUS-R26-1,
+  CARBON-R26-1, OPUS-R27-1, CARBON-R27-1, NEON-R27-1, CARBON-R27-2):
+  1. **Confirmed:** telemetry reports the post-command armed mode
+     (`Active`/`Holding` for `pendingMode === "idle"`, or `Active` for
+     `pendingMode === "holding"`) **with causal `ack >= cmdSeq`**, clearing
+     `armConfirm` and recording `armConfirmedAck = true` (so a subsequent
+     `ack: null` `Idle` still disarms on genuine Teensy brownout/reset,
+     MAJOR-3). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
+     before confirmation of an initial Arm from `Idle`) never confirm `armConfirm`,
+     never trigger `leftArmed`, and never re-enable automatic `enable: false`
+     keepalives; a Teensy brownout/reboot `Idle` (`ack: null`) arriving after
+     the current driver session observed a valid causal ack (`sawDriverAck`) in
+     confirmed `Active`/`Holding` during an unconfirmed `Holding -> Active`
+     resume is never suppressed as `isPreArmFrame` — it disarms local `arm.state`
+     immediately via `leftArmed` (even when preceded by a suppressed pre-resume
+     `Idle` frame, since `leftArmed` checks `prevConfirmedMode` and pre-resume
+     frames preserve `lastConfirmedMode`, covering both brownouts and causal
+     `Idle(ack >= armStartSeq)` during `resuming` Ticks 1–2) and resets armed
+     joint edits (`CARBON-R29-3`, `CARBON-R31-3`, `CARBON-R33-3`, `CARBON-R34-2`), while
+     `lastConfirmedMode` also clears stale armed edits on pre-resume `Idle`
+     frames (`ack < armStartSeq`) and during `awaitingSync` while preserving
+     disarmed pre-arm edits across stale pre-Arm `Active -> Idle` frames
+     (`OPUS-R28-1`, `NEON-R28-3`).
+  2. **Causal non-confirmation:** telemetry reports `Idle` or `Holding` with
+     `ack >= cmdSeq` (causal proof Teensy applied our rising-edge command and
+     stayed disarmed/Holding), immediately disarming locally, updating the
+     notice to `"Arm not confirmed: robot still Idle"` or `"Arm not confirmed:
+     robot still Holding"`, keeping `allowDisarmSend = false` in `Holding`, and
+     safely re-enabling **Arm** for retry.
+  3. **Causal sync barrier on timeout or stale telemetry:** if telemetry goes
+     stale (`>= 500 ms`) during an `"arming"`/`"resuming"` prelude or while
+     `armConfirm` is active, or `arm_confirm_ms` (500 ms =
+     `COMMAND_TIMEOUT_MS + DRIVER_FEEDBACK_TIMEOUT_MS`) elapses without
+     `ack >= cmdSeq` (e.g. a 700–3000 ms buffered downlink queue or dropped
+     uplink packet), the app immediately pauses locally (`arm.disarm()`,
+     `armUnconfirmed = true`, `allowDisarmSend = false`, stopping both
+     `enable: true` drive streaming and any `enable: false` keepalives), locks
+     **Arm** disabled behind `awaitingSync`, and sends a side-effect-free
+     `{"type": "sync", "seq": ...}` probe (retried every 250 ms while paused).
+     **Arm** stays disabled across any lagging pre-command `Idle`/`Holding`/
+     `Active` frames (with `awaitingSync` exclusively owning resolution so
+     `leftArmed` never preempts causal `Idle` resolution and non-causal frames
+     never overwrite `lastConfirmedMode`, `NEON-R35-1`, `CARBON-R35-1`) until
+     causal proof (`ack >= cmdSeq` or `sync_ack >= awaitingSync.syncSeq`, or
+     `Active`/`Holding` after an aborted zero-command `Idle` prelude / `Idle`
+     reconnect with `requireSync: false`) resolves either (a) late armed
+     confirmation (clearing `awaitingSync` and `armStartSeq` — plus
+     `unconfirmedPowerSeq` once `sync_ack`- or `ack`-proven — so subsequent
+     `Idle` frames with `ack < old armStartSeq` still transition cleanly via
+     `leftArmed`, keeping commands paused with `"Arm confirmed late (link stall):
+     ..."` and letting **Arm** resume without `enable: false`, `CARBON-R35-2`),
+     or (b) confirmed `Idle`/`Holding` (clearing `awaitingSync`, clearing
+     `unconfirmedPowerRisk` on `Idle` and `unconfirmedPowerSeq` on `sync_ack`-proven
+     `Holding`, setting `"Arm not confirmed: robot still Idle"` or `"robot still
+     Holding"`, and re-enabling **Arm**, `NEON-R35-1`, `NEON-R36-3`).
+  Structurally, `currentCommand()` never emits an automatic background
+  `enable: false` keepalive while `arm.state === "off"` and live telemetry
+  reports `Active` or `Holding` unless the operator explicitly pressed
+  **Disarm** (`localDisarmPending`), and defense-in-depth prelude guards still
+  abort any `"arming"` prelude immediately if `Active`/`Holding` arrives
+  (CARBON-R25-2, CARBON-R26-2, NEON-R26-1). Every explicit **Disarm** while
+  armed, before first telemetry arrives (`telemetry === null`, `NEON-R31-2`),
+  as a non-driver viewer in any mode (even while observing lagging `Idle` or
+  `Fault` that may race an active driver's concurrent Clear fault + Arm,
+  preserving disarmed pre-arm slider edits, `NEON-R32-2`, `NEON-R33-2`,
+  `CARBON-R33-1`),
+  arming, resuming, armed (`arm.state !== "off"`), paused (`armUnconfirmed`), or
+  carrying `unconfirmedPowerRisk`
+  (even when telemetry is still lagging `Idle`) latches `localDisarmPending`
+  and `localDisarmSeq`, clears armed joint-slider edits immediately on the first
+  Disarm click (preserving post-Disarm edits on repeat presses, CARBON-R15-1,
+  CARBON-R28-3), keeps sending `enable: false` retries across lagging
+  `Active`/`Holding` frames, appends `"Disarm not confirmed: robot still Active/Holding"`
+  to `#drive-readout` while fresh telemetry is still powered (or `"Disarm not
+  confirmed: waiting for robot state"` while waiting for first telemetry or
+  causal post-Disarm `Idle`,
+  or `"Disarm not confirmed: telemetry lost"` when prior telemetry goes stale, `OPUS-R29-3`,
+  `CARBON-R30-1`, `NEON-R31-2`), appends `"robot Holding: press Arm to resume"` if fresh
+  `Holding` arrives while `arm.state === "on"` with no in-flight `armConfirm`
+  (prioritizing `"robot state unknown: telemetry lost"` over stale `Arm not
+  confirmed` / `press Arm` notices whenever telemetry goes stale and clearing
+  contradictory `robot still Idle/Holding` notices on powered telemetry,
+  `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`), tracks `unconfirmedPowerRisk` once
+  `enable: true` leaves onto the wire (or `Active`/`Holding` telemetry arrives)
+  and `unconfirmedPowerSeq` (paired with `powerArmEdgeSeq` on every rising
+  Idle->Active `enable` or Holding->Active `resume` edge — retired immediately
+  on any non-`Idle` telemetry with `ack >= powerArmEdgeSeq` so an already-accepted
+  edge never trips `idleEdgeRejected` on later pre-arm `Idle` frames,
+  `NEON-R44-2`, `OPUS-R44-3` — and `powerSyncSeq` on the first driver `sync`
+  probe sent while unresolved own-arm intent is active, cleared whenever a
+  fresh driver `enable: true` leaves onto the wire so stale prior `sync_ack`
+  never breaks demotion/reconnect/timeout barriers, `NEON-R44-1`, with both
+  preserved across `disarmNow()`) until driver telemetry causally retires
+  it via any of the four FIFO causal proofs — `ack >= unconfirmedPowerSeq`,
+  `sync_ack >= powerSyncSeq` (also retiring `priorLinkPowerRisk`),
+  `Idle(ack >= powerArmEdgeSeq)`, or `isRebootIdleFromArmed` (gated on
+  `powerSyncSeq === null`, with `sawDriverAck` gated on
+  `unconfirmedPowerSeq === null`, `CARBON-R43-2`) — latches
+  `armConfirmedAck = true` on any non-`Fault` frame with
+  `ack >= armFirstSeq` (where `armFirstSeq` anchors the current Arm/Resume
+  attempt's first energizing `cmdSeq` from resume Tick 1 and is preserved —
+  along with any Tick 1–2 `armConfirmedAck` — across the Tick 3 resume edge
+  while `armStartSeq` advances to Tick 3 to keep gating non-null pre-resume
+  acks, so once a non-`Fault` frame with `ack >= armFirstSeq` or
+  `isRebootIdleFromArmed` via `sawDriverAck` has been observed, every pre- and
+  post-Tick-3 serial-bounce or Teensy-reboot `Idle(ack: null)` across all RTT
+  timings is never misclassified as `isPreArmFrame`, triggers `leftArmed` disarm
+  cleanly, and emits zero post-`Idle` `enable: true` frames; otherwise a
+  pre-causal-ack reboot `Idle(ack: null)` stays `isPreArmFrame`, the attempt
+  continues for at most `arm_confirm_ms`, and then pauses for `sync_ack`
+  recovery with `unconfirmedPowerRisk` cleared while the bounded `enable: true`
+  stream is absorbed by the firmware rising-edge guards in D22, `CARBON-R43-1`,
+  `OPUS-R44-1`, `OPUS-R45-1`), clears
+  `unconfirmedPowerRisk` only on strict causal `Idle`/`Fault` confirmation
+  through the single unified `Fault` and Block 6 paths (with `disarmConfirmed`
+  and Blocks 1–2 clearing their latches and letting `Fault`/Block 6 perform the
+  same-frame clear under `driverIdleSafe` / `viewerIdleSafe`, `CARBON-R43-3`,
+  `OPUS-R43-1`, `OPUS-R43-2`, `NEON-R44-3`) — preserving `priorLinkPowerRisk`
+  (`{ label, driverEpoch, bridgeId, unconfirmedArm }`) across `connect()` clicks
+  (`"reconnecting: ... (may still be powered)"`) without inflating an existing
+  `priorLinkPowerRisk.driverEpoch` on links that sent no `enable: true`, until
+  fresh causal `Idle`/`Fault` telemetry arrives on the new link (`OPUS-R31-1`,
+  `CARBON-R35-1`, `OPUS-R37-1`) — arming
+  a side-effect-free causal `sync` barrier on driver `hello` unconditionally with
+  `requireSync: true` for every `priorLinkPowerRisk.unconfirmedArm` reconnect
+  (whether `label` is `Active`/`Holding` or `null` after an unconfirmed `Arm` from
+  `Idle`, so buffered pre-sync `[Holding/Active(ack: null), Idle(ack: null)]` frames
+  cannot prematurely clear `awaitingSync`, drop power warnings, unlock **Arm**, or
+  emit an uncommanded `enable: false` limp drop before `sync_ack >= syncSeq`,
+  `NEON-R38-1`), excluding `awaitingSyncProven` (`sync_ack >= awaitingSync.syncSeq`)
+  from `isPreArmFrame` so late `sync_ack`-proven `Active`/`Holding` confirmations
+  promote pre-arm joint-slider edits and set `sawDriverAck = true` for subsequent
+  Teensy brownout detection (`NEON-R38-2`), and defines `hasUnconfirmedOwnArm()`
+  as the exact 3-term causal predicate
+  `Boolean(priorLinkPowerRisk?.unconfirmedArm || unconfirmedPowerSeq !== null || demotedUnconfirmed)`
+  (clearing `unconfirmedPowerSeq` on non-driver `hello` after latching
+  `demotedUnconfirmed`, and carrying `demotedUnconfirmed` into
+  `unconfirmedPowerSeq = localDisarmSeq` on viewer-Disarm promotion to driver so
+  all three terms remain mutually orthogonal and zero-enable prelude aborts,
+  zero-send `Holding` clicks, late-confirmed Arms, and non-causal disarmed
+  frames never fabricate `demotedUnconfirmed` or reconnect `requireSync`
+  barriers, `NEON-R43-1`, `CARBON-R43-2`), latching `demotedUnconfirmed` on
+  viewer `hello` strictly when demoted with `wasDriver && hasUnconfirmedOwnArm()`
+  or on viewer reconnect carrying own `priorLinkPowerRisk.unconfirmedArm` (never on
+  passive bystander broadcasts or grace-period `enable: false` rejections after
+  causal retirement, `NEON-R36-2`, `OPUS-R36-1`, `CARBON-R37-2`, `CARBON-R38-2`),
+  clearing `unconfirmedPowerEpoch` and `unconfirmedPowerBridgeId` on non-driver
+  `hello` whenever `!demotedUnconfirmed` (`NEON-R42-1`), keeping
+  own-intent `(bridgeId, driverEpoch)` separate from passive viewer-observed
+  `Active`/`Holding` frames, retiring stale `demotedUnconfirmed` once a post-epoch
+  (or post-bridge-restart) causal `ack`/`sync_ack` arrives in any mode (`Active`,
+  `Holding`, `Idle`, or `Fault`, even during a grace-period viewer Disarm while
+  keeping `unconfirmedPowerRisk` and `localDisarmPending` intact until Block 6 or
+  grace-rejection `hello`, `CARBON-R37-2`, `CARBON-R38-1`), and immediately
+  calling `clearPowerRisk()` on grace-rejection `hello(driver: false, demoted: true)`
+  unconditionally when `state.telemetry.mode === "fault"` (FIFO WebSocket delivery
+  from `Bridge` plus `_demoted.clear()` on any peer `enable: true` after **Clear fault**
+  makes post-rearm grace rejection impossible, `CARBON-R40-1`), on a causal
+  driver `Fault` (`ack !== null || sync_ack !== null`, any epoch: clearing both
+  current-session and prior-link carried-over power risk because `Bridge`
+  takeover/disconnect `_reset_acks` precedes `hello(driver: true)` and the first
+  post-reset `ack`/`sync_ack`, so UART FIFO guarantees every older energizing
+  frame was processed before the firmware-latched `Fault`, `NEON-R41-1`,
+  `OPUS-R42-2`) or causal driver `Idle` (`ack !== null || sync_ack !== null || isRebootIdleFromArmed`,
+  `NEON-R43-2`) with zero
+  unresolved `enable: true` commands (`unconfirmedPowerSeq === null`) while
+  keeping `localDisarmPending` and `#arm`/`#clear-fault` gating active until
+  `ack >= localDisarmSeq`, or when
+  `demotedUnconfirmed` is already retired and `state.telemetry` holds a causal
+  `Idle` frame with `ack`/`sync_ack` at or after `helloEpoch` (whether the in-flight unconfirmed
+  `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
+  never conflating `unconfirmedArm` with `label === null` in either causal
+  barriers or UI copy — `reconnectPowerNotice()` and `renderDriveReadout()` gate
+  `"prior Arm unconfirmed"` / `"Arm was not confirmed"` strictly on
+  `hasUnconfirmedOwnArm()` / `priorLinkPowerRisk?.unconfirmedArm`, using neutral
+  `"robot state unconfirmed (may still be powered)"` / `"waiting for robot state"`
+  wording otherwise, `NEON-R43-2`), so lagging pre-Arm
+  `Idle(ack: null)` or buffered `[Holding/Active, Idle(ack: null)]` frames
+  stamped with a post-demotion `driver_epoch` on Pi UART receipt never clear
+  power warnings, unlock **Arm**, or emit uncommanded `enable: false` limp drops
+  (`NEON-R32-1`, `CARBON-R35-1`, `OPUS-R36-1`, `NEON-R37-1`), strictly
+  requiring a post-epoch (or post-bridge-restart) causal `ack`/`sync_ack` (never
+  unacked `prevMode -> Idle(ack: null)` transitions, same-epoch pre-Arm acks, or
+  stale `sync_ack` while the prior socket is still `Bridge.driver`, `NEON-R33-1`,
+  `OPUS-R33-1`, `NEON-R37-1`, `OPUS-R37-1`), or `Fault` for demoted/reconnected
+  viewers rather than a wall-clock debounce (`NEON-R31-3`, `NEON-R32-1`), and
+  routing `allowDisarmSend`, `leftArmed` (pausing behind `pauseForCausalSync`
+  whenever an unacked `enable: true` is still in flight behind `Idle`, resetting
+  armed joint-slider edits to the `Idle` snapshot per D32 / `CARBON-R15-1` so a
+  subsequent late-confirm joint-mode resume targets that reset pose rather than
+  carrying pre-pause armed slider edits, `CARBON-R37-2`, `OPUS-R38-1`), and
+  general `Idle` power-risk clearing through one unified causal predicate
+  (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`, `NEON-R37-1`, and
+  `driverIdleSafe` for drivers after FIFO causal retirement,
+  `CARBON-R31-3`, `CARBON-R37-2`, `CARBON-R43-2`) — while dropping held drive inputs (`dropDrive()`)
+  across every disarm, armed-exit, pause, and non-confirmation transition
+  (`pauseForCausalSync()`, `Fault`, Block 1 causal Arm non-confirmation, Block 2
+  `awaitingSync` causal resolution, Block 4 prelude abort, Block 5 `leftArmed`,
+  demotion, disconnect, `disarmNow()`, and `connect()`) and clearing a dedicated
+  `readoutCommand` across those transitions (with `disarmNow()` replacing it via
+  immediate `sendNow()` when connected, and `armIfNeutral()` clearing it
+  unconditionally) so held drive keys and stale pre-pause or pre-abort
+  gait/velocities never stay latched into Idle keepalives, block subsequent
+  **Arm** clicks, or reappear in `#drive-readout` on **Arm** or **Clear fault**
+  clicks (`CARBON-R36-2`, `CARBON-R37-3`, `NEON-R38-3`, `CARBON-R38-3`,
+  `OPUS-R38-2`, `NEON-R39-2`) — so
+  WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
+  Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
+  only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
+  warnings even before the first `Active` frame returns (`NEON-R29-3`,
+  `CARBON-R30-1`), ignores unrelated `/video` socket `open`/`error`/`close`
+  status events and unsolicited bystander `hello(driver: false, demoted: false)`
+  broadcasts while already a connected viewer so in-flight viewer Disarm
+  takeover latches survive until `hello(driver: true)` (`NEON-R30-1`,
+  `CARBON-R33-2`), clears
+  non-driver `localDisarmPending` on driver demotion or explicit
+  `hello(driver: false, demoted: true)` (never on pre-takeover `Idle` or `Fault`
+  arriving before `hello(driver: true)` without causal `ack >= localDisarmSeq`,
+  `NEON-R29-4`, `CARBON-R29-2`, `NEON-R31-4`, `CARBON-R33-1`), and keeps **Arm**
+  and **Clear fault** disabled until causal `Idle` or `Fault` with
+  `ack >= localDisarmSeq` confirms the disarm took effect (`NEON-R27-2`,
+  `CARBON-R27-1`, `OPUS-R27-1`, `CARBON-R33-1`, `NEON-R39-1`).
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection
-  also disarms the app, so reconnecting never re-enables by itself.
+  also disarms the app, so reconnecting never re-enables by itself; when
+  reconnecting to a standing robot in `Holding`, the app suppresses automatic
+  disarmed keepalives until telemetry confirms `Idle`/`Fault` or the operator
+  explicitly presses **Arm** or **Disarm** (NEON-R5-1).
 - **Clear fault** sets the clear bit for five commands.
 
 **Driving.**
 
 - **Gait picker:** stand, trot and joint.
-- **Keyboard:** W/S, A/D and Q/E drive, T trots, Space stands, Enter arms and
+- **Keyboard:** W/S, A/D and Q/E drive, T trots, Space stands (unless a button
+  has keyboard focus, so Tab + Space on Disarm still disarms), Enter arms and
   Esc disarms. Esc works whatever has focus, the gait picker and text boxes
   included; Enter arms only when no control has focus, so Enter on a focused
-  button presses that button. Every disarm (Esc, the button, gamepad B) sends
+  button presses that button. Only text boxes (`#robot-url`) treat W/A/S/D/Q/E,
+  T, and Space as text input: `#gait` and range sliders leave arrow/Home/End/Enter/Tab
+  navigation to the native control while drive keys, T, and Space act directly
+  (so a no-op click on `#gait` never swallows Space-to-stand or drive keys, and
+  `<select>` typeahead never hijacks drive letters). Pointer clicks on the action
+  buttons and pointer-initiated changes on `#gait` blur the control, while
+  keyboard focus on buttons and `#gait` stays put (OPUS-R21-3, CARBON-R22-1,
+  OPUS-R22-3). Every disarm (Esc, the button, gamepad B) sends
   enable off at once instead of at the next 50 ms tick (Neon review 2026-12-02,
   C30).
 - **Gamepad** (Gamepad API, standard mapping): left stick drives, right stick
   turns, and A/B/X/Y arm, disarm, stand and trot. The gamepad overrides the
-  keys while a stick is outside the 12% deadzone.
+  keys while a stick is outside the 12% deadzone. Drive commands, gamepad
+  polling, and `armIfNeutral()` stick checks are gated off whenever the page is
+  unfocused (`document.hidden || windowBlurred || !document.hasFocus()`, with
+  `windowBlurred` seeded from `!document.hasFocus()` on startup and `wireInput()`),
+  zeroing drive and clearing `padKey` so a frozen pre-blur stick snapshot never
+  resumes driving or corrupts `state.pad` on blurred `#arm` clicks, and unfocused
+  button presses cannot arm even when the page loads unfocused (NEON-R23-2,
+  OPUS-R24-2, CARBON-R24-2, CARBON-R24-3). Buttons latch on initial connect, reconnect
+  after a dropout (`gamepaddisconnected` / `gamepadconnected`), pad switch, tab
+  return (`visibilitychange`), window blur/focus, or link reconnect so a button
+  held across a dropout or focus change requires release-before-press and never
+  triggers a fresh Arm (OPUS-R21-4, NEON-R22-1, OPUS-R22-1, NEON-R23-3).
 - **Speed slider:** scales both inputs to a fraction of the gait limits.
 
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry
-joint readings. The app checks each leg against the same per-joint, D12 and
-D19 limits as the firmware. A leg outside them keeps sending its last allowed
-pose, with a warning, instead of sending a pose the firmware guard would
-reject. The guard stays the authority.
+joint readings and, while disarmed (`idle` or `fault`), follow live readings on
+each leg until the operator edits that leg's sliders (and resume following live
+readings whenever leaving armed control via Disarm or Fault, whenever pre-arm
+edits promoted into live `Active`/`Holding` control terminate via remote Disarm
+demotion or disconnect, or whenever an in-flight arm attempt with armed slider
+edits terminates via Fault, remote Disarm demotion, disconnect, or causal
+`Idle` non-confirmation before the first `Active`/`Holding` frame arrives —
+clearing `armedLegEdited` across every armed/in-flight termination path and on
+settled `Idle` (`mode === "idle" && arm.state === "off" && !armUnconfirmed`,
+covering post-demotion viewer edits made while observing a pre-Arm `Active`
+frame) while gating armed classification in `setJoint()` on a connected link
+without `localDisarmPending` so post-Disarm and intentional disarmed pre-arm
+edits survive subsequent refused Arm attempts, `CARBON-R36-1`, `NEON-R37-2`,
+`CARBON-R37-1`, `OPUS-R37-2`, `OPUS-R38-1`). The app checks each leg
+against the same per-joint, D12 and D19 limits as the firmware. If a leg's
+measured reading while disarmed is outside the running limits, the app projects
+that leg's starting target to the nearest allowed pose (unless the operator has
+edited its sliders) and warns according to D44: within the D44 arming band
+(`ARM_POSE_SCALE`), arming will settle it to that nearest allowed pose (or to
+the edited slider pose); outside the D44 arming band, arming will refuse and
+fault `pose` so the leg must be moved back by hand first. The pre-arm warning
+derives directly from live telemetry while disarmed (`driverDisarmPending() || DISARMED_MODES.has(mode)`,
+without `forceDisarmed` overrides so a viewer clicking **Disarm** during `Active`/`Holding`
+never flashes or flickers a D44 pose-fault warning before `hello(driver: true)` seats it as
+driver, `CARBON-R40-2`), so moving a leg back inside
+the limits clears it (and `syncJointsFromTelemetry` re-syncs an unedited leg's
+sliders and target under the same `driverDisarmPending() || DISARMED_MODES.has(mode)`
+predicate so driver sliders track live readings mid-Disarm while unseated viewer
+sliders hold until `hello(driver: true)`, `OPUS-R41-2`), moving
+it back outside re-warns, and arming or leaving joint mode clears it. While
+adjusting sliders, a leg moved outside the limits keeps sending its last allowed
+pose, with a warning, instead of sending a pose the firmware guard would reject.
+The guard stays the authority.
 
 - **Where the limits come from.** `app/src/limits.json` is generated from
   `cad/parameters.py` by `app/gen_limits.py`. Because the app has no build
@@ -1517,6 +1921,46 @@ stop, the four foot contacts, roll and pitch, range and self-test.
 
 **Tests.**
 
+- `app/test/main_guards.test.mjs` covers the control-app safety state machine,
+  reconnect cleanup, joint-slider guards, and bounded abstract-state BFS
+  harnesses over finite quotients (not concrete bisimulations: timers collapse
+  to the 500 ms telemetry-freshness bit and sequence numbers to causal-order
+  and floor predicates; all three close without truncation, `truncated === false`:
+  Part A 23-action causal/reconnect/demotion 19,728 abstract states / 453,744
+  transitions (238,896 non-self-loop transitions) at max depth 19 < 99 (7,579
+  post-reset pre-existing cmd acks, 14 post-reopen `Holding -> Arm -> Idle(ack <
+  unconfirmedPowerSeq)` pause edges, 2,082 post-serial-reopen `Holding(ack: null)
+  -> Fault(ack: null)` edges, and 2,616 total driver `Holding(ack: null) ->
+  Fault(ack: null)` edges), plus 6,000-step seeded Part B fuzzing; Part C passive
+  viewer 72 states / 792 transitions (368 non-self-loop transitions); Part D joint
+  sliders 5,069 states / 76,035 transitions (33,646 non-self-loop transitions);
+  exact deterministic equality assertions on these state counts, non-self-loop
+  edge counts, and post-reset transition counters — plus a doc-parity test pinning
+  these figures in `docs/decisions.md` against `BFS_PINS` (`NEON-R45-2`,
+  `CARBON-R45-1`) and pure wire-level oracle
+  `!env.ownEnableUnresolved` equivalence checks on `demote`, `reconnectDriver`,
+  `reconnectViewerSameEpoch`, and causal driver `Fault`/`Idle` mid-Disarm without
+  `main.js`-latch carve-outs) reject narrower environment models, unreviewed
+  model-size drift, and oracle regressions — `OPUS-R41-1`, `OPUS-R42-1`,
+  `CARBON-R43-3`, `OPUS-R43-2`). Part A models
+  `Bridge._reset_acks(link_reset=True)` on serial loss and reopen
+  (unrestricted post-ack `Holding(ack: null, sync_ack: null)` at unchanged
+  `driver_epoch`, `OPUS-R40-1`) using symmetric WebSocket/TX FIFO lower-bound
+  floors over send order `__ord` anchored on each channel's highest pre-reset
+  acked sequence or carried-over prior floor (`cmd` floor = `max(prior cmdFloor,
+  pre-reset acked cmds, cmds sent before highest pre-reset acked sync / prior
+  syncFloor)`; `sync` floor = `max(prior syncFloor, pre-reset acked syncs, syncs
+  sent before highest pre-reset acked cmd / prior cmdFloor)`, `NEON-R41-2`,
+  `OPUS-R42-2`) — a looser, sound over-approximation of the real `Bridge`
+  post-reset ackable set (since `Bridge` also quarantines higher wire-written
+  in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
+  `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
+  discriminator in `abstractKey` (the remaining `abstractKey` components already
+  distinguish all 5,143 reachable states where `powPreSeq > env.cmdAckFloor`
+  differs from `powPreSeq > pf.cmdFloor`, so adding `powPreSeq > env.cmdAckFloor`
+  splits 0 additional abstract states, `OPUS-R42-2`) so post-reopen
+  `Holding -> Arm -> Idle(ack < unconfirmedPowerSeq)` pause edges are not pruned
+  (`CARBON-R41-1`).
 - `app/test/protocol.test.mjs` covers the limits, command clamping, the arm
   edge and the input mapping.
 - `app/test/sim_link.test.mjs` drives `sim/sim_server.py` with the app's own
@@ -1709,10 +2153,13 @@ axis watchdog (`axis.hpp`: `enable_watchdog`, `watchdog_timeout`, off by default
 the axis feeds it (`can_simple.cpp`), and when it trips the axis leaves closed loop and sets
 `ERROR_WATCHDOG_TIMER_EXPIRED`. Each driver now runs it at `DRIVER_WATCHDOG_S` = 0.1 s (`docs/calibration.md`
 section 1). The Teensy addresses every node at least every 10 ms in every mode (encoder poll, D37), so only a
-silent Teensy or a broken bus trips it.
+silent Teensy or a broken bus trips it. **Non-blocking `loop()` rule (Council R4, OPUS-R4-2):** no call in
+`loop()` may block for more than a few ms; in particular, the 1 Hz USB debug report formats into a fixed stack
+buffer and writes only when USB is connected (`bool(Serial)`) and `Serial.availableForWrite()` fits the entire
+line, cleanly dropping the debug line otherwise rather than spinning on Teensy's 120 ms USB CDC TX timeout.
 
-**Idle means idle.** The firmware sends Clear_Errors and Set_Axis_State(IDLE) to every node at boot and every
-100 ms while in Idle. A lost Idle frame can no longer leave a joint powered while the app says idle, and the
+**Idle means idle.** The firmware sends Set_Axis_State(IDLE) to every node at boot, and every
+100 ms while in Idle alternates Set_Axis_State(IDLE) with Clear_Errors to each idle-clearable node (D51: never an unheard driver). A lost Idle frame can no longer leave a joint powered while the app says idle, and the
 watchdog bit a Teensy reset leaves behind does not block arming. The Idle repeat clears only a driver whose last
 heartbeat holds nothing but its own watchdog bit (0x800) and the e-stop's (0x4000): a real fault such as
 over-temperature or a failed encoder stays, refuses the arm with its node, and goes only with Clear fault (Neon
@@ -1734,7 +2181,7 @@ The heartbeat's axis state is read (Neon review 2026-12-02, C28). In Active or H
 feedback timeout (200 ms) or more after arming that is not closed loop (8) faults `driver_idle` (7) with its node,
 so a lost closed-loop request on arming, or a driver that drops to idle with no error, no longer leaves one joint
 limp with no fault. Encoder, current and bus readings that are not finite numbers are refused, and a driver heard
-again after a silence shows its last trusted reading until its heartbeat judges it (D51).
+again after a silence holds back its last trusted reading internally while telemetry reports the no-reading sentinel (-32768, shown as "—" in the app, D23) until its heartbeat judges it (D51).
 
 ## D39. Joint torque is 9.4 Nm, not 12 (amends spec 2 and 3, D33; review 2026-12-01, D1M-3)
 
@@ -1816,17 +2263,30 @@ The bridge listened on 0.0.0.0 with no check: any device on the Wi-Fi, and any w
 (websockets are not held to the same-origin rule), could open `/control`, become the driver, arm the robot and
 drive it.
 
-Now `setup_pi.sh` writes a random token to `/opt/dog1/token` (mode 600) once and prints it, the service passes
-`--token-file`, and the bridge refuses the handshake (HTTP 403) on `/control` and `/video` unless the URL
-carries `?token=`. The app takes it from its own address: `?robot=ws://PI:8765&token=TOKEN`. `python -m dog1_pi`
+Now `setup_pi.sh` writes a random token to `/opt/dog1/token` (mode 600, created
+under `umask 077`) once without printing it to stdout/logs (read it locally on
+the Pi with `sudo cat /opt/dog1/token`; Audit 2026-12-07, CROSS-13), the service
+passes `--token-file`, and the bridge refuses the handshake (HTTP 403) on
+`/control` and `/video` unless the URL carries `?token=`. The app takes it from
+its own address: `?robot=ws://PI:8765&token=TOKEN`. `python -m dog1_pi`
 refuses to start on a non-loopback address without a token. The simulator server stays on 127.0.0.1 with none.
 
 On loopback with no token, a handshake whose `Origin` is not loopback is refused, so a web page open in the
 operator's browser cannot drive the robot through an SSH forward or the simulator (Neon review 2026-12-02, M25).
-A forgotten tab still holds the controls, but any other client can stop the robot and take them (D25).
+A forgotten live tab still holds the controls, but any other client can stop the robot and take them, and a vanished or frozen peer loses the seat within 12 s (D25).
+
+**Systemd sandboxing (Audit 2026-12-07, CROSS-13, PI-MIN-2).** `setup_pi.sh` refuses to run as root (`id -u == 0`) so
+`firmware/pi/dog1-pi.service` always runs as the login user (with `SupplementaryGroups=dialout video` for UART3 and
+the camera) under `CapabilityBoundingSet=`, `AmbientCapabilities=`, `NoNewPrivileges=yes`, `ProtectSystem=strict`,
+`ProtectHome=yes`, `PrivateTmp=yes`, `ReadOnlyPaths=/opt/dog1`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
+`ProtectControlGroups=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`, and
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK`. That drops all Linux capabilities, keeps the root
+filesystem, `/opt/dog1`, and user home directories read-only or hidden, blocks privilege escalation and kernel changes,
+and restricts sockets to IP/Unix/netlink while preserving `/dev/video*` and `/dev/tty*`.
 
 Not done, the owner's call: the token goes over the network in clear (`ws://`, in the URL and so in browser
-history), and the service runs as the login user with no systemd sandboxing. Use a network you control.
+history; the app strips `?token=` from the address bar with `history.replaceState` after reading it). Use a
+network you control.
 
 ## D42. Main switch, fuse and trunk wire named (amends D29 wiring; review 2026-12-01, D1E-11)
 
@@ -1931,14 +2391,16 @@ was a driver undervoltage error that dropped the robot, and the app kept showing
 the IMU stopped.
 
 **Now.**
-- `Supervisor::onMotion` takes, every control tick, the body tilt (the larger of |roll| and |pitch|, 0 while the
-  IMU is stale) and the largest joint following error (|target - measured|, only in Active and Holding) with
+- `Supervisor::onMotion` takes, every control tick, the body tilt (true 3D inclination `acosf(cosf(roll) * cosf(pitch))`, NaN/unknown
+  while the IMU is stale per C31 below) and the largest joint following error (|target - measured|, only in Active
+  and Holding) with
   its node. Tilt past `TILT_FAULT_DEG` (45) for `TILT_FAULT_MS` (200 ms) enters Fault `tilt` (4); a following
-  error past `FOLLOW_ERROR_MAX_RAD` (0.25 rad) for `FOLLOW_ERROR_MS` (500 ms) enters Fault `following` (5) with
-  the node. Fault e-stops every driver, so a fallen or jammed robot goes limp. The simulated trot at 500 mm/s
-  peaks at 0.12 rad of following error and 2.5 deg of tilt.
+  error past `FOLLOW_ERROR_MAX_RAD` (0.15 rad, lowered from 0.25 rad per R2 below) accumulating `FOLLOW_ERROR_MS`
+  (100 ms) within `FOLLOW_ERROR_WINDOW_MS` (1 s, per C5 below) enters Fault `following` (5) with
+  the node. Fault e-stops every driver, so a fallen or jammed robot goes limp. The simulated trot at 600 mm/s
+  peaks at 0.098 rad of counted following error (below 1 rad/s) and 2.5 deg of tilt.
 - The firmware requests `Get_Vbus_Voltage` (0x017) from node 1 at `VBUS_POLL_RATE_HZ` (2 Hz); every driver is
-  on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) and bit 7 while
+  on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) or if bus-voltage replies stop for 2 s once seen, and bit 7 while
   the IMU data is older than `IMU_STALE_MS`. The app shows "Battery LOW" and "IMU stale".
 - The simulator server feeds the same checks (`sim/sim_server.py`).
 - **No IMU, no arming (Neon review 2026-12-02, C31).** The tilt passed while the IMU is stale or missing is now
@@ -2072,8 +2534,10 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
 
 ## D48. Small corrections from the review (review 2026-12-01, D1E-6, D1E-12, D1E-13, D1E-14, D1E-15, D1M-9, D1M-10, D1M-12)
 
-- **Joint readings in the app (D1E-6).** The telemetry panel shows the 12 joint values in degrees *(changed from radians in M25, D32)*, one row per
-  leg, so calibration section 3 converts degrees (`deg x 9.6 / 360`; raw JSON remains radians).
+- **Joint readings in the app (D1E-6).** The telemetry panel shows the 12 joint values in **degrees**
+  (`Joints (deg: ab/ad, A, B)`, matching the sliders, D32; raw WebSocket JSON `joints` stays in radians), one row
+  per leg, so calibration section 3 can be done with the app alone using `motor turns = value_deg * 9.6 / 360`
+  (Audit 2026-12-07, NEON-R5-2 / CARBON-R5-2).
 - **Teensy VIN and USB (D1E-12).** VIN and VUSB are joined on the board; `docs/wiring.md` says to cut the pads
   (or the cable's 5 V wire) before USB meets the buck.
 - **Termination (D1E-13).** The SN65HVD230 board probably carries its own 120 ohm; measure it alone, count it as
@@ -2092,17 +2556,17 @@ pull on the key landed on the lead through the lid hole. Tie pads on the wall's 
   cutting and to cross-drill on a drill press in a V-block.
 - **Mass (D1M-12).** 7.53 kg was the initial top-down figure (CARA 2's mass with D33 motor corrections) and the early bottom-up estimate was 7.0 to 7.4 kg *(superseded by D59's bottom-up CAD + hardware model synced to `stl/manifest.csv`: **8.94 kg** total at 75% print fill, `MASS_HIP_BLOCK = 0.54 kg`, `MASS_CARRIER_STRUCTURE = 0.71 kg`)*. Weigh parts as they arrive.
 
-Implemented in firmware (`firmware/lib/can_hw/src/can_hw.cpp`, Audit 2026-12-07 D1E-16):
-CAN3 uses FlexCAN_T4's hardware RX FIFO + FIFO interrupt (`enableFIFO`, `enableFIFOInterrupt`,
-`onReceive(FIFO, onRx)`) directly into a lock-free 256-frame SPSC ring without calling
-`FlexCAN_T4::events()` (avoiding its multi-mailbox TX drain bug), masks `IRQ_CAN3` with
-Cortex-M7 `dsb`/`isb` barriers around `bus.write()` and ESR1 checks (`CanIrqGuard`), clears
-`FLEXCAN_CTRL2_MRP` and tightens TX mailbox masks `RXIMR[8..15]` in freeze mode, reclaims any
-overflow-spilled TX mailbox back to `TX_INACTIVE`, and counts both ring-full drops and
-hardware FIFO overflows (`FLEXCAN_IFLAG1_BUF7I`) via `canhw::rxDropped()` (printed on the
-1 Hz USB serial line as `, CAN rx dropped <n>`). Still requires the 10-minute 12-driver armed
-bench gate on the stand (`docs/calibration.md` section 2) confirming zero `driver_silent`
-faults and `CAN rx dropped 0`.
+**Implemented (Audit 2026-12-07, NEON-1 / OPUS-3 / R16 / R17): D1E-16 FlexCAN3 RX FIFO and single-MB strict-FIFO TX.**
+`firmware/lib/can_hw/src/can_hw.cpp` enables FlexCAN3's hardware RX FIFO and interrupt (`enableFIFO`,
+`enableFIFOInterrupt`, `onReceive(FIFO, onRx)`) into a 256-slot SPSC RX ring with ISR arrival timestamps, clears
+`CTRL2[MRP]` and `MCR[AEN]` (NXP i.MX RT1062 erratum **ERR009527**, never writing `TX_ABORT`) in freeze mode with
+`RXIMR[8..15] = 0xFFFFFFFF`, and counts both ring-full and
+hardware `BUF7I` FIFO overflows via a CAN3 ISR wrapper without calling `events()` or `FlexCAN_T4::write()`. For TX, it
+masks `IRQ_CAN3` around a dedicated single hardware mailbox (`MB9`) fed in strict FIFO order from a 64-slot software
+ring (63 usable slots + `MB9` = 64 frames; `TxPacer` conservatively models 40) with exact `abortTx()` / `txIdle()`, and
+reserves `MB8` permanently as `TX_INACTIVE` (written twice after each `MB9` activation) for NXP i.MX RT1062 erratum
+**ERR005829**. Left for the bench: run the 10-minute armed stand check with all 12 drivers on CAN3 confirming zero
+`driver_silent` faults and `CAN rx dropped 0` (`docs/calibration.md` section 2 step 3).
 
 ## D49. Large drum rope terminations take the rope and the jackscrew (amends D13 and the spec 4.1 item 3 wording; review 2026-12-01, D1M-2)
 

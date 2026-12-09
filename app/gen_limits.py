@@ -33,10 +33,14 @@ def data() -> dict:
         "spread_max_deg": P.JOINT_SPREAD_MAX_DEG,
         "direction_max_deg": P.LEG_DIRECTION_MAX_DEG,
         "toward_centre_max_deg": P.LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG,
+        "arm_pose_scale": P.ARM_POSE_SCALE,
         "speed_max_mm_s": P.GAIT_SPEED_MAX_MM_S,
         "yaw_rate_max_rad_s": P.GAIT_YAW_RATE_MAX_RAD_S,
         "command_period_ms": P.APP_COMMAND_PERIOD_MS,
         "command_timeout_ms": P.COMMAND_TIMEOUT_MS,
+        "telemetry_rate_hz": P.TELEMETRY_RATE_HZ,
+        "telemetry_period_ms": 1000 // int(P.TELEMETRY_RATE_HZ),
+        "arm_confirm_ms": P.COMMAND_TIMEOUT_MS + P.DRIVER_FEEDBACK_TIMEOUT_MS,
         "stream_port": P.STREAM_PORT,
     }
 

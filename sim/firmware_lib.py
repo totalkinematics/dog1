@@ -24,7 +24,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 FW = ROOT / "firmware"
-SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "gait", "sensing", "safety", "tx_pace")] + [
+SOURCES = [FW / "src" / f"{n}.cpp" for n in ("kinematics", "joints", "link", "gait", "sensing", "safety", "tx_pace")] + [
     FW / "host" / "dog1_host.cpp"
 ]
 BUILD = ROOT / "sim" / ".build"
@@ -41,11 +41,13 @@ _SIGNATURES = {
     "dog1_neutral": (_i, [_i, _fp]),
     "dog1_guard": (_i, [_i, _fp, _fp, _f, _fp]),
     "dog1_sup_closed_loop_confirmed": (_i, [_v]),
+    "dog1_sup_arm_pending": (_i, [_v]),
     "dog1_tx_new": (_v, [_u, _u, _f, _u, _u, _u, _u, _i]),
     "dog1_tx_free": (None, [_v]),
     "dog1_tx_wrote": (None, [_v, _u, _i]),
     "dog1_tx_next": (_i, [_v, _u, _i, ctypes.POINTER(ctypes.c_ushort), _i]),
     "dog1_tx_targets_sent": (None, [_v, _u]),
+    "dog1_tx_aborted": (None, [_v, _u]),
     "dog1_tx_queued": (_f, [_v, _u]),
     "dog1_tx_room": (_i, [_v, _u]),
     "dog1_dj_new": (_v, [_f, _f]),
@@ -59,9 +61,11 @@ _SIGNATURES = {
     "dog1_dj_command": (_f, [_v, _f]),
     "dog1_dj_lost": (_i, [_v]),
     "dog1_dj_kept": (_i, [_v]),
+    "dog1_dj_seen": (_i, [_v]),
+    "dog1_dj_fresh": (_i, [_v, _u]),
     "dog1_arm_pose_allowed": (_i, [_i, _fp]),
     "dog1_follow_error": (_f, [_f, _f, _f]),
-    "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, ctypes.POINTER(_u)]),
+    "dog1_step_targets": (_i, [_fp, _fp, ctypes.POINTER(_i), _f, _i, ctypes.POINTER(_u)]),
     "dog1_gait_new": (_v, []),
     "dog1_gait_free": (None, [_v]),
     "dog1_gait_reset": (None, [_v]),
@@ -77,13 +81,14 @@ _SIGNATURES = {
     "dog1_obstacle_free": (None, [_v]),
     "dog1_obstacle_reading": (None, [_v, _u, _i, _f, _f]),
     "dog1_obstacle_blocked": (_i, [_v, _u]),
+    "dog1_body_tilt_rad": (_f, [_i, _f, _f]),
     "dog1_joint_torque_from_iq": (_f, [_f]),
     "dog1_contact_new": (_v, []),
     "dog1_contact_free": (None, [_v]),
     "dog1_contact_update": (_i, [_v, _f, _f]),
     "dog1_sup_new": (_v, [_u, _u]),
     "dog1_sup_free": (None, [_v]),
-    "dog1_sup_command": (None, [_v, _u, _i]),
+    "dog1_sup_command": (None, [_v, _u, _i, _i]),
     "dog1_sup_heartbeat": (None, [_v, _i, _u, _u, _i]),
     "dog1_sup_encoder": (None, [_v, _i, _u]),
     "dog1_sup_clear_fault": (None, [_v, _u]),
@@ -193,18 +198,24 @@ def follow_errors(targets, measured, rates) -> np.ndarray:
     return np.array([follow_error(float(t), float(m), float(r)) for t, m, r in zip(targets, measured, rates)])
 
 
-def step_targets(targets, requests, have, max_step: float) -> tuple[np.ndarray, bool, int]:
-    """One control tick for the four legs: (new targets 4x3, every leg reached, requests rejected)."""
+def step_targets(targets, requests, have, dt: float, settling: bool = False) -> tuple[np.ndarray, bool, int]:
+    """One control tick for the four legs: (new targets 4x3, every leg reached, requests rejected).
+    The firmware itself selects ARM_SPEED_MAX_RAD_S when settling else JOINT_SPEED_MAX_RAD_S (D44)."""
     t = np.ascontiguousarray(np.asarray(targets, dtype=np.float32).reshape(12))
     r = np.ascontiguousarray(np.asarray(requests, dtype=np.float32).reshape(12))
     h = (ctypes.c_int * 4)(*[int(bool(x)) for x in have])
     n = ctypes.c_uint(0)
-    reached = lib().dog1_step_targets(_p(t), _p(r), h, max_step, ctypes.byref(n))
+    reached = lib().dog1_step_targets(_p(t), _p(r), h, dt, int(bool(settling)), ctypes.byref(n))
     return t.reshape(4, 3).astype(float), bool(reached), int(n.value)
 
 
 def obstacle_threshold(pitch_up: float) -> float:
     return float(lib().dog1_obstacle_threshold(pitch_up))
+
+
+def body_tilt_rad(imu_fresh: bool, roll: float, pitch_up: float) -> float:
+    """True 3D body inclination from upright (rad) via firmware bodyTiltRad(); NaN if stale or non-finite."""
+    return float(lib().dog1_body_tilt_rad(int(bool(imu_fresh)), roll, pitch_up))
 
 
 def joint_torque_from_iq(iq_a: float) -> float:
@@ -262,6 +273,12 @@ class DriverJoint(_Handle):
 
     def kept(self) -> bool:
         return bool(self._lib.dog1_dj_kept(self._h))
+
+    def seen(self) -> bool:
+        return bool(self._lib.dog1_dj_seen(self._h))
+
+    def fresh(self, now_ms: int) -> bool:
+        return bool(self._lib.dog1_dj_fresh(self._h, now_ms & 0xFFFFFFFF))
 
 
 class Gait(_Handle):
@@ -324,8 +341,8 @@ class Supervisor(_Handle):
     def __init__(self, command_timeout_ms: int, feedback_timeout_ms: int) -> None:
         super().__init__(command_timeout_ms, feedback_timeout_ms)
 
-    def command(self, now_ms: int, enable: bool) -> None:
-        self._lib.dog1_sup_command(self._h, now_ms & 0xFFFFFFFF, int(bool(enable)))
+    def command(self, now_ms: int, enable: bool, resume: bool = False) -> None:
+        self._lib.dog1_sup_command(self._h, now_ms & 0xFFFFFFFF, int(bool(enable)), int(bool(resume)))
 
     def heartbeat(self, node: int, now_ms: int, axis_error: int = 0, axis_state: int = AXIS_CLOSED_LOOP) -> None:
         """axis_state as the 0.5.1 heartbeat carries it; the default is a driver in closed loop."""
@@ -370,6 +387,10 @@ class Supervisor(_Handle):
         """Armed, every driver has reported closed loop since the arming; until then the firmware moves nothing."""
         return bool(self._lib.dog1_sup_closed_loop_confirmed(self._h))
 
+    def arm_pending(self) -> bool:
+        """True while an Idle arm request is deferred waiting for post-clear driver heartbeats."""
+        return bool(self._lib.dog1_sup_arm_pending(self._h))
+
 
 class TxPacer(_Handle):
     """The firmware's CAN transmit pacer (tx_pace.h). next() returns (kind, node) pairs: kind 0 target, 1 encoder
@@ -391,6 +412,9 @@ class TxPacer(_Handle):
 
     def targets_sent(self, now_us: int) -> None:
         self._lib.dog1_tx_targets_sent(self._h, now_us & 0xFFFFFFFF)
+
+    def aborted(self, now_us: int) -> None:
+        self._lib.dog1_tx_aborted(self._h, now_us & 0xFFFFFFFF)
 
     def queued(self, now_us: int) -> float:
         return float(self._lib.dog1_tx_queued(self._h, now_us & 0xFFFFFFFF))

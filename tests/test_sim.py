@@ -3,6 +3,8 @@ against the firmware kinematics, and the actuated DOF count."""
 
 import json
 
+import pytest
+
 from conftest import PY, ROOT, run, tail
 from sim import model as M
 
@@ -53,6 +55,7 @@ def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch
     from cad import parameters as P
     from sim import dog1_sim as S
     from sim import firmware_lib as fw
+    from sim.sim_server import body_tilt_rad
 
     hold_steps = 5
     torque = P.MOTOR_KT_NM_PER_A * P.DRIVER_CURRENT_LIM_A * P.CAPSTAN_RATIO * P.CAPSTAN_EFFICIENCY  # 8.66 Nm
@@ -122,7 +125,7 @@ def test_trot_holds_at_the_torque_constant_limit_with_a_held_command(monkeypatch
             if t % int(P.TOF_PERIOD_MS) == 0:
                 r = float(data.sensor("tof_low").data[0])  # every ray must hit the floor: a miss blocks walking
                 rays.append((r * 1000.0, fw.obstacle_threshold(ctl.pitch_up)))
-        s.motion(t, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[j]), j + 1)
+        s.motion(t, body_tilt_rad(ctl.roll, ctl.pitch_up), float(err[j]), j + 1)
         assert s.update(t) == 1, (t, s.fault(), s.fault_node())
     assert peak < P.FOLLOW_ERROR_MAX_RAD, peak
     assert len(rays) >= 4000 // int(P.TOF_PERIOD_MS) and all(r >= th for r, th in rays), min(r - th for r, th in rays)
@@ -198,3 +201,548 @@ def test_healthy_trot_and_fast_slider_moves_do_not_fault():
                 for _ in range(150):
                     tick(joints=req)
     assert peak > P.FOLLOW_ERROR_MAX_RAD                    # the steps did lag past the limit
+
+
+def test_sim_has_no_phantom_joint_hard_stops_and_matches_d44_arm_pose():
+    """Council R4 (OPUS-R4-7): dog1 has no physical joint hard stops (D43). MuJoCo joint range
+    and actuator ctrlrange must be unclipped (forcerange kept) so poses past a per-joint limit
+    stay past it and fault Pose (3) on arming, and poses in the widened D44 band arm and settle
+    at <= 1 rad/s just like hardware."""
+    import math
+    import socket
+
+    import mujoco
+    import numpy as np
+
+    from cad import parameters as P
+    from dog1_pi.link import FLAG_ENABLE, Command, GaitMode
+    from sim import firmware_lib as fw
+    from sim.sim_server import MODE_ACTIVE, MODE_FAULT, SimRobot
+
+    model = M.load()
+    for leg in M.LEGS:
+        for j in M.JOINTS:
+            jid = model.joint(f"{leg}_{j}").id
+            aid = model.actuator(f"{leg}_{j}").id
+            assert model.jnt_limited[jid] == 0, f"{leg}_{j} still has a MuJoCo joint hard stop"
+            assert model.actuator_ctrllimited[aid] == 0, f"{leg}_{j} still clamps ctrlrange"
+            assert model.actuator_forcelimited[aid] == 1, f"{leg}_{j} lost actuator forcerange"
+            assert model.actuator_forcerange[aid, 1] == pytest.approx(P.JOINT_TORQUE_MAX, rel=1e-5)
+
+    a, b = socket.socketpair()
+    for s in (a, b):
+        s.setblocking(False)
+    try:
+        # (A) FR at [35 deg, 0, 0]: outside armPoseAllowed (> 30 / 0.9 = 33.33 deg).
+        # Hold 100 ms in Idle: must NOT be pushed back inside 30 deg, and enabling must fault Pose (3, node 4).
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+        past = np.radians([35.0, 0.0, 0.0])
+        assert not fw.arm_pose_allowed(1, past)
+        M.set_leg(robot.model, robot.data, "FR", past)
+        robot.ctl.targets["FR"] = past.copy()
+        for j, val in zip(M.JOINTS, past):
+            robot.data.ctrl[M.ctrl_index(robot.model, "FR", j)] = float(val)
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=1, flags=0, gait=GaitMode.STAND).encode())
+        for k in range(100):
+            if k % 40 == 0:
+                a.send(Command(seq=(2 + k // 40) & 0xFF, flags=0, gait=GaitMode.STAND).encode())
+            robot._tick()
+        fr_abad_deg = math.degrees(float(robot.data.qpos[robot.model.joint("FR_abad").qposadr[0]]))
+        assert fr_abad_deg >= 34.5, f"OPUS-R4-7: FR_abad pushed back to {fr_abad_deg:.2f} deg in Idle"
+
+        a.send(Command(seq=10, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        for _ in range(5):
+            robot._tick()
+        assert robot.mode == MODE_FAULT and (robot.sup.fault(), robot.sup.fault_node()) == (3, 4), (
+            robot.mode, robot.sup.fault(), robot.sup.fault_node(),
+        )
+
+        # (B) FR at [32 deg, 0, 0]: outside allowed (30 deg) but inside D44 widened arm band (33.33 deg).
+        # Hold 100 ms in Idle: must stay >= 31.5 deg, arm cleanly, and settle at <= 1 rad/s.
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+        band = np.radians([32.0, 0.0, 0.0])
+        assert not fw.allowed(1, band) and fw.arm_pose_allowed(1, band)
+        M.set_leg(robot.model, robot.data, "FR", band)
+        robot.ctl.targets["FR"] = band.copy()
+        for j, val in zip(M.JOINTS, band):
+            robot.data.ctrl[M.ctrl_index(robot.model, "FR", j)] = float(val)
+        mujoco.mj_forward(robot.model, robot.data)
+
+        a.send(Command(seq=20, flags=0, gait=GaitMode.STAND).encode())
+        for k in range(100):
+            if k % 40 == 0:
+                a.send(Command(seq=(21 + k // 40) & 0xFF, flags=0, gait=GaitMode.STAND).encode())
+            robot._tick()
+        fr_abad_deg = math.degrees(float(robot.data.qpos[robot.model.joint("FR_abad").qposadr[0]]))
+        assert fr_abad_deg >= 31.5, f"OPUS-R4-7: FR_abad clamped to {fr_abad_deg:.2f} deg in Idle"
+
+        a.send(Command(seq=30, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        for _ in range(15):
+            robot._tick()
+            if robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed():
+                break
+        assert robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed()
+        arm_step = P.ARM_SPEED_MAX_RAD_S * robot.ctl.dt
+        peak_step = 0.0
+        for _ in range(30):
+            prev = robot.ctl.targets["FR"].copy()
+            robot._tick()
+            step = float(np.abs(robot.ctl.targets["FR"] - prev).max())
+            peak_step = max(peak_step, step)
+            assert step <= arm_step + 1e-5, f"widened-band settle slewed at {step / robot.ctl.dt:.2f} rad/s"
+        assert peak_step >= 0.5 * arm_step and robot.settling is True
+    finally:
+        a.close()
+        b.close()
+
+
+def test_sim_tof_enforces_short_mode_max_range_and_goes_stale():
+    """Council R4 (OPUS-R4-9): simulated VL53L1X must enforce TOF_RANGE_MAX_MM (1350 mm in Short
+    mode) so pitching 10 deg nose-up produces invalid readings and blocks forward walking after
+    TOF_STALE_MS (200 ms), matching real hardware."""
+    import math
+
+    import mujoco
+
+    from cad import parameters as P
+    from sim import dog1_sim as S
+
+    assert P.TOF_DISTANCE_MODE == "short"
+    assert 0.0 < P.TOF_RANGE_MAX_MM <= P.TOF_MODE_RANGE_MAX_MM[P.TOF_DISTANCE_MODE]
+
+    model = M.load()
+    data = mujoco.MjData(model)
+    M.reset_stand(model, data)
+    ctl = S.Controller(model, data)
+
+    # Level stance: ~965 mm ground return is within Short mode's 1350 mm cap -> valid & clear.
+    for _ in range(100):
+        ctl.hold()
+    assert not ctl.obstacle_blocked()
+    assert 900.0 < ctl.range_mm < 1050.0, ctl.range_mm
+
+    # Pitch torso 10 deg nose-up (rotation about +Y by -10 deg -> pitch_up = +10 deg) for 250 ms.
+    # Ground slant is ~2100 mm > 1350 mm -> treated as invalid -> goes stale (> 200 ms) -> blocked!
+    half = math.radians(-10.0) / 2.0
+    q_up = (math.cos(half), 0.0, math.sin(half), 0.0)
+    for _ in range(250):
+        data.qpos[0:3] = (0.0, 0.0, P.STANDING_HEIGHT_NOM * M.MM)
+        data.qpos[3:7] = q_up
+        data.qvel[:] = 0.0
+        mujoco.mj_forward(model, data)
+        ctl.sense()
+        ctl.t_ms += ctl.dt_ms
+    assert ctl.pitch_up > math.radians(9.0), math.degrees(ctl.pitch_up)
+    assert float(data.sensor("tof").data[0]) > P.TOF_RANGE_MAX_MM * M.MM
+    assert ctl.range_mm == 0.0, f"out-of-range reading was kept as {ctl.range_mm} mm"
+    assert ctl.obstacle_blocked(), "sim ToF failed to go stale past Short-mode max range"
+
+
+def test_r16_sim_parity_tick0_tilt_and_finite_checks():
+    """R16 sim parity:
+    (1) Controller initializes roll & pitch_up to NaN (not 0.0 level).
+    (2) SimRobot calls ctl.sense() before _check_motion so a tipped robot (including diagonal
+        35 deg / 35 deg = 47.85 deg > 45 deg) rejects arming on tick 0 with FaultCode::Tilt (4).
+    (3) Tilt & telemetry range helpers use explicit math.isfinite (never max(0.0, nan) == 0.0
+        and never crashing round(nan)/round(inf))."""
+    import math
+    import socket
+
+    import mujoco
+
+    from cad import parameters as P
+    from dog1_pi.link import FLAG_ENABLE, Command, GaitMode, SlipDecoder, Telemetry
+    from sim import dog1_sim as S
+    from sim.sim_server import MODE_FAULT, SimRobot, body_tilt_rad
+
+    # (1) Controller starts with NaN roll & pitch_up
+    model = M.load()
+    data = mujoco.MjData(model)
+    M.reset_stand(model, data)
+    ctl = S.Controller(model, data)
+    assert math.isnan(ctl.roll) and math.isnan(ctl.pitch_up)
+
+    # (3) Explicit math.isfinite in body_tilt_rad
+    assert math.isnan(body_tilt_rad(0.0, float("nan")))
+    assert math.isnan(body_tilt_rad(float("nan"), 0.0))
+    assert math.isnan(body_tilt_rad(float("inf"), 0.0))
+    assert math.degrees(body_tilt_rad(math.radians(35.0), math.radians(35.0))) > P.TILT_FAULT_DEG
+
+    # (2) Tick-0 tipped arming rejected on tick 0 (both 60 deg roll and 35/35 deg diagonal!)
+    for roll_deg, pitch_deg in ((60.0, 0.0), (35.0, 35.0)):
+        a, b = socket.socketpair()
+        for s in (a, b):
+            s.setblocking(False)
+        try:
+            robot = SimRobot(b, lambda _: None, fps=0.0)
+            robot._setup()
+            # Build quaternion from roll (X) and pitch (Y)
+            cr, sr = math.cos(math.radians(roll_deg) / 2), math.sin(math.radians(roll_deg) / 2)
+            cp, sp = math.cos(math.radians(pitch_deg) / 2), math.sin(math.radians(pitch_deg) / 2)
+            # q = q_y * q_x
+            robot.data.qpos[3:7] = (cp * cr, cp * sr, sp * cr, -sp * sr)
+            mujoco.mj_forward(robot.model, robot.data)
+            # Send enable=False then enable=True before tick 0 so rising edge is evaluated AT tick 0!
+            a.send(Command(seq=1, flags=0, gait=GaitMode.STAND).encode())
+            a.send(Command(seq=2, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+            robot._tick()
+            assert robot.mode == MODE_FAULT and robot.sup.fault() == 4, (
+                roll_deg, pitch_deg, robot.mode, robot.sup.fault(),
+            )
+            # Telemetry with non-finite range_mm must emit 0 and never crash round(nan)/round(inf).
+            for bad_r in (float("nan"), float("inf"), float("-inf"), -5.0):
+                robot.ctl.range_mm = bad_r
+                robot._send_telemetry()
+            raw = a.recv(4096)
+            pkts = [Telemetry.decode(p) for p in SlipDecoder().feed(raw)]
+            assert len(pkts) >= 4 and all(p is not None and p.range_mm == 0 for p in pkts[-4:])
+        finally:
+            a.close()
+            b.close()
+
+
+def test_sim_server_start_raises_timeout_and_cleans_up_when_ready_wait_times_out(monkeypatch):
+    """CARBON-R16-5: SimServer.start() must check the boolean return of self.robot.ready.wait(120)
+    and raise TimeoutError (cleaning up thread and socketpair) when wait() returns False even if
+    self.robot.error is None, while still raising RuntimeError when self.robot.error is set."""
+    import asyncio
+    import os
+    import threading
+
+    from sim import sim_server as SS
+
+    class FakeReady:
+        def __init__(self, result: bool):
+            self._result = result
+            self.waits = []
+
+        def wait(self, timeout=None):
+            self.waits.append(timeout)
+            return self._result
+
+    created = []
+
+    def make_fake_robot(wait_result: bool, error: str | None = None):
+        class FakeRobot:
+            def __init__(self, link, publish, fps=SS.DEFAULT_FPS, obstacle_mm=None):
+                self.link = link
+                self.link_fd = link.fileno()
+                self.ready = FakeReady(wait_result)
+                self.error = error
+                self.stop_event = threading.Event()
+                self.started = False
+                self.joined = False
+                created.append(self)
+
+            def start(self):
+                self.started = True
+
+            def join(self, timeout=None):
+                self.joined = True
+
+        return FakeRobot
+
+    async def body():
+        import socket
+
+        # (1) ready.wait(120) returns False with error=None -> TimeoutError + start() self-cleanup
+        # Assert cleanup BEFORE calling srv.stop() so removing start()'s except BaseException fails immediately (OPUS-R17-2).
+        created.clear()
+        monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=False, error=None))
+        srv = SS.SimServer(fps=0.0)
+        try:
+            with pytest.raises(TimeoutError):
+                await srv.start()
+            assert len(created) == 1
+            bot = created[0]
+            assert bot.started is True and bot.ready.waits == [120]
+            assert bot.stop_event.is_set() and bot.joined is True
+            assert srv.server is None and srv.bridge is None and srv.robot is None and srv._socks is None
+            with pytest.raises(OSError):
+                os.fstat(bot.link_fd)  # socketpair closed cleanly by start() itself
+        finally:
+            await srv.stop()
+
+        # (2) self.robot.error set -> still raises RuntimeError + start() self-cleanup
+        created.clear()
+        monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=True, error="RuntimeError: EGL boom"))
+        srv2 = SS.SimServer(fps=0.0)
+        try:
+            with pytest.raises(RuntimeError, match="EGL boom"):
+                await srv2.start()
+            assert len(created) == 1
+            assert srv2.server is None and srv2.bridge is None and srv2.robot is None and srv2._socks is None
+            assert created[0].stop_event.is_set() and created[0].joined is True
+            with pytest.raises(OSError):
+                os.fstat(created[0].link_fd)
+        finally:
+            await srv2.stop()
+
+        # (3) bind failure after ready -> start() self-cleans bridge/robot/socketpair before any external stop()
+        created.clear()
+        monkeypatch.setattr(SS, "SimRobot", make_fake_robot(wait_result=True, error=None))
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = blocker.getsockname()[1]
+            srv3 = SS.SimServer(host="127.0.0.1", port=busy_port, fps=0.0)
+            try:
+                with pytest.raises(OSError):
+                    await srv3.start()
+                assert len(created) == 1
+                assert srv3.server is None and srv3.bridge is None and srv3.robot is None and srv3._socks is None
+                assert created[0].stop_event.is_set() and created[0].joined is True
+                with pytest.raises(OSError):
+                    os.fstat(created[0].link_fd)
+            finally:
+                await srv3.stop()
+        finally:
+            blocker.close()
+
+        # (4) amain() wraps srv.start() inside try/finally so stop() runs as a second cleanup layer if start() fails
+        import argparse
+
+        stopped = []
+
+        class FailingSimServer:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def start(self):
+                raise RuntimeError("start boom")
+
+            async def stop(self):
+                stopped.append(True)
+
+        monkeypatch.setattr(SS, "SimServer", FailingSimServer)
+        with pytest.raises(RuntimeError, match="start boom"):
+            await SS.amain(argparse.Namespace(host="127.0.0.1", port=0, fps=0.0, obstacle=None))
+        assert stopped == [True]
+
+    asyncio.run(body())
+
+
+def test_dog1_sim_fall_check_uses_3d_body_tilt_rad(monkeypatch):
+    """Council R18 (OPUS-R17-1): dog1_sim.py's 45 deg fall check must use the shared compiled
+    C++ body_tilt_rad (acos(cos(roll)*cos(pitch))), so a 33 deg / 33 deg diagonal lean
+    (45.3 deg 3D tilt > TILT_FAULT_DEG) is flagged as fallen while 32 deg / 32 deg (44.0 deg) is not."""
+    import math
+
+    import mujoco
+
+    from cad import parameters as P
+    from sim import dog1_sim as S
+
+    # Unit check on the shared predicate
+    assert S.torso_fell(math.radians(33.0), math.radians(33.0), 0.30) is True
+    assert S.torso_fell(math.radians(32.0), math.radians(32.0), 0.30) is False
+    assert S.torso_fell(math.radians(45.5), 0.0, 0.30) is True
+    assert S.torso_fell(0.0, 0.0, 0.14) is True
+    assert S.torso_fell(float("nan"), 0.0, 0.30) is True
+
+    # End-to-end dog1_sim.run() check driving a 33/33 deg (fallen) and 32/32 deg (not fallen) quaternion
+    def quat_rp(roll_deg: float, pitch_deg: float):
+        cr, sr = math.cos(math.radians(roll_deg) / 2), math.sin(math.radians(roll_deg) / 2)
+        cp, sp = math.cos(math.radians(pitch_deg) / 2), math.sin(math.radians(pitch_deg) / 2)
+        return (cp * cr, cp * sr, sp * cr, -sp * sr)
+
+    monkeypatch.setattr(S, "SETTLE_S", 0.0)
+
+    for roll_deg, pitch_deg, expect_fell in ((33.0, 33.0, True), (32.0, 32.0, False)):
+        q_lean = quat_rp(roll_deg, pitch_deg)
+
+        def fake_step(self, *args, **kwargs):
+            self.data.qpos[0:3] = (0.0, 0.0, 0.30)
+            self.data.qpos[3:7] = q_lean
+            mujoco.mj_forward(self.model, self.data)
+            self.t_ms += self.dt_ms
+            return True
+
+        monkeypatch.setattr(S.Controller, "step", fake_step)
+        r = S.run(steps=1, headless=True)
+        assert r["max_tilt_deg"] == pytest.approx(roll_deg, abs=0.5)
+        if expect_fell:
+            assert r["max_tilt3d_deg"] > P.TILT_FAULT_DEG
+            assert r["fell"] is not None and "tipped" in r["fell"]
+            assert S.evaluate(r)["did not fall"] is False
+        else:
+            assert r["max_tilt3d_deg"] < P.TILT_FAULT_DEG
+            assert r["fell"] is None
+            assert S.evaluate(r)["did not fall"] is True
+
+
+def test_sim_server_stop_does_not_hang_with_stalled_video_client():
+    """Council R18 (NEON-R17-1): SimServer.stop() must complete cleanly within CLOSE_TIMEOUT_S
+    even when a /video client stops reading mid-stream under live CameraRenderer 720p frames."""
+    import asyncio
+    import base64
+    import socket
+    import time
+
+    from sim.sim_server import SimServer
+
+    async def body():
+        loop = asyncio.get_running_loop()
+        srv = SimServer(host="127.0.0.1", port=0, fps=30.0)
+        port = await srv.start()
+        cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        cli.setblocking(False)
+        try:
+            await loop.sock_connect(cli, ("127.0.0.1", port))
+            key = base64.b64encode(b"0123456789abcdef").decode()
+            req = (
+                f"GET /video HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Upgrade: websocket\r\n"
+                f"Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+            await loop.sock_sendall(cli, req)
+            hdr = b""
+            while b"\r\n\r\n" not in hdr:
+                hdr += await asyncio.wait_for(loop.sock_recv(cli, 4096), 2.0)
+            assert b"101 " in hdr
+            for _ in range(50):
+                if srv.server.all_connections:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(srv.server.all_connections) == 1
+            ws = next(iter(srv.server.all_connections))
+            # Wait until live 30 fps CameraRenderer fills SO_SNDBUF and buffers a frame in ws.transport,
+            # then let >= 5 more frames publish while stalled so unguarded writes would trip > 32 KiB pause_writing().
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and ws.transport.get_write_buffer_size() == 0:
+                await asyncio.sleep(0.02)
+            assert ws.transport.get_write_buffer_size() > 0, "live /video stream never backed up"
+            stalled_at = srv.robot.stats["frames"]
+            more_deadline = time.monotonic() + 2.0
+            while time.monotonic() < more_deadline and srv.robot.stats["frames"] < stalled_at + 5:
+                await asyncio.sleep(0.02)
+            assert srv.robot.stats["frames"] >= stalled_at + 5
+            assert ws.paused is False, "stalled /video client tripped pause_writing()"
+            # Now stop SimServer while client is still open and not reading: must finish in ~CLOSE_TIMEOUT_S (2 s).
+            await asyncio.wait_for(srv.stop(), 6.0)
+            assert srv.server is None and srv.robot is None and srv.bridge is None
+        finally:
+            cli.close()
+            if srv.server is not None or srv.robot is not None:
+                # Abort any stalled server-side transport so teardown never hangs on test failure
+                if srv.server is not None:
+                    for c in list(srv.server.all_connections):
+                        if getattr(c, "transport", None) is not None:
+                            c.transport.abort()
+                await asyncio.wait_for(srv.stop(), 6.0)
+
+    asyncio.run(body())
+
+
+def test_sim_server_hello_video_flag_and_zero_fps_closes_video_with_1011():
+    """Council R23 (NEON-R22-3 / CARBON-R22-3): SimServer must include 'video': self.fps > 0 in hello
+    (matching firmware/pi/dog1_pi/protocol.py) and close /video with 1011 'camera unavailable' when fps <= 0."""
+    import asyncio
+    import json
+
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    from sim.sim_server import SimServer
+
+    async def body():
+        # (1) fps=0.0 -> hello["video"] is False and /video closes cleanly with 1011 camera unavailable
+        srv0 = SimServer(host="127.0.0.1", port=0, fps=0.0)
+        port0 = await srv0.start()
+        try:
+            async with connect(f"ws://127.0.0.1:{port0}/control") as ctrl:
+                hello0 = json.loads(await asyncio.wait_for(ctrl.recv(), 2.0))
+                assert hello0["type"] == "hello" and hello0["source"] == "sim", hello0
+                assert hello0.get("video") is False, f"expected video=False in fps=0 hello: {hello0}"
+            async with connect(f"ws://127.0.0.1:{port0}/video") as vid:
+                with pytest.raises(ConnectionClosed) as exc_info:
+                    await asyncio.wait_for(vid.recv(), 2.0)
+                assert exc_info.value.rcvd is not None
+                assert exc_info.value.rcvd.code == 1011, exc_info.value.rcvd
+                assert "camera unavailable" in exc_info.value.rcvd.reason.lower(), exc_info.value.rcvd
+        finally:
+            await asyncio.wait_for(srv0.stop(), 6.0)
+
+        # (2) fps>0 -> hello["video"] is True and /video streams a JPEG frame
+        srv5 = SimServer(host="127.0.0.1", port=0, fps=5.0)
+        port5 = await srv5.start()
+        try:
+            async with connect(f"ws://127.0.0.1:{port5}/control") as ctrl:
+                hello5 = json.loads(await asyncio.wait_for(ctrl.recv(), 2.0))
+                assert hello5["type"] == "hello" and hello5["source"] == "sim", hello5
+                assert hello5.get("video") is True, f"expected video=True in fps=5 hello: {hello5}"
+            async with connect(f"ws://127.0.0.1:{port5}/video") as vid:
+                frame = await asyncio.wait_for(vid.recv(), 5.0)
+                assert isinstance(frame, (bytes, bytearray)) and frame[:2] == b"\xff\xd8", len(frame)
+        finally:
+            await asyncio.wait_for(srv5.stop(), 6.0)
+
+    asyncio.run(body())
+
+
+def test_r26_sim_server_validates_fps_and_obstacle_inputs():
+    """Council R26 (NEON-R25-3 / CARBON-R25-3): sim_server.py must reject non-finite, negative,
+    boolean, or subnormal-reciprocal --fps and non-finite/boolean --obstacle across CLI parse(),
+    SimServer.__init__(), SimRobot.__init__(), and model_xml() before advertising hello.video=True."""
+    import socket
+
+    from sim import sim_server as SS
+
+    # (1) CLI parse() rejects bad --fps and --obstacle with SystemExit(2)
+    for bad_argv in (
+        ["--fps", "-1"],
+        ["--fps", "-0.01"],
+        ["--fps", "nan"],
+        ["--fps", "inf"],
+        ["--fps", "-inf"],
+        ["--fps", "1e-320"],
+        ["--fps", "1e-310"],
+        ["--obstacle", "nan"],
+        ["--obstacle", "inf"],
+        ["--obstacle", "-inf"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            SS.parse(bad_argv)
+        assert exc_info.value.code == 2, (bad_argv, exc_info.value.code)
+
+    ok_zero = SS.parse(["--fps", "0", "--obstacle", "1500"])
+    assert ok_zero.fps == 0.0 and ok_zero.obstacle == 1500.0
+    ok_none = SS.parse(["--fps", "15"])
+    assert ok_none.fps == 15.0 and ok_none.obstacle is None
+
+    # (2) SimServer and SimRobot reject invalid fps and obstacle_mm with ValueError
+    a, b = socket.socketpair()
+    try:
+        for bad_fps in (-5.0, -0.001, float("nan"), float("inf"), float("-inf"), True, False, 1e-320, 1e-310, 10**400):
+            with pytest.raises(ValueError):
+                SS.SimServer(fps=bad_fps)
+            with pytest.raises(ValueError):
+                SS.SimRobot(b, lambda _: None, fps=bad_fps)
+
+        for bad_obs in (float("nan"), float("inf"), float("-inf"), True, False, 10**400):
+            with pytest.raises(ValueError):
+                SS.model_xml(bad_obs)
+            with pytest.raises(ValueError):
+                SS.SimServer(fps=0.0, obstacle_mm=bad_obs)
+            with pytest.raises(ValueError):
+                SS.SimRobot(b, lambda _: None, fps=0.0, obstacle_mm=bad_obs)
+
+        # Valid boundaries succeed cleanly
+        assert "<geom name=\"obstacle\"" in SS.model_xml(1500.0)
+        assert "<geom name=\"obstacle\"" not in SS.model_xml(None)
+        bot0 = SS.SimRobot(b, lambda _: None, fps=0.0)
+        assert bot0.frame_period is None
+        bot10 = SS.SimRobot(b, lambda _: None, fps=10.0)
+        assert bot10.frame_period == pytest.approx(0.1)
+    finally:
+        a.close()
+        b.close()

@@ -3,6 +3,11 @@
 # 64-bit). Run from the firmware/pi folder as a user with sudo. Reboot afterwards
 # so the UART3 overlay loads. See docs/wiring.md and decisions D2, D25.
 set -euo pipefail
+if [ "$(id -u)" -eq 0 ]; then
+  echo "Run setup_pi.sh as the login user, not with sudo: it calls sudo itself and installs User=\${USER} (D41)." >&2
+  exit 1
+fi
+: "${USER:?run setup_pi.sh as the login user}"
 cd "$(dirname "$0")"
 
 CFG=/boot/firmware/config.txt
@@ -24,7 +29,8 @@ sudo cp -r dog1_pi /opt/dog1/
 
 # The app must send this token (decisions D41); without it anyone on the network can drive the robot.
 if ! sudo test -s /opt/dog1/token; then
-  head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' | sudo tee /opt/dog1/token >/dev/null
+  (umask 077 && sudo install -m 600 -o "${USER}" /dev/null /opt/dog1/token && \
+    head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' | sudo tee /opt/dog1/token >/dev/null)
 fi
 sudo chown "${USER}" /opt/dog1/token
 sudo chmod 600 /opt/dog1/token
@@ -33,4 +39,5 @@ sed "s/@USER@/${USER}/" dog1-pi.service | sudo tee /etc/systemd/system/dog1-pi.s
 sudo systemctl daemon-reload
 sudo systemctl enable dog1-pi
 echo "Installed. Reboot, then check: systemctl status dog1-pi"
-echo "Open the app with ?robot=ws://$(hostname).local:8765&token=$(cat /opt/dog1/token)"
+echo "Token stored in /opt/dog1/token (mode 600). Read it locally when opening the app:"
+echo "  ?robot=ws://$(hostname).local:8765&token=<contents of /opt/dog1/token>"

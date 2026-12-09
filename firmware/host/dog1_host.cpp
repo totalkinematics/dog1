@@ -78,6 +78,10 @@ int dog1_dj_idle_clearable(void* d, unsigned int now_ms) {
 }
 int dog1_dj_lost(void* d) { return static_cast<dog1::DriverJoint*>(d)->turnLost() ? 1 : 0; }
 int dog1_dj_kept(void* d) { return static_cast<dog1::DriverJoint*>(d)->kept() ? 1 : 0; }
+int dog1_dj_seen(void* d) { return static_cast<dog1::DriverJoint*>(d)->seen() ? 1 : 0; }
+int dog1_dj_fresh(void* d, unsigned int now_ms) {
+  return static_cast<dog1::DriverJoint*>(d)->fresh(now_ms) ? 1 : 0;
+}
 
 float dog1_follow_error(float target, float measured, float rate) {
   return dog1::countedFollowError(target, measured, rate);
@@ -88,7 +92,8 @@ int dog1_arm_pose_allowed(int leg, const float* q) {
 }
 
 // targets and requests: 12 floats, leg-major; have: 4 ints.
-int dog1_step_targets(float* targets, const float* requests, const int* have, float max_step, unsigned int* rejected) {
+int dog1_step_targets(float* targets, const float* requests, const int* have, float dt_s, int settling,
+                      unsigned int* rejected) {
   dog1::LegJoints t[dog1::kLegCount];
   dog1::LegJoints r[dog1::kLegCount];
   bool h[dog1::kLegCount];
@@ -98,7 +103,7 @@ int dog1_step_targets(float* targets, const float* requests, const int* have, fl
     h[l] = have[l] != 0;
   }
   uint32_t n = *rejected;
-  const bool reached = dog1::stepTargets(t, r, h, max_step, n);
+  const bool reached = dog1::stepTargets(t, r, h, dt_s, settling != 0, n);
   *rejected = n;
   for (int l = 0; l < static_cast<int>(dog1::kLegCount); ++l) put(t[l], targets + 3 * l);
   return reached ? 1 : 0;
@@ -146,6 +151,10 @@ int dog1_obstacle_blocked(void* o, unsigned int now_ms) {
   return static_cast<dog1::ObstacleStop*>(o)->blocked(now_ms) ? 1 : 0;
 }
 
+float dog1_body_tilt_rad(int imu_fresh, float roll, float pitch_up) {
+  return dog1::bodyTiltRad(imu_fresh != 0, roll, pitch_up);
+}
+
 float dog1_joint_torque_from_iq(float iq_a) { return dog1::jointTorqueFromIq(iq_a); }
 void* dog1_contact_new() { return new (std::nothrow) dog1::FootContact(); }
 void dog1_contact_free(void* c) { delete static_cast<dog1::FootContact*>(c); }
@@ -157,8 +166,8 @@ void* dog1_sup_new(unsigned int command_timeout_ms, unsigned int feedback_timeou
   return new (std::nothrow) dog1::Supervisor(command_timeout_ms, feedback_timeout_ms);
 }
 void dog1_sup_free(void* s) { delete static_cast<dog1::Supervisor*>(s); }
-void dog1_sup_command(void* s, unsigned int now_ms, int enable) {
-  static_cast<dog1::Supervisor*>(s)->onCommand(now_ms, enable != 0);
+void dog1_sup_command(void* s, unsigned int now_ms, int enable, int resume) {
+  static_cast<dog1::Supervisor*>(s)->onCommand(now_ms, enable != 0, resume != 0);
 }
 void dog1_sup_heartbeat(void* s, int node, unsigned int now_ms, unsigned int axis_error, int axis_state) {
   if (node < 0 || node > 255 || axis_state < 0 || axis_state > 255) return;
@@ -198,6 +207,7 @@ int dog1_sup_follow_peak_node(void* s) { return static_cast<dog1::Supervisor*>(s
 int dog1_sup_closed_loop_confirmed(void* s) {
   return static_cast<dog1::Supervisor*>(s)->closedLoopConfirmed() ? 1 : 0;
 }
+int dog1_sup_arm_pending(void* s) { return static_cast<dog1::Supervisor*>(s)->armPending() ? 1 : 0; }
 
 void* dog1_tx_new(unsigned int capacity, unsigned int reserve, float drain_per_ms, unsigned int target_us,
                   unsigned int encoder_us, unsigned int iq_us, unsigned int vbus_us, int nodes) {
@@ -213,6 +223,7 @@ int dog1_tx_next(void* t, unsigned int now_us, int targets, unsigned short* out,
   return static_cast<dog1::TxPacer*>(t)->next(now_us, targets != 0, out, static_cast<uint16_t>(max));
 }
 void dog1_tx_targets_sent(void* t, unsigned int now_us) { static_cast<dog1::TxPacer*>(t)->targetsSent(now_us); }
+void dog1_tx_aborted(void* t, unsigned int now_us) { static_cast<dog1::TxPacer*>(t)->aborted(now_us); }
 float dog1_tx_queued(void* t, unsigned int now_us) { return static_cast<dog1::TxPacer*>(t)->queued(now_us); }
 int dog1_tx_room(void* t, unsigned int now_us) { return static_cast<dog1::TxPacer*>(t)->room(now_us); }
 

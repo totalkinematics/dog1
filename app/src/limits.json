@@ -19,9 +19,13 @@
   "spread_max_deg": 140.0,
   "direction_max_deg": 45.0,
   "toward_centre_max_deg": 20.0,
+  "arm_pose_scale": 0.9,
   "speed_max_mm_s": 600.0,
   "yaw_rate_max_rad_s": 1.0,
   "command_period_ms": 50,
   "command_timeout_ms": 300,
+  "telemetry_rate_hz": 50,
+  "telemetry_period_ms": 20,
+  "arm_confirm_ms": 500,
   "stream_port": 8765
 }

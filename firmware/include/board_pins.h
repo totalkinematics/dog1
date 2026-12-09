@@ -11,6 +11,8 @@ constexpr uint8_t kImuCs = 10;
 constexpr uint8_t kImuInt = 9;
 constexpr uint8_t kImuRst = 8;
 // VL53L1X on I2C0 at 400 kHz: SDA 18, SCL 19.
+constexpr uint8_t kI2cSda = 18;
+constexpr uint8_t kI2cScl = 19;
 // FSR402 dividers (10 kohm to ground) on A0-A3, in leg order FL, FR, BL, BR.
 constexpr uint8_t kFsr[4] = {14, 15, 16, 17};
 // CAN3: CRX3 30, CTX3 31 to the SN65HVD230. Serial1: RX1 0, TX1 1 to the Pi 4 UART3.

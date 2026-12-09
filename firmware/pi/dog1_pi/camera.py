@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import math
 import threading
 import time
 from typing import Callable
@@ -16,6 +17,22 @@ from typing import Callable
 from . import config
 
 Publish = Callable[[bytes], None]
+
+
+def _validate_stream(width: int, height: int, fps: float) -> tuple[int, int, float]:
+    if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
+        raise ValueError(f"width must be a positive integer, got {width!r}")
+    if isinstance(height, bool) or not isinstance(height, int) or height <= 0:
+        raise ValueError(f"height must be a positive integer, got {height!r}")
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)):
+        raise ValueError(f"fps must be a finite positive number, got {fps!r}")
+    try:
+        fps_f = float(fps)
+    except OverflowError as exc:
+        raise ValueError(f"fps must be a finite positive number, got {fps!r}") from exc
+    if not math.isfinite(fps_f) or fps_f <= 0.0 or not math.isfinite(1.0 / fps_f):
+        raise ValueError(f"fps must be a finite positive number with finite frame period, got {fps!r}")
+    return width, height, fps_f
 
 
 class LatestFrame:
@@ -66,14 +83,26 @@ class SyntheticSource:
 
     def __init__(self, publish: Publish, width: int = config.FRAME_WIDTH, height: int = config.FRAME_HEIGHT,
                  fps: float = config.FRAME_RATE, quality: int = config.SYNTHETIC_JPEG_QUALITY) -> None:
+        w, h, fps_f = _validate_stream(width, height, fps)
         self._publish = publish
-        self._size = (width, height)
-        self._period = 1.0 / fps
+        self._size = (w, h)
+        self._period = 1.0 / fps_f
         self._quality = quality
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._base = None
+
+    def _build_base(self):
+        from PIL import Image, ImageDraw  # noqa: F401 - fail synchronously if Pillow is unavailable
+
+        w, h = self._size
+        ramp = Image.linear_gradient("L").resize((w, h))
+        return Image.merge("RGB", (ramp, ramp.transpose(Image.Transpose.ROTATE_180), Image.new("L", (w, h), 90)))
 
     def start(self) -> None:
+        # Build the initial gradient synchronously so any Pillow/dimension failure raises in start()
+        # before amain() advertises video=True (CARBON-R23-3).
+        self._base = self._build_base()
         self._thread = threading.Thread(target=self._run, name="synthetic-camera", daemon=True)
         self._thread.start()
 
@@ -83,11 +112,10 @@ class SyntheticSource:
             self._thread.join(timeout=2.0)
 
     def _run(self) -> None:
-        from PIL import Image, ImageDraw
+        from PIL import ImageDraw
 
         w, h = self._size
-        ramp = Image.linear_gradient("L").resize((w, h))
-        base = Image.merge("RGB", (ramp, ramp.transpose(Image.Transpose.ROTATE_180), Image.new("L", (w, h), 90)))
+        base = self._base if self._base is not None else self._build_base()
         n = 0
         due = time.monotonic()
         while not self._stop.is_set():
@@ -103,7 +131,9 @@ class SyntheticSource:
             due += self._period
             delay = due - time.monotonic()
             if delay > 0:
-                self._stop.wait(delay)
+                while delay > 0 and not self._stop.is_set():
+                    self._stop.wait(min(delay, threading.TIMEOUT_MAX))
+                    delay = due - time.monotonic()
             else:
                 due = time.monotonic()
 
@@ -114,9 +144,10 @@ class PiCameraSource:
 
     def __init__(self, publish: Publish, width: int = config.FRAME_WIDTH, height: int = config.FRAME_HEIGHT,
                  fps: float = config.FRAME_RATE) -> None:
+        w, h, fps_f = _validate_stream(width, height, fps)
         self._publish = publish
-        self._size = (width, height)
-        self._fps = float(fps)
+        self._size = (w, h)
+        self._fps = fps_f
         self._cam = None
 
     def start(self) -> None:
@@ -131,24 +162,30 @@ class PiCameraSource:
                 publish(bytes(frame))
 
         cam = Picamera2()
-        cfg = cam.create_video_configuration(
-            main={"size": self._size, "format": "YUV420"},
-            sensor={"output_size": config.SENSOR_OUTPUT_SIZE},
-            buffer_count=config.CAMERA_BUFFERS,
-            controls={"FrameRate": self._fps},
-        )
-        cam.configure(cfg)
         try:
-            from libcamera import controls
+            cfg = cam.create_video_configuration(
+                main={"size": self._size, "format": "YUV420"},
+                sensor={"output_size": config.SENSOR_OUTPUT_SIZE},
+                buffer_count=config.CAMERA_BUFFERS,
+                controls={"FrameRate": self._fps},
+            )
+            cam.configure(cfg)
+            try:
+                from libcamera import controls
 
-            cam.set_controls({"AfMode": controls.AfModeEnum.Continuous})
-        except Exception:  # fixed-focus module or older libcamera: run without autofocus
-            pass
-        cam.start_recording(MJPEGEncoder(), _Out(), quality=Quality.MEDIUM)
+                cam.set_controls({"AfMode": controls.AfModeEnum.Continuous})
+            except Exception:  # fixed-focus module or older libcamera: run without autofocus
+                pass
+            cam.start_recording(MJPEGEncoder(), _Out(), quality=Quality.MEDIUM)
+        except Exception:
+            cam.close()
+            raise
         self._cam = cam
 
     def stop(self) -> None:
         if self._cam is not None:
-            self._cam.stop_recording()
-            self._cam.close()
-            self._cam = None
+            cam, self._cam = self._cam, None
+            try:
+                cam.stop_recording()
+            finally:
+                cam.close()

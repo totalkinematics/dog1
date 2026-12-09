@@ -21,9 +21,9 @@
     </section>
     <section class="controls">
       <div class="row">
-        <button id="arm" class="arm">Arm</button>
+        <button id="arm" class="arm" disabled>Arm</button>
         <button id="disarm">Disarm</button>
-        <button id="clear-fault">Clear fault</button>
+        <button id="clear-fault" disabled>Clear fault</button>
       </div>
       <div class="row">
         <label>Gait
@@ -38,8 +38,8 @@
       <div class="row muted" id="drive-readout"></div>
       <div id="telemetry" class="telemetry"></div>
       <div id="joints" class="joints"></div>
-      <p class="help">Keys: W/S forward and back, A/D sideways, Q/E turn, T trot, Space stand, Enter arm (nothing focused),
-        Esc disarm (always).
+      <p class="help">Keys: W/S forward and back, A/D sideways, Q/E turn, T trot, Space stand (unless a button is focused),
+        Enter arm (nothing focused), Esc disarm (always).
         Gamepad: left stick drives, right stick turns, A arm, B disarm, Y trot, X stand.</p>
     </section>
   </main>

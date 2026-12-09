@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
+import os
 from pathlib import Path
 
 from . import config
@@ -23,9 +25,21 @@ def parse(argv=None) -> argparse.Namespace:
     ap.add_argument("--port", type=int, default=config.STREAM_PORT)
     ap.add_argument("--width", type=int, default=config.FRAME_WIDTH)
     ap.add_argument("--height", type=int, default=config.FRAME_HEIGHT)
-    ap.add_argument("--fps", type=float, default=config.FRAME_RATE)
+    ap.add_argument("--fps", type=float, default=config.FRAME_RATE, help="camera frames per second (0: none)")
     ap.add_argument("--token-file", help="clients must send this file's token as ?token= (setup_pi.sh writes one)")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if isinstance(args.width, bool) or not isinstance(args.width, int) or args.width <= 0:
+        ap.error(f"--width must be a positive integer, got {args.width!r}")
+    if isinstance(args.height, bool) or not isinstance(args.height, int) or args.height <= 0:
+        ap.error(f"--height must be a positive integer, got {args.height!r}")
+    if (
+        isinstance(args.fps, bool)
+        or not math.isfinite(args.fps)
+        or args.fps < 0
+        or (args.fps > 0 and not math.isfinite(1.0 / args.fps))
+    ):
+        ap.error(f"--fps must be a finite number >= 0 with finite frame period, got {args.fps!r}")
+    return args
 
 
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
@@ -49,29 +63,53 @@ async def amain(args: argparse.Namespace) -> None:
     loop = asyncio.get_running_loop()
     frames = LatestFrame(loop)
     cls = PiCameraSource if args.source == "pi" else SyntheticSource
-    source = cls(frames.publish, args.width, args.height, args.fps)
+    source = None
     fd = None
     reopen = None
-    if args.serial != "none":
-        path = find_uart3() if args.serial == "auto" else args.serial
-        fd = open_serial(path, config.LINK_BAUD)
-        log.info("Teensy link on %s at %d baud", path, config.LINK_BAUD)
-
-        def reopen() -> int:  # after the link is lost (a USB lead out, a Teensy reset)
-            return open_serial(find_uart3() if args.serial == "auto" else args.serial, config.LINK_BAUD)
-
-    bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source}, token, reopen=reopen)
-    source.start()
-    server = await start_server(bridge, args.host, args.port)
-    log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
-             args.host, args.port, args.width, args.height, args.fps)
+    bridge = None
+    server = None
+    source_started = False
     try:
+        if args.serial != "none":
+            path = find_uart3() if args.serial == "auto" else args.serial
+            fd = open_serial(path, config.LINK_BAUD)
+            log.info("Teensy link on %s at %d baud", path, config.LINK_BAUD)
+
+            def reopen() -> int:  # after the link is lost (a USB lead out, a Teensy reset)
+                return open_serial(find_uart3() if args.serial == "auto" else args.serial, config.LINK_BAUD)
+
+        bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source, "video": False}, token, reopen=reopen)
+        server = await start_server(bridge, args.host, args.port)
+        if not isinstance(args.fps, bool) and args.fps == 0:
+            log.info("video disabled (--fps 0); serving ws://%s:%d/control only", args.host, args.port)
+        else:
+            try:
+                source = cls(frames.publish, args.width, args.height, args.fps)
+                source.start()
+                source_started = True
+                bridge.info["video"] = True
+            except Exception as exc:
+                # Degrade gracefully when the camera fails to start so /control, telemetry, and Disarm stay up (OPUS-R21-1).
+                log.warning("camera failed to start (%s); serving /control without video", exc)
+            if source_started:
+                log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
+                         args.host, args.port, args.width, args.height, args.fps)
+            else:
+                log.info("serving ws://%s:%d/control only (camera unavailable)", args.host, args.port)
         await asyncio.Future()
     finally:
-        server.close()
-        await server.wait_closed()
-        bridge.detach(loop)
-        source.stop()
+        if server is not None:
+            server.close()
+            await server.wait_closed()
+        if bridge is not None:
+            bridge.detach(loop)
+        elif fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if source_started and source is not None:
+            source.stop()
 
 
 def main(argv=None) -> None:

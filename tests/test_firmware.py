@@ -303,10 +303,10 @@ def test_arming_sends_the_captured_targets_before_closed_loop():
     """Neon review 2026-12-02 C27: a driver entering closed loop must already hold the captured pose as its
     input. Stock 0.5.1 resets input_pos to its own estimate on entry (axis.cpp:319-338); a build that does not
     would run on its last target from before Idle. So the targets go out first and their period restarts there.
-    Neon re-check 2026-12-02 dog1-code-1 F4: written in the same pass, the mailboxes send the lowest id first and
-    Set_Axis_State (0x07) outranks Set_Input_Pos (0x0C) on each node, so the closed-loop requests now wait
-    kClosedLoopAfterUs, past the 12 targets' time on the bus. dog1-code-1 F1 / dog1-code-3 F1: a later micros()
-    taken from the pass's earlier one wrapped to 4e9 and sent the targets twice; nothing compares the two now."""
+    R16/R17: can_hw transmits in strict FIFO order on single mailbox MB9 (with MB8 reserved TX_INACTIVE for
+    ERR005829), and closed-loop requests wait for kClosedLoopAfterUs plus gOutCount == 0, drained pacer, and
+    canhw::txIdle(). dog1-code-1 F1 / dog1-code-3 F1: a later micros() taken from the pass's earlier one
+    wrapped to 4e9 and sent the targets twice; nothing compares the two now."""
     main = (ROOT / "firmware/src/main.cpp").read_text()
     active = re.search(r"case Mode::Active:(.*?)break;", main.split("void onModeChange", 1)[1], re.S).group(1)
     entry = active.split("if (from == Mode::Idle)", 1)[1].split("}", 1)[0]
@@ -333,18 +333,22 @@ def _tx_constants():
 
 
 def test_a_mode_change_always_fits_beside_the_periodic_frames():
-    """Neon review 2026-12-02 M24 and its re-checks (dog1-code-3 F1, F2; dog1-code-6 F1, F2, F4). FlexCAN_T4 as begun
-    has 8 transmit mailboxes and can_hw.cpp a 32-frame queue: 40 frames in all, and a frame that does not fit is
-    dropped. Every periodic frame due at once queued 37, and two mode changes a millisecond apart (a fault cleared,
-    or leaving Fault beside an e-stop repeat) queued up to 48, so e-stop and Idle frames were lost. Now every frame
-    outside the pacer waits in an outbox and goes out only as the pacer's room() allows; the periodic frames and
-    the repeats wait for it to empty; entering Fault drops what waits, so nothing follows the e-stops; and the
-    closed-loop requests go only once every target has left the transmit path.
+    """Neon review 2026-12-02 M24 and its re-checks (dog1-code-3 F1, F2; dog1-code-6 F1, F2, F4; R16/R17).
+    can_hw uses single strict-FIFO TX mailbox MB9 (with MB8 reserved TX_INACTIVE for ERR005829) fed by a
+    63-slot software ring (64 frames total), and TxPacer models a conservative 40-frame budget (kTxHeld = 40).
+    Every frame outside the pacer waits in an outbox and goes out only as the pacer's room() allows; the
+    periodic frames and the repeats wait for it to empty; entering Fault calls canhw::abortTx(), clears the
+    outbox, and calls gPacer.aborted(now_us) so all 12 e-stops fit immediately and nothing stale follows them;
+    and the closed-loop requests go only once every target has left the transmit path.
 
-    Here main.cpp's loop is simulated against a 40-frame queue that drains no faster than the pacer assumes, with
-    the changes thrown in 50 us and 1 ms apart at every phase of the periodic cycle."""
+    Here main.cpp's loop is simulated against the pacer's 40-frame budget draining no faster than the pacer
+    assumes, with the changes thrown in 50 us and 1 ms apart at every phase of the periodic cycle."""
     main, held, reserve, drain = _tx_constants()
-    assert "TX_SIZE_32" in (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text() and held == 8 + 32
+    can_hw_src = (ROOT / "firmware/lib/can_hw/src/can_hw.cpp").read_text()
+    assert "TX_SIZE_2" in can_hw_src and "TX_SIZE_32" not in can_hw_src
+    assert "bus.write(" not in can_hw_src
+    tx_q = int(re.search(r"kTxQueueSize\s*=\s*(\d+)u;", can_hw_src).group(1))
+    assert (tx_q - 1) + 1 >= held and held == 40, (tx_q, held)
     # the bus drains more than the pacer assumes: 1 Mbit/s, 130-bit frames, replies and heartbeats take their share
     others = 12 * (P.ENCODER_FEEDBACK_RATE_HZ + P.IQ_POLL_RATE_HZ) * 130 + 12 * 1000 / P.DRIVER_HEARTBEAT_MS * 130
     assert drain <= (1e6 - others) / 130 / 1000
@@ -389,8 +393,11 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
             if e == "fault":
                 mode, pending = "fault", False
                 superseded += sum(k != "estop" for k in outbox)
+                queue = min(queue, 1.0)
                 outbox.clear()
+                tx.aborted(now)
                 push("estop")
+                assert not outbox, "aborted() must open room for all 12 e-stops immediately"
                 last_rep = now
             elif e == "leave" and mode == "fault":
                 mode, pending = "idle", False
@@ -439,6 +446,26 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
     tx.wrote(50_000, 10)
     assert tx.queued(49_000) == pytest.approx(10.0)
     assert tx.queued(51_000) == pytest.approx(10.0 - drain)
+
+    # NEON-R16-3: TxPacer::aborted() resets model to 1 on-wire frame so all 12 e-stops fit immediately
+    # even when the path was completely full; also verify first-call and backward-timestamp edge cases.
+    full = fw.TxPacer(held, reserve, drain, *periods, 12)
+    full.wrote(100_000, held)
+    assert full.room(100_000) == 0
+    full.aborted(100_000)
+    assert full.queued(100_000) == pytest.approx(1.0)
+    assert full.room(100_000) == held - 2 - 1 and full.room(100_000) >= 12
+    # Backward timestamp on aborted(): resets queued to 1.0 without wrap underflow and preserves model_us_
+    full.wrote(150_000, 35)
+    full.aborted(149_000)
+    assert full.queued(149_500) == pytest.approx(1.0)
+    assert full.queued(150_200) == pytest.approx(0.0)
+    # First-call edge case (started_ == false): aborted() initializes model_us_ and sets queued = 1.0
+    fresh = fw.TxPacer(held, reserve, drain, *periods, 12)
+    fresh.aborted(10_000)
+    assert fresh.queued(10_000) == pytest.approx(1.0)
+    assert fresh.queued(10_200) == pytest.approx(0.0)
+
     # the firmware sends its periodic frames only through the pacer, and counts every other frame in it
     loop = main.split("void loop()", 1)[1]
     assert "gPacer.next(micros()," in loop
@@ -446,7 +473,12 @@ def test_a_mode_change_always_fits_beside_the_periodic_frames():
         assert poll not in loop
     flush = re.search(r"void flushOutbox\(\) \{(.*?)\n\}", main, re.S).group(1)
     assert "gPacer.room(now_us)" in flush and "gPacer.wrote(now_us, 1);" in flush
-    assert "gOutCount = 0;" in main.split("case Mode::Fault:", 1)[1].split("break;", 1)[0]
+    fault_case = main.split("case Mode::Fault:", 1)[1].split("break;", 1)[0]
+    fault_order = [
+        fault_case.find(s)
+        for s in ("dog1::canhw::abortTx();", "gOutCount = 0;", "gPacer.aborted(now_us);", "estopAll();")
+    ]
+    assert -1 not in fault_order and fault_order == sorted(fault_order), fault_case
     assert "gOutCount == 0 && !gClosedLoopPending" in loop
     assert loop.count("gOutCount == 0 && nowMs - gLast") == 2  # the Idle and e-stop repeats wait for the outbox
     room = fw.TxPacer(held, reserve, drain, *periods, 12)
@@ -723,7 +755,7 @@ def test_held_back_readings_and_non_finite_inputs_count_as_nothing():
     dj.reading(float("nan"), 20 + int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
     assert not dj.kept()
     main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
-    assert "if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, now_ms);" in main
+    assert "if (gJoint[indexOf(node)].kept()) gSupervisor.onEncoder(node, rx_ms);" in main
     assert fw.joint_torque_from_iq(float("inf")) == 0.0 and fw.joint_torque_from_iq(float("-inf")) == 0.0
     g = fw.Gait()
     g.step(1e38, 300.0, 0.0, 0.0, True)
@@ -760,8 +792,8 @@ def test_driver_settings_name_every_mode_and_order_the_watchdog():
         "print('factory abs_spi_cs_gpio_pin:', odrv0.axis0.encoder.config.abs_spi_cs_gpio_pin)"
     assert "odrv0.reboot()" in xc.render(5, stage="watchdog")
     for ln in xc.render(5, stage="check").splitlines()[1:]:
-        if "odrv0.axis1." in ln:
-            assert ln.startswith("not hasattr(odrv0, 'axis1') or "), ln
+        if "odrv0.axis1." in ln and ln.lstrip().startswith("("):
+            assert "not hasattr(odrv0, 'axis1') or " in ln, ln
 
 
 def test_driver_settings_read_back_catches_a_small_gain_error():
@@ -779,22 +811,45 @@ def test_driver_settings_read_back_catches_a_small_gain_error():
     def f32(v: float) -> float:
         return struct.unpack("<f", struct.pack("<f", v))[0]
 
+    enums = {
+        "PROTOCOL_SIMPLE": 1,
+        "MOTOR_TYPE_HIGH_CURRENT": 0,
+        "ENCODER_MODE_SPI_ABS_AMS": 257,
+        "CONTROL_MODE_POSITION_CONTROL": 3,
+        "INPUT_MODE_PASSTHROUGH": 1,
+    }
+
     def board(overrides=None):
         root = types.SimpleNamespace()
-        for name, value, _ in xc.settings(5) + xc.watchdog():
+        items = [
+            ("odrv0.can.config.baud_rate", P.CAN_BAUD),
+            *((n, v) for n, v, _ in xc.settings(5) + xc.watchdog()),
+            ("odrv0.axis0.motor.config.pre_calibrated", True),
+            ("odrv0.axis0.encoder.config.pre_calibrated", True),
+        ]
+        for name, value in items:
             value = (overrides or {}).get(name, value)
+            if isinstance(value, str) and value in enums:
+                value = enums[value]
+            elif isinstance(value, float):
+                value = f32(value)
             obj, parts = root, name.split(".")[1:]
             for p in parts[:-1]:
                 if not hasattr(obj, p):
                     setattr(obj, p, types.SimpleNamespace())
                 obj = getattr(obj, p)
-            setattr(obj, parts[-1], f32(value) if isinstance(value, float) else value)
+            setattr(obj, parts[-1], value)
         return root
 
-    floats = [ln for ln in xc.render(5, stage="check").splitlines()[1:] if ln.startswith("abs(")]
+    script = xc.render(5, stage="check")
+    floats = [ln for ln in script.splitlines() if "abs(" in ln]
 
     def ok(odrv0) -> bool:
-        return all(eval(ln, {"odrv0": odrv0}) for ln in floats)
+        try:
+            exec(compile(script, "<odrivetool>", "exec"), {"odrv0": odrv0, **enums})
+            return True
+        except AssertionError:
+            return False
 
     vg = "odrv0.axis0.controller.config.vel_gain"
     v = {n: val for n, val, _ in xc.settings(5)}[vg]
@@ -864,7 +919,7 @@ def test_receive_loops_are_capped_and_leaving_joint_mode_settles():
     link = main.split("void readLink", 1)[1].split("\n}\n", 1)[0]
     assert "n < kLinkBytesPerPass" in link
     tick = main.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
-    assert "gLastGait == lk::GaitMode::Joint && !joint_mode" in tick
+    assert "(gLastGait == lk::GaitMode::Joint) != joint_mode" in tick
     assert "gSettling = true;" in tick and "gGait.reset();" in tick
 
 
@@ -918,24 +973,38 @@ def test_first_reading_takes_the_turn_nearest_zero():
 
 def test_arming_settles_slowly_from_the_captured_pose():
     """Arming used to drive every leg from wherever it hung to the stance at 15 rad/s in the same tick
-    (D44). Now the targets start at the measured pose and move at ARM_SPEED_MAX_RAD_S until every leg
-    has reached its first request, and a leg folded far outside its limits cannot arm."""
+    (D44). Now stepTargets itself selects ARM_SPEED_MAX_RAD_S when settling=True and
+    JOINT_SPEED_MAX_RAD_S when settling=False (OPUS-R4-6), main.cpp passes gSettling into it,
+    and a leg folded far outside its limits cannot arm."""
+    dt = 0.001
     stance = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)])
     captured = stance + np.radians([[5.0, -40.0, 35.0]] * 4)
     assert all(fw.allowed(leg, captured[leg]) for leg in range(4))
-    step = P.ARM_SPEED_MAX_RAD_S * 0.001
+    arm_step = P.ARM_SPEED_MAX_RAD_S * dt
     t, ticks = captured.copy(), 0
     while True:
         prev = t
-        t, reached, rejected = fw.step_targets(t, stance, [True] * 4, step)
-        assert rejected == 0 and np.abs(t - prev).max() <= step + 1e-6
+        t, reached, rejected = fw.step_targets(t, stance, [True] * 4, dt, settling=True)
+        assert rejected == 0 and np.abs(t - prev).max() <= arm_step + 1e-6
         ticks += 1
         if reached:
             break
         assert ticks < 5000
     assert np.allclose(t, stance, atol=1e-5)
-    assert ticks >= np.abs(captured - stance).max() / step - 1   # about 0.7 s, not 47 ms at 15 rad/s
-    _, reached, rejected = fw.step_targets(captured, stance, [True, True, False, True], step)
+    assert ticks >= 690, f"40 deg settle took only {ticks} ms (expected >= 690 ms at 1 rad/s)"
+
+    # With settling=False, stepTargets must advance at the full JOINT_SPEED_MAX_RAD_S * dt rate.
+    fast_step = P.JOINT_SPEED_MAX_RAD_S * dt
+    t_fast, reached_fast, rejected_fast = fw.step_targets(captured, stance, [True] * 4, dt, settling=False)
+    assert not reached_fast and rejected_fast == 0
+    assert np.abs(t_fast - captured).max() == pytest.approx(fast_step, rel=1e-4)
+
+    # Pin main.cpp controlTick wiring so gSettling cannot be dropped in firmware.
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    tick_src = main_src.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
+    assert "dog1::stepTargets(gTarget, req, have, kDt, gSettling, gRejected)" in tick_src
+
+    _, reached, rejected = fw.step_targets(captured, stance, [True, True, False, True], dt, settling=True)
     assert not reached and rejected == 1
 
     edge = np.radians([0.0, 62.0, 30.0])        # just past joint A's +60: may arm
@@ -985,12 +1054,14 @@ def test_driver_settings():
     w = {name.split(".", 1)[1]: value for name, value, _ in xc.watchdog()}
     assert w["axis0.config.enable_watchdog"] is True and w["axis0.config.watchdog_timeout"] == P.DRIVER_WATCHDOG_S
     assert "odrv0.axis0.config.enable_watchdog = True" in xc.render(5, stage="watchdog")
-    check = xc.render(5, stage="check").splitlines()[1:]
-    assert "odrv0.axis0.config.enable_watchdog == True" in check
-    assert f"odrv0.can.config.baud_rate == {P.CAN_BAUD}" in check
-    assert "not hasattr(odrv0, 'axis1') or odrv0.axis1.config.can_node_id == 63" in check
-    assert "odrv0.axis0.encoder.config.pre_calibrated == True" in check
-    assert len(check) == len(s) + len(w) + 3 and not any(" = " in line for line in check)
+    check_script = xc.render(5, stage="check")
+    check_entries = [ln.strip() for ln in check_script.splitlines() if ln.startswith("    (")]
+    assert "('odrv0.axis0.config.enable_watchdog', odrv0.axis0.config.enable_watchdog == True)," in check_entries
+    assert f"('odrv0.can.config.baud_rate', odrv0.can.config.baud_rate == {P.CAN_BAUD})," in check_entries
+    assert "('odrv0.axis1.config.can_node_id', not hasattr(odrv0, 'axis1') or odrv0.axis1.config.can_node_id == 63)," in check_entries
+    assert "('odrv0.axis0.encoder.config.pre_calibrated', odrv0.axis0.encoder.config.pre_calibrated == True)," in check_entries
+    assert len(check_entries) == len(s) + len(w) + 3
+    assert not any("odrv0." in ln and " = " in ln for ln in check_script.splitlines())
     slew_turns = P.JOINT_SPEED_MAX_RAD_S * P.CAPSTAN_RATIO / (2 * math.pi)
     assert s["axis0.controller.config.vel_limit"] >= 1.25 * slew_turns
     assert s["axis0.controller.config.vel_limit"] * 1.2 < P.MOTOR_KV * P.DRIVER_UNDERVOLTAGE_V / 60
@@ -1017,12 +1088,19 @@ int main() {
   c.seq = 7; c.flags = 3; c.gait = GaitMode::Trot; c.vx_mm_s = -300; c.vy_mm_s = 120; c.wz_mrad_s = -450;
   for (int i = 0; i < 12; ++i) c.joint_mrad[i] = static_cast<int16_t>(i * 100 - 600);
   c.joint_mrad[3] = 0xC0; c.joint_mrad[4] = 0xDB;
+  Sync s{0xC0};
+  Sync s2{0xDB};
   Telemetry t{};
   t.seq = 200; t.mode = 2; t.fault = 1; t.fault_node = 11; t.gait = 1; t.status = 0x2B;
   t.roll_mrad = -123; t.pitch_mrad = 456; t.range_mm = 0xC0DB;
   for (int i = 0; i < 12; ++i) t.joint_mrad[i] = static_cast<int16_t>(-50 * i);
+  t.ack_flags = static_cast<uint8_t>(kAckCmdValid | kAckSyncValid);
+  t.cmd_ack = 0xC0;
+  t.sync_ack = 0xDB;
   uint8_t buf[128];
   hex(buf, encodeCommand(c, buf, sizeof buf));
+  hex(buf, encodeSync(s, buf, sizeof buf));
+  hex(buf, encodeSync(s2, buf, sizeof buf));
   hex(buf, encodeTelemetry(t, buf, sizeof buf));
   return 0;
 }
@@ -1030,7 +1108,7 @@ int main() {
 
 
 def test_link_codec_matches_cpp(tmp_path):
-    from dog1_pi.link import Command, GaitMode, SlipDecoder, Telemetry, crc16
+    from dog1_pi.link import ACK_CMD_VALID, ACK_SYNC_VALID, Command, GaitMode, SlipDecoder, Sync, Telemetry, crc16
 
     assert crc16(b"123456789") == 0x29B1
     src, exe = tmp_path / "x.cpp", tmp_path / "x"
@@ -1042,11 +1120,22 @@ def test_link_codec_matches_cpp(tmp_path):
     j = [i * 100 - 600 for i in range(12)]
     j[3], j[4] = 0xC0, 0xDB
     cmd = Command(7, 3, GaitMode.TROT, -300, 120, -450, tuple(j))
-    tel = Telemetry(200, 2, 1, 11, 1, 0x2B, -123, 456, 0xC0DB, tuple(-50 * i for i in range(12)))
+    syn1 = Sync(0xC0)
+    syn2 = Sync(0xDB)
+    tel = Telemetry(200, 2, 1, 11, 1, 0x2B, -123, 456, 0xC0DB, tuple(-50 * i for i in range(12)),
+                    ACK_CMD_VALID | ACK_SYNC_VALID, 0xC0, 0xDB)
     assert cmd.encode().hex() == out[0]
-    assert tel.encode().hex() == out[1]
-    pk = SlipDecoder().feed(bytes.fromhex(out[0]) + bytes.fromhex(out[1]))
-    assert Command.decode(pk[0]) == cmd and Telemetry.decode(pk[1]) == tel
+    assert syn1.encode().hex() == out[1]
+    assert syn2.encode().hex() == out[2]
+    assert tel.encode().hex() == out[3]
+    pk = SlipDecoder().feed(b"".join(bytes.fromhex(h) for h in out))
+    assert Command.decode(pk[0]) == cmd
+    assert Sync.decode(pk[1]) == syn1 and Sync.decode(pk[2]) == syn2
+    assert Telemetry.decode(pk[3]) == tel
+    assert Sync.decode(pk[0]) is None and Command.decode(pk[1]) is None
+    bad_sync = bytearray(pk[1])
+    bad_sync[-1] ^= 0x01
+    assert Sync.decode(bytes(bad_sync)) is None
 
 def _trot_joints(vx: float, secs: float = 4.0) -> np.ndarray:
     """The firmware gait's joint targets at 1 ms, after a second to get going: [t, leg, joint]."""
@@ -1133,7 +1222,7 @@ def test_tilt_and_following_error_fault_after_their_hold_time():
     s = armed()
     big = P.FOLLOW_ERROR_MAX_RAD + 0.05
     assert run(s, 5, 5 + int(P.FOLLOW_ERROR_MS) - 20, follow=big, node=7) == 1
-    assert run(s, 600, 700) == 1
+    assert run(s, 85, 700) == 1
     assert run(s, 700, 700 + int(P.FOLLOW_ERROR_MS) + 20, follow=big, node=7) == 3
     assert (s.fault(), s.fault_node()) == (5, 7)
 
@@ -1250,9 +1339,13 @@ def test_no_arming_or_walking_without_the_imu():
 
     main = (ROOT / "firmware/src/main.cpp").read_text()
     check = main.split("void checkMotion", 1)[1].split("\n}", 1)[0]
-    assert ": NAN" in check and ": 0.0f" not in check   # an unknown tilt is unknown, not level
-    # one NaN axis is unknown too, and the simulator names an unreadable joint's node (dog1-code-6 F5)
-    assert "imuFresh(now_ms) && gRoll == gRoll && gPitchUp == gPitchUp" in main
+    assert "dog1::bodyTiltRad(imuFresh(now_ms), gRoll, gPitchUp)" in check and ": 0.0f" not in check
+    # Execute the real compiled C++ helper directly: stale or non-finite axis -> NaN, 33/33 deg > 45 deg (OPUS-R16-3)
+    assert math.isnan(fw.body_tilt_rad(False, 0.0, 0.0))
+    assert math.isnan(fw.body_tilt_rad(True, nan, 0.0))
+    assert math.isnan(fw.body_tilt_rad(True, 0.0, float("inf")))
+    assert fw.body_tilt_rad(True, math.radians(33.0), math.radians(33.0)) > math.radians(P.TILT_FAULT_DEG)
+    assert fw.body_tilt_rad(True, math.radians(32.0), math.radians(32.0)) < math.radians(P.TILT_FAULT_DEG)
     assert "node = i + 1 if np.isnan(err[i]) or err[i] > 0 else 0" in (ROOT / "sim/sim_server.py").read_text()
 
 
@@ -1296,7 +1389,8 @@ def test_the_peak_counted_following_error_is_kept_for_commissioning():
     assert s.follow_peak() == 0.0                   # each arming starts a new peak
     main = (ROOT / "firmware/src/main.cpp").read_text()
     report = main.split("lastReport = nowMs;", 1)[1]
-    assert "follow peak" in report and "followPeak()" in report and "followPeakNode()" in report
+    usb_fmt = (ROOT / "firmware/src/usb_report.cpp").read_text()
+    assert "follow peak" in usb_fmt and "followPeak()" in report and "followPeakNode()" in report
 
 
 def test_gait_balance_and_obstacle_threshold_survive_bad_inputs():
@@ -1387,3 +1481,1336 @@ def test_battery_and_imu_status_reach_the_app():
     assert f"kStatusBatteryLow = 0x{STATUS_BATTERY_LOW:02X}" in src
     assert f"kStatusImuStale = 0x{STATUS_IMU_STALE:02X}" in src
     assert "return od::requestVbus(node);" in (ROOT / "firmware" / "src" / "main.cpp").read_text()  # node 1: the pacer
+
+
+def test_platformio_pins_exact_platform_and_library_versions():
+    """Council R4 (OPUS-R4-10): platformio.ini must pin exact @x.y.z versions for the Teensy
+    platform and every sensor library so fresh builds cannot silently drift."""
+    import configparser
+
+    cfg = configparser.ConfigParser()
+    cfg.read(ROOT / "firmware" / "platformio.ini")
+    env = cfg["env:teensy41"]
+    exact_pin = re.compile(r"^[^^~<>*]+@\d+\.\d+\.\d+$")
+    platform = env["platform"].strip()
+    assert exact_pin.match(platform), f"platform is not pinned to an exact x.y.z version: {platform!r}"
+    deps = [line.strip() for line in env["lib_deps"].splitlines() if line.strip()]
+    assert deps, "expected non-empty lib_deps"
+    for dep in deps:
+        assert exact_pin.match(dep), f"lib_deps entry is not pinned to an exact x.y.z version: {dep!r}"
+
+
+def test_usb_report_is_non_blocking_and_fits_in_one_slot(tmp_path):
+    """Council R4 (OPUS-R4-2): loop() must never block on USB CDC TX (which stalls up to 121 ms
+    past D38's 100 ms ODrive watchdog when the host stops reading). firmware/src/ must contain no
+    blocking Serial.print/println calls, every USB Serial write must be guarded by both !Serial
+    and availableForWrite() >= len, and the formatted report must fit in one 2048-byte USB slot."""
+    import os
+    import subprocess
+
+    for src_file in sorted((ROOT / "firmware" / "src").glob("*.cpp")):
+        text = src_file.read_text()
+        assert not re.search(r"\bSerial\.print(?:ln)?\s*\(", text), (
+            f"blocking USB Serial.print/println found in {src_file.name}"
+        )
+        assert not re.search(r"\bSerial\.write\s*\(", text), (
+            f"unguarded direct Serial.write found in {src_file.name}; use writeUsbReportNonBlocking"
+        )
+
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    report_block = main_src.split("lastReport = nowMs;", 1)[1]
+    assert "writeUsbReportNonBlocking(Serial," in report_block
+    assert re.search(r"\breport\.can_rx_dropped\s*=\s*dog1::canhw::rxDropped\(\)\s*;", report_block), report_block
+    assert re.search(r"\breport\.tof_errors\s*=\s*dog1::tofhw::errorCount\(\)\s*;", report_block), report_block
+    assert re.search(r"\breport\.tof_bus_clears\s*=\s*dog1::tofhw::busClearCount\(\)\s*;", report_block), report_block
+
+    usb_h = ROOT / "firmware" / "include" / "usb_report.h"
+    usb_cpp = ROOT / "firmware" / "src" / "usb_report.cpp"
+    assert usb_h.exists() and usb_cpp.exists(), "usb_report.{h,cpp} missing"
+    h_text = usb_h.read_text()
+    assert "if (!serial)" in h_text and "availableForWrite()" in h_text and "serial.write(" in h_text
+
+    harness = tmp_path / "test_usb_report.cpp"
+    harness.write_text(
+        r"""
+#include <cassert>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "usb_report.h"
+
+struct FakeSerial {
+  bool connected = true;
+  int avail = 2048;
+  int write_calls = 0;
+  std::vector<std::string> writes;
+
+  explicit operator bool() const { return connected; }
+  int availableForWrite() const { return avail; }
+  size_t write(const uint8_t* buf, size_t len) {
+    ++write_calls;
+    writes.emplace_back(reinterpret_cast<const char*>(buf), len);
+    return len;
+  }
+};
+
+// Model of Teensy 4 cores/teensy4/usb_serial.c (TX_NUM=4, TX_SIZE=2048) where
+// availableForWrite() sums non-busy slots excluding tx_head, and writing when tx_head is busy
+// would spin for TX_TIMEOUT_MSEC = 120 ms.
+struct Teensy4UsbStub {
+  static constexpr uint32_t kTxNum = 4;
+  static constexpr uint32_t kTxSize = 2048;
+  bool connected = true;
+  bool busy[kTxNum] = {false, false, false, false};
+  uint32_t tx_head = 0;
+  uint32_t stalled_calls = 0;
+  uint32_t written_calls = 0;
+
+  explicit operator bool() const { return connected; }
+
+  int availableForWrite() const {
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < kTxNum; ++i) {
+      if (i == tx_head) continue;
+      if (!busy[i]) sum += kTxSize;
+    }
+    return static_cast<int>(sum);
+  }
+
+  size_t write(const uint8_t* /*buf*/, size_t len) {
+    if (busy[tx_head]) {
+      ++stalled_calls;  // Would have blocked loop() for 121 ms!
+      return 0;
+    }
+    busy[tx_head] = true;
+    tx_head = (tx_head + 1u) % kTxNum;
+    ++written_calls;
+    return len;
+  }
+
+  void hostDrainAll() {
+    for (uint32_t i = 0; i < kTxNum; ++i) busy[i] = false;
+  }
+};
+
+int main() {
+  const dog1::UsbReport base{
+      true, "idle", 0u, 0u, 0u, true, true, 0u, 0u, 0.1234f, 5u, {100u, 200u, 300u, 400u}, 0u,
+  };
+  char buf[dog1::kUsbReportBufSize];
+  const size_t len = dog1::formatUsbReport(base, buf, sizeof(buf));
+  assert(len > 0 && len < dog1::kUsbReportBufSize && len <= dog1::kUsbTxSlotBytes);
+  const std::string line(buf, len);
+  assert(line.find("dog1 self-test ok") != std::string::npos);
+  assert(line.find(", mode idle") != std::string::npos);
+  assert(line.find(", CAN rx dropped 0") != std::string::npos);
+  assert(line.find(", tof errors 0, tof bus clears 0") != std::string::npos);
+  assert(line.find(", follow peak 0.123 rad node 5") != std::string::npos);
+  assert(line.find(", fsr 100 200 300 400") != std::string::npos);
+  assert(line.size() >= 2 && line[line.size() - 2] == '\r' && line[line.size() - 1] == '\n');
+
+  dog1::UsbReport with_tof = base;
+  with_tof.tof_errors = 7u;
+  with_tof.tof_bus_clears = 2u;
+  const size_t tlen = dog1::formatUsbReport(with_tof, buf, sizeof(buf));
+  assert(tlen > 0 && tlen < dog1::kUsbReportBufSize);
+  assert(std::string(buf, tlen).find(", tof errors 7, tof bus clears 2") != std::string::npos);
+
+  // Worst-case lengths (all max counters, extreme/non-finite floats) must stay well within 2048 B.
+  const float peaks[] = {0.0f, -0.0001f, 0.9999f, FLT_MAX, -FLT_MAX, NAN, INFINITY, -INFINITY};
+  for (float p : peaks) {
+    const dog1::UsbReport worst{
+        false, "holding", UINT32_MAX, UINT32_MAX, UINT32_MAX, false, false, UINT32_MAX, UINT32_MAX,
+        p, UINT8_MAX, {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX}, UINT32_MAX,
+    };
+    const size_t wlen = dog1::formatUsbReport(worst, buf, sizeof(buf));
+    assert(wlen > 0 && wlen < dog1::kUsbReportBufSize && wlen <= dog1::kUsbTxSlotBytes);
+    assert(buf[wlen - 2] == '\r' && buf[wlen - 1] == '\n');
+  }
+
+  // Case 1: !Serial (DTR low / host disconnected) -> skip cleanly, 0 writes.
+  FakeSerial s;
+  uint32_t dropped = 0;
+  s.connected = false;
+  s.avail = 4096;
+  assert(!dog1::writeUsbReportNonBlocking(s, base, dropped));
+  assert(s.write_calls == 0 && dropped == 1u);
+
+  // Case 2: connected, availableForWrite() == 0 -> skip cleanly, 0 writes.
+  s.connected = true;
+  s.avail = 0;
+  assert(!dog1::writeUsbReportNonBlocking(s, base, dropped));
+  assert(s.write_calls == 0 && dropped == 2u);
+
+  // Case 3: connected, availableForWrite() == len - 1 (one byte short) -> no partial write!
+  s.avail = static_cast<int>(len - 1u);
+  assert(!dog1::writeUsbReportNonBlocking(s, base, dropped));
+  assert(s.write_calls == 0 && dropped == 3u);
+
+  // Case 4: connected, availableForWrite() == len -> single complete write.
+  s.avail = static_cast<int>(len);
+  dog1::UsbReport with_drops = base;
+  with_drops.usb_reports_dropped = dropped;
+  assert(dog1::writeUsbReportNonBlocking(s, with_drops, dropped));
+  assert(s.write_calls == 1 && dropped == 3u);
+  assert(s.writes[0].find(", usb dropped 3\r\n") != std::string::npos);
+
+  // Case 5: Teensy 4 4-slot queue simulation when host stops reading at t = 5 s for 10 s.
+  Teensy4UsbStub t4;
+  uint32_t t4_dropped = 0;
+  for (int sec = 0; sec < 20; ++sec) {
+    if (sec < 5 || sec >= 15) t4.hostDrainAll();
+    dog1::UsbReport r = base;
+    r.usb_reports_dropped = t4_dropped;
+    dog1::writeUsbReportNonBlocking(t4, r, t4_dropped);
+  }
+  assert(t4.stalled_calls == 0u);  // Zero stalls over the entire 10 s host blackout!
+  assert(t4_dropped > 0u);         // Reports during blackout were cleanly dropped, not blocked.
+  assert(t4.written_calls >= 10u); // Normal reports before and after blackout were delivered.
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "test_usb_report"
+    cxx = os.environ.get("CXX", "c++")
+    subprocess.run(
+        [
+            cxx,
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Wdouble-promotion",
+            "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(usb_cpp),
+            str(harness),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
+    subprocess.run([str(exe)], check=True)
+
+
+def test_gen_params_emits_calibrated_tof_range_max_and_enforces_mode_ceiling(tmp_path):
+    """OPUS-R15-1: firmware/gen_params.py must emit P.TOF_RANGE_MAX_MM (not hardcode
+    P.TOF_MODE_RANGE_MAX_MM[tof_mode]), enforce 0 < TOF_RANGE_MAX_MM <= mode ceiling,
+    and --check must catch a mismatch between cad/parameters.py and dog1_params.h."""
+    import importlib.util
+    import types
+
+    spec = importlib.util.spec_from_file_location("dog1_gen_params_r16", ROOT / "firmware" / "gen_params.py")
+    gp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gp)
+
+    # Clone P attributes so we can vary TOF_RANGE_MAX_MM without mutating cad.parameters.
+    p_copy = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+    p_copy.TOF_RANGE_MAX_MM = 1100.0
+    rendered_1100 = gp.render(p_copy)
+    assert "constexpr float TOF_RANGE_MAX_MM = 1100.0f;" in rendered_1100, rendered_1100
+
+    # Verify --check catches mismatch when dog1_params.h has stale 1100.0f vs P's 1350.0f.
+    fake_proj = tmp_path / "firmware"
+    (fake_proj / "include").mkdir(parents=True)
+    (fake_proj / "include" / "dog1_params.h").write_text(rendered_1100)
+    assert gp.check(fake_proj) is False, "gen_params.check() failed to detect stale TOF_RANGE_MAX_MM"
+    gp.generate(fake_proj)
+    assert gp.check(fake_proj) is True
+
+    # Out-of-ceiling, non-positive, non-finite, or bool values must raise ValueError.
+    for bad in (1400.0, 0.0, -50.0, float("nan"), float("inf"), True):
+        p_bad = types.SimpleNamespace(**{k: getattr(P, k) for k in dir(P) if not k.startswith("__")})
+        p_bad.TOF_RANGE_MAX_MM = bad
+        with pytest.raises(ValueError):
+            gp.render(p_bad)
+
+
+def test_r16_firmware_main_setup_loop_ordering_and_3d_tilt(tmp_path):
+    """R16 firmware safety invariants in main.cpp:
+    (1) setup() omits blocking Serial.begin(...) and expands Serial1 RX/TX rings >= 256 B before begin().
+    (2) 1 kHz control tick calls pollImu(nowMs) BEFORE checkMotion(nowMs) and gSupervisor.update(nowMs).
+    (3) CAN RX loop syncs gMode immediately (via syncMode) so onTurnLost cannot leave gMode desynced.
+    (4) Mode::Fault calls canhw::abortTx() before estopAll(), and gClosedLoopPending gates on canhw::txIdle().
+    (5) True 3D tilt acosf(cosf(roll)*cosf(pitch)) catches diagonal 33/33 deg (> 45 deg) and +/-inf -> NAN."""
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+
+    setup = main.split("void setup()", 1)[1].split("void loop()", 1)[0]
+    setup_code = re.sub(r"//.*", "", setup)
+    assert "Serial.begin(" not in setup_code, "blocking Serial.begin() must be removed from setup()"
+    assert "Serial1.addMemoryForRead(" in setup and "Serial1.addMemoryForWrite(" in setup
+    assert setup.index("Serial1.addMemoryForRead(") < setup.index("Serial1.begin(")
+    assert setup.index("Serial1.addMemoryForWrite(") < setup.index("Serial1.begin(")
+    rx_match = re.search(r"gLinkRxBuf\[(\d+)\]", main)
+    tx_match = re.search(r"gLinkTxBuf\[(\d+)\]", main)
+    assert rx_match and int(rx_match.group(1)) >= 256, "Serial1 RX buffer must be >= 256 B"
+    assert tx_match and int(tx_match.group(1)) >= 256, "Serial1 TX buffer must be >= 256 B"
+
+    loop = main.split("void loop()", 1)[1]
+    can_rx_to_link = loop.split("handleFrame(f, nowMs);", 1)[1].split("readLink(nowMs);", 1)[0]
+    assert "syncMode(nowMs);" in can_rx_to_link, "gMode must sync immediately after handleFrame() (onTurnLost)"
+
+    ctrl = loop.split("if (nowUs - lastCtrl >= kCtrlPeriodUs)", 1)[1].split("if (nowMs - lastTof", 1)[0]
+    assert ctrl.index("pollImu(nowMs);") < ctrl.index("checkMotion(nowMs);") < ctrl.index("gSupervisor.update(nowMs);"), ctrl
+
+    fault_case = main.split("case Mode::Fault:", 1)[1].split("break;", 1)[0]
+    assert "dog1::canhw::abortTx();" in fault_case
+    assert fault_case.index("dog1::canhw::abortTx();") < fault_case.index("estopAll();")
+
+    cl_block = loop.split("if (gClosedLoopPending", 1)[1].split("setAllAxes(od::kClosedLoop);", 1)[0]
+    assert "dog1::canhw::txIdle()" in cl_block, "gClosedLoopPending must gate on canhw::txIdle()"
+
+    check_motion = main.split("void checkMotion(", 1)[1].split("void pollTof(", 1)[0]
+    assert "dog1::bodyTiltRad(imuFresh(now_ms), gRoll, gPitchUp)" in check_motion, check_motion
+    # Verify real compiled host-library body_tilt_rad AND sim_server.body_tilt_rad parity across grid (OPUS-R16-3).
+    import math
+    from sim.sim_server import body_tilt_rad as sim_body_tilt_rad
+
+    assert fw.body_tilt_rad(True, 0.0, 0.0) == pytest.approx(0.0, abs=1e-6)
+    assert fw.body_tilt_rad(True, math.radians(33.0), math.radians(33.0)) > math.radians(P.TILT_FAULT_DEG)
+    assert fw.body_tilt_rad(True, math.radians(32.0), math.radians(32.0)) < math.radians(P.TILT_FAULT_DEG)
+    for fresh, r, p in (
+        (False, 0.0, 0.0),
+        (True, float("nan"), 0.0),
+        (True, 0.0, float("nan")),
+        (True, float("inf"), 0.0),
+        (True, 0.0, float("-inf")),
+    ):
+        assert math.isnan(fw.body_tilt_rad(fresh, r, p)), (fresh, r, p)
+    for rd in (-60, -33, -32, -15, 0, 15, 32, 33, 60):
+        for pd in (-60, -33, -32, -15, 0, 15, 32, 33, 60):
+            rr, pr = math.radians(rd), math.radians(pd)
+            assert sim_body_tilt_rad(rr, pr) == pytest.approx(fw.body_tilt_rad(True, rr, pr), abs=1e-7), (rd, pd)
+
+    # Compile & run the REAL firmware dog1::bodyTiltRad() against Supervisor (33/33 deg -> Tilt, 32/32 -> ok, +/-inf -> ImuStale).
+    harness = tmp_path / "tilt_3d.cpp"
+    harness.write_text(
+        r"""#include <cmath>
+#include <cstdio>
+#include "dog1_params.h"
+#include "safety.h"
+#include "sensing.h"
+
+static void feedAllHealthy(dog1::Supervisor& sup, uint32_t t, uint8_t state) {
+  for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+    sup.onHeartbeat(n, t, 0u, state);
+    sup.onEncoder(n, t);
+  }
+}
+
+int main() {
+  constexpr float kDeg = 0.017453292519943295f;
+  const float diag = dog1::bodyTiltRad(true, 33.0f * kDeg, 33.0f * kDeg);
+  const float safe_diag = dog1::bodyTiltRad(true, 32.0f * kDeg, 32.0f * kDeg);
+  if (!(diag > dog1::param::TILT_FAULT_DEG * kDeg)) {
+    std::fprintf(stderr, "diag too low: %f\n", static_cast<double>(diag));
+    return 1;
+  }
+  if (!(safe_diag < dog1::param::TILT_FAULT_DEG * kDeg)) {
+    std::fprintf(stderr, "safe_diag too high: %f\n", static_cast<double>(safe_diag));
+    return 7;
+  }
+  if (!std::isnan(dog1::bodyTiltRad(true, INFINITY, 0.0f))) return 2;
+  if (!std::isnan(dog1::bodyTiltRad(true, 0.0f, -INFINITY))) return 3;
+  if (!std::isnan(dog1::bodyTiltRad(false, 0.0f, 0.0f))) return 4;
+
+  // Arm a Supervisor and verify diagonal 33/33 deg tilt trips FaultCode::Tilt within TILT_FAULT_MS.
+  dog1::Supervisor sup(dog1::param::COMMAND_TIMEOUT_MS, dog1::param::DRIVER_FEEDBACK_TIMEOUT_MS);
+  sup.setMotionLimits(dog1::param::TILT_FAULT_DEG * kDeg, dog1::param::TILT_FAULT_MS,
+                      dog1::param::FOLLOW_ERROR_MAX_RAD, dog1::param::FOLLOW_ERROR_MS,
+                      dog1::param::FOLLOW_ERROR_WINDOW_MS);
+  sup.setArmPose(true, 0);
+  uint32_t t = 100u;
+  feedAllHealthy(sup, t, 1u);
+  sup.onCommand(t, false, false);
+  sup.onMotion(t, 0.0f, 0.0f, 0);
+  sup.update(t);
+  t += 20u;
+  feedAllHealthy(sup, t, 1u);
+  sup.onCommand(t, true, false);
+  sup.onMotion(t, 0.0f, 0.0f, 0);
+  if (sup.update(t) != dog1::Mode::Active) return 5;
+  for (uint32_t dt = 20u; dt <= dog1::param::TILT_FAULT_MS + 40u; dt += 20u) {
+    t += 20u;
+    feedAllHealthy(sup, t, 8u);
+    sup.onCommand(t, true, false);
+    sup.onMotion(t, diag, 0.0f, 0);
+    sup.update(t);
+  }
+  if (sup.mode() != dog1::Mode::Fault || sup.fault() != dog1::FaultCode::Tilt) return 6;
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "tilt_3d"
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(ROOT / "firmware" / "src" / "safety.cpp"),
+            str(ROOT / "firmware" / "src" / "sensing.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    subprocess.run([str(exe)], check=True)
+
+
+def test_r16_m1_trot_planar_speed_cap_level_ground_grid_and_margin(tmp_path):
+    """R16 M1 (deep-w3-dog1-joints-safety-opus): Gait::step must cap the combined planar speed
+    norm hypot(vx, vy) <= GAIT_SPEED_MAX_MM_S (600 mm/s, scaled proportionally) instead of
+    clamping vx and vy independently. Diagonal (600, 600, 1) and the full 845-command level-ground
+    grid must pass with 0 IK failures, 0 limit rejections, and >= 0.80 deg worst facet margin."""
+    # Verify (600, 600, 1) through the host firmware_lib (sim path) produces 0 step_targets rejections.
+    for vx, vy, wz in ((600.0, 600.0, 1.0), (500.0, 600.0, 1.0), (-600.0, -600.0, -1.0), (1e6, -1e6, 1.0)):
+        g = fw.Gait()
+        targets = np.array([fw.ik(leg, fw.neutral(leg)) for leg in range(4)], dtype=float)
+        # Converge filtered speed to steady state, then sweep a full trot cycle at 1 ms ticks.
+        for _ in range(25):
+            g.step(0.5, vx, vy, wz, True)
+        rejected = 0
+        for _ in range(500):
+            feet = g.step(0.001, vx, vy, wz, True)
+            req = np.zeros((4, 3), dtype=float)
+            have = []
+            for leg in range(4):
+                q = fw.ik(leg, feet[leg])
+                assert q is not None and fw.allowed(leg, q), ((vx, vy, wz), leg, feet[leg])
+                req[leg] = q
+                have.append(True)
+            targets, _, rej = fw.step_targets(targets, req, have, 0.001, settling=False)
+            rejected += rej
+        assert rejected == 0, ((vx, vy, wz), rejected)
+
+    # Full 845-command level-ground sweep (vx, vy in -600..600 step 100; wz in {-1, -0.5, 0, 0.5, 1})
+    # at 1 ms ticks over a full steady-state cycle + overflow/proportionality checks in native C++.
+    harness = tmp_path / "m1_grid.cpp"
+    harness.write_text(
+        r"""#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include "dog1_params.h"
+#include "gait.h"
+#include "joints.h"
+#include "kinematics.h"
+
+static float minFacetMarginDeg(dog1::Leg leg, const dog1::LegJoints& q) {
+  constexpr float kDeg = 0.017453292519943295f;
+  const float ab = q.abad / kDeg;
+  const float qa = q.a / kDeg;
+  const float qb = q.b / kDeg;
+  const float spread = 2.0f * dog1::param::ZERO_HALF_DEG + qa - qb;
+  const float dir = 0.5f * (qa + qb);
+  float m = dog1::param::ABAD_RANGE_DEG - fabsf(ab);
+  m = fminf(m, dog1::param::JOINT_A_RANGE_DEG - fabsf(qa));
+  m = fminf(m, dog1::param::JOINT_B_RANGE_DEG - fabsf(qb));
+  m = fminf(m, spread - dog1::param::JOINT_SPREAD_MIN_DEG);
+  m = fminf(m, dog1::param::JOINT_SPREAD_MAX_DEG - spread);
+  m = fminf(m, dog1::param::LEG_DIRECTION_MAX_DEG - fabsf(dir));
+  if (dog1::legIsFront(leg)) {
+    m = fminf(m, dir + dog1::param::LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG);
+  } else {
+    m = fminf(m, dog1::param::LEG_DIRECTION_TOWARD_CENTRE_MAX_DEG - dir);
+  }
+  return m;
+}
+
+int main() {
+  const float wzs[] = {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f};
+  int cmds = 0;
+  int ik_fail = 0;
+  int limit_fail = 0;
+  float worst_margin = 1e9f;
+  for (int ivx = -600; ivx <= 600; ivx += 100) {
+    for (int ivy = -600; ivy <= 600; ivy += 100) {
+      for (float wz : wzs) {
+        ++cmds;
+        dog1::Gait g;
+        dog1::Vec3 feet[dog1::kLegCount];
+        const dog1::GaitCommand cmd{static_cast<float>(ivx), static_cast<float>(ivy), wz, true};
+        for (int w = 0; w < 25; ++w) g.step(0.5f, cmd, 0.0f, 0.0f, feet);
+        for (int t = 0; t < 500; ++t) {
+          g.step(0.001f, cmd, 0.0f, 0.0f, feet);
+          for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+            const dog1::Leg leg = static_cast<dog1::Leg>(l);
+            dog1::LegJoints q{};
+            if (!dog1::inverseKinematics(leg, feet[l], q)) {
+              ++ik_fail;
+              continue;
+            }
+            const float m = minFacetMarginDeg(leg, q);
+            if (m < worst_margin) worst_margin = m;
+            if (!dog1::jointPoseAllowed(leg, q)) ++limit_fail;
+          }
+        }
+      }
+    }
+  }
+  if (cmds != 845) {
+    std::fprintf(stderr, "expected 845 commands, ran %d\n", cmds);
+    return 1;
+  }
+  if (ik_fail != 0 || limit_fail != 0) {
+    std::fprintf(stderr, "ik_fail=%d limit_fail=%d worst_margin=%.4f deg\n",
+                 ik_fail, limit_fail, static_cast<double>(worst_margin));
+    return 2;
+  }
+  if (!(worst_margin >= 0.80f)) {
+    std::fprintf(stderr, "worst_margin %.4f deg < 0.80 deg\n", static_cast<double>(worst_margin));
+    return 3;
+  }
+
+  // Proportionality & huge-finite-input safety (FLT_MAX must scale onto vmax circle without NaN/inf).
+  dog1::Gait gHuge, gDiag;
+  dog1::Vec3 fHuge[dog1::kLegCount], fDiag[dog1::kLegCount];
+  for (int w = 0; w < 25; ++w) {
+    gHuge.step(0.5f, {FLT_MAX, -FLT_MAX, 0.0f, true}, 0.0f, 0.0f, fHuge);
+    gDiag.step(0.5f, {600.0f, -600.0f, 0.0f, true}, 0.0f, 0.0f, fDiag);
+  }
+  gHuge.step(0.001f, {FLT_MAX, -FLT_MAX, 0.0f, true}, 0.0f, 0.0f, fHuge);
+  gDiag.step(0.001f, {600.0f, -600.0f, 0.0f, true}, 0.0f, 0.0f, fDiag);
+  for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
+    if (!std::isfinite(fHuge[l].x) || !std::isfinite(fHuge[l].y) || !std::isfinite(fHuge[l].z)) return 4;
+    if (fabsf(fHuge[l].x - fDiag[l].x) > 1e-3f || fabsf(fHuge[l].y - fDiag[l].y) > 1e-3f) return 5;
+  }
+  std::printf("OK %d %.4f\n", cmds, static_cast<double>(worst_margin));
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "m1_grid"
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(ROOT / "firmware" / "src" / "gait.cpp"),
+            str(ROOT / "firmware" / "src" / "kinematics.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    assert res.stdout.startswith("OK 845 "), res.stdout
+
+
+def test_r16_m2_can_rx_arrival_timestamp_prevents_false_turn_lost_and_keeps_bus_cut(tmp_path):
+    """R16 M2 (deep-w3-dog1-joints-safety-opus): can_hw::onRx must stamp millis() arrival time into
+    odrive::Frame::rx_ms, clampRxMs must clamp future timestamps safely across uint32 wrap so rxMs
+    is never ahead of nowMs, and main.cpp::handleFrame must pass rxMs to D51 DriverJoint and
+    Supervisor so a >=200 ms loop() stall never triggers false TurnLost while a genuine bus cut or
+    driver restart still latches TurnLost."""
+    main = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    hf = main.split("void handleFrame(", 1)[1].split("void readLink(", 1)[0]
+    assert "dog1::canhw::clampRxMs(f.rx_ms, now_ms)" in hf, hf
+    assert "gSupervisor.onHeartbeat(node, rx_ms, err, state);" in hf, hf
+    assert "gJoint[indexOf(node)].onHeartbeat(err, rx_ms)" in hf, hf
+    assert "gJoint[indexOf(node)].onReading(pos, vel, rx_ms)" in hf, hf
+    assert "gSupervisor.onEncoder(node, rx_ms);" in hf, hf
+    assert "gVbusMs = rx_ms;" in hf, hf
+    assert "(now_ms - gVbusMs) >= kVbusStaleMs" in main, "Vbus telemetry bit must expire fail-safe when replies stop"
+
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "Arduino.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+uint32_t millis();
+"""
+    )
+    (inc / "imxrt_flexcan.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+#define CAN3 0x401D8000u
+#define IRQ_CAN3 154
+#define FLEXCAN_MCR_AEN     (0x00001000u)
+#define FLEXCAN_MCR_FRZ_ACK (0x01000000u)
+#define FLEXCAN_MCR_HALT    (0x10000000u)
+#define FLEXCAN_MCR_FRZ     (0x40000000u)
+#define FLEXCAN_CTRL2_MRP   (1UL << 18)
+#define FLEXCAN_IFLAG1_BUF7I (0x00000080u)
+#define FLEXCAN_MB_CODE_RX_EMPTY    (4u)
+#define FLEXCAN_MB_CODE_RX_FULL     (2u)
+#define FLEXCAN_MB_CODE_RX_OVERRUN  (6u)
+#define FLEXCAN_MB_CODE_TX_INACTIVE (8u)
+#define FLEXCAN_MB_CODE_TX_ABORT    (9u)
+#define FLEXCAN_MB_CODE_TX_ONCE     (0x0Cu)
+#define FLEXCAN_MB_CS_CODE(x)       (((uint32_t)(x) & 0x0Fu) << 24)
+#define FLEXCAN_MB_CS_CODE_MASK     (0x0F000000u)
+#define FLEXCAN_get_code(cs)        (((cs) & FLEXCAN_MB_CS_CODE_MASK) >> 24)
+namespace m2_spy {
+struct FakeMcr {
+  uint32_t val = 15u;
+  operator uint32_t() const { return val; }
+  FakeMcr& operator|=(uint32_t m) {
+    val |= m;
+    if ((val & (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) == (FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT)) val |= FLEXCAN_MCR_FRZ_ACK;
+    return *this;
+  }
+  FakeMcr& operator&=(uint32_t m) {
+    val &= m;
+    if ((val & FLEXCAN_MCR_HALT) == 0u) val &= ~FLEXCAN_MCR_FRZ_ACK;
+    return *this;
+  }
+};
+extern FakeMcr gMcr;
+extern uint32_t gCtrl2, gEsr1, gIflag1, gImask1, gTimer;
+extern uint32_t gRximr[16], gMbCs[16], gMbId[16], gMbW0[16], gMbW1[16];
+}
+extern "C" void (*volatile _VectorsRam[200])(void);
+#define NVIC_DISABLE_IRQ(irq) ((void)(irq))
+#define NVIC_ENABLE_IRQ(irq)  ((void)(irq))
+#define FLEXCANb_MCR(b)          (m2_spy::gMcr)
+#define FLEXCANb_CTRL2(b)        (m2_spy::gCtrl2)
+#define FLEXCANb_ESR1(b)         (m2_spy::gEsr1)
+#define FLEXCANb_IFLAG1(b)       (m2_spy::gIflag1)
+#define FLEXCANb_IMASK1(b)       (m2_spy::gImask1)
+#define FLEXCANb_TIMER(b)        (m2_spy::gTimer)
+#define FLEXCANb_RXIMR(b, n)     (m2_spy::gRximr[(n)])
+#define FLEXCANb_MBn_CS(b, n)    (m2_spy::gMbCs[(n)])
+#define FLEXCANb_MBn_ID(b, n)    (m2_spy::gMbId[(n)])
+#define FLEXCANb_MBn_WORD0(b, n) (m2_spy::gMbW0[(n)])
+#define FLEXCANb_MBn_WORD1(b, n) (m2_spy::gMbW1[(n)])
+#define FLEXCANb_MAXMB_SIZE(b)   ((static_cast<uint32_t>(m2_spy::gMcr) & 0x7Fu) + 1u)
+"""
+    )
+    (inc / "FlexCAN_T4.h").write_text(
+        r"""#pragma once
+#include <stdint.h>
+#include "imxrt_flexcan.h"
+enum FLEXCAN_RXQUEUE_TABLE { RX_SIZE_16 = 16, RX_SIZE_256 = 256 };
+enum FLEXCAN_TXQUEUE_TABLE { TX_SIZE_2 = 2 };
+enum FLEXCAN_MAILBOX { FIFO = 99 };
+struct CAN_message_t {
+  uint32_t id = 0;
+  struct { bool extended = false; bool remote = false; } flags;
+  uint8_t len = 8;
+  uint8_t buf[8] = {0};
+};
+typedef void (*_MB_ptr)(const CAN_message_t&);
+namespace m2_spy { extern _MB_ptr gRxHandler; }
+template<uint32_t _bus, FLEXCAN_RXQUEUE_TABLE _rx, FLEXCAN_TXQUEUE_TABLE _tx>
+class FlexCAN_T4 {
+ public:
+  void begin() {}
+  void setBaudRate(uint32_t) {}
+  void enableFIFO(bool = true) {}
+  void enableFIFOInterrupt(bool = true) {}
+  void onReceive(FLEXCAN_MAILBOX mb, _MB_ptr h) { if (mb == FIFO) m2_spy::gRxHandler = h; }
+  int write(const CAN_message_t&) { return 1; }
+};
+"""
+    )
+    harness = tmp_path / "m2_rx_ts.cpp"
+    harness.write_text(
+        r"""#include <cstdio>
+#include <cstring>
+#include "Arduino.h"
+#include "FlexCAN_T4.h"
+#include "can_hw.h"
+#include "dog1_params.h"
+#include "joints.h"
+#include "odrive_can.h"
+#include "safety.h"
+
+extern "C" void (*volatile _VectorsRam[200])(void) = {};
+
+namespace m2_spy {
+FakeMcr gMcr{};
+uint32_t gCtrl2 = 0, gEsr1 = 0, gIflag1 = 0, gImask1 = 0, gTimer = 0;
+uint32_t gRximr[16] = {}, gMbCs[16] = {}, gMbId[16] = {}, gMbW0[16] = {}, gMbW1[16] = {};
+_MB_ptr gRxHandler = nullptr;
+uint32_t gNowMs = 0;
+}
+
+uint32_t millis() { return m2_spy::gNowMs; }
+
+static void injectHeartbeat(uint8_t node, uint32_t err, uint8_t state, uint32_t at_ms) {
+  m2_spy::gNowMs = at_ms;
+  CAN_message_t m{};
+  m.id = dog1::odrive::arbitrationId(node, dog1::odrive::kHeartbeat);
+  m.len = 8;
+  std::memcpy(m.buf, &err, 4);
+  m.buf[4] = state;
+  m2_spy::gRxHandler(m);
+}
+
+static void injectEncoder(uint8_t node, float pos, float vel, uint32_t at_ms) {
+  m2_spy::gNowMs = at_ms;
+  CAN_message_t m{};
+  m.id = dog1::odrive::arbitrationId(node, dog1::odrive::kEncoderEstimates);
+  m.len = 8;
+  std::memcpy(m.buf, &pos, 4);
+  std::memcpy(m.buf + 4, &vel, 4);
+  m2_spy::gRxHandler(m);
+}
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", m); return 1; } } while (0)
+
+int main() {
+  dog1::canhw::begin(1000000u);
+  CHECK(m2_spy::gRxHandler != nullptr, "onRx not installed");
+
+  // (1) clampRxMs wrap-safe behavior across normal & uint32 wrap boundaries.
+  CHECK(dog1::canhw::clampRxMs(1000u, 1000u) == 1000u, "equal timestamp unchanged");
+  CHECK(dog1::canhw::clampRxMs(950u, 1000u) == 950u, "past timestamp preserved");
+  CHECK(dog1::canhw::clampRxMs(1002u, 1000u) == 1000u, "future timestamp clamped to nowMs");
+  CHECK(dog1::canhw::clampRxMs(0x00000001u, 0xFFFFFFFFu) == 0xFFFFFFFFu, "post-wrap future rxMs clamped to pre-wrap nowMs");
+  CHECK(dog1::canhw::clampRxMs(0xFFFFFF00u, 0x00000064u) == 0xFFFFFF00u, "pre-wrap past rxMs preserved after wrap");
+
+  // (2) 250 ms and 1200 ms loop() stalls (both normal and straddling uint32 wrap):
+  // heartbeats arrive on time inside onRx (first pre-watchdog err=0, then err=0x800) and are
+  // drained after the stall. Arrival-time stamping must prevent false TurnLost!
+  const uint32_t bases[] = {1000u, 0xFFFFFF60u};
+  for (uint32_t base : bases) {
+    dog1::DriverJoint dj;
+    dog1::DriverJoint djNaive;  // contrast: processing-time stamping fails with false TurnLost!
+    injectEncoder(1, 0.0f, 0.0f, base);
+    injectHeartbeat(1, 0u, 1u, base);
+    dog1::odrive::Frame f{};
+    while (dog1::canhw::read(f)) {
+      const uint32_t rx = dog1::canhw::clampRxMs(f.rx_ms, base);
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) {
+        CHECK(dj.onHeartbeat(err, rx), "init hb");
+        CHECK(djNaive.onHeartbeat(err, base), "init naive hb");
+      } else if (dog1::odrive::parseEncoder(f, pos, vel)) {
+        CHECK(dj.onReading(pos, vel, rx), "init enc");
+        CHECK(djNaive.onReading(pos, vel, base), "init naive enc");
+      }
+    }
+
+    // Stall loop() for 300 ms while driver keeps sending 10 Hz heartbeats:
+    // t+50 (before 100 ms watchdog -> err=0), t+150 (watchdog expired -> 0x800), t+250 (0x800).
+    injectHeartbeat(1, 0u, 1u, base + 50u);
+    injectHeartbeat(1, 0x800u, 1u, base + 150u);
+    injectHeartbeat(1, 0x800u, 1u, base + 250u);
+    // Also inject a frame arriving 1 ms AFTER loop() sampled nowMs (must clamp to nowMs).
+    const uint32_t drainNow = base + 300u;
+    injectEncoder(1, 0.0f, 0.0f, drainNow + 1u);
+
+    int drained = 0;
+    while (dog1::canhw::read(f)) {
+      ++drained;
+      const uint32_t rx = dog1::canhw::clampRxMs(f.rx_ms, drainNow);
+      CHECK(static_cast<int32_t>(rx - drainNow) <= 0, "clamped rxMs must never exceed drainNow");
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) {
+        CHECK(dj.onHeartbeat(err, rx), "arrival-stamped delayed drain must NOT trigger false TurnLost");
+        (void)djNaive.onHeartbeat(err, drainNow);
+      } else if (dog1::odrive::parseEncoder(f, pos, vel)) {
+        CHECK(dj.onReading(pos, vel, rx), "arrival-stamped encoder must stay valid");
+        (void)djNaive.onReading(pos, vel, drainNow);
+      }
+    }
+    CHECK(drained == 4, "expected 4 queued frames");
+    CHECK(!dj.turnLost(), "DriverJoint must not lose turn on 300 ms loop() stall");
+    CHECK(dj.fresh(drainNow), "clamped future encoder must be fresh at drainNow (no uint32 wrap underflow)");
+    CHECK(djNaive.turnLost(), "control check: processing-time stamping WOULD have falsely tripped TurnLost");
+
+    // Extend to a 1200 ms stall (> DRIVER_RESTART_GAP_MS) with continuous 10 Hz heartbeats: still 0 false TurnLost.
+    for (uint32_t off = 350u; off <= 1450u; off += 100u) {
+      injectHeartbeat(1, 0x800u, 1u, base + off);
+    }
+    const uint32_t drainLong = base + 1500u;
+    while (dog1::canhw::read(f)) {
+      const uint32_t rx = dog1::canhw::clampRxMs(f.rx_ms, drainLong);
+      uint32_t err = 0; uint8_t st = 0;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) {
+        CHECK(dj.onHeartbeat(err, rx), "1200 ms stall with 100 ms heartbeats must NOT trigger false TurnLost");
+      }
+    }
+    CHECK(!dj.turnLost(), "long loop stall must preserve turn");
+  }
+
+  // (3) Genuine bus cuts / driver restarts MUST still trigger TurnLost!
+  // (3a) 250 ms silence + heartbeat with err=0 (driver restarted without watchdog bit).
+  {
+    dog1::DriverJoint dj;
+    injectEncoder(1, 0.0f, 0.0f, 5000u);
+    injectHeartbeat(1, 0u, 1u, 5000u);
+    dog1::odrive::Frame f{};
+    while (dog1::canhw::read(f)) {
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) CHECK(dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 5000u)), "3a init hb");
+      if (dog1::odrive::parseEncoder(f, pos, vel)) CHECK(dj.onReading(pos, vel, dog1::canhw::clampRxMs(f.rx_ms, 5000u)), "3a init enc");
+    }
+    injectHeartbeat(1, 0u, 1u, 5250u);  // genuine 250 ms bus cut, no 0x800 watchdog bit
+    CHECK(dog1::canhw::read(f), "3a post-cut hb");
+    uint32_t err = 0; uint8_t st = 0;
+    CHECK(dog1::odrive::parseHeartbeat(f, err, st), "3a parse");
+    CHECK(!dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 5250u)), "250 ms silence without 0x800 must trip TurnLost");
+    CHECK(dj.turnLost(), "3a turnLost must be latched");
+  }
+  // (3b) 1200 ms silence + heartbeat WITH err=0x800 (driver rebooted and re-latched watchdog).
+  {
+    dog1::DriverJoint dj;
+    injectEncoder(1, 0.0f, 0.0f, 8000u);
+    injectHeartbeat(1, 0u, 1u, 8000u);
+    dog1::odrive::Frame f{};
+    while (dog1::canhw::read(f)) {
+      uint32_t err = 0; uint8_t st = 0; float pos = 0.0f, vel = 0.0f;
+      if (dog1::odrive::parseHeartbeat(f, err, st)) CHECK(dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 8000u)), "3b init hb");
+      if (dog1::odrive::parseEncoder(f, pos, vel)) CHECK(dj.onReading(pos, vel, dog1::canhw::clampRxMs(f.rx_ms, 8000u)), "3b init enc");
+    }
+    injectHeartbeat(1, 0x800u, 1u, 9200u);  // genuine 1200 ms gap >= DRIVER_RESTART_GAP_MS
+    CHECK(dog1::canhw::read(f), "3b post-cut hb");
+    uint32_t err = 0; uint8_t st = 0;
+    CHECK(dog1::odrive::parseHeartbeat(f, err, st), "3b parse");
+    CHECK(!dj.onHeartbeat(err, dog1::canhw::clampRxMs(f.rx_ms, 9200u)), "1200 ms silence even with 0x800 must trip TurnLost");
+    CHECK(dj.turnLost(), "3b turnLost must be latched");
+  }
+
+  // (4) Pre-clear queued heartbeat (rx_ms < clear_ms_) must NOT underflow awaiting_clear_ in Supervisor!
+  {
+    dog1::Supervisor sup(dog1::param::COMMAND_TIMEOUT_MS, dog1::param::DRIVER_FEEDBACK_TIMEOUT_MS);
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+      sup.onHeartbeat(n, 100u, 0u, 8u);
+      sup.onEncoder(n, 100u);
+    }
+    sup.onCommand(100u, false, false);
+    sup.update(100u);
+    sup.onCommand(110u, true, false);
+    CHECK(sup.update(110u) == dog1::Mode::Active, "4 arm");
+    sup.onHeartbeat(1, 120u, 1u, 1u);
+    CHECK(sup.update(120u) == dog1::Mode::Fault, "4 fault");
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+      sup.onHeartbeat(n, 150u, 0x4000u, 1u);
+      sup.onEncoder(n, 150u);
+    }
+    sup.onCommand(150u, false, false);
+    sup.requestClearFault(150u);
+    CHECK(sup.update(150u) == dog1::Mode::Idle, "4 clear -> Idle at clear_ms_=150");
+    // A heartbeat that arrived at rx_ms=149 (1 ms BEFORE clear_ms_=150) is drained at t=151:
+    // must NOT underflow (149 - 150) to clear awaiting_clear_ and latch stale 0x4000 as post-clear!
+    sup.onHeartbeat(1, 149u, 0x4000u, 1u);
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) sup.onEncoder(n, 151u);
+    sup.onCommand(151u, true, false);
+    CHECK(sup.update(151u) == dog1::Mode::Idle, "pre-clear rx_ms=149 must not fault arm with stale 0x4000");
+    // Once real post-clear error-free heartbeats arrive at t=170 (>= clear_ms_ + 15), arm succeeds.
+    for (uint8_t n = 1; n <= dog1::kNodeCount; ++n) {
+      sup.onHeartbeat(n, 170u, 0u, 1u);
+      sup.onEncoder(n, 170u);
+    }
+    CHECK(sup.update(170u) == dog1::Mode::Active, "post-clear clean heartbeats arm cleanly");
+  }
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    )
+    exe = tmp_path / "m2_rx_ts"
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            f"-I{inc}",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            f"-I{ROOT / 'firmware' / 'lib' / 'can_hw' / 'src'}",
+            str(ROOT / "firmware" / "lib" / "can_hw" / "src" / "can_hw.cpp"),
+            str(ROOT / "firmware" / "src" / "odrive_can.cpp"),
+            str(ROOT / "firmware" / "src" / "joints.cpp"),
+            str(ROOT / "firmware" / "src" / "kinematics.cpp"),
+            str(ROOT / "firmware" / "src" / "link.cpp"),
+            str(ROOT / "firmware" / "src" / "safety.cpp"),
+            str(harness),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    assert res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+def test_supervisor_command_silence_relatches_rising_edges_in_idle_and_holding():
+    """NEON-R24-2 / CARBON-R23-1: >= COMMAND_TIMEOUT_MS command silence in Idle or Holding
+    (or Fault) must re-latch enable_ and resume_ high (matching boot) so a single returning
+    enable=True (Idle) or enable=True, resume=True (Holding) packet after a UART/Wi-Fi outage
+    can never arm or resume without a fresh false -> true edge within COMMAND_TIMEOUT_MS."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, state=fw.AXIS_IDLE):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0, state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    # (1) Idle: silence >= COMMAND_TIMEOUT_MS WITH periodic 10 ms update() ticks (realistic Teensy loop)
+    s = fw.Supervisor(timeout, feedback)
+    healthy(s, 0, fw.AXIS_IDLE)
+    s.command(0, False, False)
+    assert s.update(0) == 0
+    for t in range(10, 2510, 10):
+        healthy(s, t, fw.AXIS_IDLE)
+        assert s.update(t) == 0
+    # Returning lone enable=True (and repeated enable=True) must NOT arm!
+    for dt in (0, 50, 100):
+        t = 2510 + dt
+        healthy(s, t, fw.AXIS_IDLE)
+        s.command(t, True, False)
+        assert s.update(t) == 0, f"NEON-R24-2: lone enable=True armed after Idle silence at t={t}"
+    # Fresh false -> true within COMMAND_TIMEOUT_MS arms cleanly.
+    healthy(s, 2650, fw.AXIS_IDLE)
+    s.command(2650, False, False)
+    assert s.update(2650) == 0
+    healthy(s, 2660, fw.AXIS_IDLE)
+    s.command(2660, True, False)
+    assert s.update(2660) == 1
+
+    # (2) Idle: exact COMMAND_TIMEOUT_MS boundary WITH ZERO intermediate update() calls
+    # (verifies onCommand() captures was_fresh BEFORE updating last_command_ms_).
+    s_no_upd = fw.Supervisor(timeout, feedback)
+    healthy(s_no_upd, 0, fw.AXIS_IDLE)
+    s_no_upd.command(0, False, False)
+    assert s_no_upd.update(0) == 0
+    healthy(s_no_upd, timeout, fw.AXIS_IDLE)
+    s_no_upd.command(timeout, True, False)
+    assert s_no_upd.update(timeout) == 0, "NEON-R24-2: onCommand() armed at exact COMMAND_TIMEOUT_MS without intermediate update()"
+    # Control check: COMMAND_TIMEOUT_MS - 1 IS still fresh and arms normally.
+    s_fresh = fw.Supervisor(timeout, feedback)
+    healthy(s_fresh, 0, fw.AXIS_IDLE)
+    s_fresh.command(0, False, False)
+    assert s_fresh.update(0) == 0
+    healthy(s_fresh, timeout - 1, fw.AXIS_IDLE)
+    s_fresh.command(timeout - 1, True, False)
+    assert s_fresh.update(timeout - 1) == 1
+
+    # (3) Holding: after arming -> Holding, silence >= COMMAND_TIMEOUT_MS (both immediately on entry
+    # and after observing {enable=True, resume=False} in Holding) must reject lone {enable=True, resume=True}
+    # until a fresh resume: false -> true edge arrives within COMMAND_TIMEOUT_MS.
+    def enter_holding(sup, t0=0):
+        healthy(sup, t0, fw.AXIS_IDLE)
+        sup.command(t0, False, False)
+        assert sup.update(t0) == 0
+        t = t0 + 10
+        healthy(sup, t, fw.AXIS_IDLE)
+        sup.command(t, True, False)
+        assert sup.update(t) == 1
+        for _ in range(timeout // 10 + 4):
+            t += 10
+            healthy(sup, t, fw.AXIS_CLOSED_LOOP)
+            mode = sup.update(t)
+        assert mode == 2
+        return t
+
+    # (3a) Holding silence WITH intermediate update() ticks after resume=False was previously seen.
+    sh = fw.Supervisor(timeout, feedback)
+    t = enter_holding(sh, 0)
+    t += 10
+    healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+    sh.command(t, True, False)  # sets resume_ = false in Holding
+    assert sh.update(t) == 2
+    for _ in range(timeout // 10 + 20):
+        t += 10
+        healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+        assert sh.update(t) == 2
+    for dt in (0, 50, 100):
+        healthy(sh, t + dt, fw.AXIS_CLOSED_LOOP)
+        sh.command(t + dt, True, True)
+        assert sh.update(t + dt) == 2, f"NEON-R24-2: lone resume=True left Holding after silence at dt={dt}"
+    # Fresh resume: false -> true within COMMAND_TIMEOUT_MS leaves Holding -> Active cleanly.
+    t += 150
+    healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+    sh.command(t, True, False)
+    assert sh.update(t) == 2
+    t += 10
+    healthy(sh, t, fw.AXIS_CLOSED_LOOP)
+    sh.command(t, True, True)
+    assert sh.update(t) == 1
+
+    # (3b) Holding silence WITHOUT intermediate update() ticks (exact COMMAND_TIMEOUT_MS boundary).
+    sh2 = fw.Supervisor(timeout, feedback)
+    t = enter_holding(sh2, 0)
+    t += 10
+    healthy(sh2, t, fw.AXIS_CLOSED_LOOP)
+    sh2.command(t, True, False)
+    assert sh2.update(t) == 2
+    t_after = t + timeout
+    healthy(sh2, t_after, fw.AXIS_CLOSED_LOOP)
+    sh2.command(t_after, True, True)
+    assert sh2.update(t_after) == 2, "NEON-R24-2: onCommand() resumed Holding at exact COMMAND_TIMEOUT_MS without intermediate update()"
+    # Fresh resume: false -> true still resumes cleanly.
+    sh2.command(t_after + 10, True, False)
+    assert sh2.update(t_after + 10) == 2
+    sh2.command(t_after + 20, True, True)
+    assert sh2.update(t_after + 20) == 1
+
+    # (3c) Immediately after Active -> Holding timeout, a lone {enable=True, resume=True} must stay Holding.
+    sh3 = fw.Supervisor(timeout, feedback)
+    t = enter_holding(sh3, 0)
+    t += 10
+    healthy(sh3, t, fw.AXIS_CLOSED_LOOP)
+    sh3.command(t, True, True)
+    assert sh3.update(t) == 2, "NEON-R24-2: lone resume=True right after entering Holding must stay Holding"
+
+
+
+def test_r27_supervisor_active_command_timeout_before_update_and_arm_pending():
+    """Council R27 (NEON-R26-2 + OPUS-R26-1):
+    (1) In Mode::Active, a returning enable=True command arriving at dt >= COMMAND_TIMEOUT_MS
+        (300 ms and 1000 ms, plus uint32 wrap) BEFORE update() MUST latch command_timed_out_
+        and transition Active -> Holding (requiring a fresh resume edge), never silently refreshing
+        the watchdog!
+    (2) An explicit enable=False Disarm arriving at dt == 300 ms or 1000 ms BEFORE update()
+        (even after an enable=True in the same pass) MUST still transition straight to Mode::Idle.
+    (3) Control check: dt == COMMAND_TIMEOUT_MS - 1 (299 ms) with enable=True stays Active.
+    (4) Supervisor::armPending() is True while an Idle arm request is deferred waiting on
+        post-clear driver heartbeats, and False once resolved or cancelled.
+    (5) main.cpp decodes Sync without touching gSupervisor and promotes gAppliedCmdSeq/gAppliedSyncSeq
+        only after gSupervisor.update(nowMs); syncMode(nowMs); with !gSupervisor.armPending()."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, state=fw.AXIS_CLOSED_LOOP, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err, state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    def arm_active(base_t=100):
+        s = fw.Supervisor(timeout, feedback)
+        healthy(s, base_t, fw.AXIS_IDLE)
+        s.command(base_t, False, False)
+        assert s.update(base_t) == 0
+        t1 = (base_t + 20) & 0xFFFFFFFF
+        healthy(s, t1, fw.AXIS_IDLE)
+        s.command(t1, True, False)
+        assert s.update(t1) == 1
+        healthy(s, t1, fw.AXIS_CLOSED_LOOP)
+        assert s.update(t1) == 1
+        return s, t1
+
+    # (1) Active + enable=True at dt == 300 ms and dt == 1000 ms BEFORE update() -> Holding (2),
+    #     and requires a fresh resume: false -> true edge to return to Active!
+    for base_t in (100, (0xFFFFFFFF - 150)):
+        for dt in (timeout, 1000):
+            s, t_last = arm_active(base_t)
+            t_ret = (t_last + dt) & 0xFFFFFFFF
+            healthy(s, t_ret, fw.AXIS_CLOSED_LOOP)
+            s.command(t_ret, True, False)
+            assert s.update(t_ret) == 2, f"NEON-R26-2: Active->Holding bypassed at base={base_t}, dt={dt}"
+            # Lone resume=True immediately after entering Holding must NOT leave Holding!
+            t_next = (t_ret + 10) & 0xFFFFFFFF
+            healthy(s, t_next, fw.AXIS_CLOSED_LOOP)
+            s.command(t_next, True, True)
+            assert s.update(t_next) == 2
+            # Fresh resume: false -> true leaves Holding -> Active cleanly.
+            t_f = (t_next + 10) & 0xFFFFFFFF
+            healthy(s, t_f, fw.AXIS_CLOSED_LOOP)
+            s.command(t_f, True, False)
+            assert s.update(t_f) == 2
+            t_r = (t_f + 10) & 0xFFFFFFFF
+            healthy(s, t_r, fw.AXIS_CLOSED_LOOP)
+            s.command(t_r, True, True)
+            assert s.update(t_r) == 1
+
+            # Same-pass enable=True followed by enable=True, resume=True before update() STILL enters Holding!
+            s_burst, t_last_b = arm_active(base_t)
+            t_ret_b = (t_last_b + dt) & 0xFFFFFFFF
+            healthy(s_burst, t_ret_b, fw.AXIS_CLOSED_LOOP)
+            s_burst.command(t_ret_b, True, False)
+            s_burst.command(t_ret_b, True, True)
+            assert s_burst.update(t_ret_b) == 2
+
+    # (2) Active + explicit enable=False at dt == 300 ms and 1000 ms BEFORE update() -> Idle (0).
+    for dt in (timeout, 1000):
+        s, t_last = arm_active(100)
+        t_ret = t_last + dt
+        healthy(s, t_ret, fw.AXIS_CLOSED_LOOP)
+        s.command(t_ret, False, False)
+        assert s.update(t_ret) == 0, f"explicit Disarm at dt={dt} must enter Idle"
+
+        # enable=True followed by explicit enable=False in the same pass before update() -> Idle (0).
+        s2, t_last2 = arm_active(100)
+        t_ret2 = t_last2 + dt
+        healthy(s2, t_ret2, fw.AXIS_CLOSED_LOOP)
+        s2.command(t_ret2, True, False)
+        s2.command(t_ret2, False, False)
+        assert s2.update(t_ret2) == 0
+
+    # (3) Control check: dt == COMMAND_TIMEOUT_MS - 1 (299 ms) stays Active.
+    s_ok, t_last = arm_active(100)
+    t_fresh = t_last + timeout - 1
+    healthy(s_ok, t_fresh, fw.AXIS_CLOSED_LOOP)
+    s_ok.command(t_fresh, True, False)
+    assert s_ok.update(t_fresh) == 1
+
+    # (4) armPending() stays True while deferred after Fault clear until post-clear heartbeats arrive.
+    s_p, t_p = arm_active(100)
+    assert s_p.arm_pending() is False
+    healthy(s_p, t_p + 10, fw.AXIS_IDLE, err=1)
+    assert s_p.update(t_p + 10) == 3
+    healthy(s_p, t_p + 30, fw.AXIS_IDLE, err=0x4000)
+    s_p.command(t_p + 30, False, False)
+    s_p.clear_fault(t_p + 30)
+    assert s_p.update(t_p + 30) == 0
+    s_p.command(t_p + 35, True, False)
+    for n in range(1, 13):
+        s_p.encoder(n, t_p + 35)
+    assert s_p.update(t_p + 35) == 0
+    assert s_p.arm_pending() is True, "arm request deferred on !heardSinceClear() must report armPending()"
+    healthy(s_p, t_p + 60, fw.AXIS_IDLE, err=0)
+    assert s_p.update(t_p + 60) == 1
+    assert s_p.arm_pending() is False
+
+    # (5) Pin main.cpp Sync side-effect-free wiring and post-update ack promotion.
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    read_link = main_src.split("void readLink(", 1)[1].split("\n}\n", 1)[0]
+    assert "lk::decodeSync(" in read_link
+    sync_branch = re.sub(r"//.*", "", read_link.split("lk::decodeSync(", 1)[1])
+    assert "gSupervisor" not in sync_branch and "gCmd" not in sync_branch, sync_branch
+    ctrl_block = main_src.split("if (nowUs - lastCtrl >= kCtrlPeriodUs)", 1)[1].split("if (nowMs - lastTof", 1)[0]
+    assert ctrl_block.index("gSupervisor.update(nowMs);") < ctrl_block.index("syncMode(nowMs);") < ctrl_block.index("if (!gSupervisor.armPending())"), ctrl_block
+
+
+def test_r28_supervisor_disarm_latch_and_same_pass_bursts():
+    """Council R28 (NEON-R27-4 + CARBON-R27-4):
+    (1) Active + >= COMMAND_TIMEOUT_MS silence + same-pass [enable=False, enable=True] OR
+        [enable=True, enable=False, enable=True] before update() -> Mode::Idle (0), NOT Active (1),
+        and stays Idle on a trailing enable=True (requires a fresh false -> true edge in Idle).
+    (2) Fresh Active (dt < COMMAND_TIMEOUT_MS) + same-pass [enable=False, enable=True] before update()
+        -> Mode::Idle (0) for at least one tick (never swallows Disarm or skips D44 armPoseAllowed).
+    (3) Mode::Holding with pose_ok=False + same-pass [enable=False, enable=True] (resume=False) ->
+        Mode::Idle (0), NEVER Mode::Active (1) (Holding never honors arm_request_ or bypasses D44).
+    (4) Mode::Holding + same-pass [enable=False, enable=True, resume=True] -> Mode::Idle (0)
+        (explicit Disarm dominates trailing resume in the same pass)."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, state=fw.AXIS_CLOSED_LOOP):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0, state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    def arm_active(base_t=100):
+        s = fw.Supervisor(timeout, feedback)
+        healthy(s, base_t, fw.AXIS_IDLE)
+        s.command(base_t, False, False)
+        assert s.update(base_t) == 0
+        t1 = (base_t + 20) & 0xFFFFFFFF
+        healthy(s, t1, fw.AXIS_IDLE)
+        s.command(t1, True, False)
+        assert s.update(t1) == 1
+        healthy(s, t1, fw.AXIS_CLOSED_LOOP)
+        assert s.update(t1) == 1
+        return s, t1
+
+    # (1) NEON-R27-4 / CARBON-R27-4: >= COMMAND_TIMEOUT_MS silence in Active + same-pass bursts -> Idle (0)
+    for base_t in (100, (0xFFFFFFFF - 150)):
+        for dt in (timeout, 1000):
+            # Case A: [enable=False, enable=True]
+            s_a, t_last = arm_active(base_t)
+            t_ret = (t_last + dt) & 0xFFFFFFFF
+            healthy(s_a, t_ret, fw.AXIS_CLOSED_LOOP)
+            s_a.command(t_ret, False, False)
+            s_a.command(t_ret, True, False)
+            assert s_a.update(t_ret) == 0, f"NEON-R27-4 Case A bypassed Idle at base={base_t}, dt={dt}"
+            # Trailing enable=True on next tick must stay Idle (enable_ is still true, no rising edge)
+            t_next = (t_ret + 10) & 0xFFFFFFFF
+            healthy(s_a, t_next, fw.AXIS_IDLE)
+            s_a.command(t_next, True, False)
+            assert s_a.update(t_next) == 0, "trailing enable=True after same-pass disarm must stay Idle"
+
+            # Case B: [enable=True, enable=False, enable=True]
+            s_b, t_last_b = arm_active(base_t)
+            t_ret_b = (t_last_b + dt) & 0xFFFFFFFF
+            healthy(s_b, t_ret_b, fw.AXIS_CLOSED_LOOP)
+            s_b.command(t_ret_b, True, False)
+            s_b.command(t_ret_b, False, False)
+            s_b.command(t_ret_b, True, False)
+            assert s_b.update(t_ret_b) == 0, f"NEON-R27-4 Case B bypassed Idle at base={base_t}, dt={dt}"
+
+    # (2) CARBON-R27-4: fresh Active + same-pass [enable=False, enable=True] -> Idle (0)
+    s_fresh, t_last = arm_active(100)
+    t_b = t_last + 20
+    healthy(s_fresh, t_b, fw.AXIS_CLOSED_LOOP)
+    s_fresh.command(t_b, False, False)
+    s_fresh.command(t_b, True, False)
+    assert s_fresh.update(t_b) == 0, "CARBON-R27-4: fresh Active [false, true] burst must visit Idle"
+    # Even with pose_ok=False, subsequent enable=True stays Idle (no rising edge), and fresh false->true faults Pose (D44)!
+    s_fresh.arm_pose(False, 1)
+    healthy(s_fresh, t_b + 10, fw.AXIS_IDLE)
+    s_fresh.command(t_b + 10, True, False)
+    assert s_fresh.update(t_b + 10) == 0
+    healthy(s_fresh, t_b + 20, fw.AXIS_IDLE)
+    s_fresh.command(t_b + 20, False, False)
+    assert s_fresh.update(t_b + 20) == 0
+    healthy(s_fresh, t_b + 30, fw.AXIS_IDLE)
+    s_fresh.command(t_b + 30, True, False)
+    assert s_fresh.update(t_b + 30) == 3 and s_fresh.fault() == 3  # Fault::Pose (D44 enforced!)
+
+    # (3) CARBON-R27-4: Holding with pose_ok=False + same-pass [enable=False, enable=True] (resume=False) -> Idle (0)
+    s_h, t_h = arm_active(100)
+    t_hold = t_h + timeout + 10
+    healthy(s_h, t_hold, fw.AXIS_CLOSED_LOOP)
+    assert s_h.update(t_hold) == 2  # Mode::Holding
+    s_h.arm_pose(False, 1)
+    t_hb = t_hold + 10
+    healthy(s_h, t_hb, fw.AXIS_CLOSED_LOOP)
+    s_h.command(t_hb, False, False)
+    s_h.command(t_hb, True, False)
+    assert s_h.update(t_hb) == 0, "CARBON-R27-4: Holding [false, true] burst must go Idle, never bypass resume/D44"
+
+    # (4) Holding + same-pass [enable=False, enable=True, resume=True] -> Idle (0)
+    s_h2, t_h2 = arm_active(100)
+    t_hold2 = t_h2 + timeout + 10
+    healthy(s_h2, t_hold2, fw.AXIS_CLOSED_LOOP)
+    assert s_h2.update(t_hold2) == 2
+    t_hb2 = t_hold2 + 10
+    healthy(s_h2, t_hb2, fw.AXIS_CLOSED_LOOP)
+    s_h2.command(t_hb2, True, False)
+    s_h2.command(t_hb2, False, False)
+    s_h2.command(t_hb2, True, True)
+    assert s_h2.update(t_hb2) == 0, "explicit Disarm in Holding must dominate trailing resume in same pass"
+
+
+def test_r40_fault_clear_requires_post_clear_enable_rising_edge_in_idle():
+    """OPUS-R39-2(b) / D22: pins firmware/src/safety.cpp:45-46 + :331 (and :320).
+    An enable rising edge read while still in Fault (before update() clears Fault to Idle)
+    must NOT leave arm_request_ latched after the clear, and holding enable=True once every
+    driver's post-clear heartbeat arrives must NEVER arm without a fresh False->True edge in Idle."""
+    estop = 0x4000
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def drivers(s, t, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err)
+            s.encoder(n, t)
+
+    def enter_fault(stale_before_clear=False):
+        s = fw.Supervisor(timeout, feedback)
+        drivers(s, 0)
+        s.command(0, False, False)
+        s.command(10, True, False)
+        assert s.update(10) == 1
+        drivers(s, 20, err=1)
+        assert s.update(20) == 3
+        t_clear = 40 if not stale_before_clear else (20 + timeout + 20)
+        drivers(s, t_clear - 10, err=estop)
+        s.command(t_clear, False, False)
+        s.clear_fault(t_clear)
+        return s, t_clear
+
+    for stale_before_clear in (False, True):
+        s, t_clear = enter_fault(stale_before_clear=stale_before_clear)
+        # Rising enable edge arrives in Fault BEFORE update() runs the Fault -> Idle clear.
+        t1 = t_clear + 1
+        s.command(t1, True, False)
+        assert s.update(t1) == 0, "Fault clear tick must enter Idle"
+        assert s.arm_pending() is False, (
+            "OPUS-R39-2(b): enable rising edge read in Fault left arm_request_ latched after clear"
+        )
+        assert s.update(t1 + 1) == 0
+        assert s.arm_pending() is False
+
+        # Send clean post-clear heartbeats past kClearDrainMs with enable held high (NO new edge).
+        for dt in (20, 40, 60, 80):
+            t = t_clear + dt
+            drivers(s, t, err=0)
+            s.command(t, True, False)
+            assert s.update(t) == 0, (
+                f"OPUS-R39-2(b): robot armed at dt={dt} with no enable rising edge after Fault clear"
+            )
+            assert s.arm_pending() is False
+
+        # Sanity check: a genuine fresh False -> True edge in Idle arms cleanly once drivers reported.
+        t_low = t_clear + 90
+        drivers(s, t_low, err=0)
+        s.command(t_low, False, False)
+        assert s.update(t_low) == 0
+        t_rise = t_clear + 100
+        drivers(s, t_rise, err=0)
+        s.command(t_rise, True, False)
+        assert s.update(t_rise) == 1
+        assert s.arm_pending() is False
+
+
+def test_r40_same_pass_final_disarm_cancels_idle_arm_and_holding_resume():
+    """OPUS-R39-2(c): pins firmware/src/safety.cpp:39-41 + :228.
+    (1) From Idle, a same-pass [enable=True, enable=False] burst before update() must cancel
+        arm_request_ and stay Idle (never energizing for one tick despite the final Disarm).
+    (2) From Idle right after Fault clear (before heardSinceClear()), the same burst leaves
+        armPending() False and never arms when post-clear heartbeats arrive.
+    (3) From Holding, a same-pass [resume=True, enable=False] final-Disarm burst immediately
+        enters Idle (0) with armPending() False (never stays powered for a tick)."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def healthy(s, t, axis_state=fw.AXIS_IDLE, err=0):
+        for n in range(1, 13):
+            s.heartbeat(n, t, err, axis_state)
+            s.encoder(n, t)
+        s.motion(t, 0.0, 0.0, 0)
+
+    # (1) Idle same-pass [enable=True, enable=False] cancel (kills safety.cpp:39-41 + :228 pair).
+    s = fw.Supervisor(timeout, feedback)
+    healthy(s, 100, fw.AXIS_IDLE)
+    s.command(100, False, False)
+    assert s.update(100) == 0
+    healthy(s, 120, fw.AXIS_IDLE)
+    s.command(120, True, False)
+    s.command(120, False, False)
+    assert s.update(120) == 0, "OPUS-R39-2(c): same-pass [enable=True, enable=False] in Idle energized robot"
+    assert s.arm_pending() is False
+    healthy(s, 130, fw.AXIS_IDLE)
+    s.command(130, False, False)
+    assert s.update(130) == 0
+    assert s.arm_pending() is False
+
+    # (2) Post-Fault-clear Idle same-pass [enable=True, enable=False] before heardSinceClear().
+    s_fc = fw.Supervisor(timeout, feedback)
+    healthy(s_fc, 0, fw.AXIS_IDLE)
+    s_fc.command(0, False, False)
+    s_fc.command(10, True, False)
+    assert s_fc.update(10) == 1
+    healthy(s_fc, 20, fw.AXIS_IDLE, err=1)
+    assert s_fc.update(20) == 3
+    healthy(s_fc, 30, fw.AXIS_IDLE, err=0x4000)
+    s_fc.command(40, False, False)
+    s_fc.clear_fault(40)
+    assert s_fc.update(40) == 0
+    for n in range(1, 13):
+        s_fc.encoder(n, 45)
+    s_fc.command(45, True, False)
+    s_fc.command(45, False, False)
+    assert s_fc.update(45) == 0
+    assert s_fc.arm_pending() is False
+    healthy(s_fc, 90, fw.AXIS_IDLE, err=0)
+    s_fc.command(90, False, False)
+    assert s_fc.update(90) == 0
+    assert s_fc.arm_pending() is False
+
+    # (3) Holding same-pass final-Disarm bursts -> immediate Idle (0), never powered for one tick.
+    for burst in (
+        ((True, True), (False, False)),
+        ((True, False), (True, True), (False, False)),
+    ):
+        s_h = fw.Supervisor(timeout, feedback)
+        healthy(s_h, 100, fw.AXIS_IDLE)
+        s_h.command(100, False, False)
+        assert s_h.update(100) == 0
+        healthy(s_h, 120, fw.AXIS_IDLE)
+        s_h.command(120, True, False)
+        assert s_h.update(120) == 1
+        healthy(s_h, 120, fw.AXIS_CLOSED_LOOP)
+        assert s_h.update(120) == 1
+        t_hold = 120 + timeout + 10
+        healthy(s_h, t_hold, fw.AXIS_CLOSED_LOOP)
+        assert s_h.update(t_hold) == 2  # Mode::Holding
+        t_d = t_hold + 10
+        healthy(s_h, t_d, fw.AXIS_CLOSED_LOOP)
+        for en, res in burst:
+            s_h.command(t_d, en, res)
+        assert s_h.update(t_d) == 0, f"OPUS-R39-2(c): Holding final-Disarm burst {burst} stayed powered"
+        assert s_h.arm_pending() is False
+        healthy(s_h, t_d + 10, fw.AXIS_IDLE)
+        s_h.command(t_d + 10, False, False)
+        assert s_h.update(t_d + 10) == 0

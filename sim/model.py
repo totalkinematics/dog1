@@ -123,8 +123,6 @@ def _leg_xml(leg: str, ea0, eb0, k0, f0) -> str:
     origin = _v(sx * P.BODY_LENGTH / 2 * MM, side * P.ABAD_AXIS_Y * MM, P.ABAD_AXIS_Z * MM)
     lp = side * P.LEG_HIP_OFFSET_E
     r_link = P.LINK_WIDTH / 2 * MM
-    ra = math.radians(P.ABAD_RANGE_DEG)
-    rqa, rqb = math.radians(P.JOINT_A_RANGE_DEG), math.radians(P.JOINT_B_RANGE_DEG)
     motors = []
     y0 = side * (P.PITCH_MOTOR_FACE_Y - P.MOTOR_HEIGHT - P.ABAD_AXIS_Y) * MM
     y1 = side * (P.PITCH_MOTOR_FACE_Y - P.ABAD_AXIS_Y) * MM
@@ -139,13 +137,13 @@ def _leg_xml(leg: str, ea0, eb0, k0, f0) -> str:
     r_foot = P.FOOT_BALL_DIAMETER / 2 * MM
     return f"""
     <body name="{leg}_abad" pos="{origin}">
-      <joint name="{leg}_abad" axis="{_v(side, 0, 0)}" range="{_v(-ra, ra)}" class="actuated"/>
+      <joint name="{leg}_abad" axis="{_v(side, 0, 0)}" class="actuated"/>
       <geom name="{leg}_carrier" type="box" pos="{_v(sx * 0.037, -side * 0.007, 0.016)}" size="0.05 0.03 0.06"
             mass="{P.MASS_CARRIER_STRUCTURE:.6g}" material="printed"/>
       {motors[0]}
       {motors[1]}
       <body name="{leg}_crank_a" pos="{_v(0, lp * MM, 0)}">
-        <joint name="{leg}_a" axis="0 -1 0" range="{_v(-rqa, rqa)}" class="actuated"/>
+        <joint name="{leg}_a" axis="0 -1 0" class="actuated"/>
         <geom name="{leg}_crank_a" type="capsule" fromto="0 0 0 {_p3(ea0)}" size="{r_link:.6g}"
               mass="{P.MASS_LEG_LINK:.6g}" material="link"/>
         <body name="{leg}_distal_front" pos="{_p3(ea0)}">
@@ -156,7 +154,7 @@ def _leg_xml(leg: str, ea0, eb0, k0, f0) -> str:
         </body>
       </body>
       <body name="{leg}_crank_b" pos="{_v(0, lp * MM, 0)}">
-        <joint name="{leg}_b" axis="0 -1 0" range="{_v(-rqb, rqb)}" class="actuated"/>
+        <joint name="{leg}_b" axis="0 -1 0" class="actuated"/>
         <geom name="{leg}_crank_b" type="capsule" fromto="0 0 0 {_p3(eb0)}" size="{r_link:.6g}"
               mass="{P.MASS_LEG_LINK:.6g}" material="link"/>
         <body name="{leg}_distal_rear" pos="{_p3(eb0)}">
@@ -190,26 +188,41 @@ def mjcf() -> str:
     # top at the spine top so the hull never blocks the front camera (D30).
     hip_z0, hip_z1 = left["motor_z"] - P.MOTOR_DIA / 2, P.HIP_SPINE_Z1
     hip_hy = P.ABAD_AXIS_Y + P.ABAD_BOSS_R
-    hips = "\n".join(
+    hips_list = [
         f'    <geom name="hip_{tag}" class="hull" type="box" '
         f'pos="{_v(s * (hip_x0 + hip_x1) / 2 * MM, 0, (hip_z0 + hip_z1) / 2 * MM)}" '
         f'size="{_v((hip_x1 - hip_x0) / 2 * MM, hip_hy * MM, (hip_z1 - hip_z0) / 2 * MM)}" '
         f'mass="{ms["hip"]:.6g}" material="printed"/>'
         for tag, s in (("front", 1.0), ("rear", -1.0))
-    )
+    ]
+    # Include the protruding ab/ad motor body beyond motor_face_x (right motor extends 30.7 mm outward at
+    # z = motor_z +/- MOTOR_DIA/2, well below the ToF lower ROI ray; Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-11).
+    for d in (left, right):
+        end_x = d["motor_face_x"] + d["facing"] * P.MOTOR_HEIGHT
+        if end_x > hip_x1:
+            mx0, mx1 = hip_x1, end_x
+            mr = P.MOTOR_DIA / 2
+            for tag, s in (("front", 1.0), ("rear", -1.0)):
+                hips_list.append(
+                    f'    <geom name="hip_motor_{tag}" class="hull" type="box" '
+                    f'pos="{_v(s * (mx0 + mx1) / 2 * MM, d["motor_y"] * MM, d["motor_z"] * MM)}" '
+                    f'size="{_v((mx1 - mx0) / 2 * MM, mr * MM, mr * MM)}" mass="0" material="motor"/>'
+                )
+    hips = "\n".join(hips_list)
     legs = "".join(_leg_xml(leg, ea0, eb0, k0, f0) for leg in LEGS)
     connects = "\n".join(
         f'    <connect name="{leg}_knee" body1="{leg}_distal_front" body2="{leg}_distal_rear" '
         f'anchor="{_p3(k0 - ea0)}" solref="0.004 1"/>'
         for leg in LEGS
     )
+    # No joint range or actuator ctrlrange hard stops (dog1 has no physical hard stops, D43):
+    # the firmware joint guard and D44 arm-pose check are the only limits, keeping forcerange (OPUS-R4-7).
     acts = []
     for leg in LEGS:
-        for j, rng in (("abad", P.ABAD_RANGE_DEG), ("a", P.JOINT_A_RANGE_DEG), ("b", P.JOINT_B_RANGE_DEG)):
-            r = math.radians(rng)
+        for j in JOINTS:
             acts.append(
                 f'    <position name="{leg}_{j}" joint="{leg}_{j}" kp="{P.SIM_JOINT_KP:.6g}" kv="{P.SIM_JOINT_KV:.6g}" '
-                f'ctrlrange="{_v(-r, r)}" forcerange="{_v(-P.JOINT_TORQUE_MAX, P.JOINT_TORQUE_MAX)}"/>'
+                f'forcerange="{_v(-P.JOINT_TORQUE_MAX, P.JOINT_TORQUE_MAX)}"/>'
             )
     touches = "\n".join(f'    <touch name="{leg}_touch" site="{leg}_foot"/>' for leg in LEGS)
     mu = P.SIM_FOOT_FRICTION

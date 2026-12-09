@@ -33,7 +33,7 @@ from sim import firmware_lib as fw  # noqa: E402
 from sim import model as M  # noqa: E402
 
 MM = 0.001
-HULL = ("core", "ebox", "battery", "hip_front", "hip_rear")
+HULL = ("core", "ebox", "battery", "hip_front", "hip_rear", "hip_motor_front", "hip_motor_rear")
 DEFAULT_STEPS = 15000
 DEFAULT_VX = 500.0
 HEADING_GAIN = 1.0
@@ -66,8 +66,8 @@ class Controller:
         self.next_tof_ms = 0
         self.range_mm = 0.0
         self.rejected = 0
-        self.roll = 0.0
-        self.pitch_up = 0.0
+        self.roll = float("nan")
+        self.pitch_up = float("nan")
 
     def sense(self) -> None:
         self.roll, pitch = M.roll_pitch(self.data.sensor("imu_quat").data)
@@ -75,32 +75,50 @@ class Controller:
         if self.t_ms >= self.next_tof_ms:
             self.next_tof_ms = self.t_ms + int(P.TOF_PERIOD_MS)
             r = float(self.data.sensor("tof").data[0])
-            valid = r >= 0.0
-            self.range_mm = r / MM if valid else 0.0
+            range_mm = r / MM
+            # Cap at TOF_RANGE_MAX_MM (ST DS12385 Table 4 100 ms / 16x16 / 88% white datasheet
+            # nominal ceiling; single-ray sim does not model 33 ms / 8x8 ROI signal loss on dark
+            # floors or in bright ambient — update from docs/calibration.md section 6 bench check).
+            valid = math.isfinite(r) and r >= 0.0 and range_mm <= P.TOF_RANGE_MAX_MM
+            self.range_mm = range_mm if valid else 0.0
             self.obstacle.on_reading(self.t_ms, valid, self.range_mm, self.pitch_up)
 
     def obstacle_blocked(self) -> bool:
         return self.obstacle.blocked(self.t_ms)
 
-    def step(self, vx: float = 0.0, vy: float = 0.0, wz: float = 0.0, trot: bool = False, joints=None) -> None:
-        """One control tick and physics step. joints: optional {leg: 3 targets} (joint mode)."""
+    def step(self, vx: float = 0.0, vy: float = 0.0, wz: float = 0.0, trot: bool = False, joints=None,
+             settling: bool = False) -> bool:
+        """One control tick and physics step. joints: optional {leg: 3 targets} (joint mode).
+        settling: slew at ARM_SPEED_MAX_RAD_S toward neutral/joints (D44). Returns True when all targets reached."""
         self.sense()
         shift = self.balance.update(self.dt, True, self.roll, self.pitch_up)
-        if vx > 0.0 and self.obstacle_blocked():
-            vx = 0.0  # forward only; backing and turning stay free (D24)
-        feet = self.gait.step(self.dt, vx, vy, wz, trot, shift) if joints is None else None
-        max_step = P.JOINT_SPEED_MAX_RAD_S * self.dt
+        if joints is None and settling:
+            feet = np.array([fw.neutral(i) for i in range(len(M.LEGS))])
+        elif joints is None:
+            if vx > 0.0 and self.obstacle_blocked():
+                vx = 0.0  # forward only; backing and turning stay free (D24)
+            feet = self.gait.step(self.dt, vx, vy, wz, trot, shift)
+        else:
+            feet = None
+        cur = np.array([self.targets[leg] for leg in M.LEGS], dtype=float)
+        req = np.zeros((len(M.LEGS), 3), dtype=float)
+        have = []
         for i, leg in enumerate(M.LEGS):
-            req = fw.ik(i, feet[i]) if joints is None else np.asarray(joints[leg], dtype=float)
-            nxt = None if req is None else fw.guard(i, self.targets[leg], req, max_step)
-            if nxt is None:
-                self.rejected += 1
+            r = fw.ik(i, feet[i]) if joints is None else np.asarray(joints[leg], dtype=float)
+            if r is None:
+                have.append(False)
             else:
-                self.targets[leg] = nxt
+                req[i] = r
+                have.append(True)
+        nxt, reached, rej = fw.step_targets(cur, req, have, self.dt, settling=settling)
+        self.rejected += rej
+        for i, leg in enumerate(M.LEGS):
+            self.targets[leg] = nxt[i]
             for idx, v in zip(self.ctrl[leg], self.targets[leg]):
                 self.data.ctrl[idx] = v
         mujoco.mj_step(self.model, self.data)
         self.t_ms += self.dt_ms
+        return reached
 
     def hold(self) -> None:
         """One tick holding the current targets (Idle, Holding and Fault in the simulator, D31)."""
@@ -130,6 +148,13 @@ def hull_on_floor(data: mujoco.MjData, ids, floor: int) -> bool:
     return False
 
 
+def torso_fell(roll: float, pitch: float, torso_z_m: float) -> bool:
+    """Fall predicate aligned with firmware D45: 3D inclination past TILT_FAULT_DEG (45 deg)
+    via the shared C++ bodyTiltRad helper, or torso dropped below 150 mm (OPUS-R17-1)."""
+    tilt3d_rad = fw.body_tilt_rad(True, roll, -pitch)
+    return (not math.isfinite(tilt3d_rad)) or math.degrees(tilt3d_rad) > P.TILT_FAULT_DEG or torso_z_m < 0.15
+
+
 def run(steps: int = DEFAULT_STEPS, vx: float = DEFAULT_VX, headless: bool = True) -> dict:
     model = M.load()
     data = mujoco.MjData(model)
@@ -149,21 +174,24 @@ def run(steps: int = DEFAULT_STEPS, vx: float = DEFAULT_VX, headless: bool = Tru
     x0 = data.qpos[0:2].copy()
     yaw0 = yaw_of(data.qpos[3:7])
     heading = np.array([math.cos(yaw0), math.sin(yaw0)])
-    max_tilt, min_clear, min_core, fell, done = 0.0, math.inf, math.inf, None, 0
+    max_tilt, max_tilt3d, min_clear, min_core, fell, done = 0.0, 0.0, math.inf, math.inf, None, 0
     wall0 = time.monotonic()
     for k in range(steps):
         wz = -HEADING_GAIN * wrap(yaw_of(data.qpos[3:7]) - yaw0)
         ctl.step(vx, 0.0, wz, True)
         done = k + 1
         roll, pitch = M.roll_pitch(data.qpos[3:7])
-        tilt = math.degrees(max(abs(roll), abs(pitch)))
-        max_tilt = max(max_tilt, tilt)
+        tilt_axis_deg = math.degrees(max(abs(roll), abs(pitch)))
+        tilt3d_deg = math.degrees(fw.body_tilt_rad(True, roll, -pitch))
+        max_tilt = max(max_tilt, tilt_axis_deg)
+        if math.isfinite(tilt3d_deg):
+            max_tilt3d = max(max_tilt3d, tilt3d_deg)
         if k % 10 == 0:
             min_clear = min(min_clear, hull_clearance_mm(model, data, hull))
             min_core = min(min_core, hull_clearance_mm(model, data, [model.geom("core").id]))
             if hull_on_floor(data, hull, floor):
                 fell = f"torso hull touched the floor at t = {done * ctl.dt:.2f} s"
-        if tilt > 45.0 or data.qpos[2] < 0.15:
+        if torso_fell(roll, pitch, float(data.qpos[2])):
             fell = f"torso tipped or dropped at t = {done * ctl.dt:.2f} s"
         if viewer is not None:
             if not viewer.is_running():
@@ -189,6 +217,7 @@ def run(steps: int = DEFAULT_STEPS, vx: float = DEFAULT_VX, headless: bool = Tru
         "lateral_mm": float(np.array([-heading[1], heading[0]]) @ disp) / MM,
         "speed_mm_s": dist / walk_s if walk_s > 0 else 0.0,
         "max_tilt_deg": max_tilt,
+        "max_tilt3d_deg": max_tilt3d,
         "min_clearance_mm": min_clear,
         "min_core_floor_clearance_mm": min_core,
         "final_yaw_deg": math.degrees(wrap(yaw_of(data.qpos[3:7]) - yaw0)),

@@ -53,10 +53,13 @@ class DriverJoint {
   // the driver's turn is lost (D51).
   bool onReading(float driver_turns, float driver_turns_s, uint32_t now_ms);
   bool onHeartbeat(uint32_t axis_error, uint32_t now_ms);
-  float joint() const;                   // the joint angle of the last reading (rad)
+  float joint() const;                   // the joint angle of the last reading (rad), or NaN if not yet heard
   float rate() const;                    // the joint speed of the last reading (rad/s)
   float command(float joint_rad) const;  // Set_Input_Pos turns that put the joint there
   bool seen() const { return seen_; }
+  // True when a kept encoder reading arrived within DRIVER_FEEDBACK_TIMEOUT_MS, not awaiting
+  // post-silence heartbeat judgement, and the turn is not lost (OPUS-R8-2, D51).
+  bool fresh(uint32_t now_ms) const;
   bool turnLost() const { return lost_; }
   // The last onReading() kept its count: false for a non-finite one or one held back after a silence, which
   // must not count as a fresh encoder either (Neon re-check 2026-12-02, dog1-code-1 F3).
@@ -76,9 +79,10 @@ class DriverJoint {
   float offset_ = 0.0f;  // whole turns added to the driver's count
   void heard(uint32_t now_ms);
 
-  float last_ = 0.0f;    // the driver's last count
-  float last_s_ = 0.0f;  // and its speed (turn/s)
+  float last_ = 0.0f;      // the driver's last count
+  float last_s_ = 0.0f;    // and its speed (turn/s)
   uint32_t heard_ms_ = 0;  // the driver's last frame of either kind
+  uint32_t reading_ms_ = 0;  // timestamp of the last kept encoder reading
   bool seen_ = false;
   bool kept_ = false;
   bool doubt_ = false;     // heard again after a silence, its next heartbeat not yet judged
@@ -105,17 +109,25 @@ LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_
 // far outside may not (D44).
 bool armPoseAllowed(Leg leg, const LegJoints& q);
 
-// One control tick for all four legs: each target steps toward its request by
-// at most max_step_rad; a request that is missing or fails the guard leaves its
-// target alone and counts in rejected. True when every leg's target is on an
-// accepted request.
+// One control tick for all four legs: each target steps toward its request at
+// ARM_SPEED_MAX_RAD_S while `settling` (D44) or JOINT_SPEED_MAX_RAD_S otherwise.
+// A request that is missing or fails the guard leaves its target alone and counts
+// in rejected. True when every leg's target is on an accepted request.
 bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],
-                 float max_step_rad, uint32_t& rejected);
+                 float dt_s, bool settling, uint32_t& rejected);
 
 // Accept a requested pose only if it is allowed for this leg; then write the
 // next rate-limited target to `next`. Returns false and leaves `next` alone
 // for a rejected request.
 bool guardTarget(Leg leg, const LegJoints& current, const LegJoints& requested, float max_step_rad,
                  LegJoints& next);
+
+// Encode one driver's live angle for link telemetry (OPUS-R8-2, OPUS-R9-1): returns link::toMrad(j.joint())
+// when j.fresh(now_ms) is true, or link::kNoReadingMrad (-32768) when unheard, silent, in doubt, or lost.
+int16_t telemetryMrad(const DriverJoint& j, uint32_t now_ms);
+
+// Populate all 12 joint telemetry entries in CAN node order using telemetryMrad().
+void fillJointTelemetry(const DriverJoint (&joints)[kNodeCount], uint32_t now_ms,
+                        int16_t (&joint_mrad)[kNodeCount]);
 
 }  // namespace dog1

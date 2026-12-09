@@ -30,8 +30,13 @@ In order of preference:
 2. **Stop sending commands** (close the app, lose Wi-Fi, pull the Pi's
    power). After **300 ms** without a valid command the firmware goes to
    **Holding**: the drivers stay in closed loop and hold the last targets, and
-   the gait stops. A returning link does **not** restart motion; the operator
-   must disarm and arm again (a fresh enable edge, D22).
+   the gait stops. A returning link does **not** restart motion; command
+   silence of 300 ms or more in either `Idle` or `Holding` re-latches the
+   firmware's rising-edge guards so a lone returning `enable: true` or
+   `resume: true` frame is ignored, and the operator must send a fresh
+   `false -> true` edge within 300 ms — pressing **Arm** to send a rising
+   `resume` edge (leaving `Holding` directly without dropping to limp `Idle`)
+   or pressing **Disarm** to drop to `Idle` (D22).
 3. **Main switch** (the XT90-S loop key after the 40 A fuse, D42). Pull the
    key straight up with one hand: it removes all power. Its fixed half is
    tied to the cradle's +X wall (D53). The ties hold by friction, so the
@@ -82,12 +87,14 @@ switch within reach during every test.
   18.75 deg of its zero, so a leg folded then is not seen (the power-up rule,
   section 5). The app shows fault `pose` and the leg's ab/ad node. Move it
   back by hand, clear the fault and arm again (D44).
-- **Falls and jams.** Roll or pitch past **45 deg** for **200 ms**, or a
+- **Falls and jams.** Body tilt (3D inclination from upright,
+  `arccos(cos(roll) * cos(pitch))`, e.g. 33 deg roll + 33 deg pitch ≈ 45.3 deg)
+  past **45 deg** for **200 ms**, or a
   joint **0.15 rad** from its target for **100 ms** in all within a second
   while slower than 1 rad/s or moving away from its target (a jammed rope, a
-  hard stop, a stalled motor, a reversed motor or falling limp leg, also
-  mid-trot; rope slip and small-drum hub slip are unseen by the motor-side
-  encoder, see below), or a
+  hard stop, a stalled motor, a reversed motor, a falling limp leg, or a
+  runaway joint — not a slipping or broken rope or small-drum hub slip,
+  since the encoder is on the motor; see below — also mid-trot), or a
   joint whose reading is not a number, enters Fault and e-stops every driver: the app shows
   fault `tilt`, or `following` with the node (D45). A stumble shorter than
   that does not. A joint stuck where the gait's target never leaves it by
@@ -131,7 +138,11 @@ switch within reach during every test.
   stale or the IMU missing (the self-test line says `imu missing`, the app
   "IMU stale") an arm request enters Fault `imu_stale`, and an armed robot
   whose IMU data stays stale for 200 ms does too and goes limp. A body already
-  tipped past 45 deg refuses the arm with `tilt` (D45).
+  tipped past 45 deg refuses the arm with `tilt` (D45). If a confirmed stream
+  silently stops mid-run, `firmware/lib/sensors_hw/src/imu_hw.cpp` runs a
+  non-blocking hang watchdog (500 ms timeout, 3 fast open-drain `RST` tries,
+  then a 2 s slow back-off) while keeping the IMU reported stale and arming
+  blocked until valid GRV samples resume (`docs/calibration.md` section 4).
 - **Protect against every firmware fault.** A Teensy that stops talking to the
   drivers lets them go limp within 0.1 s (D38). A Teensy that hangs while it
   still sends frames is not caught. Use the main switch.

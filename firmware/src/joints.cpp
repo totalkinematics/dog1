@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "dog1_params.h"
+#include "link.h"
 
 namespace dog1 {
 namespace {
@@ -83,6 +84,7 @@ bool DriverJoint::onReading(float driver_turns, float driver_turns_s, uint32_t n
   if (!doubt_) {
     last_ = driver_turns;
     last_s_ = driver_turns_s;
+    reading_ms_ = now_ms;
     kept_ = true;
   }
   return !lost_;
@@ -123,7 +125,11 @@ bool DriverJoint::idleClearable(uint32_t now_ms) const {
   return mayClear(now_ms) && error_ != 0u && (error_ & ~(kWatchdogExpired | kEstopRequested)) == 0u;
 }
 
-float DriverJoint::joint() const { return jointRad(last_ + offset_, cal_); }
+bool DriverJoint::fresh(uint32_t now_ms) const {
+  return seen_ && !doubt_ && !lost_ && (now_ms - reading_ms_) < param::DRIVER_FEEDBACK_TIMEOUT_MS;
+}
+
+float DriverJoint::joint() const { return seen_ ? jointRad(last_ + offset_, cal_) : NAN; }
 
 float DriverJoint::rate() const { return last_s_ * kTwoPi / (param::CAPSTAN_RATIO * cal_.direction); }
 
@@ -153,7 +159,9 @@ bool armPoseAllowed(Leg leg, const LegJoints& q) {
 }
 
 bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],
-                 float max_step_rad, uint32_t& rejected) {
+                 float dt_s, bool settling, uint32_t& rejected) {
+  const float speed = settling ? param::ARM_SPEED_MAX_RAD_S : param::JOINT_SPEED_MAX_RAD_S;
+  const float max_step_rad = (dt_s > 0.0f && dt_s - dt_s == 0.0f) ? speed * dt_s : 0.0f;
   bool reached = true;
   for (uint8_t l = 0; l < kLegCount; ++l) {
     const LegJoints before = target[l];
@@ -172,6 +180,18 @@ bool guardTarget(Leg leg, const LegJoints& current, const LegJoints& requested, 
   if (!jointPoseAllowed(leg, requested)) return false;
   next = stepToward(current, requested, max_step_rad);
   return true;
+}
+
+int16_t telemetryMrad(const DriverJoint& j, uint32_t now_ms) {
+  return j.fresh(now_ms) ? link::toMrad(j.joint()) : link::kNoReadingMrad;
+}
+
+void fillJointTelemetry(const DriverJoint (&joints)[kNodeCount], uint32_t now_ms,
+                        int16_t (&joint_mrad)[kNodeCount]) {
+  static_assert(kNodeCount == link::kJointCount, "joint telemetry array size mismatch");
+  for (uint8_t i = 0; i < kNodeCount; ++i) {
+    joint_mrad[i] = telemetryMrad(joints[i], now_ms);
+  }
 }
 
 }  // namespace dog1

@@ -64,7 +64,7 @@ DRIVER_REGEN_LIMIT_A = 10.0    # each driver's regenerated bus current into the 
 JOINT_SPEED_MAX_RAD_S = 15.0   # joint target slew limit
 ARM_SPEED_MAX_RAD_S = 1.0     # slew limit from arming until every leg reaches its first target (D44)
 ARM_POSE_SCALE = 0.9           # arm only from poses inside the allowed set dilated by 1/0.9 (D44)
-TILT_FAULT_DEG = 45.0          # roll or pitch past this for TILT_FAULT_MS: fault, drivers off (D45)
+TILT_FAULT_DEG = 45.0          # 3D body tilt arccos(cos(roll)*cos(pitch)) past this for TILT_FAULT_MS: fault, drivers off (D45)
 TILT_FAULT_MS = 200
 FOLLOW_ERROR_MAX_RAD = 0.15    # a counted joint this far from its target for FOLLOW_ERROR_MS: fault (D45); a stalled joint saturates at 0.108, the sim trot's counted error peaks at 0.098
 FOLLOW_ERROR_MS = 100          # in total within FOLLOW_ERROR_WINDOW_MS: a jam in a trot is past the limit 12-70% of the time (D45)
@@ -105,9 +105,15 @@ IMU_STALE_MS = 50
 BALANCE_SHIFT_MAX = 30.0       # CoM shift clamp (mm)
 BALANCE_FILTER_S = 0.3
 TOF_PERIOD_MS = 40             # 25 Hz: >= TOF_TIMING_BUDGET_US + 4 ms guard (ST VL53L1X UM2510; spec 4.3 had 50 Hz)
-TOF_TIMING_BUDGET_US = 33000   # >= 33 ms Long-mode minimum (also valid in Short mode; Audit 2026-12-07)
-TOF_ROI_SPADS = 8              # 8x8 of 16x16 SPADs: about half the 27 deg FOV
-TOF_DISTANCE_MODE = "short"    # Short mode: ST datasheet 1.36 m dark / 1.35 m bright ambient (88% white, 100 ms, 16x16 SPADs; Long 73 cm); 33 ms / 8x8 / dark ground checked in calibration.md §6 (OPUS-R3-6)
+TOF_TIMING_BUDGET_US = 33000   # >= 33 ms Long-mode min (valid in Short; shorter than 100 ms datasheet test budget)
+TOF_ROI_SPADS = 8              # 8x8 of 16x16 SPADs (~1/4 collecting area, ~half the 27 deg FOV)
+TOF_DISTANCE_MODE = "short"    # Short mode: datasheet 1.36 m dark / 1.35 m bright (Long 0.73 m bright) at 100 ms / 16x16 / 88% white
+# Datasheet nominal max range by mode (mm, ST VL53L1X DS12385 Table 4, measured at 100 ms timing budget,
+# full 16x16 SPAD ROI, and 88% white target — NOT guaranteed for dog1's 33 ms / 8x8 ROI on dark floors at
+# 0.73-0.97 m slant; unmeasured until the bright-ambient / dark-floor bench check in docs/calibration.md §6).
+# Used as an upper-bound sanity ceiling in firmware (CARBON-R5-1) and sim cap (OPUS-R4-9) until bench-measured.
+TOF_MODE_RANGE_MAX_MM = {"short": 1350.0, "medium": 2900.0, "long": 3600.0}
+TOF_RANGE_MAX_MM = TOF_MODE_RANGE_MAX_MM[TOF_DISTANCE_MODE]
 # TOF_ROI_HALF_FOV_DEG is defined after TOF_FOV_DEG in the perception section.
 TOF_STALE_MS = 200
 OBSTACLE_GROUND_MARGIN = 100.0 # range this much shorter than the nearest ground return

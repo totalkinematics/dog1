@@ -4,17 +4,63 @@ PlatformIO runs this as a pre-build script (platformio.ini extra_scripts), so
 the firmware always uses the same geometry and limits as the CAD. It can also
 run on its own:
 
-    uv run python firmware/gen_params.py
+    uv run python firmware/gen_params.py          # regenerate
+    uv run python firmware/gen_params.py --check  # exit 1 if missing or stale
 
 The header is written only when its content changes, and it is not committed.
 """
 
+import math
 import sys
 from pathlib import Path
+
+# ST UM2510 / Pololu VL53L1X hardware minimums: 20 ms in Short mode, 33 ms in Medium/Long mode,
+# and inter-measurement period >= timing budget + 4 ms (Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-3).
+TOF_MIN_BUDGET_SHORT_US = 20000
+TOF_MIN_BUDGET_LONG_US = 33000
+TOF_INTERMEASUREMENT_GUARD_MS = 4
+TOF_DISTANCE_MODES = {"short": 0, "medium": 1, "long": 2}
+
+
+def tof_timing(budget_us: int, period_ms: int, mode: str = "short") -> tuple[int, int]:
+    """Validate VL53L1X timing budget (us) and period (ms) against ST UM2510 hardware minimums.
+    Never silently clamps: raises ValueError so cad/parameters.py, firmware, and sim stay aligned (OPUS-4)."""
+    if not isinstance(mode, str) or mode not in TOF_DISTANCE_MODES:
+        raise ValueError(f"unknown VL53L1X distance mode: {mode!r}")
+    min_budget = TOF_MIN_BUDGET_SHORT_US if mode == "short" else TOF_MIN_BUDGET_LONG_US
+    budget = int(budget_us)
+    period = int(period_ms)
+    if budget < min_budget:
+        raise ValueError(
+            f"TOF_TIMING_BUDGET_US={budget} < {min_budget} us minimum for VL53L1X {mode} mode (ST UM2510)"
+        )
+    min_period = (budget + 999) // 1000 + TOF_INTERMEASUREMENT_GUARD_MS
+    if period < min_period:
+        raise ValueError(
+            f"TOF_PERIOD_MS={period} < {min_period} ms minimum (budget {budget} us + {TOF_INTERMEASUREMENT_GUARD_MS} ms guard)"
+        )
+    return budget, period
+
+
+def tof_range_max_mm(value, mode_ceiling: float, mode: str) -> float:
+    """Validate effective VL53L1X max valid range (mm) against the distance mode's datasheet ceiling (OPUS-R15-1)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"TOF_RANGE_MAX_MM must be a finite number, got {value!r}")
+    val = float(value)
+    ceiling = float(mode_ceiling)
+    if not math.isfinite(val) or val <= 0.0 or val > ceiling:
+        raise ValueError(
+            f"TOF_RANGE_MAX_MM={val!r} must be in (0, {ceiling}] mm for VL53L1X {mode} mode (D24)"
+        )
+    return val
 
 
 def entries(P):
     """(name, value, comment) for every constant the firmware reads."""
+    tof_mode = P.TOF_DISTANCE_MODE
+    tof_budget_us, tof_period_ms = tof_timing(P.TOF_TIMING_BUDGET_US, P.TOF_PERIOD_MS, mode=tof_mode)
+    tof_mode_code = TOF_DISTANCE_MODES[tof_mode]
+    tof_range_max = tof_range_max_mm(P.TOF_RANGE_MAX_MM, P.TOF_MODE_RANGE_MAX_MM[tof_mode], tof_mode)
     return [
         ("LEG_UPPER_LINK_C", P.LEG_UPPER_LINK_C, "crank length c (mm)"),
         ("LEG_LOWER_LINK_D", P.LEG_LOWER_LINK_D, "distal link length d (mm)"),
@@ -74,8 +120,14 @@ def entries(P):
         ("IMU_STALE_MS", P.IMU_STALE_MS, "IMU data timeout (ms, D24)"),
         ("BALANCE_SHIFT_MAX", P.BALANCE_SHIFT_MAX, "CoM shift clamp (mm, D24)"),
         ("BALANCE_FILTER_S", P.BALANCE_FILTER_S, "CoM shift filter (s, D24)"),
-        ("TOF_PERIOD_MS", P.TOF_PERIOD_MS, "range sensor period (ms, D24)"),
-        ("TOF_TIMING_BUDGET_US", P.TOF_TIMING_BUDGET_US, "range sensor timing budget (us, D24)"),
+        ("TOF_PERIOD_MS", tof_period_ms, "range sensor period (ms, D24)"),
+        ("TOF_TIMING_BUDGET_US", tof_budget_us, "range sensor timing budget (us, D24)"),
+        ("TOF_DISTANCE_MODE_SHORT", TOF_DISTANCE_MODES["short"], "VL53L1X::Short mode enum code (D24)"),
+        ("TOF_DISTANCE_MODE_MEDIUM", TOF_DISTANCE_MODES["medium"], "VL53L1X::Medium mode enum code (D24)"),
+        ("TOF_DISTANCE_MODE_LONG", TOF_DISTANCE_MODES["long"], "VL53L1X::Long mode enum code (D24)"),
+        ("TOF_DISTANCE_MODE", tof_mode_code, f"active VL53L1X distance mode: {tof_mode} (D24, OPUS-2)"),
+        ("TOF_RANGE_MAX_MM", tof_range_max,
+         f"VL53L1X max valid range for {tof_mode} mode (mm, D24, CARBON-R5-1)"),
         ("TOF_ROI_SPADS", P.TOF_ROI_SPADS, "range sensor ROI side (SPADs, D24)"),
         ("TOF_ROI_HALF_FOV_DEG", P.TOF_ROI_HALF_FOV_DEG, "range sensor ROI half angle (deg, D24)"),
         ("TOF_STALE_MS", P.TOF_STALE_MS, "range data timeout (ms, D24)"),
@@ -129,6 +181,33 @@ def generate(project_dir: Path) -> Path:
     return out
 
 
+def check(project_dir: Path) -> bool:
+    project_dir = project_dir.resolve()
+    root = project_dir.parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from cad import parameters as P
+
+    out = project_dir / "include" / "dog1_params.h"
+    text = render(P)
+    return out.exists() and out.read_text() == text
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    project_dir = Path(__file__).resolve().parent
+    if "--check" in argv:
+        ok = check(project_dir)
+        print(
+            "firmware/include/dog1_params.h is up to date"
+            if ok
+            else "firmware/include/dog1_params.h is missing or stale: run python firmware/gen_params.py"
+        )
+        return 0 if ok else 1
+    print(generate(project_dir))
+    return 0
+
+
 try:
     Import("env")  # noqa: F821 - provided by SCons when PlatformIO runs this as a pre script
     _SCONS = True
@@ -138,4 +217,4 @@ except NameError:
 if _SCONS:
     generate(Path(env.subst("$PROJECT_DIR")))  # noqa: F821
 elif __name__ == "__main__":
-    print(generate(Path(__file__).resolve().parent))
+    raise SystemExit(main())

@@ -17,23 +17,32 @@ ESC = 0xDB
 ESC_END = 0xDC
 ESC_ESC = 0xDD
 TYPE_COMMAND = 0x01
+TYPE_SYNC = 0x02
 TYPE_TELEMETRY = 0x81
 JOINT_COUNT = 12
 COMMAND_LEN = 34
-TELEMETRY_LEN = 37
+SYNC_LEN = 2
+TELEMETRY_LEN = 40
 MAX_PACKET = 64
 FLAG_ENABLE = 0x01
 FLAG_CLEAR_FAULT = 0x02
+FLAG_RESUME = 0x04  # rising edge while enabled leaves Holding without dropping to Idle (NEON-R5-1)
+ACK_CMD_VALID = 0x01
+ACK_SYNC_VALID = 0x02
 STATUS_OBSTACLE_STOP = 0x01
 STATUS_CONTACT_FL = 0x02  # FL, FR, BL, BR in bits 1-4
 STATUS_SELF_TEST_OK = 0x20
 STATUS_BATTERY_LOW = 0x40  # D45
 STATUS_IMU_STALE = 0x80
+NO_READING_MRAD = -32768  # INT16_MIN sentinel for unheard/silent driver or non-finite angle (OPUS-R8-2, D23, D32)
+MRAD_MIN = -32767
+MRAD_MAX = 32767
 LEGS = ("FL", "FR", "BL", "BR")
 
 _COMMAND = struct.Struct("<4B3h12h")
-_TELEMETRY = struct.Struct("<7B2hH12h")
-assert _COMMAND.size == COMMAND_LEN and _TELEMETRY.size == TELEMETRY_LEN
+_SYNC = struct.Struct("<2B")
+_TELEMETRY = struct.Struct("<7B2hH12h3B")
+assert _COMMAND.size == COMMAND_LEN and _SYNC.size == SYNC_LEN and _TELEMETRY.size == TELEMETRY_LEN
 
 
 class GaitMode(IntEnum):
@@ -98,6 +107,18 @@ def i16(value: float) -> int:
     return max(-32768, min(32767, int(round(value))))
 
 
+def to_mrad(rad: float | None) -> int:
+    """Encode radians to telemetry int16 mrad: None/non-finite -> NO_READING_MRAD (-32768);
+    finite values clamp to [-32767, 32767] so real readings never collide with the sentinel."""
+    if rad is None or not math.isfinite(rad):
+        return NO_READING_MRAD
+    if rad >= 32.767:
+        return MRAD_MAX
+    if rad <= -32.767:
+        return MRAD_MIN
+    return max(MRAD_MIN, min(MRAD_MAX, int(round(rad * 1000.0))))
+
+
 def _name(enum, value: int) -> str:
     return enum(value).name.lower() if value in enum._value2member_map_ else "unknown"
 
@@ -130,6 +151,23 @@ class Command:
 
 
 @dataclass(frozen=True)
+class Sync:
+    """Side-effect-free causal barrier packet (Pi -> Teensy, D23, OPUS-R26-1)."""
+    seq: int = 0
+
+    def encode(self) -> bytes:
+        raw = _SYNC.pack(TYPE_SYNC, self.seq & 0xFF)
+        return slip_frame(_with_crc(raw))
+
+    @classmethod
+    def decode(cls, p: bytes) -> Sync | None:
+        if len(p) != SYNC_LEN + 2 or p[0] != TYPE_SYNC or not _crc_ok(p):
+            return None
+        f = _SYNC.unpack_from(p)
+        return cls(f[1])
+
+
+@dataclass(frozen=True)
 class Telemetry:
     seq: int = 0
     mode: int = Mode.IDLE
@@ -141,13 +179,16 @@ class Telemetry:
     pitch_mrad: int = 0
     range_mm: int = 0
     joint_mrad: tuple[int, ...] = (0,) * JOINT_COUNT
+    ack_flags: int = 0
+    cmd_ack: int = 0
+    sync_ack: int = 0
 
     def encode(self) -> bytes:
         if len(self.joint_mrad) != JOINT_COUNT:
             raise ValueError("telemetry needs 12 joint values")
         raw = _TELEMETRY.pack(TYPE_TELEMETRY, self.seq & 0xFF, self.mode, self.fault, self.fault_node,
                               self.gait, self.status, self.roll_mrad, self.pitch_mrad, self.range_mm,
-                              *self.joint_mrad)
+                              *self.joint_mrad, self.ack_flags & 0xFF, self.cmd_ack & 0xFF, self.sync_ack & 0xFF)
         return slip_frame(_with_crc(raw))
 
     @classmethod
@@ -155,9 +196,16 @@ class Telemetry:
         if len(p) != TELEMETRY_LEN + 2 or p[0] != TYPE_TELEMETRY or not _crc_ok(p):
             return None
         f = _TELEMETRY.unpack_from(p)
-        return cls(*f[1:10], tuple(f[10:]))
+        return cls(*f[1:10], tuple(f[10:22]), f[22], f[23], f[24])
 
-    def to_json(self) -> dict:
+    def to_json(
+        self,
+        *,
+        ack: int | None = None,
+        sync_ack: int | None = None,
+        driver_epoch: int | None = None,
+        bridge_id: str | None = None,
+    ) -> dict:
         return {
             "type": "telemetry",
             "seq": self.seq,
@@ -170,10 +218,14 @@ class Telemetry:
             "self_test_ok": bool(self.status & STATUS_SELF_TEST_OK),
             "battery_low": bool(self.status & STATUS_BATTERY_LOW),
             "imu_ok": not self.status & STATUS_IMU_STALE,
-            "roll": self.roll_mrad / 1000.0,
-            "pitch": self.pitch_mrad / 1000.0,
+            "roll": None if self.roll_mrad == NO_READING_MRAD else self.roll_mrad / 1000.0,
+            "pitch": None if self.pitch_mrad == NO_READING_MRAD else self.pitch_mrad / 1000.0,
             "range_mm": self.range_mm,
-            "joints": [m / 1000.0 for m in self.joint_mrad],
+            "joints": [None if m == NO_READING_MRAD else m / 1000.0 for m in self.joint_mrad],
+            "ack": ack,
+            "sync_ack": sync_ack,
+            "driver_epoch": driver_epoch,
+            "bridge_id": bridge_id,
         }
 
 

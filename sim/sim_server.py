@@ -36,8 +36,9 @@ import numpy as np  # noqa: E402
 from cad import parameters as P  # noqa: E402
 from dog1_pi.camera import LatestFrame  # noqa: E402
 from dog1_pi.link import (  # noqa: E402
-    FLAG_CLEAR_FAULT, FLAG_ENABLE, STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
-    Command, GaitMode, SlipDecoder, Telemetry, i16,
+    ACK_CMD_VALID, ACK_SYNC_VALID, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME,
+    STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
+    Command, GaitMode, SlipDecoder, Sync, Telemetry, to_mrad,
 )
 from dog1_pi.server import Bridge, start_server  # noqa: E402
 from sim import firmware_lib as fw  # noqa: E402
@@ -54,8 +55,40 @@ OBSTACLE_SIZE_MM = (100.0, 600.0, 300.0)
 NODES = range(1, 13)
 
 
+def body_tilt_rad(roll: float, pitch_up: float) -> float:
+    """True 3D inclination from upright, via the compiled firmware helper (D26, D45, OPUS-R16-3)."""
+    return fw.body_tilt_rad(True, roll, pitch_up)
+
+
+def _validate_fps(fps: float) -> float:
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)):
+        raise ValueError(f"fps must be a finite number >= 0, got {fps!r}")
+    try:
+        fps_f = float(fps)
+    except OverflowError as exc:
+        raise ValueError(f"fps must be a finite number >= 0, got {fps!r}") from exc
+    if not math.isfinite(fps_f) or fps_f < 0.0 or (fps_f > 0.0 and not math.isfinite(1.0 / fps_f)):
+        raise ValueError(f"fps must be a finite number >= 0 with finite frame period, got {fps!r}")
+    return fps_f
+
+
+def _validate_obstacle_mm(obstacle_mm: float | None) -> float | None:
+    if obstacle_mm is None:
+        return None
+    if isinstance(obstacle_mm, bool) or not isinstance(obstacle_mm, (int, float)):
+        raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}")
+    try:
+        val = float(obstacle_mm)
+    except OverflowError as exc:
+        raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}")
+    return val
+
+
 def model_xml(obstacle_mm: float | None = None) -> str:
     """The D27 model, optionally with a box whose near face is obstacle_mm ahead of the start."""
+    obstacle_mm = _validate_obstacle_mm(obstacle_mm)
     xml = M.mjcf()
     if obstacle_mm is None:
         return xml
@@ -74,9 +107,11 @@ class SimRobot(threading.Thread):
 
     def __init__(self, link: socket.socket, publish, fps: float = DEFAULT_FPS, obstacle_mm: float | None = None):
         super().__init__(name="dog1-sim", daemon=True)
+        fps_f = _validate_fps(fps)
+        obstacle_mm = _validate_obstacle_mm(obstacle_mm)
         self.link = link
         self.publish = publish
-        self.frame_period = 1.0 / fps if fps > 0 else None
+        self.frame_period = 1.0 / fps_f if fps_f > 0.0 else None
         self.xml = model_xml(obstacle_mm)
         self.stop_event = threading.Event()
         self.ready = threading.Event()
@@ -111,16 +146,26 @@ class SimRobot(threading.Thread):
         self.sup = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
         self.sup.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD,
                         int(P.FOLLOW_ERROR_MS), int(P.FOLLOW_ERROR_WINDOW_MS))
-        self.cam = CameraRenderer(self.model) if self.frame_period else None
+        self.cam = CameraRenderer(self.model) if self.frame_period is not None else None
         self.dec = SlipDecoder()
         self.cmd = Command()
         self.mode = MODE_IDLE
+        self.settling = False
+        self.last_gait = GaitMode.STAND
         self.qadr = [int(self.model.joint(f"{leg}_{j}").qposadr[0]) for leg in M.LEGS for j in M.JOINTS]
         self.dadr = [int(self.model.joint(f"{leg}_{j}").dofadr[0]) for leg in M.LEGS for j in M.JOINTS]
         self.touch = [int(self.model.sensor(f"{leg}_touch").adr[0]) for leg in M.LEGS]
         self.tel_period_ms = 1000 // int(P.TELEMETRY_RATE_HZ)
         self.next_tel_ms = 0
         self.seq = 0
+        self.rx_cmd_seq = 0
+        self.rx_cmd_valid = False
+        self.applied_cmd_seq = 0
+        self.applied_cmd_valid = False
+        self.rx_sync_seq = 0
+        self.rx_sync_valid = False
+        self.applied_sync_seq = 0
+        self.applied_sync_valid = False
 
     def _loop(self) -> None:
         t0 = time.monotonic()
@@ -153,13 +198,35 @@ class SimRobot(threading.Thread):
             return
         for packet in self.dec.feed(chunk):
             c = Command.decode(packet)
-            if c is None:
+            if c is not None:
+                self.cmd = c
+                self.rx_cmd_seq = c.seq
+                self.rx_cmd_valid = True
+                self.stats["commands"] += 1
+                self.sup.command(now, bool(c.flags & FLAG_ENABLE), bool(c.flags & FLAG_RESUME))
+                if c.flags & FLAG_CLEAR_FAULT:
+                    self.sup.clear_fault(now)
                 continue
-            self.cmd = c
-            self.stats["commands"] += 1
-            self.sup.command(now, bool(c.flags & FLAG_ENABLE))
-            if c.flags & FLAG_CLEAR_FAULT:
-                self.sup.clear_fault(now)
+            s = Sync.decode(packet)
+            if s is not None:
+                # Side-effect-free causal barrier: never touches Supervisor, cmd, or actuators (OPUS-R26-1).
+                self.rx_sync_seq = s.seq
+                self.rx_sync_valid = True
+
+    def _capture_targets(self) -> None:
+        """As the firmware's captureTargets(): hold measured joint angles on arming."""
+        q = self.data.qpos[self.qadr]
+        for i, leg in enumerate(M.LEGS):
+            self.ctl.targets[leg] = np.array(q[3 * i:3 * i + 3], dtype=float)
+
+    def _check_arm_pose(self) -> None:
+        """As the firmware's checkArmPose() (D44): reject arming from poses outside armPoseAllowed."""
+        q = self.data.qpos[self.qadr]
+        for i in range(len(M.LEGS)):
+            if not fw.arm_pose_allowed(i, q[3 * i:3 * i + 3]):
+                self.sup.arm_pose(False, 1 + 3 * i)
+                return
+        self.sup.arm_pose(True, 0)
 
     def _tick(self) -> None:
         now = self.ctl.t_ms
@@ -169,19 +236,44 @@ class SimRobot(threading.Thread):
             for node in NODES:
                 self.sup.heartbeat(node, now, 0, state)
                 self.sup.encoder(node, now)
+        self._check_arm_pose()
+        self.ctl.sense()
         self._check_motion(now)
         mode = self.sup.update(now)
         if mode != self.mode:
             if mode == MODE_ACTIVE:
+                if self.mode == MODE_IDLE:
+                    self._capture_targets()
+                self.settling = True  # from Idle or Holding: settle at ARM_SPEED_MAX_RAD_S (D44)
                 self.ctl.gait.reset()  # as the firmware does on every entry to Active
             self.mode = mode
+        if not self.sup.arm_pending():
+            if self.rx_cmd_valid:
+                self.applied_cmd_seq = self.rx_cmd_seq
+                self.applied_cmd_valid = True
+            if self.rx_sync_valid:
+                self.applied_sync_seq = self.rx_sync_seq
+                self.applied_sync_valid = True
         if mode == MODE_ACTIVE and self.sup.closed_loop_confirmed():  # as controlTick: nothing moves before (dog1-code-1 F2)
             c = self.cmd
-            if c.gait == GaitMode.JOINT:
+            joint_mode = c.gait == GaitMode.JOINT
+            if (self.last_gait == GaitMode.JOINT) != joint_mode:
+                self.settling = True
+                self.ctl.gait.reset()
+            self.last_gait = c.gait
+            if joint_mode:
                 j = np.asarray(c.joint_mrad, dtype=float) / 1000.0
-                self.ctl.step(joints={leg: j[3 * i:3 * i + 3] for i, leg in enumerate(M.LEGS)})
+                reached = self.ctl.step(
+                    joints={leg: j[3 * i:3 * i + 3] for i, leg in enumerate(M.LEGS)},
+                    settling=self.settling,
+                )
             else:
-                self.ctl.step(float(c.vx_mm_s), float(c.vy_mm_s), c.wz_mrad_s / 1000.0, c.gait == GaitMode.TROT)
+                reached = self.ctl.step(
+                    float(c.vx_mm_s), float(c.vy_mm_s), c.wz_mrad_s / 1000.0,
+                    c.gait == GaitMode.TROT, settling=self.settling,
+                )
+            if reached:
+                self.settling = False
         else:
             self.ctl.hold()
         if now >= self.next_tel_ms:
@@ -198,7 +290,7 @@ class SimRobot(threading.Thread):
         nan = np.isnan(err)
         i = int(np.argmax(nan)) if nan.any() else int(np.argmax(err))
         node = i + 1 if np.isnan(err[i]) or err[i] > 0 else 0  # nan > 0 is False: an unreadable joint names its node
-        self.sup.motion(now, max(abs(ctl.roll), abs(ctl.pitch_up)), float(err[i]), node)
+        self.sup.motion(now, body_tilt_rad(ctl.roll, ctl.pitch_up), float(err[i]), node)
 
     def _send_telemetry(self) -> None:
         ctl, d = self.ctl, self.data
@@ -208,10 +300,22 @@ class SimRobot(threading.Thread):
         for i, adr in enumerate(self.touch):
             if d.sensordata[adr] > 0:
                 status |= STATUS_CONTACT_FL << i
+        range_mm = (
+            int(min(65535, max(0, round(ctl.range_mm))))
+            if math.isfinite(ctl.range_mm) and ctl.range_mm > 0.0
+            else 0
+        )
+        ack_flags = (
+            (ACK_CMD_VALID if self.applied_cmd_valid else 0)
+            | (ACK_SYNC_VALID if self.applied_sync_valid else 0)
+        )
         t = Telemetry(self.seq, self.mode, self.sup.fault(), self.sup.fault_node(), int(self.cmd.gait), status,
-                      i16(1000.0 * ctl.roll), i16(1000.0 * ctl.pitch_up),
-                      int(min(65535, max(0, round(ctl.range_mm)))),
-                      tuple(i16(1000.0 * float(d.qpos[a])) for a in self.qadr))
+                      to_mrad(ctl.roll), to_mrad(ctl.pitch_up),
+                      range_mm,
+                      tuple(to_mrad(float(d.qpos[a])) for a in self.qadr),
+                      ack_flags,
+                      self.applied_cmd_seq if self.applied_cmd_valid else 0,
+                      self.applied_sync_seq if self.applied_sync_valid else 0)
         self.seq = (self.seq + 1) & 0xFF
         try:
             self.link.send(t.encode())
@@ -225,7 +329,9 @@ class SimServer:
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0, fps: float = DEFAULT_FPS,
                  obstacle_mm: float | None = None) -> None:
-        self.host, self.port, self.fps, self.obstacle_mm = host, port, fps, obstacle_mm
+        self.host, self.port = host, port
+        self.fps = _validate_fps(fps)
+        self.obstacle_mm = _validate_obstacle_mm(obstacle_mm)
         self.server = None
         self.robot: SimRobot | None = None
         self.bridge: Bridge | None = None
@@ -238,27 +344,39 @@ class SimServer:
         for s in (a, b):
             s.setblocking(False)
         self._socks = (a, b)
-        self.robot = SimRobot(b, frames.publish, self.fps, self.obstacle_mm)
-        self.robot.start()
-        await loop.run_in_executor(None, self.robot.ready.wait, 120)
-        if self.robot.error:
+        try:
+            self.robot = SimRobot(b, frames.publish, self.fps, self.obstacle_mm)
+            self.robot.start()
+            ready = await loop.run_in_executor(None, self.robot.ready.wait, 120)
+            if self.robot.error:
+                raise RuntimeError(f"simulation failed to start: {self.robot.error}")
+            if not ready:
+                raise TimeoutError("simulation failed to start: timed out waiting for MuJoCo setup")
+            self.bridge = Bridge(
+                frames, a.fileno(),
+                {"robot": "dog1", "source": "sim", "video": self.fps > 0},
+                owns_fd=False,
+            )
+            self.server = await start_server(self.bridge, self.host, self.port)
+            self.port = self.server.sockets[0].getsockname()[1]
+            return self.port
+        except BaseException:
             await self.stop()
-            raise RuntimeError(f"simulation failed to start: {self.robot.error}")
-        self.bridge = Bridge(frames, a.fileno(), {"robot": "dog1", "source": "sim"})
-        self.server = await start_server(self.bridge, self.host, self.port)
-        self.port = self.server.sockets[0].getsockname()[1]
-        return self.port
+            raise
 
     async def stop(self) -> None:
         loop = asyncio.get_running_loop()
         if self.server is not None:
             self.server.close()
             await self.server.wait_closed()
-            self.bridge.detach(loop)
             self.server = None
+        if self.bridge is not None:
+            self.bridge.detach(loop)
+            self.bridge = None
         if self.robot is not None:
             self.robot.stop_event.set()
             await loop.run_in_executor(None, self.robot.join, 10)
+            self.robot = None
         if self._socks is not None:
             for s in self._socks:
                 s.close()
@@ -267,21 +385,34 @@ class SimServer:
 
 async def amain(args: argparse.Namespace) -> None:
     srv = SimServer(args.host, args.port, args.fps, args.obstacle)
-    port = await srv.start()
-    log.info("simulated dog1 at ws://%s:%d/video and /control (%g fps)", args.host, port, args.fps)
     try:
+        port = await srv.start()
+        log.info("simulated dog1 at ws://%s:%d/video and /control (%g fps)", args.host, port, args.fps)
         await asyncio.Future()
     finally:
         await srv.stop()
 
 
-def main(argv=None) -> int:
+def parse(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--fps", type=float, default=DEFAULT_FPS, help="camera frames per second (0: none)")
     ap.add_argument("--obstacle", type=float, help="place a box this many mm ahead of the start")
     args = ap.parse_args(argv)
+    try:
+        args.fps = _validate_fps(args.fps)
+    except ValueError as exc:
+        ap.error(f"--fps: {exc}")
+    try:
+        args.obstacle = _validate_obstacle_mm(args.obstacle)
+    except ValueError as exc:
+        ap.error(f"--obstacle: {exc}")
+    return args
+
+
+def main(argv=None) -> int:
+    args = parse(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         asyncio.run(amain(args))

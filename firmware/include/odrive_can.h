@@ -31,6 +31,7 @@ struct Frame {
   uint8_t len;
   bool rtr;
   uint8_t data[8];
+  uint32_t rx_ms;  // arrival millis() stamped in canhw::onRx() (0 for TX/synthetic frames)
 };
 
 uint16_t arbitrationId(uint8_t node, uint8_t cmd);

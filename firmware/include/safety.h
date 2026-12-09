@@ -6,7 +6,8 @@
 //   Idle     drivers idle (no torque).
 //   Active   closed loop, following commands.
 //   Holding  closed loop, holding the last targets: commands stopped arriving
-//            for COMMAND_TIMEOUT_MS. Leaving it needs a fresh enable edge.
+//            for COMMAND_TIMEOUT_MS. Leaving it without dropping to Idle needs a
+//            rising resume edge while enabled (NEON-R5-1); enable off goes Idle.
 //   Fault    a driver stopped reporting or reported an error, or an arm request
 //            found one so, or the body tipped or a joint stayed far from its
 //            target (D45): e-stop all, latched until a clear request with every
@@ -36,8 +37,9 @@ class Supervisor {
   void setMotionLimits(float tilt_rad, uint32_t tilt_ms, float follow_rad, uint32_t follow_ms,
                        uint32_t follow_window_ms);
 
-  // Every valid command from the link. enable is the operator's enable bit.
-  void onCommand(uint32_t now_ms, bool enable);
+  // Every valid command from the link. enable is the operator's enable bit;
+  // resume is a rising edge while enabled to leave Holding directly without dropping to Idle.
+  void onCommand(uint32_t now_ms, bool enable, bool resume = false);
   // axis_state is the heartbeat's: in Active or Holding, one sent DRIVER_FEEDBACK_TIMEOUT_MS
   // or more after arming that is not closed loop faults DriverIdle (Neon review 2026-12-02, C28).
   void onHeartbeat(uint8_t node, uint32_t now_ms, uint32_t axis_error, uint8_t axis_state);
@@ -72,6 +74,8 @@ class Supervisor {
   bool closedLoopConfirmed() const;
   uint8_t followPeakNode() const { return follow_peak_node_; }
   bool commandsFresh(uint32_t now_ms) const;
+  // True while an Idle arm request is deferred waiting for post-clear heartbeats (D23 causal ack barrier).
+  bool armPending() const { return mode_ == Mode::Idle && enable_ && arm_request_; }
   // with_errors false checks only that every driver answers.
   FaultCode checkDrivers(uint32_t now_ms, uint8_t& node, bool with_errors = true) const;
 
@@ -90,11 +94,15 @@ class Supervisor {
   bool clear_requested_ = false;  // latched by requestClearFault, done in update()
   uint32_t last_command_ms_ = 0;
   bool command_seen_ = false;
-  // Starts as if enable were already on: a reset Teensy arms only on an off-to-on edge it saw, never on the
-  // first enabled command after boot, which a still-armed app keeps sending (Neon re-check 2026-12-02,
-  // dog1-code-4 F3).
+  // Starts as if enable were already on (and re-latches high on >= COMMAND_TIMEOUT_MS command
+  // silence): a reset Teensy or returning link arms only on an off-to-on edge seen within
+  // COMMAND_TIMEOUT_MS, never on a lone returning enabled command (dog1-code-4 F3, NEON-R24-2, CARBON-R23-1).
   bool enable_ = true;
   bool arm_request_ = false;
+  bool resume_ = true;  // starts high and re-latches on command timeout so a lone resume bit never leaves Holding
+  bool resume_request_ = false;
+  bool disarm_requested_ = false;  // latched on !enable while Active/Holding until update() visits Idle (CARBON-R27-4)
+  bool command_timed_out_ = false;  // latched when >= COMMAND_TIMEOUT_MS elapses in Active before update() (NEON-R26-2, NEON-R27-4)
   bool pose_ok_ = true;
   float tilt_max_rad_ = 0.0f;
   uint32_t tilt_hold_ms_ = 0;
@@ -124,6 +132,11 @@ class Supervisor {
   uint8_t axis_state_[kNodeCount] = {};
   bool closed_loop_seen_[kNodeCount] = {};  // a closed-loop heartbeat since the last arming
   uint32_t armed_ms_ = 0;  // the last Idle -> Active
+  // Grace window after Fault -> Idle so Clear_Errors drains from the CAN outbox before heartbeats count as post-clear
+  // (Audit 2026-12-07, DOG1-FIRMWARE-PI-SIM-APP-13).
+  static constexpr uint32_t kClearDrainMs = 15u;
+  uint32_t clear_ms_ = 0;
+  bool awaiting_clear_ = false;
   bool heartbeat_seen_[kNodeCount] = {};
   bool beat_after_clear_[kNodeCount] = {};  // a heartbeat since the last clear
   bool encoder_seen_[kNodeCount] = {};

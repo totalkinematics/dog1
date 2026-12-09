@@ -95,7 +95,9 @@ Open the app, press **Arm**, pick **Trot** and drive with W/S/A/D/Q/E or a
 gamepad; **Joint** mode gives per-joint sliders. Add `--obstacle 1500` to the
 simulator to see the range sensor stop the dog. With the real robot, open
 `http://127.0.0.1:8080/?robot=ws://PI_ADDRESS:8765&token=TOKEN` instead; `setup_pi.sh`
-prints the token, and the Pi refuses clients without it (D41).
+writes the token to `/opt/dog1/token` (mode 600, without printing it to stdout;
+read it locally on the Pi with `sudo cat /opt/dog1/token`), and the Pi refuses
+clients without it (D41).
 
 Other entry points:
 

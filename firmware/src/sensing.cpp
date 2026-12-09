@@ -1,5 +1,6 @@
 #include "sensing.h"
 
+#include <cmath>
 #include <math.h>
 
 #include "dog1_params.h"
@@ -45,8 +46,9 @@ void ObstacleStop::onReading(uint32_t now_ms, bool valid, float range_mm, float 
   // The sensor looks down at the floor, so a healthy one always has a return. An invalid
   // reading (covered, blinded, no return) is not data: only valid ones keep the sensor
   // fresh, so one that stays invalid for TOF_STALE_MS blocks (Neon review 2026-12-02, C29).
-  // A negative range is not a reading either: it fails closed (Neon re-check 2026-12-02, dog1-code-5 R1).
-  if (!valid || !(range_mm >= 0.0f) || !(range_mm - range_mm == 0.0f)) return;
+  // A negative, non-finite, or physically out-of-range reading (> TOF_RANGE_MAX_MM, e.g. 64351 mm
+  // from a truncated I2C read) is not data either: it fails closed (dog1-code-5 R1, CARBON-R5-1).
+  if (!valid || !(range_mm >= 0.0f) || !(range_mm <= param::TOF_RANGE_MAX_MM)) return;
   last_reading_ms_ = now_ms;
   reading_seen_ = true;
   if (range_mm < obstacleRangeThreshold(pitch_up_rad)) {
@@ -55,10 +57,41 @@ void ObstacleStop::onReading(uint32_t now_ms, bool valid, float range_mm, float 
   }
 }
 
+bool ObstacleStop::fresh(uint32_t now_ms) const {
+  return reading_seen_ && (now_ms - last_reading_ms_) < param::TOF_STALE_MS;
+}
+
 bool ObstacleStop::blocked(uint32_t now_ms) const {
-  if (!reading_seen_) return true;
-  if ((now_ms - last_reading_ms_) >= param::TOF_STALE_MS) return true;
+  if (!fresh(now_ms)) return true;
   return obstacle_seen_ && (now_ms - last_obstacle_ms_) < param::OBSTACLE_CLEAR_MS;
+}
+
+uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_ms) {
+  if (!obs.fresh(now_ms) || !(range_mm > 0.0f) || !(range_mm - range_mm == 0.0f)) return 0u;
+  return static_cast<uint16_t>(lroundf(fminf(range_mm, 65535.0f)));
+}
+
+bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms) {
+  return ready && seen && (now_ms - last_ms) < param::IMU_STALE_MS;
+}
+
+float bodyTiltRad(bool imu_fresh, float roll_rad, float pitch_up_rad) {
+  if (!imu_fresh || !std::isfinite(roll_rad) || !std::isfinite(pitch_up_rad)) return NAN;
+  const float cos_tilt = clampf(cosf(roll_rad) * cosf(pitch_up_rad), -1.0f, 1.0f);
+  return acosf(cos_tilt);
+}
+
+void ImuFreshness::onPoll(bool ok, uint32_t now_ms, float raw_roll, float raw_pitch,
+                          float roll_sign, float pitch_sign, float& roll_out, float& pitch_out) {
+  if (!ok) return;
+  roll_out = roll_sign * raw_roll;
+  pitch_out = pitch_sign * raw_pitch;
+  last_ms_ = now_ms;
+  seen_ = true;
+}
+
+bool ImuFreshness::fresh(bool ready, uint32_t now_ms) const {
+  return imuSampleFresh(ready, seen_, last_ms_, now_ms);
 }
 
 float jointTorqueFromIq(float iq_a) {
