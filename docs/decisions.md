@@ -1663,14 +1663,30 @@ losing the link stops the commands, so the robot holds (D22).
   contradictory `robot still Idle/Holding` notices on powered telemetry,
   `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`), tracks `unconfirmedPowerRisk` once
   `enable: true` leaves onto the wire (or `Active`/`Holding` telemetry arrives)
-  and `unconfirmedPowerSeq` until driver telemetry causally proves
-  `ack >= unconfirmedPowerSeq` (or `sync_ack >= awaitingSync.syncSeq`, so
-  `unconfirmedPowerSeq !== null` always reflects an unacked `enable: true`
-  still in flight across serial ack resets), clearing `unconfirmedPowerRisk`
-  only on strict causal `Idle`/`Fault` confirmation — preserving `priorLinkPowerRisk`
+  and `unconfirmedPowerSeq` (paired with `powerArmEdgeSeq` on rising
+  Idle->Active `enable` / Holding->Active `resume` edges and `powerSyncSeq` on
+  the first driver `sync` probe sent while unresolved own-arm intent is active,
+  both preserved across `disarmNow()`) until driver telemetry causally retires
+  it via any of the four FIFO causal proofs — `ack >= unconfirmedPowerSeq`,
+  `sync_ack >= powerSyncSeq` (also retiring `priorLinkPowerRisk`),
+  `Idle(ack >= powerArmEdgeSeq)`, or `isRebootIdleFromArmed` (gated on
+  `powerSyncSeq === null`, with `sawDriverAck` gated on
+  `unconfirmedPowerSeq === null`, `CARBON-R43-2`) — latches
+  `armConfirmedAck = true` on any `Active`/`Holding` frame with
+  `ack >= armStartSeq` (including `Holding` resume Ticks 1–2 before `armConfirm`
+  starts, so a post-serial-bounce `Idle(ack: null)` is never misclassified as
+  `isPreArmFrame`, triggers `leftArmed` disarm cleanly, and emits zero
+  post-`Idle` `enable: true` frames, `CARBON-R43-1`), clears `unconfirmedPowerRisk`
+  only on strict causal `Idle`/`Fault` confirmation (unconditionally inside
+  `disarmConfirmed`, where `localDisarmSeq !== null` structurally implies
+  `isDriver`, `CARBON-R43-3`, `OPUS-R43-2`; and in Block 6 under
+  `driverIdleSafe` without a redundant `!isPreArmFrame` conjunct, which has 0
+  infections once `CARBON-R43-1` is fixed, `OPUS-R43-1`) — preserving `priorLinkPowerRisk`
   (`{ label, driverEpoch, bridgeId, unconfirmedArm }`) across `connect()` clicks
-  (`"reconnecting: ... (may still be powered)"`) until fresh causal `Idle`/`Fault`
-  telemetry arrives on the new link (`OPUS-R31-1`, `CARBON-R35-1`, `OPUS-R37-1`) — arming
+  (`"reconnecting: ... (may still be powered)"`) without inflating an existing
+  `priorLinkPowerRisk.driverEpoch` on links that sent no `enable: true`, until
+  fresh causal `Idle`/`Fault` telemetry arrives on the new link (`OPUS-R31-1`,
+  `CARBON-R35-1`, `OPUS-R37-1`) — arming
   a side-effect-free causal `sync` barrier on driver `hello` unconditionally with
   `requireSync: true` for every `priorLinkPowerRisk.unconfirmedArm` reconnect
   (whether `label` is `Active`/`Holding` or `null` after an unconfirmed `Arm` from
@@ -1680,20 +1696,22 @@ losing the link stops the commands, so the robot holds (D22).
   `NEON-R38-1`), excluding `awaitingSyncProven` (`sync_ack >= awaitingSync.syncSeq`)
   from `isPreArmFrame` so late `sync_ack`-proven `Active`/`Holding` confirmations
   promote pre-arm joint-slider edits and set `sawDriverAck = true` for subsequent
-  Teensy brownout detection (`NEON-R38-2`), and latching `demotedUnconfirmed` on viewer
-  `hello` strictly when demoted with unresolved own energizing intent
-  (`wasDriver && hasUnconfirmedOwnArm()`, gating the disarmed `unconfirmedPowerRisk`
-  clause of `hasUnconfirmedOwnArm()` and driver telemetry epoch advancement on
-  `unconfirmedPowerEpoch !== null` so passive viewers who only clicked **Disarm**
-  or **Connect** never fabricate phantom own-arm latches, `CARBON-R38-2`) or on
-  viewer reconnect carrying own `priorLinkPowerRisk.unconfirmedArm` (never on
+  Teensy brownout detection (`NEON-R38-2`), and defines `hasUnconfirmedOwnArm()`
+  as the exact 3-term causal predicate
+  `Boolean(priorLinkPowerRisk?.unconfirmedArm || unconfirmedPowerSeq !== null || demotedUnconfirmed)`
+  (clearing `unconfirmedPowerSeq` on non-driver `hello` after latching
+  `demotedUnconfirmed`, and carrying `demotedUnconfirmed` into
+  `unconfirmedPowerSeq = localDisarmSeq` on viewer-Disarm promotion to driver so
+  all three terms remain mutually orthogonal and zero-enable prelude aborts,
+  zero-send `Holding` clicks, late-confirmed Arms, and non-causal disarmed
+  frames never fabricate `demotedUnconfirmed` or reconnect `requireSync`
+  barriers, `NEON-R43-1`, `CARBON-R43-2`), latching `demotedUnconfirmed` on
+  viewer `hello` strictly when demoted with `wasDriver && hasUnconfirmedOwnArm()`
+  or on viewer reconnect carrying own `priorLinkPowerRisk.unconfirmedArm` (never on
   passive bystander broadcasts or grace-period `enable: false` rejections after
-  causal retirement, `NEON-R36-2`, `OPUS-R36-1`, `CARBON-R37-2`), clearing
-  `unconfirmedPowerEpoch` and `unconfirmedPowerBridgeId` on non-driver `hello`
-  whenever `!demotedUnconfirmed` so confirmed-`Active`/`Holding` demotion cannot
-  flip `hasUnconfirmedOwnArm()` to `true` when disarmed telemetry arrives during
-  viewer `localDisarmPending` or after `graceRejectHello` on an unsequenced
-  takeover `Idle(ack: null)` (`NEON-R42-1`), keeping
+  causal retirement, `NEON-R36-2`, `OPUS-R36-1`, `CARBON-R37-2`, `CARBON-R38-2`),
+  clearing `unconfirmedPowerEpoch` and `unconfirmedPowerBridgeId` on non-driver
+  `hello` whenever `!demotedUnconfirmed` (`NEON-R42-1`), keeping
   own-intent `(bridgeId, driverEpoch)` separate from passive viewer-observed
   `Active`/`Holding` frames, retiring stale `demotedUnconfirmed` once a post-epoch
   (or post-bridge-restart) causal `ack`/`sync_ack` arrives in any mode (`Active`,
@@ -1709,14 +1727,20 @@ losing the link stops the commands, so the robot holds (D22).
   takeover/disconnect `_reset_acks` precedes `hello(driver: true)` and the first
   post-reset `ack`/`sync_ack`, so UART FIFO guarantees every older energizing
   frame was processed before the firmware-latched `Fault`, `NEON-R41-1`,
-  `OPUS-R42-2`) with zero
+  `OPUS-R42-2`) or causal driver `Idle` (`ack !== null || sync_ack !== null || isRebootIdleFromArmed`,
+  `NEON-R43-2`) with zero
   unresolved `enable: true` commands (`unconfirmedPowerSeq === null`) while
   keeping `localDisarmPending` and `#arm`/`#clear-fault` gating active until
   `ack >= localDisarmSeq`, or when
   `demotedUnconfirmed` is already retired and `state.telemetry` holds a causal
   `Idle` frame with `ack`/`sync_ack` at or after `helloEpoch` (whether the in-flight unconfirmed
   `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
-  never conflating `unconfirmedArm` with `label === null`), so lagging pre-Arm
+  never conflating `unconfirmedArm` with `label === null` in either causal
+  barriers or UI copy — `reconnectPowerNotice()` and `renderDriveReadout()` gate
+  `"prior Arm unconfirmed"` / `"Arm was not confirmed"` strictly on
+  `hasUnconfirmedOwnArm()` / `priorLinkPowerRisk?.unconfirmedArm`, using neutral
+  `"robot state unconfirmed (may still be powered)"` / `"waiting for robot state"`
+  wording otherwise, `NEON-R43-2`), so lagging pre-Arm
   `Idle(ack: null)` or buffered `[Holding/Active, Idle(ack: null)]` frames
   stamped with a post-demotion `driver_epoch` on Pi UART receipt never clear
   power warnings, unlock **Arm**, or emit uncommanded `enable: false` limp drops
@@ -1733,8 +1757,8 @@ losing the link stops the commands, so the robot holds (D22).
   carrying pre-pause armed slider edits, `CARBON-R37-2`, `OPUS-R38-1`), and
   general `Idle` power-risk clearing through one unified causal predicate
   (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`, `NEON-R37-1`, and
-  `driverIdleCausal = isRebootIdleFromArmed || driverIdleSafe` for drivers,
-  `CARBON-R31-3`, `CARBON-R37-2`) — while dropping held drive inputs (`dropDrive()`)
+  `driverIdleSafe` for drivers after FIFO causal retirement,
+  `CARBON-R31-3`, `CARBON-R37-2`, `CARBON-R43-2`) — while dropping held drive inputs (`dropDrive()`)
   across every disarm, armed-exit, pause, and non-confirmation transition
   (`pauseForCausalSync()`, `Fault`, Block 1 causal Arm non-confirmation, Block 2
   `awaitingSync` causal resolution, Block 4 prelude abort, Block 5 `leftArmed`,
@@ -1866,19 +1890,21 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   harnesses over finite quotients (not concrete bisimulations: timers collapse
   to the 500 ms telemetry-freshness bit and sequence numbers to causal-order
   and floor predicates; all three close without truncation, `truncated === false`:
-  Part A causal/reconnect/demotion 24,158 abstract states / 507,318 transitions
-  (276,657 non-self-loop transitions) at max depth 18 < 99 (8,124 post-reset
+  Part A causal/reconnect/demotion 17,189 abstract states / 360,969 transitions
+  (202,009 non-self-loop transitions) at max depth 19 < 99 (6,153 post-reset
   pre-existing cmd acks, 5 post-reopen `Holding -> Arm -> Idle(ack <
-  unconfirmedPowerSeq)` pause edges, 2,273 post-serial-reopen `Holding(ack: null)
-  -> Fault(ack: null)` edges, and 2,905 total driver `Holding(ack: null) ->
+  unconfirmedPowerSeq)` pause edges, 1,848 post-serial-reopen `Holding(ack: null)
+  -> Fault(ack: null)` edges, and 2,378 total driver `Holding(ack: null) ->
   Fault(ack: null)` edges), plus 6,000-step seeded Part B fuzzing; Part C passive
   viewer 72 states / 792 transitions (368 non-self-loop transitions); Part D joint
-  sliders 5,127 states / 76,905 transitions (34,198 non-self-loop transitions);
+  sliders 4,973 states / 74,595 transitions (33,483 non-self-loop transitions);
   exact deterministic equality assertions on these state counts, non-self-loop
-  edge counts, and post-reset transition counters (plus direct oracle
-  `ownEnableEpoch === null` checks on causal driver `Fault`) reject narrower
-  environment models, unreviewed model-size drift, and oracle regressions —
-  `OPUS-R41-1`, `OPUS-R42-1`). Part A models
+  edge counts, and post-reset transition counters (plus pure wire-level oracle
+  `!env.ownEnableUnresolved` equivalence checks on `demote`, `reconnectDriver`,
+  `reconnectViewerSameEpoch`, and causal driver `Fault`/`Idle` mid-Disarm without
+  `main.js`-latch carve-outs) reject narrower environment models, unreviewed
+  model-size drift, and oracle regressions — `OPUS-R41-1`, `OPUS-R42-1`,
+  `CARBON-R43-3`, `OPUS-R43-2`). Part A models
   `Bridge._reset_acks(link_reset=True)` on serial loss and reopen
   (unrestricted post-ack `Holding(ack: null, sync_ack: null)` at unchanged
   `driver_epoch`, `OPUS-R40-1`) using symmetric WebSocket/TX FIFO lower-bound
@@ -1892,7 +1918,7 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
   `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
   discriminator in `abstractKey` (the remaining `abstractKey` components already
-  distinguish all 6,334 reachable states where `powPreSeq > env.cmdAckFloor`
+  distinguish all 4,296 reachable states where `powPreSeq > env.cmdAckFloor`
   differs from `powPreSeq > pf.cmdFloor`, so adding `powPreSeq > env.cmdAckFloor`
   splits 0 additional abstract states, `OPUS-R42-2`) so post-reopen
   `Holding -> Arm -> Idle(ack < unconfirmedPowerSeq)` pause edges are not pruned

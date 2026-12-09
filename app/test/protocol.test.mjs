@@ -565,3 +565,63 @@ test("OPUS-R26-1: buildCommand optional seq, buildSync, and RobotLink.sendSync d
     globalThis.WebSocket = saved;
   }
 });
+
+test("R44 (OPUS-R43-1): server/network control socket close resets link.driver, clears timer, and emits driver:false status", () => {
+  const sent = [];
+  const statuses = [];
+  const timers = new Map();
+  let nextId = 1;
+  class FakeWS extends EventTarget {
+    static OPEN = 1;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 1;
+      FakeWS.all.push(this);
+    }
+    close() { this.readyState = 3; }
+    send(data) { sent.push(JSON.parse(data)); }
+  }
+  FakeWS.all = [];
+  const savedWS = globalThis.WebSocket;
+  const savedSetInterval = globalThis.setInterval;
+  const savedClearInterval = globalThis.clearInterval;
+  globalThis.WebSocket = FakeWS;
+  globalThis.setInterval = (fn, ms) => {
+    const id = nextId++;
+    timers.set(id, { fn, ms, cleared: false });
+    return id;
+  };
+  globalThis.clearInterval = (id) => {
+    const entry = timers.get(id);
+    if (entry) entry.cleared = true;
+  };
+  const link = new RobotLink("ws://robot", () => buildCommand(L, { enable: false, gait: "stand" }), 50);
+  link.addEventListener("status", (e) => statuses.push(e.detail));
+  try {
+    link.connect();
+    const ctrl = FakeWS.all[0];
+    ctrl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true }) }));
+    assert.equal(link.driver, true);
+    assert.notEqual(link.timer, null);
+    const activeTimer = timers.get(link.timer);
+
+    // Server/network drops /control without calling link.close(): close handler (robot.js:53-58)
+    // must clear link.driver, stop the command timer, and emit status with driver:false.
+    ctrl.readyState = 3;
+    ctrl.dispatchEvent(new Event("close"));
+    assert.equal(link.driver, false, "OPUS-R43-1: control close handler left link.driver===true");
+    assert.equal(link.timer, null, "OPUS-R43-1: control close handler left link.timer active");
+    assert.equal(activeTimer.cleared, true);
+    assert.deepEqual(statuses.at(-1), { control: false, video: true, driver: false });
+
+    // Stale interval callback after socket drop must send nothing.
+    activeTimer.fn();
+    assert.equal(sent.length, 0);
+  } finally {
+    link.close();
+    globalThis.WebSocket = savedWS;
+    globalThis.setInterval = savedSetInterval;
+    globalThis.clearInterval = savedClearInterval;
+  }
+});
