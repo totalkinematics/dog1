@@ -35,7 +35,7 @@ from websockets.exceptions import ConnectionClosed
 from . import config
 from .camera import LatestFrame
 from .link import (
-    ACK_CMD_VALID, ACK_SYNC_VALID, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME,
+    ACK_CMD_VALID, ACK_SYNC_VALID, END, ESC, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME,
     Command, SlipDecoder, Sync, Telemetry,
 )
 from .protocol import command_from_json, command_seq_from_json, sync_seq_from_json
@@ -167,6 +167,9 @@ class Bridge:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.tx: deque[tuple[int, bytes | _QueuedCommand | _QueuedSync]] = deque()  # (flags, item) not yet started
         self.tx_buf = bytearray()                    # the rest of the frame being written
+        self._tx_buf_kind: int | None = None         # Command.flags (0..7) or _SYNC_TX_KEY (-1) for active tx_buf
+        self._tx_buf_started = False                 # True once >= 1 byte of tx_buf has entered self.fd
+        self._tx_buf_seq: int | None = None          # wire UART seq allocated for active tx_buf frame
         self._reader = False
         self._writer = False
         self._retry: asyncio.TimerHandle | None = None
@@ -196,19 +199,63 @@ class Bridge:
                 except OSError:
                     pass
         self.tx.clear()
-        self.tx_buf.clear()
+        self._clear_tx_buf()
         self._reset_acks(link_reset=True)
         self.loop = None
 
+    def _clear_tx_buf(self) -> None:
+        self.tx_buf.clear()
+        self._tx_buf_kind = None
+        self._tx_buf_started = False
+        self._tx_buf_seq = None
+
+    def _finish_tx_buf(self) -> None:
+        """Clear tx_buf metadata once the frame finishes writing and refresh its wire-emission
+        timestamp so STALE_ACK_TTL_S measures from actual kernel write completion (NEON-R31-1)."""
+        kind, u = self._tx_buf_kind, self._tx_buf_seq
+        self._tx_buf_kind = None
+        self._tx_buf_started = False
+        self._tx_buf_seq = None
+        if u is None or kind is None:
+            return
+        now = self._clock()
+        if kind == _SYNC_TX_KEY:
+            if u in self._sync_sent_at:
+                self._sync_sent_at[u] = now
+            if u in self._stale_sync_acks:
+                self._stale_sync_acks[u] = now
+            if self._sync_overflow_seq == u:
+                self._sync_overflow_at = now
+        else:
+            if u in self._cmd_sent_at:
+                self._cmd_sent_at[u] = now
+            if u in self._stale_cmd_acks:
+                self._stale_cmd_acks[u] = now
+            if self._cmd_overflow_seq == u:
+                self._cmd_overflow_at = now
+
+    def _pinned_seq(self, *, is_sync: bool) -> int | None:
+        if not self.tx_buf or self._tx_buf_seq is None or self._tx_buf_kind is None:
+            return None
+        if is_sync:
+            return self._tx_buf_seq if self._tx_buf_kind == _SYNC_TX_KEY else None
+        return self._tx_buf_seq if self._tx_buf_kind != _SYNC_TX_KEY else None
+
     @staticmethod
-    def _bound_stale(stale: dict[int, float], last_uart: int | None, overflow_seq: int | None) -> None:
+    def _bound_stale(
+        stale: dict[int, float],
+        last_uart: int | None,
+        overflow_seq: int | None,
+        pinned_seq: int | None = None,
+    ) -> None:
         """Keep at least one non-zero byte free whenever overflow_seq is None by evicting the
-        oldest quarantined byte != last_uart in FIFO order (never touching last_uart or 0)."""
+        oldest quarantined byte != {last_uart, pinned_seq} in FIFO order (never touching 0)."""
         if overflow_seq is not None:
             return
-        max_stale = 253 if (last_uart is not None and last_uart != 0 and last_uart not in stale) else 254
+        extra = len({b for b in (last_uart, pinned_seq) if b is not None and b != 0 and b not in stale})
+        max_stale = 254 - extra
         while len(stale) > max_stale:
-            victim = next((u for u in stale if u != last_uart), None)
+            victim = next((u for u in stale if u != last_uart and u != pinned_seq), None)
             if victim is None:
                 break
             del stale[victim]
@@ -221,25 +268,28 @@ class Bridge:
         overflow_seq: int | None,
         overflow_at: float,
         last_tel_at: float | None,
+        pinned_seq: int | None = None,
     ) -> tuple[int | None, float]:
         if last_tel_at is not None:
             cutoff = last_tel_at - STALE_ACK_TTL_S
             if stale:
-                expired = [u for u, ts in stale.items() if ts <= cutoff]
+                expired = [u for u, ts in stale.items() if ts <= cutoff and u != pinned_seq]
                 for u in expired:
                     del stale[u]
             if overflow_seq is not None and len(queue) == 1 and queue[0] == (overflow_seq, None):
                 # Retire an empty post-reset overflow barrier once observation-gated TTL pruning
-                # frees >= 1 non-zero byte outside {0, last_uart, stale, overflow_seq}, keeping
-                # overflow_seq itself quarantined until telemetry proves it cannot still be echoed
-                # (NEON-R30-2, OPUS-R30-1).
+                # frees >= 1 non-zero byte outside {0, last_uart, stale, overflow_seq, pinned_seq},
+                # keeping overflow_seq itself quarantined until telemetry proves it cannot still be
+                # echoed (NEON-R30-2, OPUS-R30-1, OPUS-R31-3).
                 occupied = {0, overflow_seq}
                 occupied.update(stale)
                 if last_uart is not None:
                     occupied.add(last_uart)
+                if pinned_seq is not None:
+                    occupied.add(pinned_seq)
                 if len(occupied) < 256:
                     queue.clear()
-                    if overflow_seq != 0 and overflow_at > cutoff:
+                    if overflow_seq != 0 and (overflow_at > cutoff or overflow_seq == pinned_seq):
                         stale[overflow_seq] = overflow_at
                     overflow_seq = None
                     overflow_at = 0.0
@@ -255,6 +305,7 @@ class Bridge:
         overflow_at: float,
         link_reset: bool,
         now: float,
+        pinned_seq: int | None = None,
     ) -> tuple[int | None, int | None, float]:
         if last_uart is not None and last_uart != 0 and last_uart != overflow_seq:
             stale[last_uart] = now
@@ -271,13 +322,13 @@ class Bridge:
             # (NEON-R29-1, CARBON-R29-1, OPUS-R29-1).
             queue.append((overflow_seq, None))
             overflow_seq, overflow_at = self._prune_stale(
-                stale, last_uart, queue, overflow_seq, overflow_at, self._last_tel_at,
+                stale, last_uart, queue, overflow_seq, overflow_at, self._last_tel_at, pinned_seq,
             )
         else:
             overflow_seq, overflow_at = self._prune_stale(
-                stale, last_uart, queue, None, 0.0, self._last_tel_at,
+                stale, last_uart, queue, None, 0.0, self._last_tel_at, pinned_seq,
             )
-            self._bound_stale(stale, last_uart, None)
+            self._bound_stale(stale, last_uart, None, pinned_seq)
         return last_uart, overflow_seq, overflow_at
 
     def _reset_acks(self, *, link_reset: bool = False) -> None:
@@ -286,17 +337,32 @@ class Bridge:
         # never alias new commands, while keeping any overflow drain barrier alive and bounded
         # by STALE_ACK_TTL_S so permanent deadlock is impossible (OPUS-R27-2, CARBON-R27-3,
         # NEON-R27-3, NEON-R28-1, CARBON-R28-1, NEON-R29-1, CARBON-R29-1, OPUS-R29-1).
+        if self.tx_buf and self._tx_buf_kind is not None and (
+            self._tx_buf_kind == _SYNC_TX_KEY
+            or bool(self._tx_buf_kind & (FLAG_ENABLE | FLAG_RESUME | FLAG_CLEAR_FAULT))
+        ):
+            # Scrub backpressured Sync or energizing/clear-fault frames already popped into tx_buf
+            # (NEON-R31-1, CARBON-R31-1): drop unstarted frames outright; abort partially-written
+            # SLIP frames with ESC 0x00 END so Teensy's SlipDecoder discards them at every split.
+            if self._tx_buf_started:
+                self.tx_buf[:] = bytes((ESC, 0x00, END))
+                self._tx_buf_kind = None
+                self._tx_buf_seq = None
+            else:
+                self._clear_tx_buf()
         now = self._clock()
+        cmd_pinned = self._pinned_seq(is_sync=False)
+        sync_pinned = self._pinned_seq(is_sync=True)
         self._last_uart_cmd_ack, self._cmd_overflow_seq, self._cmd_overflow_at = self._reset_channel_acks(
             self._cmd_inflight, self._cmd_sent_at, self._stale_cmd_acks,
             self._last_uart_cmd_ack, self._cmd_overflow_seq, self._cmd_overflow_at,
-            link_reset, now,
+            link_reset, now, cmd_pinned,
         )
         self._cmd_acked = None
         self._last_uart_sync_ack, self._sync_overflow_seq, self._sync_overflow_at = self._reset_channel_acks(
             self._sync_inflight, self._sync_sent_at, self._stale_sync_acks,
             self._last_uart_sync_ack, self._sync_overflow_seq, self._sync_overflow_at,
-            link_reset, now,
+            link_reset, now, sync_pinned,
         )
         self._sync_acked = None
         if link_reset:
@@ -317,6 +383,9 @@ class Bridge:
                 else:
                     scrubbed.append((flags, item))
             self.tx = scrubbed
+        if not self.tx_buf and not self.tx and self._writer and self.loop is not None and self.fd is not None:
+            self.loop.remove_writer(self.fd)
+            self._writer = False
 
     @staticmethod
     def _next_uart_seq(cur: int, avoid: set[int]) -> int | None:
@@ -338,20 +407,23 @@ class Bridge:
         overflow_at: float,
         presync_seq: int | None,
         client_seq: int | None,
+        pinned_seq: int | None = None,
     ) -> tuple[int, int, int | None, float, int | None]:
         """Allocate a wire-time 8-bit non-zero UART seq byte strictly avoiding 0, stale/last
         Teensy acks, and all still-in-flight seqs. Never transmits 0 and never permanently
         deadlocks. Returns (uart_seq, next_cur, new_overflow_seq, new_overflow_at, new_presync_seq)."""
         now = self._clock()
         overflow_seq, overflow_at = self._prune_stale(
-            stale, last_uart, queue, overflow_seq, overflow_at, self._last_tel_at,
+            stale, last_uart, queue, overflow_seq, overflow_at, self._last_tel_at, pinned_seq,
         )
-        self._bound_stale(stale, last_uart, overflow_seq)
+        self._bound_stale(stale, last_uart, overflow_seq, pinned_seq)
 
         avoid: set[int] = {0}
         avoid.update(stale)
         if last_uart is not None:
             avoid.add(last_uart)
+        if pinned_seq is not None:
+            avoid.add(pinned_seq)
         if overflow_seq is not None:
             avoid.add(overflow_seq)
         for u_seq, _ in queue:
@@ -405,18 +477,13 @@ class Bridge:
             next_cur = (u + 1) & 0xFF
             return u, (next_cur or 1), u, now, None
 
-        # Defensive fallback (only reachable if an external unmatched ack took the last free byte
-        # while queue was full): reclaim the oldest stale byte != last_uart or reuse queue[-1][0].
-        victim = next((b for b in stale if b != last_uart), None)
-        if victim is not None:
-            del stale[victim]
-            tracked_seq = client_seq if not queue else None
-            queue.append((victim, tracked_seq))
-            sent_at[victim] = now
-            next_cur = (victim + 1) & 0xFF
-            return victim, (next_cur or 1), victim, now, None
+        # Zero free bytes left (external unmatched acks filled remaining slots while queue is
+        # non-empty): NEVER steal a quarantined byte from stale (which sits ahead of queue in UART
+        # FIFO and would invert causality, CARBON-R31-2). Reuse queue[-1][0] directly as the
+        # overflow sentinel at the contiguous tail of the wire FIFO.
         assert queue
         tail_u = queue[-1][0]
+        sent_at[tail_u] = now
         return tail_u, cur, tail_u, now, None
 
     def _seed_first_telemetry(
@@ -429,12 +496,13 @@ class Bridge:
         overflow_seq: int | None,
         overflow_at: float,
         now: float,
+        pinned_seq: int | None = None,
     ) -> tuple[int | None, int | None, int | None, float]:
         overflow_seq, overflow_at = self._prune_stale(
-            stale, None, queue, overflow_seq, overflow_at, self._last_tel_at,
+            stale, None, queue, overflow_seq, overflow_at, self._last_tel_at, pinned_seq,
         )
         if not valid:
-            self._bound_stale(stale, None, overflow_seq)
+            self._bound_stale(stale, None, overflow_seq, pinned_seq)
             return None, None, overflow_seq, overflow_at
         if overflow_seq is not None and uart_ack == overflow_seq:
             queue.clear()
@@ -445,7 +513,7 @@ class Bridge:
             return uart_ack, None, None, 0.0
         if uart_ack != 0 and uart_ack != overflow_seq:
             stale[uart_ack] = now
-        self._bound_stale(stale, uart_ack, overflow_seq)
+        self._bound_stale(stale, uart_ack, overflow_seq, pinned_seq)
         return uart_ack, None, overflow_seq, overflow_at
 
     def _resolve_ack(
@@ -459,6 +527,7 @@ class Bridge:
         stale: dict[int, float],
         overflow_seq: int | None,
         overflow_at: float,
+        pinned_seq: int | None = None,
     ) -> tuple[int | None, int | None, int | None, float]:
         now = self._clock()
         if not valid:
@@ -476,17 +545,17 @@ class Bridge:
             if overflow_seq is not None:
                 queue.append((overflow_seq, None))
                 overflow_seq, overflow_at = self._prune_stale(
-                    stale, None, queue, overflow_seq, overflow_at, self._last_tel_at,
+                    stale, None, queue, overflow_seq, overflow_at, self._last_tel_at, pinned_seq,
                 )
             else:
                 overflow_seq, overflow_at = self._prune_stale(
-                    stale, None, queue, None, 0.0, self._last_tel_at,
+                    stale, None, queue, None, 0.0, self._last_tel_at, pinned_seq,
                 )
-                self._bound_stale(stale, None, None)
+                self._bound_stale(stale, None, None, pinned_seq)
             return None, None, overflow_seq, overflow_at
 
         overflow_seq, overflow_at = self._prune_stale(
-            stale, last_uart, queue, overflow_seq, overflow_at, self._last_tel_at,
+            stale, last_uart, queue, overflow_seq, overflow_at, self._last_tel_at, pinned_seq,
         )
         if last_uart is not None and uart_ack == last_uart:
             return last_uart, acked, overflow_seq, overflow_at
@@ -502,7 +571,7 @@ class Bridge:
             # (and in stale if non-zero and not overflow_seq) so new seqs skip it, NEVER adding 0.
             if uart_ack != 0 and uart_ack != overflow_seq:
                 stale[uart_ack] = now
-            self._bound_stale(stale, uart_ack, overflow_seq)
+            self._bound_stale(stale, uart_ack, overflow_seq, pinned_seq)
             return uart_ack, acked, overflow_seq, overflow_at
         new_acked = acked
         for _ in range(match_idx + 1):
@@ -526,12 +595,10 @@ class Bridge:
         sync_ack: int,
     ) -> None:
         now = self._clock()
+        cmd_pinned = self._pinned_seq(is_sync=False)
+        sync_pinned = self._pinned_seq(is_sync=True)
         if not self._ack_synced:
             self._ack_synced = True
-            if self._presync_cmd_seq is not None and self.seq == self._presync_cmd_seq:
-                self.seq = ((self._presync_cmd_seq + 1) & 0xFF) or 1
-            if self._presync_sync_seq is not None and self.sync_seq == self._presync_sync_seq:
-                self.sync_seq = ((self._presync_sync_seq + 1) & 0xFF) or 1
             self._presync_cmd_seq = None
             self._presync_sync_seq = None
             (
@@ -542,7 +609,7 @@ class Bridge:
             ) = self._seed_first_telemetry(
                 valid_cmd, cmd_ack,
                 self._cmd_inflight, self._cmd_sent_at, self._stale_cmd_acks,
-                self._cmd_overflow_seq, self._cmd_overflow_at, now,
+                self._cmd_overflow_seq, self._cmd_overflow_at, now, cmd_pinned,
             )
             (
                 self._last_uart_sync_ack,
@@ -552,7 +619,7 @@ class Bridge:
             ) = self._seed_first_telemetry(
                 valid_sync, sync_ack,
                 self._sync_inflight, self._sync_sent_at, self._stale_sync_acks,
-                self._sync_overflow_seq, self._sync_overflow_at, now,
+                self._sync_overflow_seq, self._sync_overflow_at, now, sync_pinned,
             )
         else:
             (
@@ -563,7 +630,7 @@ class Bridge:
             ) = self._resolve_ack(
                 valid_cmd, cmd_ack,
                 self._cmd_inflight, self._cmd_sent_at, self._last_uart_cmd_ack, self._cmd_acked,
-                self._stale_cmd_acks, self._cmd_overflow_seq, self._cmd_overflow_at,
+                self._stale_cmd_acks, self._cmd_overflow_seq, self._cmd_overflow_at, cmd_pinned,
             )
             (
                 self._last_uart_sync_ack,
@@ -573,7 +640,7 @@ class Bridge:
             ) = self._resolve_ack(
                 valid_sync, sync_ack,
                 self._sync_inflight, self._sync_sent_at, self._last_uart_sync_ack, self._sync_acked,
-                self._stale_sync_acks, self._sync_overflow_seq, self._sync_overflow_at,
+                self._stale_sync_acks, self._sync_overflow_seq, self._sync_overflow_at, sync_pinned,
             )
         self._last_tel_at = now
 
@@ -630,7 +697,7 @@ class Bridge:
         self._reader = False
         self._writer = False
         self.tx.clear()
-        self.tx_buf.clear()
+        self._clear_tx_buf()
         self._reset_acks(link_reset=True)
         self.decoder = SlipDecoder()
         if self.reopen is not None and self.loop is not None and self._retry is None:
@@ -718,6 +785,8 @@ class Bridge:
                             item.client_seq,
                         )
                         frame = replace(item.cmd, seq=u_seq).encode()
+                        self._tx_buf_kind = item.cmd.flags
+                        self._tx_buf_seq = u_seq
                     elif isinstance(item, _QueuedSync):
                         (
                             u_seq,
@@ -737,13 +806,22 @@ class Bridge:
                             item.client_seq,
                         )
                         frame = Sync(u_seq).encode()
+                        self._tx_buf_kind = _SYNC_TX_KEY
+                        self._tx_buf_seq = u_seq
                     else:
                         frame = item
+                        self._tx_buf_kind = None
+                        self._tx_buf_seq = None
+                    self._tx_buf_started = False
                     self.tx_buf += frame
                 n = os.write(self.fd, self.tx_buf)
                 if n <= 0:
                     break
                 del self.tx_buf[:n]
+                if self.tx_buf:
+                    self._tx_buf_started = True
+                else:
+                    self._finish_tx_buf()
         except (BlockingIOError, InterruptedError):
             pass
         except OSError as e:

@@ -1096,9 +1096,15 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   stalls (`NEON-R30-2`, `OPUS-R30-1`), preserve any active overflow sentinel as
   an untracked FIFO drain barrier in `_cmd_inflight` / `_sync_inflight` across
   driver changes, disconnects, serial loss/reopen, and Teensy reboots (dropping
-  unsent `FLAG_ENABLE` / `FLAG_RESUME` / `FLAG_CLEAR_FAULT` intents and
-  scrubbing `client_seq` from retained plain stops in `self.tx` and overflow
-  barriers, `NEON-R30-4`), and retire empty post-reset barriers once
+  unsent `FLAG_ENABLE` / `FLAG_RESUME` / `FLAG_CLEAR_FAULT` intents and old
+  `Sync`s from both `self.tx` and backpressured `self.tx_buf` — dropping
+  unstarted frames outright, aborting partially-written frames with an illegal
+  SLIP escape trailer `ESC 0x00 END` so Teensy's `SlipDecoder` discards them
+  cleanly at every split offset, scrubbing `client_seq` from retained plain
+  stops in `self.tx` and overflow barriers, and pinning retained plain stops in
+  `self.tx_buf` against TTL expiry while refreshing their wire-emission
+  timestamp on write completion, `NEON-R30-4`, `NEON-R31-1`, `CARBON-R31-1`),
+  and retire empty post-reset barriers once
   observation-gated TTL pruning frees bytes (keeping the retired sentinel
   quarantined until telemetry proves it cannot still be echoed) so permanent
   255-byte deadlock is impossible while buffered pre-reboot, pre-sync, or
@@ -1108,7 +1114,10 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   transmits `0`, skips all stale/last acks and still-in-flight `u_seq`s, tracks
   the single free byte when the queue is empty (`stale_len == 254`,
   `CARBON-R29-1`), and under 254+ unacked-frame saturation transmits a single
-  non-colliding overflow sentinel byte instead of evicting or duplicating any
+  non-colliding overflow sentinel byte — or reuses `queue[-1][0]` directly at
+  the contiguous tail of the wire FIFO when external unmatched acks leave zero
+  free bytes, never stealing an un-expired quarantined byte from `_stale_*_acks`
+  (`CARBON-R31-2`) — instead of evicting or duplicating any
   tracked in-flight `u_seq`. When a demoted client sends a plain stop inside
   `DEMOTED_GRACE_S`, the bridge re-sends `hello(driver: false)` so the viewer
   deterministically clears any speculative local disarm latch (`CARBON-R29-2`,
@@ -1554,7 +1563,10 @@ losing the link stops the commands, so the robot holds (D22).
   (`arm.arm("holding")`, `arm.arm("active")`, `adoptHolding()` — `adoptActive()` is
   removed so every armed entry is causally confirmed, NEON-R28-2, CARBON-R28-2) arms
   a causal `armConfirm` record (`{ pendingMode, cmdSeq, sinceAt }`) and records
-  `armStartSeq` that keeps **Arm** idempotent and suppresses pre-command stale
+  `armStartSeq` (also latched immediately on Ticks 1–2 of `"resuming"` as soon as
+  `enable: true` leaves onto the wire, with `armIfNeutral()` clearing stale
+  `armStartSeq` and `expireUnconfirmedArm()` passing `unconfirmedPowerSeq` on
+  stale abort, `CARBON-R31-3`) that keeps **Arm** idempotent and suppresses pre-command stale
   `Idle`/`Active`/`Holding` frames until resolved (OPUS-R21-2, OPUS-R26-1,
   CARBON-R26-1, OPUS-R27-1, CARBON-R27-1, NEON-R27-1, CARBON-R27-2):
   1. **Confirmed:** telemetry reports the post-command armed mode
@@ -1566,9 +1578,10 @@ losing the link stops the commands, so the robot holds (D22).
      before confirmation of an initial Arm from `Idle`) never confirm `armConfirm`,
      never trigger `leftArmed`, and never re-enable automatic `enable: false`
      keepalives; a Teensy brownout/reboot `Idle` (`ack: null`) arriving after
+     the current driver session observed a valid causal ack (`sawDriverAck`) in
      confirmed `Active`/`Holding` during an unconfirmed `Holding -> Active`
      resume is never suppressed as `isPreArmFrame` — it disarms local `arm.state`
-     immediately and resets armed joint edits (`CARBON-R29-3`), while
+     immediately and resets armed joint edits (`CARBON-R29-3`, `CARBON-R31-3`), while
      `lastConfirmedMode` also clears stale armed edits on pre-resume `Idle`
      frames (`ack < armStartSeq`) and during `awaitingSync` while preserving
      disarmed pre-arm edits across stale pre-Arm `Active -> Idle` frames
@@ -1604,31 +1617,41 @@ losing the link stops the commands, so the robot holds (D22).
   **Disarm** (`localDisarmPending`), and defense-in-depth prelude guards still
   abort any `"arming"` prelude immediately if `Active`/`Holding` arrives
   (CARBON-R25-2, CARBON-R26-2, NEON-R26-1). Every explicit **Disarm** while
-  armed, arming, resuming, `armConfirm`, `awaitingSync`, or `armUnconfirmed`
+  armed, before first telemetry arrives (`telemetry === null`, `NEON-R31-2`),
+  arming, resuming, `armConfirm`, `awaitingSync`, `armUnconfirmed`, or
+  `unconfirmedPowerRisk`
   (even when telemetry is still lagging `Idle`) latches `localDisarmPending`
   and `localDisarmSeq`, clears armed joint-slider edits immediately on the first
   Disarm click (preserving post-Disarm edits on repeat presses, CARBON-R15-1,
   CARBON-R28-3), keeps sending `enable: false` retries across lagging
   `Active`/`Holding` frames, appends `"Disarm not confirmed: robot still Active/Holding"`
   to `#drive-readout` while fresh telemetry is still powered (or `"Disarm not
-  confirmed: waiting for robot state"` while waiting for causal post-Disarm `Idle`,
-  or `"Disarm not confirmed: telemetry lost"` when stale, `OPUS-R29-3`,
-  `CARBON-R30-1`), appends `"robot Holding: press Arm to resume"` if fresh
+  confirmed: waiting for robot state"` while waiting for first telemetry or
+  causal post-Disarm `Idle`,
+  or `"Disarm not confirmed: telemetry lost"` when prior telemetry goes stale, `OPUS-R29-3`,
+  `CARBON-R30-1`, `NEON-R31-2`), appends `"robot Holding: press Arm to resume"` if fresh
   `Holding` arrives while `arm.state === "on"` with no in-flight `armConfirm`
   (prioritizing `"robot state unknown: telemetry lost"` over stale `Arm not
   confirmed` / `press Arm` notices whenever telemetry goes stale and clearing
   contradictory `robot still Idle/Holding` notices on powered telemetry,
   `OPUS-R28-2`, `OPUS-R29-3`, `NEON-R30-3`), tracks `unconfirmedPowerRisk` once
-  `enable: true` leaves onto the wire until causal `Idle`/`Fault` confirmation so
+  `enable: true` leaves onto the wire (or `Active`/`Holding` telemetry arrives)
+  until strict causal `Idle`/`Fault` confirmation — preserving `priorLinkPowerRisk`
+  across `connect()` clicks (`"reconnecting: ... (may still be powered)"`) until
+  fresh `Idle`/`Fault` telemetry arrives on the new link (`OPUS-R31-1`), requiring
+  an armed-to-`Idle` transition, post-takeover causal `ack`/`sync_ack`, or `Fault`
+  for demoted viewers rather than a wall-clock debounce (`NEON-R31-3`), and guarding
+  `leftArmed` clears on `ack >= unconfirmedPowerSeq` (`CARBON-R31-3`) — so
   WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
-  Arm was not confirmed (robot may be powered)"`) and viewer demotion (`"viewer
+  Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
   only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
   warnings even before the first `Active` frame returns (`NEON-R29-3`,
   `CARBON-R30-1`), ignores unrelated `/video` socket `open`/`error`/`close`
   status events while already a connected viewer so in-flight viewer Disarm
   takeover latches survive until `hello(driver: true)` (`NEON-R30-1`), clears
-  non-driver `localDisarmPending` on `hello(driver: false)` or `Idle` telemetry
-  (`NEON-R29-4`, `CARBON-R29-2`), and keeps **Arm** disabled until causal `Idle`
+  non-driver `localDisarmPending` on `hello(driver: false)` or `Fault` telemetry
+  (never on pre-takeover `Idle` arriving before `hello(driver: true)`,
+  `NEON-R29-4`, `CARBON-R29-2`, `NEON-R31-4`), and keeps **Arm** disabled until causal `Idle`
   with `ack >= localDisarmSeq` (or `Fault`) confirms the disarm took effect
   (`NEON-R27-2`, `CARBON-R27-1`, `OPUS-R27-1`).
 - **Disarm** sends enable off, and the robot goes Idle. A dropped connection

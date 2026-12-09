@@ -2623,8 +2623,8 @@ def test_r31_pi_bridge_unobserved_sticky_ack_tx_scrub_and_causal_fuzz():
         pre-sync allocation advances cur AND unobserved sticky bytes NEVER expire purely from
         wall-clock STALE_ACK_TTL_S without subsequent telemetry observation — even across >2 s
         telemetry stalls and full 260-frame post-stall bursts.
-    (2) NEON-R30-2 Repro B: retired post-reset overflow_seq NEVER expires unquarantined across
-        a >2 s telemetry stall (0 fabricated acks when stale overflow_seq echo arrives, clean recovery).
+    (2) NEON-R30-2 Repro B (match-path resolution): active post-reset overflow_seq barrier resolves
+        cleanly via match path across a >2 s telemetry stall with 0 fabricated acks and clean recovery.
     (3) NEON-R30-4: Bridge._reset_acks() drops all unsent FLAG_ENABLE / FLAG_RESUME / FLAG_CLEAR_FAULT
         commands queued in self.tx while retaining only plain stop frames (flags == 0, client_seq=None).
     (4) Deterministic-seed randomized causal-ack fuzzer covering both default and saturated profiles
@@ -2919,3 +2919,420 @@ def test_r31_pi_bridge_unobserved_sticky_ack_tx_scrub_and_causal_fuzz():
             assert resolved["cmd"] and resolved["sync"], (
                 f"{profile} seed={seed0+run_idx}: L1 liveness failure: {resolved}"
             )
+
+
+def test_r32_pi_bridge_tx_buf_scrub_saturation_fifo_and_barrier_retirement():
+    """Council R32 (NEON-R31-1, CARBON-R31-1, CARBON-R31-2, OPUS-R31-3):
+    (1) Real OS socketpair backpressure (zero os.write mocks!) across driver disconnect and viewer
+        Disarm takeover: unstarted FLAG_ENABLE / FLAG_RESUME / FLAG_CLEAR_FAULT / Sync frames in
+        self.tx_buf are dropped outright (never flushing to Teensy after disconnect or ahead of stop).
+    (2) Partial-write SLIP abort (1..len-1 bytes written before BlockingIOError): _reset_acks()
+        replaces self.tx_buf with ESC 0x00 END, cleanly discarding the partial frame at EVERY split
+        offset (including len-1 where only trailing END remained) so subsequent stops decode intact.
+    (3) Preserved plain stop (flags == 0) in self.tx_buf stays pinned against TTL expiry while
+        unsent and refreshes its stale timestamp upon actual wire-write completion.
+    (4) CARBON-R31-2 exact 54-command Driver-A -> Driver-B takeover repro (cmd & sync): zero-free-byte
+        saturation reuses queue[-1][0] at the FIFO tail without stealing quarantined bytes from
+        _stale_*_acks -> 0 fabricated acks, 100% liveness.
+    (5) OPUS-R31-3 direct revert-killer for server.py:242 (retired barrier re-quarantine across >2 s
+        telemetry stall on both cmd & sync) + STALE_ACK_TTL_S floor check + unmatched-ack fuzz."""
+    import random
+    import socket
+
+    from dog1_pi.link import (
+        ACK_CMD_VALID, ACK_SYNC_VALID, END, ESC, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME, Sync,
+    )
+    from dog1_pi.server import STALE_ACK_TTL_S, _QueuedCommand
+    from websockets.asyncio.client import connect
+
+    def drain_fd(fd: int) -> bytes:
+        out = b""
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except (BlockingIOError, OSError):
+                return out
+            if not chunk:
+                return out
+            out += chunk
+
+    def fill_socket_with_end(sock: socket.socket) -> None:
+        """Fill the OS kernel socketpair send/recv buffers with SLIP END (0xC0) bytes until
+        real non-blocking os.write() raises BlockingIOError (zero mocks!)."""
+        filler = bytes([END]) * 4096
+        fd = sock.fileno()
+        for _ in range(1024):
+            try:
+                os.write(fd, filler)
+            except BlockingIOError:
+                return
+        # Drain down to smaller chunks so the remaining <4096 B room is completely filled too.
+        small = bytes([END]) * 64
+        for _ in range(1024):
+            try:
+                os.write(fd, small)
+            except BlockingIOError:
+                return
+        raise AssertionError("failed to saturate real OS socketpair buffer")
+
+    def alloc_cmd(br: Bridge, client_seq: int | None) -> int:
+        (
+            u_seq, br.seq, br._cmd_overflow_seq, br._cmd_overflow_at, br._presync_cmd_seq,
+        ) = br._alloc_seq(
+            br.seq, br._cmd_inflight, br._cmd_sent_at, br._stale_cmd_acks,
+            br._last_uart_cmd_ack, br._cmd_overflow_seq, br._cmd_overflow_at,
+            br._presync_cmd_seq, client_seq, br._pinned_seq(is_sync=False),
+        )
+        return u_seq
+
+    def alloc_sync(br: Bridge, client_seq: int | None) -> int:
+        (
+            u_seq, br.sync_seq, br._sync_overflow_seq, br._sync_overflow_at, br._presync_sync_seq,
+        ) = br._alloc_seq(
+            br.sync_seq, br._sync_inflight, br._sync_sent_at, br._stale_sync_acks,
+            br._last_uart_sync_ack, br._sync_overflow_seq, br._sync_overflow_at,
+            br._presync_sync_seq, client_seq, br._pinned_seq(is_sync=True),
+        )
+        return u_seq
+
+    # --- (1) Real OS socketpair backpressure (ZERO mocks!) on disconnect & viewer Disarm takeover ---
+    dangerous_payloads = [
+        ("enable", {"type": "command", "seq": 2, "enable": True, "vx": 500}),
+        ("resume", {"type": "command", "seq": 2, "enable": True, "resume": True}),
+        ("clear_fault", {"type": "command", "seq": 2, "enable": False, "clear_fault": True}),
+        ("sync", {"type": "sync", "seq": 2}),
+    ]
+
+    async def run_real_os_backpressure() -> None:
+        loop = asyncio.get_running_loop()
+        for scenario in ("disconnect", "takeover"):
+            for label, payload in dangerous_payloads:
+                a_sock, b_sock = socket.socketpair()
+                for s in (a_sock, b_sock):
+                    s.setblocking(False)
+                    for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                        try:
+                            s.setsockopt(socket.SOL_SOCKET, opt, 4096)
+                        except OSError:
+                            pass
+                br = Bridge(LatestFrame(loop), os.dup(a_sock.fileno()), {"robot": "dog1", "source": "sock"})
+                srv = await start_server(br, "127.0.0.1", 0)
+                port = srv.sockets[0].getsockname()[1]
+                url = f"ws://127.0.0.1:{port}/control"
+                try:
+                    # Fill kernel buffers with SLIP END bytes so real os.write() hits BlockingIOError.
+                    fill_socket_with_end(a_sock)
+                    if scenario == "disconnect":
+                        async with connect(url) as c1:
+                            assert json.loads(await c1.recv())["driver"] is True
+                            await c1.send(json.dumps(payload))
+                            await asyncio.sleep(0.03)
+                            assert len(br.tx) == 0 and len(br.tx_buf) > 0 and br._tx_buf_started is False, (
+                                f"NEON-R31-1 ({scenario}/{label}): expected unstarted tx_buf under OS backpressure"
+                            )
+                        await asyncio.sleep(0.04)
+                        assert br.driver is None
+                        assert len(br.tx_buf) == 0 and len(br.tx) == 0 and br._writer is False, (
+                            f"NEON-R31-1 ({scenario}/{label}): dangerous frame survived disconnect in tx_buf"
+                        )
+                        raw = drain_fd(b_sock.fileno())
+                        await asyncio.sleep(0.03)
+                        raw += drain_fd(b_sock.fileno())
+                        pkts = SlipDecoder().feed(raw)
+                        assert pkts == [], f"NEON-R31-1 ({scenario}/{label}): leaked post-disconnect frames: {pkts}"
+                    else:
+                        async with connect(url) as c1, connect(url) as c2:
+                            assert json.loads(await c1.recv())["driver"] is True
+                            assert json.loads(await c2.recv())["driver"] is False
+                            await c1.send(json.dumps(payload))
+                            await asyncio.sleep(0.03)
+                            assert len(br.tx) == 0 and len(br.tx_buf) > 0 and br._tx_buf_started is False
+                            # Viewer c2 clicks Disarm while c1's dangerous frame sits unstarted in tx_buf!
+                            await c2.send(json.dumps({"type": "command", "seq": 1, "enable": False}))
+                            assert json.loads(await asyncio.wait_for(c1.recv(), 2.0))["driver"] is False
+                            assert json.loads(await asyncio.wait_for(c2.recv(), 2.0))["driver"] is True
+                            # Drain the OS socketpair so c2's Disarm flushes onto the wire!
+                            dec = SlipDecoder()
+                            pkts = dec.feed(drain_fd(b_sock.fileno()))
+                            for _ in range(10):
+                                await asyncio.sleep(0.02)
+                                pkts.extend(dec.feed(drain_fd(b_sock.fileno())))
+                                if pkts:
+                                    break
+                            cmds = [Command.decode(p) for p in pkts if Command.decode(p) is not None]
+                            syncs = [Sync.decode(p) for p in pkts if Sync.decode(p) is not None]
+                            assert syncs == [], f"NEON-R31-1 ({scenario}/{label}): leaked Sync ahead of stop: {syncs}"
+                            assert len(cmds) == 1 and cmds[0].flags == 0, (
+                                f"NEON-R31-1 ({scenario}/{label}): expected only viewer stop, got {cmds}"
+                            )
+                finally:
+                    srv.close()
+                    await srv.wait_closed()
+                    br.detach(loop)
+                    a_sock.close()
+                    b_sock.close()
+
+    asyncio.run(run_real_os_backpressure())
+
+    # --- (2) Partial-write SLIP abort at EVERY split offset (1..len-1) ---
+    for frame in (
+        Command(1, FLAG_ENABLE, vx_mm_s=500).encode(),
+        Command(1, FLAG_ENABLE | FLAG_RESUME).encode(),
+        Command(1, FLAG_CLEAR_FAULT).encode(),
+        Sync(1).encode(),
+    ):
+        stop_frame = Command(2, 0).encode()
+        for split in range(1, len(frame)):
+            dec = SlipDecoder()
+            stream = frame[:split] + bytes((ESC, 0x00, END)) + stop_frame
+            pkts = dec.feed(stream)
+            assert len(pkts) == 1, f"split={split}: expected only trailing stop, got {len(pkts)} packets"
+            cmd = Command.decode(pkts[0])
+            assert cmd is not None and cmd.seq == 2 and cmd.flags == 0
+
+    # End-to-end Bridge partial-write abort across _flush() -> _reset_acks() -> viewer stop:
+    for flags in (FLAG_ENABLE, FLAG_ENABLE | FLAG_RESUME, FLAG_CLEAR_FAULT):
+        full_frame = Command(1, flags).encode()
+        for split in (1, 10, len(full_frame) - 2, len(full_frame) - 1):
+            a_sock, b_sock = socket.socketpair()
+            for s in (a_sock, b_sock):
+                s.setblocking(False)
+            br_pw = Bridge(None, os.dup(a_sock.fileno()), {})
+            real_write = os.write
+            state_pw = {"limit": split}
+
+            def partial_write(fd, data, _br=br_pw, _real=real_write, _st=state_pw):
+                if fd == _br.fd and _st["limit"] is not None:
+                    lim = _st["limit"]
+                    if lim == 0:
+                        raise BlockingIOError(35, "EAGAIN")
+                    _st["limit"] = 0
+                    return _real(fd, bytes(data[:lim]))
+                return _real(fd, data)
+
+            try:
+                os.write = partial_write
+                br_pw._write(_QueuedCommand(Command(0, flags), 10), flags)
+                assert br_pw._tx_buf_started is True and len(br_pw.tx_buf) == len(full_frame) - split
+                br_pw._reset_acks()
+                assert br_pw.tx_buf == bytearray((ESC, 0x00, END))
+                assert br_pw._tx_buf_kind is None and br_pw._tx_buf_seq is None
+                state_pw["limit"] = None
+                br_pw._write(_QueuedCommand(Command(0, 0), 1), 0)
+                pkts = SlipDecoder().feed(drain_fd(b_sock.fileno()))
+                cmds = [Command.decode(p) for p in pkts if Command.decode(p) is not None]
+                assert len(cmds) == 1 and cmds[0].flags == 0, f"flags={flags} split={split}: leaked {cmds}"
+            finally:
+                os.write = real_write
+                if br_pw.fd is not None:
+                    os.close(br_pw.fd)
+                    br_pw.fd = None
+                a_sock.close()
+                b_sock.close()
+
+    # --- (3) Preserved plain stop in self.tx_buf stays pinned against TTL expiry until emitted ---
+    a_sock, b_sock = socket.socketpair()
+    for s in (a_sock, b_sock):
+        s.setblocking(False)
+    now_box = [500.0]
+    br_pin = Bridge(None, os.dup(a_sock.fileno()), {}, clock=lambda: now_box[0])
+    real_write = os.write
+    block_flag = [True]
+
+    def blocked_write(fd, data):
+        if fd == br_pin.fd and block_flag[0]:
+            raise BlockingIOError(35, "EAGAIN")
+        return real_write(fd, data)
+
+    try:
+        os.write = blocked_write
+        br_pin._process_telemetry_acks(False, 0, False, 0)
+        br_pin._write(_QueuedCommand(Command(0, 0), 1), 0)
+        stop_u = br_pin._tx_buf_seq
+        assert stop_u is not None and len(br_pin.tx_buf) > 0
+        br_pin._reset_acks()
+        assert len(br_pin.tx_buf) > 0 and stop_u in br_pin._stale_cmd_acks
+        # Advance > STALE_ACK_TTL_S while RX telemetry flows (2 frames so _last_tel_at - TTL >= 500.0)
+        # and plain stop is STILL unsent in tx_buf!
+        now_box[0] += STALE_ACK_TTL_S + 1.0
+        br_pin._process_telemetry_acks(True, 99, False, 0)
+        now_box[0] += 0.02
+        br_pin._process_telemetry_acks(True, 99, False, 0)
+        assert stop_u in br_pin._stale_cmd_acks, "NEON-R31-1: unsent plain stop seq expired while still in tx_buf"
+        # Once tty unblocks and writes the stop, its stale timestamp refreshes to actual wire-emission time!
+        block_flag[0] = False
+        emit_at = now_box[0] + 0.5
+        now_box[0] = emit_at
+        br_pin._flush()
+        assert len(br_pin.tx_buf) == 0 and br_pin._tx_buf_seq is None
+        assert br_pin._stale_cmd_acks[stop_u] == emit_at
+    finally:
+        os.write = real_write
+        if br_pin.fd is not None:
+            os.close(br_pin.fd)
+            br_pin.fd = None
+        a_sock.close()
+        b_sock.close()
+
+    # --- (4) CARBON-R31-2: exact 54-command Driver-A -> Driver-B takeover repro (cmd AND sync) ---
+    for ch in ("cmd", "sync"):
+        br_c2 = Bridge(None, None, {}, clock=lambda: 100.0)
+        br_c2._process_telemetry_acks(False, 0, False, 0)
+        alloc = alloc_cmd if ch == "cmd" else alloc_sync
+        for k in range(1, 201):
+            assert alloc(br_c2, k) != 0
+        br_c2._reset_acks()
+        for k in range(1, 55):
+            assert alloc(br_c2, k) != 0
+        if ch == "cmd":
+            br_c2._process_telemetry_acks(True, 255, False, 0)
+        else:
+            br_c2._process_telemetry_acks(False, 0, True, 255)
+        u55 = alloc(br_c2, 55)
+        assert u55 == 254, f"CARBON-R31-2 ({ch}): expected FIFO tail reuse 254, got {u55}"
+        stale = br_c2._stale_cmd_acks if ch == "cmd" else br_c2._stale_sync_acks
+        assert 1 in stale, f"CARBON-R31-2 ({ch}): deleted live quarantined byte 1 from stale"
+        # Teensy echoes Driver A's pre-takeover frame u=1 -> MUST NOT fabricate ack 54!
+        if ch == "cmd":
+            br_c2._process_telemetry_acks(True, 1, False, 0)
+            assert br_c2._cmd_acked is None, f"CARBON-R31-2 (cmd): fabricated ack={br_c2._cmd_acked}"
+            br_c2._process_telemetry_acks(True, 254, False, 0)
+            assert br_c2._cmd_acked == 54 and br_c2._cmd_overflow_seq is None
+            u56 = alloc_cmd(br_c2, 56)
+            assert u56 not in (0, 254)
+            br_c2._process_telemetry_acks(True, u56, False, 0)
+            assert br_c2._cmd_acked == 56
+        else:
+            br_c2._process_telemetry_acks(False, 0, True, 1)
+            assert br_c2._sync_acked is None, f"CARBON-R31-2 (sync): fabricated sync_ack={br_c2._sync_acked}"
+            br_c2._process_telemetry_acks(False, 0, True, 254)
+            assert br_c2._sync_acked == 54 and br_c2._sync_overflow_seq is None
+            u56 = alloc_sync(br_c2, 56)
+            assert u56 not in (0, 254)
+            br_c2._process_telemetry_acks(False, 0, True, u56)
+            assert br_c2._sync_acked == 56
+
+    # --- (5) OPUS-R31-3: direct revert-killer for server.py:242 (retired barrier re-quarantine
+    #         across >2 s telemetry stall on cmd & sync) + STALE_ACK_TTL_S floor check ---
+    for ch in ("cmd", "sync"):
+        now_box = [400.0]
+        br_s2 = Bridge(None, None, {}, clock=lambda: now_box[0])
+        alloc = alloc_cmd if ch == "cmd" else alloc_sync
+        br_s2._process_telemetry_acks(False, 0, False, 0)
+        assert alloc(br_s2, 1) == 1
+        now_box[0] = 402.0
+        for k in range(2, 256):
+            assert alloc(br_s2, k) != 0
+        old_ov = br_s2._cmd_overflow_seq if ch == "cmd" else br_s2._sync_overflow_seq
+        assert old_ov == 255
+        br_s2._reset_acks()
+        assert alloc(br_s2, 1000) == old_ov
+        now_box[0] = 402.05
+        if ch == "cmd":
+            br_s2._process_telemetry_acks(True, 2, False, 0)
+        else:
+            br_s2._process_telemetry_acks(False, 0, True, 2)
+        # > 2.0 s downlink stall (no telemetry since 402.05; now - overflow_at = 2.06 >= STALE_ACK_TTL_S
+        # while overflow_at = 402.0 > cutoff = 400.05!): retiring barrier MUST stay quarantined!
+        now_box[0] = 404.06
+        u1001 = alloc(br_s2, 1001)
+        assert u1001 == 1
+        stale = br_s2._stale_cmd_acks if ch == "cmd" else br_s2._stale_sync_acks
+        assert old_ov in stale, f"OPUS-R31-3 ({ch}): retired barrier {old_ov} left quarantine during >2 s stall"
+        now_box[0] = 404.07
+        u1002 = alloc(br_s2, 1002)
+        assert u1002 != old_ov, f"OPUS-R31-3 ({ch}): reused retired barrier byte {old_ov}"
+        if ch == "cmd":
+            br_s2._process_telemetry_acks(True, old_ov, False, 0)
+            assert br_s2._cmd_acked is None, f"OPUS-R31-3 (cmd): fabricated ack={br_s2._cmd_acked} (Opus S2)"
+        else:
+            br_s2._process_telemetry_acks(False, 0, True, old_ov)
+            assert br_s2._sync_acked is None, f"OPUS-R31-3 (sync): fabricated sync_ack={br_s2._sync_acked} (Opus S2)"
+
+    # TTL floor check: a quarantined byte < 1.0 s old MUST NOT expire while telemetry flows.
+    now_box = [600.0]
+    br_ttl = Bridge(None, None, {}, clock=lambda: now_box[0])
+    br_ttl._process_telemetry_acks(False, 0, False, 0)
+    u_q = alloc_cmd(br_ttl, 1)
+    br_ttl._reset_acks()
+    now_box[0] += 1.0
+    br_ttl._process_telemetry_acks(True, 99, False, 0)
+    assert u_q in br_ttl._stale_cmd_acks, "STALE_ACK_TTL_S floor violated (< 1.0 s expired early)"
+
+    # Saturation + unmatched external pre-existing ack randomized fuzz (triggers CARBON-R31-2 paths):
+    L_MAX = 0.12
+    for seed in range(60):
+        rng = random.Random(32000 + seed)
+        now_box = [100.0]
+        br = Bridge(None, None, {}, clock=lambda: now_box[0])
+        br._process_telemetry_acks(False, 0, False, 0)
+        cseq = 1
+        cseq_wid: dict[int, int] = {}
+        wid = 0
+        up_q: list[tuple[float, int, int]] = []
+        last_up_at = 100.0
+        applied: tuple[bool, int, int] = (False, 0, 0)
+        # Pre-existing sticky Teensy bytes from before Bridge started (never in current inflight queue).
+        pre_existing = rng.sample(range(1, 256), 5)
+
+        def _drain_up(t_now: float) -> None:
+            nonlocal applied
+            keep = []
+            for deliv_at, u_f, w_f in up_q:
+                if deliv_at <= t_now:
+                    applied = (True, u_f, w_f)
+                else:
+                    keep.append((deliv_at, u_f, w_f))
+            up_q[:] = keep
+
+        for _ in range(300):
+            dt = rng.choice([0.001, 0.005, 0.02, 2.3]) if rng.random() < 0.15 else rng.uniform(0.001, 0.02)
+            now_box[0] += dt
+            t_now = now_box[0]
+            _drain_up(t_now)
+            r = rng.random()
+            if r < 0.65:
+                for _ in range(rng.randint(1, 35)):
+                    wid += 1
+                    u = alloc_cmd(br, cseq)
+                    assert 1 <= u <= 255
+                    cseq_wid[cseq] = wid
+                    if rng.random() > 0.1:
+                        last_up_at = max(last_up_at, t_now + rng.uniform(0.001, L_MAX))
+                        if last_up_at - t_now <= 0.5:
+                            up_q.append((last_up_at, u, wid))
+                    cseq += 1
+            elif r < 0.78:
+                br._process_telemetry_acks(applied[0], applied[1], False, 0)
+            elif r < 0.86 and not applied[0]:
+                # Inject an unmatched pre-existing Teensy ack byte before any new frame applied (CARBON-R31-2!).
+                ext = rng.choice(pre_existing)
+                if ext not in {u for u, _ in br._cmd_inflight}:
+                    br._process_telemetry_acks(True, ext, False, 0)
+            else:
+                br._reset_acks()
+                cseq = 1
+                cseq_wid.clear()
+            if br._cmd_acked is not None:
+                assert br._cmd_acked in cseq_wid, f"seed={seed}: cross-epoch ack {br._cmd_acked}"
+                assert applied[0] and applied[2] >= cseq_wid[br._cmd_acked], (
+                    f"seed={seed}: fabricated ack {br._cmd_acked} > applied {applied}"
+                )
+        # Calm phase: verify 100% liveness!
+        now_box[0] += 1.0
+        _drain_up(now_box[0])
+        br._process_telemetry_acks(applied[0], applied[1], False, 0)
+        ok = False
+        for _ in range(3):
+            now_box[0] += 0.02
+            wid += 1
+            u = alloc_cmd(br, cseq)
+            assert 1 <= u <= 255
+            cseq_wid[cseq] = wid
+            applied = (True, u, wid)
+            br._process_telemetry_acks(True, u, False, 0)
+            if br._cmd_acked == cseq:
+                ok = True
+                break
+            cseq += 1
+        assert ok, f"seed={seed}: liveness failure after saturation + unmatched external acks"

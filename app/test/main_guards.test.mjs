@@ -431,8 +431,10 @@ test("NEON-R6-3: connect() clears state.lastCommand so reconnecting to Holding s
   nowMs += 100;
   ws = connectAsDriver();
   assert.equal(window.dog1.state.lastCommand, null, "NEON-R6-3: connect() must clear state.lastCommand");
-  assert.equal(el("drive-readout").textContent, "disarmed",
-    `NEON-R6-3: #drive-readout kept stale text after connect(): ${el("drive-readout").textContent}`);
+  assert.doesNotMatch(el("drive-readout").textContent, /trot|vx/,
+    `NEON-R6-3: #drive-readout kept stale gait/velocity after connect(): ${el("drive-readout").textContent}`);
+  assert.match(el("drive-readout").textContent, /^disarmed — reconnecting: prior Arm unconfirmed \(robot may be powered\)$/,
+    `OPUS-R31-1: connect() after unconfirmed Arm must preserve power warning until fresh Idle/Fault: ${el("drive-readout").textContent}`);
 
   sendTelemetry(ws, "holding");
   tickCommands(3);
@@ -4105,10 +4107,17 @@ test("R30 (NEON-R29-4 / CARBON-R29-2): demoted viewer pressing Disarm within gra
     );
     assert.match(el("drive-readout").textContent, /^active.* — viewer only: robot Active$/);
 
-    // Even if server didn't re-send hello, Idle telemetry clears localDisarmPending for non-driver!
+    // Pre-hello Idle telemetry MUST NOT clear viewer localDisarmPending (NEON-R31-4), so a real
+    // takeover never loses its sequenced follow-up; server hello(driver:false) clears demoted stops!
     nowMs += 40;
     sendTelemetry(ws, "idle", { joints: allZero, ack: null });
-    assert.equal(window.dog1.state.localDisarmPending, false, "NEON-R29-4: Idle must clear viewer localDisarmPending");
+    assert.equal(window.dog1.state.localDisarmPending, true, "NEON-R31-4: pre-hello Idle must NOT clear viewer localDisarmPending");
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.localDisarmPending, false, "NEON-R29-4: hello(driver:false) must clear viewer localDisarmPending");
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { joints: allZero, ack: null });
     assert.equal(window.dog1.state.lastConfirmedMode, "idle");
 
     // Client 2 re-arms to Active: passive viewer sees clean viewer readout and armed Joint mode!
@@ -4385,9 +4394,18 @@ test("R31 (CARBON-R30-1): unconfirmed enable:true from Idle preserves Disarm, di
       /^disarmed.* — viewer only: telemetry lost \(prior Arm unconfirmed\)$/,
       `CARBON-R30-1 S4 stale readout: ${el("drive-readout").textContent}`,
     );
-    // Fresh Idle >= 100 ms after demotion clears unconfirmedPowerRisk cleanly.
+    // Buffered post-stall pre-takeover Idle(ack: null) MUST NOT clear unconfirmedPowerRisk (NEON-R31-3)!
     nowMs += 50;
     sendTelemetry(ws, "idle", { ack: null });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true,
+      "NEON-R31-3: post-stall Idle(ack:null) cleared demoted viewer unconfirmedPowerRisk");
+    assert.match(
+      el("drive-readout").textContent,
+      /^disarmed.* — viewer only: prior Arm unconfirmed \(waiting for robot state\)$/,
+    );
+    // Causal post-takeover Idle(ack: 1) clears unconfirmedPowerRisk cleanly!
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: 1 });
     assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
     assert.match(el("drive-readout").textContent, /^disarmed/);
     assert.doesNotMatch(el("drive-readout").textContent, /viewer only|unconfirmed|link lost/);
@@ -4535,5 +4553,535 @@ test("R31 (NEON-R30-3): telemetry-lost overrides stale 'Arm not confirmed' notic
     assert.equal(window.dog1.state.armNotice, "", "NEON-R30-3: stale 'robot still Idle' stuck after Active arrived");
     assert.match(el("drive-readout").textContent, /^active/);
     assert.doesNotMatch(el("drive-readout").textContent, /robot still Idle/);
+  }
+});
+
+test("R32 (NEON-R31-2): disarmNow() before first telemetry (state.telemetry === null) latches localDisarmPending, retries enable:false, and locks #arm", () => {
+  // (1) Driver clicks Disarm after hello(driver:true) while telemetry is still null.
+  {
+    nowMs = 1400000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");  // clear any prior-test power risk first
+    const ws2 = connectAsDriver();
+    assert.equal(window.dog1.state.telemetry, null);
+
+    el("disarm").click();
+    assert.equal(window.dog1.state.localDisarmPending, true, "NEON-R31-2: driver Disarm before telemetry must latch localDisarmPending");
+    assert.equal(window.dog1.state.localDisarmSeq, 1);
+    assert.equal(sentControl.length, 1);
+    assert.equal(sentControl[0].enable, false);
+    assert.equal(el("arm").disabled, true);
+    assert.match(
+      el("drive-readout").textContent,
+      /^disarmed.* — Disarm not confirmed: waiting for robot state$/,
+      `NEON-R31-2 pre-telemetry readout: ${el("drive-readout").textContent}`,
+    );
+
+    // Active telemetry arrives: MUST keep sending 50 ms enable:false retries and keep #arm disabled!
+    nowMs += 40;
+    sendTelemetry(ws2, "active", { ack: null });
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(el("arm").disabled, true);
+    assert.match(el("drive-readout").textContent, /^disarmed.* — Disarm not confirmed: robot still Active$/);
+    nowMs += 50;
+    tickCommands(2);
+    assert.equal(sentControl.length, 3, "NEON-R31-2: 50 ms enable:false retries were blocked by backgroundDisarmBlocked()");
+    assert.ok(sentControl.every((c) => c.enable === false));
+
+    // Holding telemetry arrives: still retrying & locked.
+    nowMs += 40;
+    sendTelemetry(ws2, "holding", { ack: null });
+    assert.equal(el("arm").disabled, true);
+    assert.match(el("drive-readout").textContent, /^disarmed.* — Disarm not confirmed: robot still Holding$/);
+
+    // Causal post-Disarm Idle(ack >= 1) clears localDisarmPending and unlocks #arm!
+    nowMs += 40;
+    sendTelemetry(ws2, "idle", { ack: 1 });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(el("arm").disabled, false);
+    assert.doesNotMatch(el("drive-readout").textContent, /Disarm not confirmed/);
+  }
+
+  // (2) Viewer clicks Disarm after hello(driver:false) while telemetry is still null -> takeover sends sequenced Disarm!
+  {
+    nowMs = 1410000;
+    sentControl.length = 0;
+    el("connect").dispatchEvent(new Event("click"));
+    const ws = latestControlWS();
+    ws.readyState = FakeWS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.telemetry, null);
+
+    el("disarm").click();
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(window.dog1.state.localDisarmSeq, null);
+    assert.equal(sentControl.length, 1);
+
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(sentControl.length, 2, "NEON-R31-2: viewer Disarm before telemetry skipped sequenced follow-up");
+    assert.equal(window.dog1.state.localDisarmSeq, sentControl[1].seq);
+    nowMs += 30;
+    sendTelemetry(ws, "holding", { ack: null });
+    assert.equal(el("arm").disabled, true);
+    nowMs += 50;
+    tickCommands(1);
+    assert.equal(sentControl.length, 3);
+    assert.equal(sentControl[2].enable, false);
+    nowMs += 30;
+    sendTelemetry(ws, "idle", { ack: sentControl[1].seq });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(el("arm").disabled, false);
+  }
+});
+
+test("R32 (CARBON-R31-3): resuming Ticks 1-2 latch armStartSeq, gate pre-command Idle frames (P1a & P1b), and pass cmdSeq on stale abort", () => {
+  // (1) P1a: fresh reconnect sees Holding(ack: null) (sawDriverAck === false) -> click Arm -> Tick 1 sends
+  //     enable:true (seq=1) -> lagging pre-command Idle(ack: null) MUST NOT disarm, wipe power risk, or send enable:false!
+  {
+    nowMs = 1420000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "holding", { ack: null });
+    assert.equal(window.dog1.state.sawDriverAck, false);
+    el("arm").click();
+    assert.equal(window.dog1.arm.state, "resuming");
+    nowMs += 50;
+    tickCommands(1);  // Tick 1: enable:true, resume:false, seq=1
+    assert.equal(sentControl.at(-1)?.enable, true);
+    assert.equal(sentControl.at(-1)?.resume, false);
+    assert.equal(window.dog1.state.armStartSeq, sentControl.at(-1).seq);
+
+    nowMs += 10;
+    sendTelemetry(ws, "idle", { ack: null });  // lagging pre-command Idle(ack:null)!
+    assert.equal(window.dog1.arm.state, "resuming", "CARBON-R31-3 P1a: lagging Idle(ack:null) disarmed resuming");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true, "CARBON-R31-3 P1a: wiped unconfirmedPowerRisk");
+
+    nowMs += 50;
+    tickCommands(1);  // Tick 2 MUST still send enable:true (NEVER uncommanded enable:false limp drop!)
+    assert.equal(sentControl.at(-1)?.enable, true, "CARBON-R31-3 P1a: emitted uncommanded enable:false");
+
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+    assert.match(
+      el("drive-readout").textContent,
+      /^disarmed.* — link lost: Arm was not confirmed \(robot may be powered\)$/,
+      `CARBON-R31-3 P1a readout after close: ${el("drive-readout").textContent}`,
+    );
+  }
+
+  // (2) P1b: single client in Idle(ack: 5) clicks Arm -> lagging Active(ack: 4) triggers adoptHolding() ->
+  //     Tick 1 sends enable:true (seq=6) -> lagging pre-command Idle(ack: 5 < 6) MUST NOT disarm or wipe power risk!
+  {
+    nowMs = 1430000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { ack: 5 });
+    for (let i = 0; i < 5; i += 1) {
+      nowMs += 50;
+      tickCommands(1);
+    }
+    sendTelemetry(ws, "idle", { ack: 5 });
+    nowMs += 10;
+    el("arm").click();
+    nowMs += 10;
+    sendTelemetry(ws, "active", { ack: 4 });  // adoptHolding() -> resuming
+    assert.equal(window.dog1.arm.state, "resuming");
+    nowMs += 50;
+    tickCommands(1);  // Tick 1: seq=6, enable:true
+    assert.equal(sentControl.at(-1)?.seq, 6);
+    assert.equal(sentControl.at(-1)?.enable, true);
+    assert.equal(window.dog1.state.armStartSeq, 6);
+
+    nowMs += 10;
+    sendTelemetry(ws, "idle", { ack: 5 });  // pre-command Idle(ack=5 < 6)!
+    assert.equal(window.dog1.arm.state, "resuming", "CARBON-R31-3 P1b: lagging Idle(ack=5) disarmed resuming");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true, "CARBON-R31-3 P1b: wiped unconfirmedPowerRisk");
+
+    nowMs += 50;
+    tickCommands(1);  // Tick 2 MUST send enable:true (seq=7), NEVER enable:false!
+    assert.equal(sentControl.at(-1)?.enable, true, "CARBON-R31-3 P1b: emitted uncommanded enable:false");
+
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+    assert.match(
+      el("drive-readout").textContent,
+      /^disarmed.* — link lost: Arm was not confirmed \(robot may be powered\)$/,
+      `CARBON-R31-3 P1b readout after close: ${el("drive-readout").textContent}`,
+    );
+  }
+
+  // (3) P1c: telemetry goes stale during resuming Ticks 1-2 -> expireUnconfirmedArm passes cmdSeq=unconfirmedPowerSeq!
+  {
+    nowMs = 1440000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    sendTelemetry(ws, "holding", { ack: null });
+    el("arm").click();
+    nowMs += 50;
+    tickCommands(1);  // Tick 1: seq=1, enable:true
+    const tick1Seq = sentControl.at(-1).seq;
+    nowMs += 600;
+    tickUi();  // telemetry stale during resuming Tick 1 (before armConfirm!)
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.awaitingSync?.cmdSeq, tick1Seq,
+      "CARBON-R31-3: stale resuming Tick 1-2 abort must pass unconfirmedPowerSeq as awaitingSync.cmdSeq");
+  }
+
+  // (4) P1d: armIfNeutral() from arm.state === "on" + Holding resets stale armStartSeq/armConfirmedAck before Tick 1!
+  {
+    nowMs = 1450000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const oldArmSeq = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: oldArmSeq });
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { ack: oldArmSeq });
+    assert.equal(window.dog1.state.armStartSeq, oldArmSeq);
+    assert.equal(window.dog1.state.armConfirmedAck, true);
+
+    el("arm").click();  // Holding resume while arm.state === "on"!
+    assert.equal(window.dog1.state.armStartSeq, null, "CARBON-R31-3: armIfNeutral must reset stale armStartSeq");
+    assert.equal(window.dog1.state.armConfirmedAck, false);
+    nowMs += 50;
+    tickCommands(1);  // Tick 1 of resuming
+    const tick1Seq = sentControl.at(-1).seq;
+    assert.equal(window.dog1.state.armStartSeq, tick1Seq);
+    // Lagging Idle carrying oldArmSeq (< tick1Seq) MUST NOT disarm resuming!
+    nowMs += 10;
+    sendTelemetry(ws, "idle", { ack: oldArmSeq });
+    assert.equal(window.dog1.arm.state, "resuming");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+  }
+});
+
+test("R32 (NEON-R31-3 & NEON-R31-4): strict causal viewerIdleSafe (no 100 ms timer) and pre-takeover Idle preserving viewer localDisarmPending", () => {
+  // (1) NEON-R31-3: lagging Idle(ack:null) at +110 ms, +550 ms, and burst after 600 ms stall NEVER clear unconfirmedPowerRisk!
+  {
+    nowMs = 1460000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle", { ack: null });
+    el("arm").click();
+    for (const dt of [50, 50, 50]) {
+      nowMs += dt;
+      tickCommands(1);
+    }
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    // Probe N1: +110 ms lagging Idle(ack: null)
+    nowMs += 110;
+    sendTelemetry(ws, "idle", { ack: null });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true, "NEON-R31-3 Probe N1: 110 ms Idle(ack:null) cleared power risk");
+    assert.match(el("drive-readout").textContent, /viewer only: prior Arm unconfirmed \(waiting for robot state\)$/);
+
+    // Probe N9: 600 ms stall + burst of 3 buffered Idle(ack: null) frames
+    nowMs += 600;
+    tickUi();
+    assert.match(el("drive-readout").textContent, /viewer only: telemetry lost \(prior Arm unconfirmed\)$/);
+    for (let i = 0; i < 3; i += 1) {
+      nowMs += 1;
+      sendTelemetry(ws, "idle", { ack: null });
+      assert.equal(window.dog1.state.unconfirmedPowerRisk, true, `NEON-R31-3 Probe N9: buffered Idle #${i + 1} cleared power risk`);
+    }
+
+    // Causal post-takeover sync_ack (or ack) clears unconfirmedPowerRisk cleanly!
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: null, sync_ack: 1 });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    assert.doesNotMatch(el("drive-readout").textContent, /viewer only|unconfirmed/);
+  }
+
+  // (2) NEON-R31-4: pre-takeover Idle arriving between viewer Disarm click and hello(driver:true) MUST NOT
+  //     clear localDisarmPending or suppress the sequenced Disarm follow-up!
+  {
+    nowMs = 1470000;
+    sentControl.length = 0;
+    el("connect").dispatchEvent(new Event("click"));
+    const ws = latestControlWS();
+    ws.readyState = FakeWS.OPEN;
+    ws.dispatchEvent(new Event("open"));
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    sendTelemetry(ws, "active", { ack: null });
+
+    el("disarm").click();
+    assert.equal(window.dog1.state.localDisarmPending, true);
+    assert.equal(sentControl.length, 1);
+
+    // Pre-takeover Idle(ack: null) arrives BEFORE hello(driver: true)!
+    nowMs += 10;
+    sendTelemetry(ws, "idle", { ack: null });
+    assert.equal(window.dog1.state.localDisarmPending, true, "NEON-R31-4: pre-takeover Idle cleared viewer localDisarmPending");
+
+    // Server promotes viewer to driver -> MUST send sequenced Disarm follow-up and keep #arm locked!
+    ws.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(sentControl.length, 2, "NEON-R31-4: sequenced Disarm follow-up was suppressed");
+    const disarmSeq = sentControl[1].seq;
+    assert.ok(Number.isSafeInteger(disarmSeq) && disarmSeq > 0);
+    assert.equal(window.dog1.state.localDisarmSeq, disarmSeq);
+    assert.equal(el("arm").disabled, true, "NEON-R31-4: #arm unlocked before causal post-takeover Idle");
+
+    // Causal post-takeover Idle(ack >= disarmSeq) unlocks #arm cleanly!
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: disarmSeq });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(el("arm").disabled, false);
+  }
+});
+
+test("R32 (OPUS-R31-1): clicking Connect after link loss preserves power-risk warnings until fresh Idle/Fault telemetry arrives", () => {
+  // (1) Confirmed Active -> WS close -> Connect (CONNECTING) -> socket error/close -> Connect again -> open+hello -> Idle clears!
+  {
+    nowMs = 1480000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    sendTelemetry(ws, "active", { ack: lastSentSeq() });
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+    assert.match(el("drive-readout").textContent, /^active.* — link lost: last robot state Active \(may still be powered\)$/);
+
+    // User clicks Connect while Pi is unreachable (socket still CONNECTING, no open event yet!)
+    el("connect").click();
+    const ws2 = latestControlWS();
+    assert.equal(window.dog1.state.telemetry, null);
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+    assert.match(
+      el("drive-readout").textContent,
+      /^disarmed — reconnecting: last robot state Active \(may still be powered\)$/,
+      `OPUS-R31-1 CONNECTING readout: ${el("drive-readout").textContent}`,
+    );
+
+    // Reconnect attempt fails (error + close) -> warning MUST persist!
+    ws2.readyState = 3;
+    ws2.dispatchEvent(new Event("error"));
+    ws2.dispatchEvent(new Event("close"));
+    assert.match(el("drive-readout").textContent, /^disarmed — reconnecting: last robot state Active \(may still be powered\)$/);
+
+    // Second Connect click + open + hello(driver:true) before first telemetry -> warning STILL persists!
+    el("connect").click();
+    const ws3 = latestControlWS();
+    ws3.readyState = FakeWS.OPEN;
+    ws3.dispatchEvent(new Event("open"));
+    ws3.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim" }),
+    }));
+    assert.match(el("drive-readout").textContent, /^disarmed — reconnecting: last robot state Active \(may still be powered\)$/);
+
+    // First fresh Idle on new link clears priorLinkPowerRisk and unconfirmedPowerRisk cleanly!
+    nowMs += 20;
+    sendTelemetry(ws3, "idle", { ack: null });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    assert.equal(window.dog1.state.priorLinkPowerRisk, null);
+    assert.equal(el("drive-readout").textContent, "disarmed");
+  }
+
+  // (2) Confirmed Holding -> WS close -> Connect -> open+hello -> fresh Holding shows "holding" (no stale "reconnecting").
+  {
+    nowMs = 1490000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const armSeq = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: armSeq });
+    nowMs += 20;
+    sendTelemetry(ws, "holding", { ack: armSeq });
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+
+    const ws2 = connectAsDriver();
+    assert.match(el("drive-readout").textContent, /^disarmed — reconnecting: last robot state Holding \(may still be powered\)$/);
+    nowMs += 20;
+    sendTelemetry(ws2, "holding", { ack: null });
+    assert.equal(el("drive-readout").textContent, "holding");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+  }
+
+  // (3) Unconfirmed enable:true from Idle -> WS close -> Connect -> error/close -> reconnect + Fault clears!
+  {
+    nowMs = 1500000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+    assert.match(el("drive-readout").textContent, /link lost: Arm was not confirmed \(robot may be powered\)$/);
+
+    el("connect").click();
+    const ws2 = latestControlWS();
+    assert.match(el("drive-readout").textContent, /^disarmed — reconnecting: prior Arm unconfirmed \(robot may be powered\)$/);
+    ws2.readyState = 3;
+    ws2.dispatchEvent(new Event("error"));
+    ws2.dispatchEvent(new Event("close"));
+    assert.match(el("drive-readout").textContent, /^disarmed — reconnecting: prior Arm unconfirmed \(robot may be powered\)$/);
+
+    const ws3 = connectAsDriver();
+    sendTelemetry(ws3, "fault");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    assert.equal(window.dog1.state.priorLinkPowerRisk, null);
+    assert.equal(el("drive-readout").textContent, "disarmed");
+
+    // Clean disarmed disconnect + Connect shows plain "disarmed" with NO false power warning.
+    ws3.readyState = 3;
+    ws3.dispatchEvent(new Event("close"));
+    el("connect").click();
+    assert.equal(el("drive-readout").textContent, "disarmed");
+  }
+});
+
+test("R32 (OPUS-R31-3): revert-killing guards for Active/Holding latch (a2), causal driver Idle clear (a9 + leftArmed), and unconfirmedPowerRisk Disarm latch (a5)", () => {
+  // (1) Kills Mutant a2 (main.js:333-335): fresh client observing Holding/Active without sending enable:true
+  //     latches unconfirmedPowerRisk === true; also unexpected Active after failed Arm re-latches it!
+  {
+    nowMs = 1510000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    // Freshly observe Holding without ever sending enable:true!
+    sendTelemetry(ws, "holding", { ack: null });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true, "OPUS-R31-3 (a2): Holding telemetry did not latch unconfirmedPowerRisk");
+    sendTelemetry(ws, "idle", { ack: null });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    // Freshly observe Active without ever sending enable:true!
+    sendTelemetry(ws, "active", { ack: null });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true, "OPUS-R31-3 (a2): Active telemetry did not latch unconfirmedPowerRisk");
+    sendTelemetry(ws, "idle", { ack: null });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+  }
+
+  // (2) Kills Mutant a9 (main.js:569) AND leftArmed clearPowerRisk guard (CARBON-R31-3):
+  //     Confirmed Active(ack:3) -> Tick 4 sends enable:true (seq=4, unconfirmedPowerSeq=4) ->
+  //     Idle(ack:3) #1 (hits leftArmed) AND Idle(ack:3) #2 (hits L569!) MUST keep unconfirmedPowerRisk=true
+  //     and show power warning on close; Idle(ack:4) clears it cleanly!
+  {
+    nowMs = 1520000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const seq3 = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: seq3 });
+    assert.equal(window.dog1.state.armConfirm, null);
+
+    nowMs += 50;
+    tickCommands(1);  // seq4 with enable:true -> unconfirmedPowerSeq === seq4!
+    const seq4 = lastSentSeq();
+    assert.equal(seq4, seq3 + 1);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, seq4);
+
+    // Frame 1: Active -> Idle with ack === seq3 (< seq4): hits leftArmed AND L569!
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: seq3 });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true,
+      "CARBON-R31-3 / OPUS-R31-3 (a9): leftArmed cleared power risk on ack < unconfirmedPowerSeq");
+
+    // Frame 2: Idle -> Idle with ack === seq3 (< seq4) and zero pending flags: hits ONLY L569!
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: seq3 });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true,
+      "OPUS-R31-3 (a9): L569 cleared power risk on driver Idle with ack < unconfirmedPowerSeq");
+
+    // Closing WS right now MUST warn "robot may be powered"!
+    ws.readyState = 3;
+    ws.dispatchEvent(new Event("close"));
+    assert.match(el("drive-readout").textContent, /link lost: Arm was not confirmed \(robot may be powered\)$/);
+
+    // Repeat and verify causal Idle(ack: seq4) clears cleanly!
+    const ws2 = connectAsDriver();
+    sendTelemetry(ws2, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const s3 = lastSentSeq();
+    sendTelemetry(ws2, "active", { ack: s3 });
+    nowMs += 50;
+    tickCommands(1);
+    const s4 = lastSentSeq();
+    nowMs += 20;
+    sendTelemetry(ws2, "idle", { ack: s3 });
+    nowMs += 20;
+    sendTelemetry(ws2, "idle", { ack: s3 });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+    nowMs += 20;
+    sendTelemetry(ws2, "idle", { ack: s4 });
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    ws2.readyState = 3;
+    ws2.dispatchEvent(new Event("close"));
+    assert.match(el("drive-readout").textContent, /^disarmed/);
+    assert.doesNotMatch(el("drive-readout").textContent, /link lost|may be powered/);
+  }
+
+  // (3) Kills Mutant a5 (main.js:935, || state.unconfirmedPowerRisk in disarmNow()):
+  //     Both driver AND viewer paths where state.unconfirmedPowerRisk is the ONLY true clause!
+  {
+    // Driver path: after Idle(ack: s3 < s4), arm.state==="off", telemetry.mode==="idle", all other latches false!
+    nowMs = 1530000;
+    const ws = connectAsDriver();
+    sendTelemetry(ws, "idle");
+    el("arm").click();
+    tickCommands(3);
+    const s3 = lastSentSeq();
+    sendTelemetry(ws, "active", { ack: s3 });
+    nowMs += 50;
+    tickCommands(1);
+    nowMs += 20;
+    sendTelemetry(ws, "idle", { ack: s3 });
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.telemetry.mode, "idle");
+    assert.equal(window.dog1.state.armConfirm, null);
+    assert.equal(window.dog1.state.awaitingSync, null);
+    assert.equal(window.dog1.state.armUnconfirmed, false);
+    assert.equal(window.dog1.state.armStartSeq, null);
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+
+    el("disarm").click();
+    assert.equal(window.dog1.state.localDisarmPending, true,
+      "OPUS-R31-3 (a5): disarmNow() skipped localDisarmPending when only unconfirmedPowerRisk was true");
+    assert.equal(el("arm").disabled, true);
+    assert.match(el("drive-readout").textContent, /^disarmed.* — Disarm not confirmed: waiting for robot state$/);
+    const dSeq = window.dog1.state.localDisarmSeq;
+    sendTelemetry(ws, "idle", { ack: dSeq });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, false);
+    assert.equal(el("arm").disabled, false);
+
+    // Demoted viewer path: telemetry.mode==="idle", all other latches false, ONLY unconfirmedPowerRisk===true!
+    nowMs = 1540000;
+    const ws2 = connectAsDriver();
+    sendTelemetry(ws2, "idle");
+    el("arm").click();
+    tickCommands(3);
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(window.dog1.arm.state, "off");
+    assert.equal(window.dog1.state.telemetry.mode, "idle");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+    sentControl.length = 0;
+    el("disarm").click();
+    assert.equal(window.dog1.state.localDisarmPending, true,
+      "OPUS-R31-3 (a5): demoted viewer disarmNow() skipped localDisarmPending under unconfirmedPowerRisk");
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim" }),
+    }));
+    assert.equal(sentControl.length, 2);
+    assert.equal(el("arm").disabled, true);
+    sendTelemetry(ws2, "idle", { ack: sentControl[1].seq });
+    assert.equal(window.dog1.state.localDisarmPending, false);
+    assert.equal(el("arm").disabled, false);
   }
 });
