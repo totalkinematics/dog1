@@ -23,6 +23,7 @@ import hmac
 import json
 import logging
 import os
+import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, replace
@@ -140,6 +141,7 @@ class Bridge:
         self.decoder = SlipDecoder()
         self.controls: set[ServerConnection] = set()
         self.driver: ServerConnection | None = None
+        self._bridge_id = secrets.token_hex(8)
         self._driver_epoch = 0
         self.seq = 1
         self.sync_seq = 1
@@ -673,7 +675,12 @@ class Bridge:
             broadcast(
                 self._readers(),
                 json.dumps(
-                    t.to_json(ack=self._cmd_acked, sync_ack=self._sync_acked, driver_epoch=self._driver_epoch)
+                    t.to_json(
+                        ack=self._cmd_acked,
+                        sync_ack=self._sync_acked,
+                        driver_epoch=self._driver_epoch,
+                        bridge_id=self._bridge_id,
+                    )
                 ),
             )
 
@@ -993,6 +1000,7 @@ class Bridge:
             "driver": driver,
             "has_driver": has_driver,
             "driver_epoch": self._driver_epoch,
+            "bridge_id": self._bridge_id,
             "demoted": demoted,
         })
 

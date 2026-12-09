@@ -204,6 +204,7 @@ class Telemetry:
         ack: int | None = None,
         sync_ack: int | None = None,
         driver_epoch: int | None = None,
+        bridge_id: str | None = None,
     ) -> dict:
         return {
             "type": "telemetry",
@@ -224,6 +225,7 @@ class Telemetry:
             "ack": ack,
             "sync_ack": sync_ack,
             "driver_epoch": driver_epoch,
+            "bridge_id": bridge_id,
         }
 
 

@@ -3735,3 +3735,73 @@ def test_r37_bridge_resolve_ack_preserves_inflight_when_last_uart_none_and_sim_s
             await srv.stop()
 
     asyncio.run(run_live_sim_sync())
+
+
+def test_r38_bridge_id_unique_per_instance_and_stamped_on_hello_and_telemetry():
+    """OPUS-R37-1: every Bridge instance (Pi bridge and SimServer) generates a distinct non-empty
+    bridge_id and stamps it consistently on both hello and telemetry messages so clients can
+    distinguish post-restart driver_epoch=1 frames from stale pre-restart epochs."""
+    import socket
+    from websockets.asyncio.client import connect
+
+    from dog1_pi.link import Mode
+    from sim.sim_server import SimServer
+
+    br1 = Bridge(None, None, {})
+    br2 = Bridge(None, None, {})
+    assert isinstance(br1._bridge_id, str) and len(br1._bridge_id) == 16
+    assert isinstance(br2._bridge_id, str) and len(br2._bridge_id) == 16
+    assert br1._bridge_id != br2._bridge_id
+    h1 = json.loads(br1._hello(True, True))
+    h2 = json.loads(br2._hello(True, True))
+    assert h1["bridge_id"] == br1._bridge_id
+    assert h2["bridge_id"] == br2._bridge_id
+    assert h1["bridge_id"] != h2["bridge_id"]
+
+    # Live Pi Bridge over socketpair: hello and telemetry share exact bridge_id across seat changes,
+    # and a restarted Bridge emits a different bridge_id at driver_epoch=1.
+    async def run_restart() -> None:
+        ids: list[str] = []
+        for _ in range(2):
+            a, b = socket.socketpair()
+            for s in (a, b):
+                s.setblocking(False)
+            loop = asyncio.get_running_loop()
+            br = Bridge(LatestFrame(loop), a.fileno(), {"robot": "dog1", "source": "pi"}, owns_fd=False)
+            srv = await start_server(br, "127.0.0.1", 0)
+            port = srv.sockets[0].getsockname()[1]
+            try:
+                async with connect(f"ws://127.0.0.1:{port}/control") as ws:
+                    hello = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                    assert hello["type"] == "hello"
+                    assert hello["driver_epoch"] == 1
+                    assert hello["bridge_id"] == br._bridge_id
+                    b.send(Telemetry(seq=1, mode=Mode.IDLE, ack_flags=0, cmd_ack=0, sync_ack=0).encode())
+                    tel = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                    assert tel["type"] == "telemetry"
+                    assert tel["driver_epoch"] == 1
+                    assert tel["bridge_id"] == br._bridge_id
+                    ids.append(hello["bridge_id"])
+            finally:
+                srv.close()
+                await srv.wait_closed()
+                br.detach(loop)
+                a.close()
+                b.close()
+        assert len(ids) == 2 and ids[0] != ids[1]
+
+        # SimServer uses the same Bridge schema and stamps matching bridge_id on hello + telemetry.
+        sim = SimServer(host="127.0.0.1", port=0, fps=0)
+        port = await sim.start()
+        try:
+            async with connect(f"ws://127.0.0.1:{port}/control") as ws:
+                hello = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                tel = json.loads(await asyncio.wait_for(ws.recv(), 2.0))
+                assert hello["type"] == "hello" and tel["type"] == "telemetry"
+                assert isinstance(hello["bridge_id"], str) and len(hello["bridge_id"]) == 16
+                assert tel["bridge_id"] == hello["bridge_id"]
+                assert hello["bridge_id"] not in ids
+        finally:
+            await sim.stop()
+
+    asyncio.run(run_restart())

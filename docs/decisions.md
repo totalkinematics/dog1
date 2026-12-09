@@ -1278,15 +1278,17 @@ disconnects (Audit 2026-12-07, NEON-4): auto-promoting a disarmed viewer would
 send `enable: false` within 50 ms and collapse an armed robot to limp `Idle`
 instead of D22 closed-loop `Holding`. Instead, remaining viewers receive a
 `hello` with `driver: false, has_driver: false, demoted: false` and must explicitly click
-**Disarm** or reconnect (**Connect**) to claim control. The bridge stamps a
-monotonic `driver_epoch` (incremented strictly on driver-seat transitions —
+**Disarm** or reconnect (**Connect**) to claim control. The bridge stamps a per-process random `bridge_id` (`secrets.token_hex(8)`)
+and a monotonic `driver_epoch` (incremented strictly on driver-seat transitions —
 driver claim, takeover, and driver disconnect — never on serial link resets
 while the same driver remains seated, so `hello` and telemetry epochs stay
 aligned within a driver session) on both `hello` and telemetry messages, and sets
 `demoted: true` only on explicit driver demotions and demoted-grace rejections
 so reconnecting or bystander viewers never confuse prior-session acks or passive
-broadcasts with post-takeover confirmation or demotion (`NEON-R33-1`,
-`OPUS-R33-1`, `CARBON-R33-2`, `NEON-R34-1`, `CARBON-R34-1`, `OPUS-R34-1`). The bridge never makes
+broadcasts with post-takeover confirmation or demotion — and still recognize
+fresh post-restart `ack`/`sync_ack` proof cleanly when `dog1-pi.service`
+restarts and resets `driver_epoch` to 0 (`NEON-R33-1`, `OPUS-R33-1`,
+`CARBON-R33-2`, `NEON-R34-1`, `CARBON-R34-1`, `OPUS-R34-1`, `OPUS-R37-1`). The bridge never makes
 commands of its own, so if the app or the Wi-Fi drops, commands stop and the
 Teensy holds within 300 ms (D22). A malformed text command, non-finite number,
 or unexpected binary `/control` frame is dropped and counted in
@@ -1666,38 +1668,44 @@ losing the link stops the commands, so the robot holds (D22).
   `unconfirmedPowerSeq !== null` always reflects an unacked `enable: true`
   still in flight across serial ack resets), clearing `unconfirmedPowerRisk`
   only on strict causal `Idle`/`Fault` confirmation — preserving `priorLinkPowerRisk`
-  (`{ label, driverEpoch, unconfirmedArm }`) across `connect()` clicks
+  (`{ label, driverEpoch, bridgeId, unconfirmedArm }`) across `connect()` clicks
   (`"reconnecting: ... (may still be powered)"`) until fresh causal `Idle`/`Fault`
-  telemetry arrives on the new link (`OPUS-R31-1`, `CARBON-R35-1`) — arming
+  telemetry arrives on the new link (`OPUS-R31-1`, `CARBON-R35-1`, `OPUS-R37-1`) — arming
   a side-effect-free causal `sync` barrier on driver `hello` (with
   `requireSync: label !== null` so buffered pre-stop `Holding`/`Active` frames
   followed by lagging `Idle(ack: null)` cannot prematurely clear the barrier
   before `sync_ack >= syncSeq`) and latching `demotedUnconfirmed` on viewer
-  `hello` strictly on driver demotion (`wasDriver || isDemoted`) or viewer
-  reconnect carrying own `priorLinkPowerRisk.unconfirmedArm` (never on passive
-  bystander broadcasts for viewers that merely observed power, `NEON-R36-2`,
-  `OPUS-R36-1`), keeping own-intent `unconfirmedPowerEpoch` separate from
-  passive viewer-observed `Active`/`Holding` frames and clearing stale
-  `demotedUnconfirmed` once a post-epoch causal `ack`/`sync_ack` arrives in
-  `Active`/`Holding` as well as `Idle` (whether the in-flight unconfirmed
+  `hello` strictly when demoted with unresolved own energizing intent
+  (`wasDriver && hasUnconfirmedOwnArm()`) or on viewer reconnect carrying own
+  `priorLinkPowerRisk.unconfirmedArm` (never on passive bystander broadcasts or
+  grace-period `enable: false` rejections after causal retirement, `NEON-R36-2`,
+  `OPUS-R36-1`, `CARBON-R37-2`), keeping own-intent `(bridgeId, driverEpoch)`
+  separate from passive viewer-observed `Active`/`Holding` frames and retiring
+  stale `demotedUnconfirmed` once a post-epoch (or post-bridge-restart) causal
+  `ack`/`sync_ack` arrives in `Active`/`Holding` (even during a grace-period
+  viewer Disarm while keeping `unconfirmedPowerRisk` and `localDisarmPending`
+  intact, `CARBON-R37-2`) as well as `Idle` (whether the in-flight unconfirmed
   `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
   never conflating `unconfirmedArm` with `label === null`), so lagging pre-Arm
-  `Idle(ack: null)` or same-epoch `[Holding/Active, Idle]` frames (including
-  first telemetry with `prevMode === undefined`) never clear power warnings,
-  unlock **Arm**, or emit uncommanded `enable: false` limp drops (`NEON-R32-1`,
-  `CARBON-R35-1`, `OPUS-R36-1`),
-  requiring a post-epoch armed-to-`Idle` transition, post-takeover /
-  post-`driver_epoch` causal `ack`/`sync_ack` (never same-epoch pre-Arm acks or
+  `Idle(ack: null)` or buffered `[Holding/Active, Idle(ack: null)]` frames
+  stamped with a post-demotion `driver_epoch` on Pi UART receipt never clear
+  power warnings, unlock **Arm**, or emit uncommanded `enable: false` limp drops
+  (`NEON-R32-1`, `CARBON-R35-1`, `OPUS-R36-1`, `NEON-R37-1`), strictly
+  requiring a post-epoch (or post-bridge-restart) causal `ack`/`sync_ack` (never
+  unacked `prevMode -> Idle(ack: null)` transitions, same-epoch pre-Arm acks, or
   stale `sync_ack` while the prior socket is still `Bridge.driver`, `NEON-R33-1`,
-  `OPUS-R33-1`), or `Fault` for demoted/reconnected viewers rather than a
-  wall-clock debounce (`NEON-R31-3`, `NEON-R32-1`), and routing both `leftArmed`
-  and general `Idle` through one unified power-risk clear predicate
-  (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`, and
-  `isRebootIdleFromArmed || resumingIdleCausal || ack >= unconfirmedPowerSeq`
-  for drivers, `CARBON-R31-3`) — while dropping held drive inputs and omitting
-  stale `lastCommand` gait/velocities from `#drive-readout` whenever demoted,
-  disconnected, or paused behind `pauseForCausalSync()` / `Holding`
-  (`CARBON-R36-2`) — so
+  `OPUS-R33-1`, `NEON-R37-1`, `OPUS-R37-1`), or `Fault` for demoted/reconnected
+  viewers rather than a wall-clock debounce (`NEON-R31-3`, `NEON-R32-1`), and
+  routing `allowDisarmSend`, `leftArmed` (pausing behind `pauseForCausalSync`
+  whenever an unacked `enable: true` is still in flight behind `Idle`,
+  `CARBON-R37-2`), and general `Idle` power-risk clearing through one unified
+  causal predicate (`viewerIdleSafe` for non-driver viewers, `OPUS-R35-1`,
+  `NEON-R37-1`, and `driverIdleCausal = isRebootIdleFromArmed || driverIdleSafe`
+  for drivers, `CARBON-R31-3`, `CARBON-R37-2`) — while dropping held drive inputs and clearing a dedicated
+  `readoutCommand` across `pauseForCausalSync()`, `Fault`, demotion, and
+  disconnect so stale pre-pause gait/velocities never reappear in
+  `#drive-readout` on subsequent **Arm** or **Clear fault** clicks
+  (`CARBON-R36-2`, `CARBON-R37-3`) — so
   WebSocket disconnect (`"link lost: ... (may still be powered)"` / `"link lost:
   Arm was not confirmed (robot may be powered)"`), reconnect attempts, and viewer demotion (`"viewer
   only: ..."` / `"viewer only: prior Arm unconfirmed ..."`) never drop power
@@ -1757,11 +1765,15 @@ losing the link stops the commands, so the robot holds (D22).
 **Per-joint control.** In joint mode, 12 sliders start from the telemetry
 joint readings and, while disarmed (`idle` or `fault`), follow live readings on
 each leg until the operator edits that leg's sliders (and resume following live
-readings whenever leaving armed control via Disarm or Fault, or whenever an
-in-flight arm attempt with armed slider edits terminates via Fault, remote
-Disarm demotion, disconnect, or causal `Idle` non-confirmation before the first
-`Active`/`Holding` frame arrives while still preserving intentional disarmed
-pre-arm edits, `CARBON-R36-1`). The app checks each leg
+readings whenever leaving armed control via Disarm or Fault, whenever pre-arm
+edits promoted into live `Active`/`Holding` control terminate via remote Disarm
+demotion or disconnect, or whenever an in-flight arm attempt with armed slider
+edits terminates via Fault, remote Disarm demotion, disconnect, or causal
+`Idle` non-confirmation before the first `Active`/`Holding` frame arrives —
+while clearing `armedLegEdited` on confirmed `Disarm` / disarmed `Idle` and
+gating armed classification on a connected link without `localDisarmPending` so
+post-Disarm and intentional disarmed pre-arm edits survive subsequent refused
+Arm attempts, `CARBON-R36-1`, `NEON-R37-2`, `CARBON-R37-1`, `OPUS-R37-2`). The app checks each leg
 against the same per-joint, D12 and D19 limits as the firmware. If a leg's
 measured reading while disarmed is outside the running limits, the app projects
 that leg's starting target to the nearest allowed pose (unless the operator has

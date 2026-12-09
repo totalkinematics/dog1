@@ -7,8 +7,8 @@ Client -> robot, on /control:
      "joints": [12 joint targets in rad, CAN node order FL ab A B, FR, BL, BR]}
     {"type": "sync", "seq": positive int}  (side-effect-free causal barrier, driver only)
 Robot -> client: {"type": "hello", "robot": "dog1", "source": ..., "driver": bool, "has_driver": bool,
-                  "driver_epoch": int, "demoted": bool, "video": bool}
-then Telemetry.to_json(ack=..., sync_ack=..., driver_epoch=...) messages. Missing fields take their defaults.
+                  "driver_epoch": int, "bridge_id": str, "demoted": bool, "video": bool}
+then Telemetry.to_json(ack=..., sync_ack=..., driver_epoch=..., bridge_id=...) messages. Missing fields take their defaults.
 """
 
 from __future__ import annotations

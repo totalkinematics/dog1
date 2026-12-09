@@ -57,12 +57,14 @@ const state = {
   unconfirmedPowerRisk: false,  // latched once enable:true leaves from driver or robot reports Active/Holding; cleared only on causal Idle/Fault (CARBON-R30-1, OPUS-R31-1)
   unconfirmedPowerSeq: null,  // client cmdSeq of the latest unacked enable:true command on the wire (cleared once causally acked)
   unconfirmedPowerEpoch: null,  // server driver_epoch of this client's own energizing session (never overwritten by passive viewer telemetry; NEON-R33-1, OPUS-R33-1, OPUS-R36-1)
-  demotedUnconfirmed: false,  // true when demoted from driver or reconnecting as viewer with own unconfirmedArm; requires post-epoch causal Idle/Active/Holding ack (NEON-R31-3, NEON-R33-1, NEON-R36-2, OPUS-R36-1)
-  priorLinkPowerRisk: null,  // { label: "Active" | "Holding" | null, driverEpoch: number | null, unconfirmedArm: boolean } preserved across connect() until causal Idle/Fault telemetry (OPUS-R31-1, NEON-R33-1, CARBON-R35-1)
+  unconfirmedPowerBridgeId: null,  // server bridge_id paired with unconfirmedPowerEpoch for cross-restart causality (OPUS-R37-1)
+  demotedUnconfirmed: false,  // true when demoted from driver or reconnecting as viewer with own unconfirmedArm; requires post-epoch/post-restart causal ack/sync_ack (NEON-R31-3, NEON-R33-1, NEON-R36-2, OPUS-R36-1, NEON-R37-1)
+  priorLinkPowerRisk: null,  // { label: "Active" | "Holding" | null, driverEpoch: number | null, bridgeId: string | null, unconfirmedArm: boolean } preserved across connect() until causal Idle/Fault telemetry (OPUS-R31-1, NEON-R33-1, CARBON-R35-1, OPUS-R37-1)
   sawDriverAck: false,  // true once current driver session observed a valid ack/sync_ack; gates isRebootIdleFromArmed (CARBON-R31-3)
   armNotice: "",
   token: "",  // the Pi's access token, from ?token= (D41)
   lastCommand: null,
+  readoutCommand: null,  // displayed in #drive-readout; cleared on pause/fault/demote/disconnect so pre-pause gait/vx never resurrect (CARBON-R37-3)
   decoding: false,
   pendingFrame: null,
 };
@@ -125,6 +127,14 @@ function currentDriverEpoch() {
   return maxEpoch(state.hello?.driver_epoch, state.telemetry?.driver_epoch);
 }
 
+function bridgeIdStr(v) {
+  return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+function currentBridgeId() {
+  return bridgeIdStr(state.telemetry?.bridge_id) ?? bridgeIdStr(state.hello?.bridge_id);
+}
+
 function driverDisarmPending() {
   return state.localDisarmPending && (Boolean(state.link?.driver) || state.localDisarmSeq !== null);
 }
@@ -163,8 +173,26 @@ function clearPowerRisk() {
   state.unconfirmedPowerRisk = false;
   state.unconfirmedPowerSeq = null;
   state.unconfirmedPowerEpoch = null;
+  state.unconfirmedPowerBridgeId = null;
   state.demotedUnconfirmed = false;
   state.priorLinkPowerRisk = null;
+}
+
+// True whenever this client has an unresolved own energizing intent (unacked enable:true,
+// in-flight Arm/Resume/sync barrier, or disarmed telemetry while power risk is still latched).
+// Shared by connect() and demotion hello handling so both agree on when post-epoch causal proof is needed.
+function hasUnconfirmedOwnArm() {
+  const powered = state.telemetry?.mode === "active" || state.telemetry?.mode === "holding";
+  return Boolean(
+    state.priorLinkPowerRisk?.unconfirmedArm ||
+    (state.telemetry !== null && !powered && state.unconfirmedPowerRisk) ||
+    state.unconfirmedPowerSeq !== null ||
+    arm.state === "resuming" ||
+    state.armConfirm !== null ||
+    state.awaitingSync !== null ||
+    state.armUnconfirmed ||
+    state.demotedUnconfirmed,
+  );
 }
 
 function reconnectPowerNotice() {
@@ -181,6 +209,7 @@ function pauseForCausalSync(pendingMode, cmdSeq, notice, now = performance.now()
   state.armUnconfirmed = true;
   state.allowDisarmSend = false;
   dropDrive();
+  state.readoutCommand = null;
   const syncSeq = ++state.syncSeq;
   state.awaitingSync = { pendingMode, cmdSeq, syncSeq, sentAt: now, requireSync };
   state.link?.sendSync(syncSeq);
@@ -270,12 +299,24 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   });
   if (state.clearFault > 0) state.clearFault -= 1;
   if (state.link?.connected && driver && cmd.enable) {
+    const liveBridgeId = currentBridgeId();
+    const liveEpoch = currentDriverEpoch();
     state.unconfirmedPowerRisk = true;
     state.unconfirmedPowerSeq = seq ?? state.unconfirmedPowerSeq;
-    state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, currentDriverEpoch());
+    if (
+      liveBridgeId !== null &&
+      state.unconfirmedPowerBridgeId !== null &&
+      liveBridgeId !== state.unconfirmedPowerBridgeId
+    ) {
+      state.unconfirmedPowerEpoch = liveEpoch;
+    } else {
+      state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, liveEpoch);
+    }
+    state.unconfirmedPowerBridgeId = liveBridgeId ?? state.unconfirmedPowerBridgeId;
     state.demotedUnconfirmed = false;
   }
   state.lastCommand = cmd;
+  state.readoutCommand = cmd;
   if (expired) renderDriveReadout();
   return cmd;
 }
@@ -291,25 +332,37 @@ function connect() {
   const prevTelMode = state.telemetry?.mode;
   const prevPoweredLabel = prevTelMode === "holding" ? "Holding" : prevTelMode === "active" ? "Active" : null;
   const liveEpoch = currentDriverEpoch();
-  const prevPowerEpoch = wasDriver
-    ? maxEpoch(state.unconfirmedPowerEpoch, state.priorLinkPowerRisk?.driverEpoch, liveEpoch)
-    : (state.unconfirmedPowerEpoch ?? state.priorLinkPowerRisk?.driverEpoch ?? liveEpoch);
-  const hadUnconfirmedArm = Boolean(
-    state.priorLinkPowerRisk?.unconfirmedArm ||
-    (state.telemetry !== null && prevPoweredLabel === null && state.unconfirmedPowerRisk) ||
-    state.unconfirmedPowerSeq !== null ||
-    arm.state === "resuming" ||
-    state.armConfirm !== null ||
-    state.awaitingSync !== null ||
-    state.armUnconfirmed ||
-    state.demotedUnconfirmed,
+  const liveBridgeId = currentBridgeId();
+  const priorRisk = state.priorLinkPowerRisk;
+  const sameAsPriorBridge = !(
+    liveBridgeId !== null &&
+    priorRisk?.bridgeId != null &&
+    liveBridgeId !== priorRisk.bridgeId
   );
+  let prevPowerBridgeId;
+  let prevPowerEpoch;
+  if (state.unconfirmedPowerEpoch !== null || state.unconfirmedPowerBridgeId !== null) {
+    prevPowerBridgeId = state.unconfirmedPowerBridgeId ?? liveBridgeId;
+    prevPowerEpoch = wasDriver && sameAsPriorBridge
+      ? maxEpoch(state.unconfirmedPowerEpoch, priorRisk?.driverEpoch, liveEpoch)
+      : maxEpoch(state.unconfirmedPowerEpoch, wasDriver ? liveEpoch : null);
+  } else if (priorRisk !== null) {
+    prevPowerBridgeId = priorRisk.bridgeId ?? liveBridgeId;
+    prevPowerEpoch = wasDriver && sameAsPriorBridge
+      ? maxEpoch(priorRisk.driverEpoch, liveEpoch)
+      : (priorRisk.driverEpoch ?? (sameAsPriorBridge ? liveEpoch : null));
+  } else {
+    prevPowerBridgeId = liveBridgeId;
+    prevPowerEpoch = liveEpoch;
+  }
+  const hadUnconfirmedArm = hasUnconfirmedOwnArm();
   const carryPowerRisk = prevPoweredLabel
-    ? { label: prevPoweredLabel, driverEpoch: prevPowerEpoch, unconfirmedArm: hadUnconfirmedArm }
-    : (state.unconfirmedPowerRisk || state.priorLinkPowerRisk)
+    ? { label: prevPoweredLabel, driverEpoch: prevPowerEpoch, bridgeId: prevPowerBridgeId, unconfirmedArm: hadUnconfirmedArm }
+    : (state.unconfirmedPowerRisk || priorRisk)
       ? {
-        label: state.priorLinkPowerRisk?.label ?? null,
+        label: priorRisk?.label ?? null,
         driverEpoch: prevPowerEpoch,
+        bridgeId: prevPowerBridgeId,
         unconfirmedArm: hadUnconfirmedArm,
       }
       : null;
@@ -326,6 +379,7 @@ function connect() {
   state.unconfirmedPowerRisk = Boolean(carryPowerRisk);
   state.unconfirmedPowerSeq = null;
   state.unconfirmedPowerEpoch = null;
+  state.unconfirmedPowerBridgeId = null;
   state.demotedUnconfirmed = false;
   state.armNotice = "";
   // Nothing from the last link carries over: old readings, video frames, last command, held keys, pending fault clears, or joint mode.
@@ -340,6 +394,7 @@ function connect() {
   state.pendingFrame = null;
   state.clearFault = 0;
   state.lastCommand = null;
+  state.readoutCommand = null;
   state.keys.clear();
   state.pad = { ...NO_DRIVE };
   state.padKey = null;
@@ -366,7 +421,7 @@ function connect() {
     const isDemoted = e.detail.demoted === true;
     state.hello = e.detail;
     if (!isDriver) {
-      if (state.unconfirmedPowerRisk && (wasDriver || isDemoted || state.priorLinkPowerRisk?.unconfirmedArm)) {
+      if (state.unconfirmedPowerRisk && ((wasDriver && hasUnconfirmedOwnArm()) || state.priorLinkPowerRisk?.unconfirmedArm)) {
         state.demotedUnconfirmed = true;
       }
       arm.disarm();  // another client took over with a stop
@@ -380,7 +435,12 @@ function connect() {
         state.localDisarmPending = false;
         state.localDisarmSeq = null;
         state.lastCommand = null;
-        resetInFlightArmedJointEdits(true);
+        state.readoutCommand = null;
+        if (isDemoted && !wasDriver && state.telemetry && !DISARMED_MODES.has(state.telemetry.mode)) {
+          resetArmedJointEdits(true);
+        } else {
+          resetInFlightArmedJointEdits(true);
+        }
       }
       if (!state.localDisarmPending) state.allowDisarmSend = false;
       state.armNotice = "";
@@ -426,55 +486,63 @@ function connect() {
     state.telemetryCount += 1;
 
     // Strictly causal post-demotion / viewer-reconnect Idle confirmation (NEON-R31-3, NEON-R32-1,
-    // NEON-R33-1, OPUS-R33-1, OPUS-R35-1, CARBON-R35-1): when demoted or reconnecting as viewer
-    // after an unconfirmed Arm/Resume, lagging Idle frames (including same-epoch ack/sync_ack or
-    // buffered same-epoch [Holding/Active, Idle] while the prior socket is still Bridge.driver,
-    // or first telemetry where prevMode is undefined) never clear power risk; require a real
-    // post-epoch armed->Idle transition, a post-epoch causal ack/sync_ack, or Fault.
+    // NEON-R33-1, OPUS-R33-1, OPUS-R35-1, CARBON-R35-1, NEON-R37-1, OPUS-R37-1): Bridge stamps
+    // driver_epoch on Pi UART receipt (not Teensy), so buffered pre-Arm [Holding/Active, Idle(ack:null)]
+    // frames still arrive at driver_epoch > priorEpoch while Teensy is energized in Active. Never
+    // clear demotedUnconfirmed on unacked Idle; require a post-epoch (or post-bridge-restart) causal
+    // ack/sync_ack or Fault.
     const frameEpoch = epochNum(e.detail.driver_epoch) ?? epochNum(state.hello?.driver_epoch);
+    const frameBridgeId = bridgeIdStr(e.detail.bridge_id) ?? bridgeIdStr(state.hello?.bridge_id);
     const priorEpoch = state.priorLinkPowerRisk?.driverEpoch ?? state.unconfirmedPowerEpoch;
-    const sameEpochArmedUnconfirmed = Boolean(
-      (state.priorLinkPowerRisk?.unconfirmedArm || state.demotedUnconfirmed) &&
-      priorEpoch !== null &&
-      frameEpoch !== null &&
-      frameEpoch <= priorEpoch,
+    const priorBridgeId = state.priorLinkPowerRisk?.bridgeId ?? state.unconfirmedPowerBridgeId;
+    const bridgeRestarted = Boolean(
+      frameBridgeId !== null && priorBridgeId !== null && frameBridgeId !== priorBridgeId,
     );
     const viewerAckCausal =
-      state.priorLinkPowerRisk !== null
+      bridgeRestarted ||
+      (state.priorLinkPowerRisk !== null
         ? (priorEpoch !== null && frameEpoch !== null && frameEpoch > priorEpoch)
-        : (priorEpoch === null || frameEpoch === null || frameEpoch > priorEpoch);
+        : (priorEpoch === null || frameEpoch === null || frameEpoch > priorEpoch));
     const viewerIdleSafe =
       !state.demotedUnconfirmed ||
-      (Boolean(prevMode && !DISARMED_MODES.has(prevMode)) && !sameEpochArmedUnconfirmed) ||
       (viewerAckCausal && (ack !== null || syncAck !== null));
     if (isDriver && state.unconfirmedPowerSeq !== null && ack !== null && ack >= state.unconfirmedPowerSeq) {
       state.unconfirmedPowerSeq = null;
     }
     const driverIdleSafe = state.unconfirmedPowerSeq === null;
-    const idlePowerRiskSafe = isDriver ? driverIdleSafe : viewerIdleSafe;
 
     if (mode === "active" || mode === "holding") {
       state.unconfirmedPowerRisk = true;
       if (
         !isDriver &&
         state.demotedUnconfirmed &&
-        !state.localDisarmPending &&
         viewerAckCausal &&
         (ack !== null || syncAck !== null)
       ) {
-        // Post-epoch causal ack in Active/Holding proves a new driver's session has drained
-        // every pre-demotion frame from this client's old epoch (D25, D32, OPUS-R36-1): keep
-        // unconfirmedPowerRisk = true for the live powered state, but clear own-intent latches.
+        // Post-epoch (or post-bridge-restart) causal ack in Active/Holding proves a new driver's
+        // session has drained every pre-demotion frame from this client's old epoch (D25, D32,
+        // OPUS-R36-1, CARBON-R37-2): keep unconfirmedPowerRisk = true (and any in-flight
+        // localDisarmPending intact), but retire stale own-intent demotion latches.
         state.demotedUnconfirmed = false;
         state.unconfirmedPowerSeq = null;
         state.unconfirmedPowerEpoch = null;
+        state.unconfirmedPowerBridgeId = null;
         state.priorLinkPowerRisk = null;
-      } else if (!sameEpochArmedUnconfirmed && !state.awaitingSync && !state.demotedUnconfirmed) {
+      } else if (!state.awaitingSync && !state.demotedUnconfirmed && !state.priorLinkPowerRisk?.unconfirmedArm) {
         state.priorLinkPowerRisk = null;
       }
     }
-    if (isDriver && state.unconfirmedPowerRisk && frameEpoch !== null) {
-      state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, frameEpoch);
+    if (isDriver && state.unconfirmedPowerRisk && !state.priorLinkPowerRisk?.unconfirmedArm) {
+      if (
+        frameBridgeId !== null &&
+        state.unconfirmedPowerBridgeId !== null &&
+        frameBridgeId !== state.unconfirmedPowerBridgeId
+      ) {
+        state.unconfirmedPowerEpoch = frameEpoch;
+      } else if (frameEpoch !== null) {
+        state.unconfirmedPowerEpoch = maxEpoch(state.unconfirmedPowerEpoch, frameEpoch);
+      }
+      if (frameBridgeId !== null) state.unconfirmedPowerBridgeId = frameBridgeId;
     }
 
     // Never let pre-takeover Idle or Fault clear localDisarmPending before hello(driver:true) sends
@@ -491,6 +559,7 @@ function connect() {
       state.localDisarmSeq = null;
       state.armStartSeq = null;
       state.armConfirmedAck = false;
+      state.armedLegEdited.fill(false);
       if (mode === "fault" || isDriver || viewerIdleSafe) clearPowerRisk();
     }
 
@@ -501,6 +570,7 @@ function connect() {
       isDriver &&
       mode === "idle" &&
       ack === null &&
+      syncAck === null &&
       hadDriverAck &&
       !state.awaitingSync &&
       prevConfirmedMode &&
@@ -512,17 +582,18 @@ function connect() {
       mode !== "fault" &&
       (ack !== null ? ack < state.armStartSeq : !state.armConfirmedAck);
 
+    if ((mode === "active" || mode === "holding") && !isPreArmFrame && !state.localDisarmPending) {
+      // Promote pre-arm slider edits once live armed telemetry confirms closed-loop actuation so
+      // remote demotion or disconnect resets them back to telemetry (CARBON-R37-1).
+      for (let l = 0; l < LEGS.length; l += 1) {
+        if (state.legEdited[l]) state.armedLegEdited[l] = true;
+      }
+    }
+
     const hadArmConfirm = Boolean(state.armConfirm);
     const hadAwaitingSync = Boolean(state.awaitingSync);
     const wasResuming = arm.state === "resuming";
-    const resumingIdleCausal = Boolean(
-      isDriver &&
-      wasResuming &&
-      mode === "idle" &&
-      state.armStartSeq !== null &&
-      ack !== null &&
-      ack >= state.armStartSeq,
-    );
+    const driverIdleCausal = isRebootIdleFromArmed || driverIdleSafe;
     const leftArmed = Boolean(
       prevConfirmedMode &&
       !DISARMED_MODES.has(prevConfirmedMode) &&
@@ -540,6 +611,7 @@ function connect() {
     if (mode === "fault") {
       arm.disarm();
       clearArmLatches();
+      state.readoutCommand = null;
       state.armNotice = "";
       if (!state.localDisarmPending) {
         clearPowerRisk();
@@ -635,7 +707,7 @@ function connect() {
     }
 
     // 3. Only enable automatic disarmed keepalives once driver telemetry causally confirms Idle/Fault
-    //    and no causal Arm/Disarm barrier is active (OPUS-R27-1, CARBON-R27-1, NEON-R27-2).
+    //    and no causal Arm/Disarm barrier or unacked enable:true is active (OPUS-R27-1, CARBON-R27-1, NEON-R27-2, CARBON-R37-2).
     if (
       isDriver &&
       DISARMED_MODES.has(mode) &&
@@ -643,7 +715,8 @@ function connect() {
       !state.localDisarmPending &&
       !state.armUnconfirmed &&
       !state.awaitingSync &&
-      !state.armConfirm
+      !state.armConfirm &&
+      (mode === "fault" || driverIdleCausal)
     ) {
       state.allowDisarmSend = true;
     }
@@ -665,6 +738,7 @@ function connect() {
       ) {
         arm.disarm();
         clearArmLatches();
+        state.readoutCommand = null;
         state.armUnconfirmed = true;
         state.allowDisarmSend = false;
         state.armNotice = mode === "holding"
@@ -692,19 +766,31 @@ function connect() {
     //    disarms local state (covering unexpected Teensy reset/brownout, MAJOR-3, and causal
     //    Holding->Idle during resuming Ticks 1-2, CARBON-R34-2) and resets armed slider edits
     //    unless disarmNow() already did so (preserving post-Disarm edits until idle arrives,
-    //    CARBON-R15-1). Preserve idle -> fault and fault -> idle so intentional disarmed pre-arm
+    //    CARBON-R15-1). When an unacked driver enable:true is still on the wire behind Idle
+    //    (!driverIdleCausal, e.g. a demoted peer's unsequenced grace stop transitioned Teensy to
+    //    Idle with enable_=false right ahead of our steady-state enable:true), pause behind a
+    //    causal sync barrier instead of claiming "robot still Idle" or emitting enable:false
+    //    (CARBON-R37-2). Preserve idle -> fault and fault -> idle so intentional disarmed pre-arm
     //    edits survive per D32 (OPUS-R15-6). Never clear state.blocked blindly:
     //    syncJointsFromTelemetry() derives blocked[l] via checkLeg(l) (NEON-R15-2).
     if (leftArmed && !resolvedCausalIdleOrHolding) {
-      arm.disarm();
-      clearArmLatches();
-      if (isDriver && mode === "idle" && !state.localDisarmPending) {
-        state.allowDisarmSend = true;
+      if (isDriver && mode === "idle" && !state.localDisarmPending && !driverIdleCausal) {
+        const pendingSeq = state.unconfirmedPowerSeq;
+        clearArmLatches();
+        pauseForCausalSync("idle", pendingSeq, "Arm not confirmed: waiting for robot state", now);
+        if (!wasLocalDisarmPending) resetArmedJointEdits(true);
+      } else {
+        arm.disarm();
+        clearArmLatches();
+        state.readoutCommand = null;
+        if (isDriver && mode === "idle" && !state.localDisarmPending) {
+          state.allowDisarmSend = true;
+        }
+        state.armNotice = (hadArmConfirm || wasResuming) && mode === "idle"
+          ? "Arm not confirmed: robot still Idle"
+          : "";
+        if (!wasLocalDisarmPending) resetArmedJointEdits(true);
       }
-      state.armNotice = (hadArmConfirm || wasResuming) && mode === "idle"
-        ? "Arm not confirmed: robot still Idle"
-        : "";
-      if (!wasLocalDisarmPending) resetArmedJointEdits(true);
     } else if (
       !resolvedCausalIdleOrHolding &&
       prevConfirmedMode &&
@@ -723,8 +809,8 @@ function connect() {
     }
 
     // 6. Single unified causal Idle power-risk clear (CARBON-R30-1, OPUS-R31-3, CARBON-R31-3,
-    //    OPUS-R35-1): both leftArmed and general Idle share the exact same causal predicate so
-    //    viewer demotion (viewerIdleSafe) and driver seq invariants can never diverge.
+    //    OPUS-R35-1, CARBON-R37-2): Blocks 3, 5, and 6 share driverIdleCausal / viewerIdleSafe so
+    //    allowDisarmSend, armNotice, and unconfirmedPowerRisk can never diverge.
     if (
       mode === "idle" &&
       !isPreArmFrame &&
@@ -732,15 +818,27 @@ function connect() {
       !state.armConfirm &&
       !state.awaitingSync &&
       !state.armUnconfirmed &&
-      (isRebootIdleFromArmed || resumingIdleCausal || idlePowerRiskSafe)
+      (isDriver ? driverIdleCausal : viewerIdleSafe)
     ) {
       clearPowerRisk();
+    }
+    if (
+      DISARMED_MODES.has(mode) &&
+      !isPreArmFrame &&
+      arm.state === "off" &&
+      !state.localDisarmPending &&
+      !state.armConfirm &&
+      !state.awaitingSync &&
+      !state.armUnconfirmed
+    ) {
+      state.armedLegEdited.fill(false);
     }
     if (!isPreArmFrame && !state.localDisarmPending && !state.awaitingSync) {
       state.lastConfirmedMode = mode;
     }
     if (isDriver) {
-      state.sawDriverAck = ack !== null || syncAck !== null;
+      if (ack === null && syncAck === null) state.sawDriverAck = false;
+      else if (!isPreArmFrame) state.sawDriverAck = true;
     }
     expireUnconfirmedArm(state.telemetryAt);
     syncJointsFromTelemetry();
@@ -761,6 +859,7 @@ function connect() {
       state.armNotice = "";
       state.clearFault = 0;
       state.lastCommand = null;
+      state.readoutCommand = null;
       resetInFlightArmedJointEdits(true);
     }
     renderStatus(e.detail);
@@ -957,13 +1056,17 @@ function updateLegWarning(l, forceDisarmed = false) {
 function setJoint(i, rad) {
   const l = Math.floor(i / 3);
   state.legEdited[l] = true;
+  // Minimal prime-implicant armed-edit classifier (CARBON-R36-1, NEON-R37-2, CARBON-R37-1, OPUS-R37-2):
+  // armConfirm !== null implies arm.state !== "off" and awaitingSync !== null implies armUnconfirmed.
   const inFlightArmed =
-    arm.state !== "off" ||
-    state.armConfirm !== null ||
-    state.awaitingSync !== null ||
-    state.armUnconfirmed ||
-    (state.telemetry !== null && !DISARMED_MODES.has(state.telemetry.mode));
-  state.armedLegEdited[l] = Boolean(inFlightArmed && !driverDisarmPending());
+    Boolean(state.link?.connected) &&
+    !state.localDisarmPending &&
+    (
+      arm.state !== "off" ||
+      state.armUnconfirmed ||
+      (state.telemetry !== null && !DISARMED_MODES.has(state.telemetry.mode))
+    );
+  state.armedLegEdited[l] = inFlightArmed;
   state.joints[i] = rad;
   $(`j${i}-value`).textContent = `${(rad * DEG_PER_RAD).toFixed(1)}°`;
   checkLeg(l);
@@ -1136,7 +1239,10 @@ function disarmNow() {
   state.armNotice = "";
   state.clearFault = 0;
   dropDrive();
-  if (!state.link?.connected) state.lastCommand = null;
+  if (!state.link?.connected) {
+    state.lastCommand = null;
+    state.readoutCommand = null;
+  }
   if (needsCausalDisarm && state.link?.connected) {
     state.localDisarmPending = true;
     state.localDisarmSeq = wasPending ? prevDisarmSeq : null;
@@ -1172,6 +1278,7 @@ function armIfNeutral() {
     readPad();
   }
   if (state.keys.size === 0 && !state.pad.active) {
+    if (backgroundDisarmBlocked()) state.readoutCommand = null;
     clearArmLatches();
     state.armNotice = "";
     arm.arm(state.telemetry.mode);
@@ -1305,7 +1412,7 @@ function renderDriveReadout() {
   const modeLabel = mode === "holding" ? "Holding" : "Active";
   const connected = Boolean(state.link?.connected);
   const driver = Boolean(state.link?.driver);
-  const c = (connected && driver && !backgroundDisarmBlocked()) ? state.lastCommand : null;
+  const c = (connected && driver && !backgroundDisarmBlocked()) ? state.readoutCommand : null;
   const fresh = telemetryFresh();
   const pendingDriverDisarm = driverDisarmPending();
   const armText = arm.state === "off"
