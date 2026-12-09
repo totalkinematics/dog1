@@ -136,7 +136,7 @@ function currentBridgeId() {
 }
 
 function driverDisarmPending() {
-  return state.localDisarmPending && (Boolean(state.link?.driver) || state.localDisarmSeq !== null);
+  return state.localDisarmPending && Boolean(state.link?.driver);
 }
 
 function backgroundDisarmBlocked() {
@@ -422,6 +422,12 @@ function connect() {
     if (!isDriver) {
       if (state.unconfirmedPowerRisk && ((wasDriver && hasUnconfirmedOwnArm()) || state.priorLinkPowerRisk?.unconfirmedArm)) {
         state.demotedUnconfirmed = true;
+      } else if (!state.demotedUnconfirmed) {
+        // Confirmed-Active/Holding demotion and non-demoted viewers hold no unresolved own energizing
+        // intent: clear unconfirmedPowerEpoch/BridgeId so later disarmed telemetry during viewer Disarm
+        // or after graceRejectHello cannot flip hasUnconfirmedOwnArm() to true (NEON-R42-1).
+        state.unconfirmedPowerEpoch = null;
+        state.unconfirmedPowerBridgeId = null;
       }
       arm.disarm();  // another client took over with a stop
       clearArmLatches();
@@ -639,8 +645,10 @@ function connect() {
     // #drive-readout never claims "on" or keeps sending enable: true through Fault / Clear fault (NEON-5).
     // Preserve an in-flight localDisarmPending latch until causal ack >= localDisarmSeq so buffered
     // pre-takeover Fault frames never drop Disarm retries across Clear fault + Arm races (CARBON-R33-1),
-    // while clearing power risk on a causal same-session driver Fault with zero unresolved enable:true
-    // commands so demotion or Connect never fabricates demotedUnconfirmed / requireSync (NEON-R41-1).
+    // while clearing power risk (both current-session and prior-link carried-over risk) on a causal
+    // driver Fault (any epoch: Bridge takeover/disconnect _reset_acks precedes hello and the first
+    // post-reset ack/sync_ack) with zero unresolved enable:true commands so demotion or Connect never
+    // fabricates demotedUnconfirmed / requireSync (NEON-R41-1, OPUS-R42-2).
     if (mode === "fault") {
       arm.disarm();
       clearArmLatches();

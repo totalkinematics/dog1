@@ -1688,7 +1688,12 @@ losing the link stops the commands, so the robot holds (D22).
   or **Connect** never fabricate phantom own-arm latches, `CARBON-R38-2`) or on
   viewer reconnect carrying own `priorLinkPowerRisk.unconfirmedArm` (never on
   passive bystander broadcasts or grace-period `enable: false` rejections after
-  causal retirement, `NEON-R36-2`, `OPUS-R36-1`, `CARBON-R37-2`), keeping
+  causal retirement, `NEON-R36-2`, `OPUS-R36-1`, `CARBON-R37-2`), clearing
+  `unconfirmedPowerEpoch` and `unconfirmedPowerBridgeId` on non-driver `hello`
+  whenever `!demotedUnconfirmed` so confirmed-`Active`/`Holding` demotion cannot
+  flip `hasUnconfirmedOwnArm()` to `true` when disarmed telemetry arrives during
+  viewer `localDisarmPending` or after `graceRejectHello` on an unsequenced
+  takeover `Idle(ack: null)` (`NEON-R42-1`), keeping
   own-intent `(bridgeId, driverEpoch)` separate from passive viewer-observed
   `Active`/`Holding` frames, retiring stale `demotedUnconfirmed` once a post-epoch
   (or post-bridge-restart) causal `ack`/`sync_ack` arrives in any mode (`Active`,
@@ -1699,10 +1704,15 @@ losing the link stops the commands, so the robot holds (D22).
   unconditionally when `state.telemetry.mode === "fault"` (FIFO WebSocket delivery
   from `Bridge` plus `_demoted.clear()` on any peer `enable: true` after **Clear fault**
   makes post-rearm grace rejection impossible, `CARBON-R40-1`), on a causal
-  same-session driver `Fault` (`ack !== null || sync_ack !== null`) with zero
+  driver `Fault` (`ack !== null || sync_ack !== null`, any epoch: clearing both
+  current-session and prior-link carried-over power risk because `Bridge`
+  takeover/disconnect `_reset_acks` precedes `hello(driver: true)` and the first
+  post-reset `ack`/`sync_ack`, so UART FIFO guarantees every older energizing
+  frame was processed before the firmware-latched `Fault`, `NEON-R41-1`,
+  `OPUS-R42-2`) with zero
   unresolved `enable: true` commands (`unconfirmedPowerSeq === null`) while
   keeping `localDisarmPending` and `#arm`/`#clear-fault` gating active until
-  `ack >= localDisarmSeq` (`NEON-R41-1`), or when
+  `ack >= localDisarmSeq`, or when
   `demotedUnconfirmed` is already retired and `state.telemetry` holds a causal
   `Idle` frame with `ack`/`sync_ack` at or after `helloEpoch` (whether the in-flight unconfirmed
   `enable: true` / Arm / Resume originated from `Idle`, `Holding`, or `Active`,
@@ -1856,22 +1866,35 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   harnesses over finite quotients (not concrete bisimulations: timers collapse
   to the 500 ms telemetry-freshness bit and sequence numbers to causal-order
   and floor predicates; all three close without truncation, `truncated === false`:
-  Part A causal/reconnect/demotion 24,687 abstract states / 518,427 transitions
-  at max depth 18 < 99, plus 6,000-step seeded Part B fuzzing; Part C passive
-  viewer 72 states; Part D joint sliders 5,295 states / 79,425 transitions;
-  pinned coverage floors and post-reset ack counters reject narrower
-  environment models, `OPUS-R41-1`). Part A models
+  Part A causal/reconnect/demotion 24,158 abstract states / 507,318 transitions
+  (276,657 non-self-loop transitions) at max depth 18 < 99 (8,124 post-reset
+  pre-existing cmd acks, 5 post-reopen `Holding -> Arm -> Idle(ack <
+  unconfirmedPowerSeq)` pause edges, 2,273 post-serial-reopen `Holding(ack: null)
+  -> Fault(ack: null)` edges, and 2,905 total driver `Holding(ack: null) ->
+  Fault(ack: null)` edges), plus 6,000-step seeded Part B fuzzing; Part C passive
+  viewer 72 states / 792 transitions (368 non-self-loop transitions); Part D joint
+  sliders 5,127 states / 76,905 transitions (34,198 non-self-loop transitions);
+  exact deterministic equality assertions on these state counts, non-self-loop
+  edge counts, and post-reset transition counters (plus direct oracle
+  `ownEnableEpoch === null` checks on causal driver `Fault`) reject narrower
+  environment models, unreviewed model-size drift, and oracle regressions —
+  `OPUS-R41-1`, `OPUS-R42-1`). Part A models
   `Bridge._reset_acks(link_reset=True)` on serial loss and reopen
   (unrestricted post-ack `Holding(ack: null, sync_ack: null)` at unchanged
-  `driver_epoch`, `OPUS-R40-1`) using symmetric WebSocket/TX FIFO quarantine
-  lower-bound floors over send order `__ord` (`cmd` floor = `max(pre-reset
-  acked cmds, cmds sent before highest quarantined sync)`; `sync` floor =
-  `max(pre-reset acked syncs, syncs sent before highest quarantined cmd)`,
-  `NEON-R41-2`) — a sound over-approximation of the real `Bridge` post-reset
-  ackable set (since `Bridge` also quarantines wire-written in-flight seqs,
-  scrubs queued energizing/clear-fault/sync frames, and strips `client_seq`
-  from queued stops) — with the `powPreSeq > pf.cmdFloor` discriminator in `abstractKey`
-  (strictly subsuming `powPreSeq > env.cmdAckFloor`) so post-reopen
+  `driver_epoch`, `OPUS-R40-1`) using symmetric WebSocket/TX FIFO lower-bound
+  floors over send order `__ord` anchored on each channel's highest pre-reset
+  acked sequence or carried-over prior floor (`cmd` floor = `max(prior cmdFloor,
+  pre-reset acked cmds, cmds sent before highest pre-reset acked sync / prior
+  syncFloor)`; `sync` floor = `max(prior syncFloor, pre-reset acked syncs, syncs
+  sent before highest pre-reset acked cmd / prior cmdFloor)`, `NEON-R41-2`,
+  `OPUS-R42-2`) — a looser, sound over-approximation of the real `Bridge`
+  post-reset ackable set (since `Bridge` also quarantines higher wire-written
+  in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
+  `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
+  discriminator in `abstractKey` (the remaining `abstractKey` components already
+  distinguish all 6,334 reachable states where `powPreSeq > env.cmdAckFloor`
+  differs from `powPreSeq > pf.cmdFloor`, so adding `powPreSeq > env.cmdAckFloor`
+  splits 0 additional abstract states, `OPUS-R42-2`) so post-reopen
   `Holding -> Arm -> Idle(ack < unconfirmedPowerSeq)` pause edges are not pruned
   (`CARBON-R41-1`).
 - `app/test/protocol.test.mjs` covers the limits, command clamping, the arm
