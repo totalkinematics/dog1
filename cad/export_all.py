@@ -92,6 +92,36 @@ PRINT_UP = {
     "capstan_small_drum_a": "z", "capstan_small_drum_b": "z",
 }
 
+# Print hold status per part (synced 1:1 with docs/assembly.md section 1; OPUS-R10-3).
+# Every part must have an explicit entry: PRINTABLE (6 safe parts) or HELD (<decision IDs>: <reason>) (22 held parts).
+PRINT_STATUS = {
+    "cam_mount": "PRINTABLE",
+    "tof_mount": "PRINTABLE",
+    "ebox": "PRINTABLE",
+    "ebox_lid": "PRINTABLE",
+    "leg_crank": "PRINTABLE",
+    "leg_foot_cup": "PRINTABLE",
+    "chassis_core_front": "HELD (D59: elastic-core prying, unkeyed M4 shear-slip & x=0 splice)",
+    "chassis_core_rear": "HELD (D59: elastic-core prying, unkeyed M4 shear-slip & x=0 splice)",
+    "battery_cradle": "HELD (D53: 173.5 mm unfused fuse lead > 150 mm)",
+    "hip_block_front": "HELD (D36/D47/D54/D59: 6801 C0, unkeyed M4 shear-slip & drive redraw)",
+    "hip_block_rear": "HELD (D36/D47/D54/D59: 6801 C0, unkeyed M4 shear-slip & drive redraw)",
+    **{
+        f"carrier_{c}": "HELD (D36/D47/D54/D55/D56/D59: drive redraw, orientation & rope travel)"
+        for c in ("fl", "fr", "bl", "br")
+    },
+    "leg_distal_front": "HELD (D58: knee-pin edge pressure & FSR groove bending)",
+    "leg_distal_rear_left": "HELD (D58: knee-pin edge pressure & FSR groove bending)",
+    "leg_distal_rear_right": "HELD (D58: knee-pin edge pressure & FSR groove bending)",
+    "capstan_small_drum_a": "HELD (D36/D47/D56/D59: rope travel, motor shaft & drive redraw)",
+    "capstan_small_drum_b": "HELD (D36/D47/D56/D59: rope travel, motor shaft & drive redraw)",
+    **{
+        f"capstan_drum_{c}_{j}": "HELD (D36/D47/D55/D59: rim-corner cap & drive redraw)"
+        for c in ("fl", "fr", "bl", "br")
+        for j in ("a", "b")
+    },
+}
+
 
 def collect() -> tuple[dict[str, cq.Workplane], dict[str, int]]:
     parts: dict[str, cq.Workplane] = {}
@@ -150,6 +180,10 @@ def main(argv=None) -> int:
     if missing:
         print("FAILED: no material assigned for", ", ".join(missing))
         return 1
+    missing_status = sorted(set(parts) - set(PRINT_STATUS))
+    if missing_status:
+        print("FAILED: no print_status assigned for", ", ".join(missing_status))
+        return 1
     for f in remove_stale(out, set(parts)):
         print(f"removed stale {f}")
 
@@ -200,6 +234,7 @@ def main(argv=None) -> int:
             "watertight": watertight,
             "fits_bed_as": how,
             "print_orientation": PRINT_ORIENTATION.get(name, "any that fits"),
+            "print_status": PRINT_STATUS[name],
         })
         print(
             f"{name:24s} qty={qty[name]:2d} {MATERIAL[name]:22s} vol={vol / 1000:7.2f} cm3 "

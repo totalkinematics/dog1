@@ -460,7 +460,8 @@ MOTOR_SHAFT_D = 5.0
 MOTOR_SHAFT_LEN = 12.0
 MOTOR_SHAFT_FLAT_DEPTH = 0.65  # conservative unmeasured D-flat depth on 5 mm shaft (measure on D33/D35 samples; 0.50 mm flat has ~6% more modulus; I1)
 MOTOR_BEARING_SPACING_MM = 12.0  # nominal 5008 internal bearing spacing estimate (8..14 mm range; measure on D33/D35 samples; M3)
-MOTOR_SHAFT_SY_MIN_MPA = 800.0   # minimum verified yield for D36 path (a): 4140 HT (>=32 HRC) / 17-4PH H900 (1000 MPa) / 52100 H&G (>=1200 MPa); NEVER annealed drill rod (M5)
+MOTOR_SHAFT_SY_MIN_MPA = 850.0   # minimum verified yield for D36 path (a): 4140 HT (>=34 HRC, Sy >= 850 MPa) / 17-4PH H900 (>=1000 MPa) / 52100 H&G (>=1200 MPa); drops 800 MPa grades that dip to SF 1.248 < 1.25 at E_petcf = 5000 MPa; NEVER annealed drill rod (M5 / OPUS-R10-2)
+SHAFT_STATIC_SF = 1.25           # uniform static yield safety factor for Drum A & Drum B shafts at E_petcf = 3500 & 5000 MPa (OPUS-R10-2)
 MOTOR_SHAFT_HARDENED_SY_MPA = 1200.0  # conservative yield floor for 5 mm h6 hardened & ground 52100/GCr15 linear shaft (58-62 HRC; M1/M5)
 MOTOR_SHAFT_HARDENED_SE_MPA = 540.0   # Marin endurance limit Se for ground 5 mm 52100/GCr15 linear shaft (Se'=700 cap * ka * kb * ke(90%); M2)
 MOTOR_PILOT_D = 12.0           # clearance for the stator boss
@@ -546,6 +547,7 @@ M4_NUT_FACTOR_K = 0.20         # dry stainless/steel nut factor K in T_seat = K 
 M4_SEAT_TORQUE_MIN_NM = 0.50   # seating torque ABOVE each DIN 985 nut's measured running prevailing torque T_p (625 N preload)
 M4_SEAT_TORQUE_MAX_NM = 0.70   # seating torque ABOVE T_p (875 N preload -> 18.34 MPa <= 20 MPa PETG creep on 4.5 mm hole; OPUS-R8-1 / NEON-R9-4)
 PETG_WASHER_CREEP_LIMIT_MPA = 20.0  # conservative PETG bearing creep limit under DIN 125 M4 flat washer
+PETG_INTERLAYER_TENSION_ALLOW_MPA = 10.0  # conservative printed PETG Z-axis interlayer tension allowable: 20 MPa conservative printed Z-axis strength / SF 2.0 static landing factor (OPUS-R10-1)
 PRESS_FIT = 0.05               # bearing seat undersize (radial, per side)
 CLEARANCE = 0.3                # sliding fit
 FILLET = 1.0

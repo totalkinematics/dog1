@@ -24,8 +24,8 @@ structural.
 | Standing height | 300 mm (torso reference plane) |
 | Joint torque | 9.4 Nm peak at the motor's tested 20.6 A (8.7 Nm by its torque constant; the spec said 12, D39), 9.6:1 capstan, 1 mm Dyneema |
 | Trot (simulated) | 2 Hz, 0.43 m/s at a 500 mm/s command |
-| BOM, as bought (owned Pi 4 at 0.00) | $2,506.45 (excludes spare motors and shipping, D35, D59) |
-| BOM, with the Pi 4 at replacement price | $2,561.45 |
+| BOM, as bought (owned Pi 4 at 0.00) | $2,536.43 (excludes spare motors and shipping, D35, D59) |
+| BOM, with the Pi 4 at replacement price | $2,591.43 |
 | Budget | $2,200.00 (D34; the spec said $1,500). **Over** once the parts the design needs are listed: the owner's call (D46) |
 
 Recompute the BOM with `uv run python bom/total.py`; do not trust a typed
@@ -38,7 +38,7 @@ figure, including the ones above.
 | Path | Contents |
 |---|---|
 | `cad/` | CadQuery source. `parameters.py` holds every dimension, mount and limit; `build_*.py` build and self-check each part group; `export_all.py` writes `stl/` |
-| `stl/` | Generated STL and STEP for every printable part, plus `manifest.csv` (quantity, material, bed orientation) |
+| `stl/` | Generated STL and STEP for every printable part, plus `manifest.csv` (quantity, material, bed orientation, `print_status` hold flag) |
 | `bom/` | `bom.csv` (part, qty, supplier, link, unit price) and `total.py` (totals, budget check, `--check-links`) |
 | `firmware/` | Teensy 4.1 PlatformIO project: CAN drivers, kinematics, joint guard, gait, IMU balance, range sensor stop, foot contact, command watchdog |
 | `firmware/pi/` | Raspberry Pi 4 camera streamer and Teensy bridge (`dog1_pi`), systemd unit, `setup_pi.sh` |
@@ -66,7 +66,11 @@ uv tool install platformio           # firmware builds (pio)
 
 1. **Parts.** Measure the parts listed in `docs/calibration.md` section 7,
    update `cad/parameters.py`, then `uv run python cad/export_all.py`. Print
-   from `stl/` using `stl/manifest.csv`.
+   **only** the 6 parts marked `print_status=PRINTABLE` in `stl/manifest.csv`
+   (`cam_mount`, `tof_mount`, `ebox`, `ebox_lid`, `leg_crank`, `leg_foot_cup`;
+   measure section 7 parts first for `cam_mount` and `ebox_lid`) — **do not
+   print** the 22/28 part types marked `HELD` (`docs/assembly.md` section 1)
+   until their open D36/D47/D53/D54/D55/D56/D58/D59 redraws are settled.
 2. **Order.** `bom/bom.csv`; confirm the motor (D20) before ordering.
 3. **Assemble.** `docs/assembly.md`, then rope the drives with
    `docs/rope_routing.md`.
@@ -167,6 +171,15 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
 - **No homing routine** (spec's stall homing). The joints read right only if
   every joint is within +/-15 deg of the zero pose whenever the drivers or the
   Teensy start (`docs/calibration.md` section 0, D43).
+- **Print holds (22 of 28 part types in `stl/manifest.csv` marked `HELD`).**
+  Only `cam_mount`, `tof_mount`, `ebox`, `ebox_lid`, `leg_crank` and
+  `leg_foot_cup` are `PRINTABLE` today (`docs/assembly.md` section 1). Hold
+  printing `chassis_core_front/rear` (D59 elastic-core prying, unkeyed M4
+  shear-slip & `x = 0` splice), `hip_block_front/rear` (D36/D47/D54/D59),
+  `carrier_fl/fr/bl/br` (D36/D47/D54/D55/D56/D59), `capstan_small_drum_a/b`
+  and all eight `capstan_drum_*` pitch drums (D36/D47/D55/D56/D59), the three
+  `leg_distal_*` links (D58), and `battery_cradle` (D53 fuse lead 173.5 mm >
+  150 mm).
 - **Motor shaft.** The MAD 5008 EEE has no output shaft on the mount side.
   The plan is a longer 5 mm shaft, tried on 2 sample motors first (D36).
 - **XDrive placement.** Each board straight behind its motor clashes for 10

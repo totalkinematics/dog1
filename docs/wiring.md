@@ -14,8 +14,8 @@ Kobalt 24 V 4 Ah pack (KB 424-03, on top of the e-box, D29, D35)
   -> Power Wheels adapter (screwed to the cradle's +X wall)
   -> adapter leads down through the cradle floor hole (x = 50 mm) into the gap over the lid
   -> positive out at the gap's +X end and up the outside of the cradle's +X wall:
-  -> 40 A blade fuse, within 150 mm of the adapter      } tied to the pads on the
-  -> XT90-S anti-spark loop key (main switch, D42)      } cradle's +X wall (D47, D53)
+  -> 40 A blade fuse (<= 150 mm target; 173.5 mm drawn, D53 open) } tied to the pads on the
+  -> XT90-S anti-spark loop key (main switch, D42)                } cradle's +X wall (D47, D53)
   -> back under the cradle, down the e-box lid hole with the negative (12 AWG)
   -> 24 V star bus in the e-box (12 AWG)
        -> 12x XDrive Mini, 16 AWG drop each (motor and logic power)
@@ -41,7 +41,8 @@ the cut.
 **The 5 V buck's trimmer.** The LM2596 module is adjustable: a trimmer that
 creeps under vibration moves VIN, and one whose wiper opens can send the
 pack's 24 V to a board rated 5.5 V at VIN. After setting 5.0 V (section 7),
-lock it with a dab of the BOM's structural 2-part epoxy across the screw's head and
+lock it with a dab of the BOM's structural 2-part epoxy (dispensed through its
+50 ml 2:1 applicator gun and a 2:1 static mixing nozzle) across the screw's head and
 the trimmer's body. Not threadlocker: an anaerobic threadlocker is made for
 metal threads, stays liquid on plastic and can run into the trimmer and open
 its wiper. Read the output again once the epoxy has set, before the Teensy

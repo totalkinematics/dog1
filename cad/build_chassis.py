@@ -193,12 +193,18 @@ def tof_ground_hits_mm() -> tuple[float, float]:
 
 
 def chassis_splice_bolt_metrics() -> dict[str, float]:
-    """Rigid-flange overturning-moment tension, unkeyed vertical shear, and friction-slip audit of the
-    6x M4 x 20 central chassis splice at x = 0 (y = +/-40 mm, z = (-40, 0, +40) mm; NEON-R9-1).
-    Evaluates both 1-leg and 2-leg 160 N & self-consistent 259.6 N foot landing loads at gait-neutral
-    x = 230 mm and full forward stride x = 330 mm across both top-edge (z = +55 mm) and top-lip-centroid
-    (z = +51 mm) compression pivot assumptions, plus DIN 125 M4 polymer washer bearing over M4_CLEAR = 4.5 mm."""
+    """Rigid-flange overturning-moment tension, unkeyed vertical + 1-leg roll-torsion shear, and friction-slip
+    audit of the 6x M4 x 20 central chassis splice at x = 0 (y = +/-40 mm, z = (-40, 0, +40) mm; NEON-R9-1 /
+    NEON-R10-2). Evaluates both 1-leg (including eccentric roll torsion M_x = F_z * FOOT_CENTRE_Y across the
+    bolt-group polar moment J_p = 16,000 mm^2) and symmetric 2-leg 160 N & self-consistent 259.6 N foot landing
+    loads at gait-neutral x = 230 mm and full forward stride x = 330 mm across both top-edge (z = +55 mm) and
+    top-lip-centroid (z = +51 mm) compression pivot assumptions, plus DIN 125 M4 polymer washer bearing over
+    M4_CLEAR = 4.5 mm."""
     z_bolts = P.CHASSIS_SPLICE_BOLT_Z
+    y_bolt = P.CHASSIS_SPLICE_BOLT_Y
+    z_bot_abs = abs(min(z_bolts))
+    jp = 2.0 * sum(y_bolt * y_bolt + zb * zb for zb in z_bolts)
+    y_foot = P.FOOT_CENTRE_Y
     z_outer = P.BODY_HEIGHT / 2.0
     z_lip = P.BODY_HEIGHT / 2.0 - P.CHASSIS_LIP_THICK / 2.0
     f_pre_min = P.M4_SEAT_TORQUE_MIN_NM * 1000.0 / (P.M4_NUT_FACTOR_K * 4.0)
@@ -208,6 +214,8 @@ def chassis_splice_bolt_metrics() -> dict[str, float]:
 
     out: dict[str, float] = {
         "n_bolts": float(2 * len(z_bolts)),
+        "bolt_group_jp_mm2": jp,
+        "foot_roll_arm_y_mm": y_foot,
         "bolt_preload_min_n": f_pre_min,
         "bolt_preload_max_n": f_pre_max,
         "bolt_washer_area_mm2": a_wash,
@@ -224,8 +232,17 @@ def chassis_splice_bolt_metrics() -> dict[str, float]:
             for fz_tag, fz in (("160n", 160.0), ("260n", 259.6)):
                 v_tot = n_legs * fz
                 v_per_bolt = v_tot / (2.0 * len(z_bolts))
+                # Eccentric 1-leg landing / diagonal-trot stance applies roll torsion M_x = F_z * FOOT_CENTRE_Y
+                # across x = 0; on the loaded-side bottom corner bolt (y = +/-40, z = -40), torsional shear
+                # V_tor_y = M_x * |z_bot| / J_p, V_tor_z = M_x * y_bolt / J_p adds directly to V_z_direct (NEON-R10-2).
+                mx = fz * y_foot if n_legs == 1 else 0.0
+                v_tor_y = mx * z_bot_abs / jp
+                v_tor_z = mx * y_bolt / jp
+                v_corner_bolt = math.hypot(v_tor_y, v_per_bolt + v_tor_z)
+                out[f"moment_x_{n_legs}leg_{fz_tag}_nmm"] = mx
                 out[f"shear_total_{n_legs}leg_{fz_tag}_n"] = v_tot
                 out[f"shear_per_bolt_{n_legs}leg_{fz_tag}_n"] = v_per_bolt
+                out[f"shear_corner_bolt_{n_legs}leg_{fz_tag}_n"] = v_corner_bolt
                 out[f"mu_req_global_{n_legs}leg_{fz_tag}_min_preload"] = v_tot / (6.0 * f_pre_min)
                 out[f"mu_req_global_{n_legs}leg_{fz_tag}_max_preload"] = v_tot / (6.0 * f_pre_max)
                 for x_foot in (230.0, 330.0):
@@ -237,11 +254,21 @@ def chassis_splice_bolt_metrics() -> dict[str, float]:
                     out[f"bot_preload_sf_min_{sfx}"] = f_pre_min / f_bot
                     out[f"bot_preload_sf_max_{sfx}"] = f_pre_max / f_bot
                     out[f"mu_req_bot_bolt_{sfx}_min_preload"] = (
-                        v_per_bolt / (f_pre_min - f_bot) if f_pre_min > f_bot else math.inf
+                        v_corner_bolt / (f_pre_min - f_bot) if f_pre_min > f_bot else math.inf
                     )
                     out[f"mu_req_bot_bolt_{sfx}_max_preload"] = (
-                        v_per_bolt / (f_pre_max - f_bot) if f_pre_max > f_bot else math.inf
+                        v_corner_bolt / (f_pre_max - f_bot) if f_pre_max > f_bot else math.inf
                     )
+    out["governing_1leg_roll_moment_x_nmm"] = out["moment_x_1leg_260n_nmm"]
+    out["governing_1leg_corner_shear_n"] = out["shear_corner_bolt_1leg_260n_n"]
+    out["governing_1leg_mu_req_min_preload"] = max(
+        out["mu_req_bot_bolt_1leg_260n_x330_outer_min_preload"],
+        out["mu_req_bot_bolt_1leg_260n_x330_lip_min_preload"],
+    )
+    out["governing_1leg_mu_req_max_preload"] = max(
+        out["mu_req_bot_bolt_1leg_260n_x330_outer_max_preload"],
+        out["mu_req_bot_bolt_1leg_260n_x330_lip_max_preload"],
+    )
     out["governing_2leg_tension_n"] = max(
         out["bot_tension_2leg_260n_x330_outer_n"],
         out["bot_tension_2leg_260n_x330_lip_n"],
@@ -258,9 +285,10 @@ def chassis_splice_bolt_gate_passes(
     m: dict[str, float] | None = None,
     mu_max: float = 0.25,
 ) -> bool:
-    """Strict structural gate for the unkeyed 6x M4 x 20 central chassis splice at x = 0 (NEON-R9-1):
+    """Strict structural gate for the unkeyed 6x M4 x 20 central chassis splice at x = 0 (NEON-R9-1 / NEON-R10-2):
     requires F_pre_min >= 1.25 * F_splice_2leg (both outer-edge z = +55 mm and lip-centroid z = +51 mm pivots
-    under 2-leg 259.6 N @ x = 330 mm landing) AND unkeyed friction mu_req <= mu_max (0.25) at F_pre_min."""
+    under 2-leg 259.6 N @ x = 330 mm landing) AND unkeyed friction mu_req <= mu_max (0.25) at F_pre_min across
+    BOTH 2-leg vertical shear AND 1-leg eccentric diagonal-trot roll torsion (M_x = F_z * FOOT_CENTRE_Y)."""
     sm = chassis_splice_bolt_metrics() if m is None else m
     f_pre_min = sm["bolt_preload_min_n"]
     return (
@@ -269,6 +297,9 @@ def chassis_splice_bolt_gate_passes(
         and sm["mu_req_global_2leg_260n_min_preload"] <= mu_max
         and sm["mu_req_bot_bolt_2leg_260n_x330_outer_min_preload"] <= mu_max
         and sm["mu_req_bot_bolt_2leg_260n_x330_lip_min_preload"] <= mu_max
+        and sm["mu_req_bot_bolt_1leg_260n_x330_outer_min_preload"] <= mu_max
+        and sm["mu_req_bot_bolt_1leg_260n_x330_lip_min_preload"] <= mu_max
+        and sm["mu_req_bot_bolt_1leg_160n_x330_lip_min_preload"] <= mu_max
     )
 
 
@@ -354,7 +385,10 @@ if __name__ == "__main__":
     print(
         f"x=0 central splice 6x M4 x 20 audit (D59-HELD; F_pre={sm['bolt_preload_min_n']:.0f}-{sm['bolt_preload_max_n']:.0f} N, "
         f"DIN 125 washer over 4.5 mm hole={sm['bolt_washer_stress_max_mpa']:.2f} MPa <= 20 MPa): "
-        f"1-leg 259.6N@x330 bot_T={sm['bot_tension_1leg_260n_x330_outer_n']:.1f}/{sm['bot_tension_1leg_260n_x330_lip_n']:.1f} N; "
+        f"1-leg 259.6N@x330 bot_T={sm['bot_tension_1leg_260n_x330_outer_n']:.1f}/{sm['bot_tension_1leg_260n_x330_lip_n']:.1f} N "
+        f"+ roll torsion M_x={sm['governing_1leg_roll_moment_x_nmm'] / 1000.0:.2f} N*m -> corner V={sm['governing_1leg_corner_shear_n']:.1f} N/bolt "
+        f"(mu_req={sm['mu_req_bot_bolt_1leg_260n_x330_outer_min_preload']:.2f}/{sm['mu_req_bot_bolt_1leg_260n_x330_lip_min_preload']:.2f} @625N, "
+        f"{sm['mu_req_bot_bolt_1leg_260n_x330_outer_max_preload']:.2f}/{sm['mu_req_bot_bolt_1leg_260n_x330_lip_max_preload']:.2f} @875N > 0.25 slip!); "
         f"2-leg 259.6N@x330 bot_T={sm['bot_tension_2leg_260n_x330_outer_n']:.1f}/{sm['bot_tension_2leg_260n_x330_lip_n']:.1f} N "
         f"(SF={sm['bot_preload_sf_min_2leg_260n_x330_outer']:.2f}/{sm['bot_preload_sf_min_2leg_260n_x330_lip']:.2f} < 1.0 separation!), "
         f"V_tot={sm['shear_total_2leg_260n_n']:.1f} N unkeyed shear (bot mu_req=inf @625N, "

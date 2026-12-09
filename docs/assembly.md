@@ -51,7 +51,8 @@ FL, FR, BL, BR (front/back, left/right).
 ## 1. Print
 
 `uv run python cad/export_all.py` writes every part to `stl/` (and STEP to
-`stl/step/`), with quantities and materials in `stl/manifest.csv`. Every STL
+`stl/step/`), with quantities, materials, bed orientations, and `print_status`
+(`PRINTABLE` vs `HELD`) in `stl/manifest.csv`. Every STL
 is checked watertight and fits a 220 x 220 x 250 mm bed.
 
 | Group | Parts (qty) | Material |
@@ -79,7 +80,12 @@ zero face-contact credit, above `0.800 mm`); (2) unkeyed `4.5 mm` clearance-hole
 M4 hip-to-core shear reaches `363-387 N` rope-only (`mu_req = 0.60-0.64`) and
 `717-748 N` under self-consistent `259.6 N @ x = 330 mm` landing (`mu_req =
 1.56-1.60 @ 625 N` / `1.01-1.04 @ 875 N`, `37.4-39.5 MPa` thread bearing on
-`4.0 mm` PLA+ walls); and (3) two-front-leg `259.6 N @ x = 330 mm` landing loads
+`4.0 mm` PLA+ walls); and (3) at the `x = 0` central chassis splice, eccentric 1-leg diagonal-trot /
+1-leg landing (`259.6 N @ y = 182.5 mm`, roll torsion `M_x = 47.4 N*m`) loads
+the loaded-side lower corner bolt to `200.4 N` resultant shear (`mu_req =
+0.68-0.74 @ 625 N` / `0.37-0.38 @ 875 N > 0.25`; even 1-leg `160 N` reaches
+`123.5 N/bolt`, `mu_req = 0.29-0.30 > 0.25`), and two-front-leg
+`259.6 N @ x = 330 mm` landing loads
 the lower `x = 0` central chassis-splice M4 bolts to `663.0-708.5 N > 625 N`
 minimum preload (`SF = 0.88-0.94 < 1.0` separation + `519.2 N` unkeyed vertical
 shear). Hold printing the core halves and hip blocks until the D59 redraw adds
@@ -181,7 +187,12 @@ drums and four carriers are all different.
      open time such as `Loctite EA E-20HP` or `3M Scotch-Weld DP420/DP460` —
      never consumer 5-minute epoxy and never anaerobic retaining compound on
      thermoplastic PET-CF, which risks stress-crazing at the notched cross hole
-     and slow/incomplete cure on passive 304 stainless), slide the finished
+     and slow/incomplete cure on passive 304 stainless) dispensed through the
+     BOM's **50 ml 2:1 manual applicator gun and a 2:1 static mixing nozzle**
+     (never push both barrels equally by hand, which ruins the 2:1 volumetric
+     mix ratio; purge the first ~2 ml of unmixed bead onto scrap with each fresh
+     nozzle and budget `>= 6` nozzles across staged 20-min batches for the 12
+     sleeves, magnets, and LM2596 trimmer), slide the finished
      17.5 / 35.5 mm 304 SS sleeve flush into the PET-CF bore using a 1.4 mm
      alignment pin through the rope hole and an M3 screw passing cleanly
      through the **3.2 mm** (`SMALL_DRUM_SET_SCREW_CLEAR_D`) PET-CF outer
@@ -205,7 +216,7 @@ drums and four carriers are all different.
   *(If D36 path (a) is chosen after testing the two sample motors, replace the
   internal motor shafts ONLY with 5 mm h6 hardened & ground 52100/GCr15 linear
   shafting at 58-62 HRC [Sy >= 1200 MPa, abrasive cut-off & ground D-flat] or
-  pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 [Sy >= 800-1000 MPa] — NEVER
+  pre-hardened 4140 HT >= 34 HRC [Sy >= 850 MPa] / 17-4PH H900 [Sy >= 1000 MPa] — NEVER
   as-supplied annealed O1/4140/silver-steel drill rod; see D36/D59.)*
 
 ---
@@ -228,18 +239,25 @@ drums and four carriers are all different.
    **`<= 18.34 MPa < 20 MPa`** [`A = 47.71 mm^2`] PETG/PLA+ creep; never
    over-torque and crush the printed walls). **D59-HELD `x = 0` central-splice
    redraw requirement (`cad/build_chassis.py:chassis_splice_bolt_metrics`,
-   `NEON-R9-1`):** while `625-875 N` preload clears 1-leg `259.6 N @ x = 330 mm`
-   (`331.5-354.3 N`, `SF = 1.76-1.89`) and 2-leg `160 N @ x = 330 mm`
-   (`408.6-436.7 N`, `SF = 1.43-1.53`) overturning tension, two-front-leg
-   full-stride landing (`2 x 259.6 N @ x = 330 mm`, `M_y = 171.3 N*m`) loads
-   the bottom `z = -40 mm` splice bolts to **`663.0 N`** (top outer edge
-   `z = +55 mm` pivot, `SF = 0.94 < 1.0`) to **`708.5 N`** (top lip centroid
-   `z = +51 mm` pivot, `SF = 0.88 < 1.0`) — separating the lower splice face
-   at `F_pre_min = 625 N` under **`519.2 N`** unkeyed vertical shear (`86.5 N`
-   per bolt; bottom-bolt `mu_req = inf @ 625 N`, `0.41-0.52 @ 875 N`). Do not
-   print the core halves until the D59 redraw adds positive mechanical shear
-   keys / dowel pins at `x = 0` and upgrades the lower splice bolt capacity
-   (`F_pre_min >= 1.25 * F_splice_2leg`).
+   `NEON-R9-1 / NEON-R10-2`):** while `625-875 N` preload clears 1-leg
+   `259.6 N @ x = 330 mm` (`331.5-354.3 N`, `SF = 1.76-1.89`) and 2-leg
+   `160 N @ x = 330 mm` (`408.6-436.7 N`, `SF = 1.43-1.53`) overturning tension
+   alone, **eccentric 1-leg diagonal-trot / 1-leg landing** (`259.6 N` at
+   `y_foot = 182.5 mm`) transfers **`M_x = 47.4 N*m`** (`47.38 N*m`) of roll
+   torsion across `x = 0` (`J_p = 16,000 mm^2`), adding `V_tor_y = V_tor_z =
+   118.4 N` onto `V_z_direct = 43.3 N` at the loaded-side bottom corner bolt
+   for **`200.4 N/bolt`** resultant shear (**`mu_req = 0.68-0.74 > 0.25`** at
+   `625 N` preload, `0.37-0.38 > 0.25` even at `875 N`; 1-leg `160 N @ x =
+   330 mm` reaches `123.5 N/bolt`, `mu_req = 0.29-0.30 > 0.25`), AND
+   two-front-leg full-stride landing (`2 x 259.6 N @ x = 330 mm`,
+   `M_y = 171.3 N*m`) loads the bottom `z = -40 mm` splice bolts to
+   **`663.0 N`** (top outer edge `z = +55 mm` pivot, `SF = 0.94 < 1.0`) to
+   **`708.5 N`** (top lip centroid `z = +51 mm` pivot, `SF = 0.88 < 1.0`) —
+   separating the lower splice face at `F_pre_min = 625 N` under **`519.2 N`**
+   unkeyed vertical shear (`86.5 N` per bolt; bottom-bolt `mu_req = inf @ 625 N`,
+   `0.41-0.52 @ 875 N`). Do not print the core halves until the D59 redraw adds
+   positive mechanical shear keys / dowel pins at `x = 0` and upgrades the lower
+   splice bolt capacity (`F_pre_min >= 1.25 * F_splice_2leg`).
 2. IMU: SparkFun BNO086 on the four standoffs in the front half, flat, x
    forward (D8).
 3. `tof_mount` on the front end wall with 2x M3 into the inserts; VL53L1X on

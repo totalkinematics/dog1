@@ -100,7 +100,8 @@ For (1) and (2) take a spare joint-B drum (`capstan_small_drum_b`, and note all
 eight `capstan_small_drum_a` drums now use the same bonded `8 x 5 mm` 304 SS
 sleeve at `17.5 mm` length + `6.5 mm` `5 x 3 mm` dowel bushing + `12 mm` boss,
 cutting Drum A's D50 PET-CF notched `sigma_zz` from `13.95-23.90 MPa` un-sleeved
-down to `<= 4.01 MPa <= 12 MPa`, `SF = 6.86` bond shear, D59): Drum B's hub
+down to `<= 4.01 MPa` at `E_petcf = 3500 MPa` (`<= 5.39 MPa` at `E_petcf = 5000 MPa`,
+`<= 12 MPa`), `SF = 6.86` bond shear, D59): Drum B's hub
 is 22 mm long (12 mm OD set-screw boss for the first 5 mm, stepped to 16 mm OD
 above, with a 12 mm outboard boss and a full-length 8.00 mm H7-reamed bonded
 slip/light-transition bore carrying a continuous **35.5 mm seamless 8 mm OD x
@@ -146,7 +147,7 @@ bending / `565.5 MPa` von Mises** at `z = 27.25 mm, k = 423.6 N/mm` and up to
 **`596.4 MPa` bending / `624.8 MPa` von Mises** [`584.2 MPa` root VM] at
 `345/32.3 N` — rising to **`638.2 MPa` von Mises** [`596.0 MPa` root VM,
 `E_petcf = 3500 MPa`] and **`640.8 MPa` von Mises** [`598.3 MPa` root VM,
-`E_petcf = 5000 MPa`, `SF = 1.248` at `800 MPa` / `SF = 1.873` at `1200 MPa`] at
+`E_petcf = 5000 MPa`, `SF = 1.326` at the `850 MPa` floor / `SF = 1.873` at `1200 MPa`] at
 `345/0 N` slack-out — at the outer groove `z = 29.85 mm` and `k = 400.0 N/mm`
 carrier floor, plus `220.7-288.6 MPa` fully-reversed working-load bending amplitude
 and `46.6-58.5 MPa` mean torsion — confirming D36 path (a) MUST use a **5 mm h6
@@ -154,9 +155,11 @@ hardened & ground 52100/GCr15 linear shaft [58-62 HRC, `Sy >= 1200 MPa`, static
 `SF >= 1.88` at `E = 3500` / `SF >= 1.87` (`1.873`) at `E = 5000`, DE-Goodman
 elastic-bearing fatigue `SF = 1.48` (`1.485`) with
 working mean torsion (`1.16` rigid clamp; `1.77` series shaft+bearing; `1.63`
-pure bending only)]** or verified **pre-hardened 4140 HT >= 32 HRC / 17-4PH
-H900 [`Sy >= 800-1000 MPa`, `SF = 1.25-1.57` at `E = 3500` / `1.248-1.56` at
-`E = 5000`]** and NEVER as-supplied annealed
+pure bending only)]** or verified **pre-hardened 4140 HT >= 34 HRC [`Sy >= 850 MPa`,
+`SF = 1.33` at `E = 3500` & `E = 5000`] / 17-4PH H900 [`Sy >= 1000 MPa`,
+`SF = 1.57` at `E = 3500` / `1.56` at `E = 5000`]** (uniform `SF >= 1.25`
+across both drums and moduli; dropping `800 MPa` grades that dip to `1.248 < 1.25`
+at `E = 5000`) and NEVER as-supplied annealed
 O1/4140/silver-steel drill rod [`Sy ~ 350-500 MPa`, DE-Goodman fatigue
 `SF = 0.54`]; dowel stress `99 to 264 MPa`, while under consistent elastic motor
 bearings `k_r = 20,000 N/mm` and series internal shaft bending
@@ -173,7 +176,7 @@ bending moment): check/ream the commercial 5 x 3 mm steel bushing's 3 mm ID and
 seat a 3 x 12 mm dowel 6.5 mm deep (bonding steel-in-steel with 2-part epoxy or
 Loctite 638 + Henkel SF 7649 activator if slip-fit) in a spare 693 bearing held
 in a rigid wood/metal support block at `z = 38.0 mm`, insert a **5 mm h6 hardened & ground 52100/GCr15
-linear shaft** (58-62 HRC; or pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 —
+linear shaft** (58-62 HRC; or pre-hardened 4140 HT >= 34 HRC [Sy >= 850 MPa] / 17-4PH H900 —
 never annealed drill rod) into the 5 mm sleeve bore to the standard **7.0 mm**
 shaft engagement (`MOTOR_SHAFT_LEN = 12.0 mm` per D36 path (a); optional deeper
 insertion up to 25.0 mm gives the same low PET-CF stress because the continuous
@@ -209,7 +212,7 @@ rope them for the stand tests and hold the floor tests.
 (3) Set screw, on a second spare drum (`capstan_small_drum_a`, never one
 that has been in the jaws): slide it onto the **5 mm h6 hardened & ground
 52100/GCr15 linear shaft** (58-62 HRC, with a ground flat only over the drum's
-bore length; or pre-hardened 4140 HT >= 32 HRC / 17-4PH H900 — never mild steel
+bore length; or pre-hardened 4140 HT >= 34 HRC [Sy >= 850 MPa] / 17-4PH H900 — never mild steel
 or as-supplied annealed drill rod), and tighten its M3 set screw on the flat. Clamp the rod in the vice with the drum's hub face against the
 jaws, so only the drum stands out: the rope pulls 9.25 mm from the jaws, and
 at 345 N the rod sees about 290 MPa there, more across the flat. Mark the
@@ -250,16 +253,20 @@ turn freely; tape the large drum in place so it stays there.
      thin-cheek side) strand onto the inboard half** (toward the motor plate:
      `y = +110.4 mm` left, `y = -110.4 mm` right). Under exact monolithic 3D
      carrier + 4-beam coupling (including the 4.0 mm PETG motor-plate rotational
-     compliance and bore slip-fit clearance), winding `A-` outboard breaches
-     the `0.800 mm` running-gap gate (`0.803-0.816 mm` pinned; `0.807-0.829 mm`
-     under back-wall-included `coupled_series` + slip), whereas mandatory `A+`
-     outboard clears `<= 0.800 mm` across **every** BC and **both** Small Drum B
-     and Small Drum A on both `FL` and `FR` (`0.681-0.695 mm` coupled /
-     `0.729-0.741 mm` pinned on exact bearing seat; `<= 0.740 mm` coupled /
-     `0.787-0.788 mm` zero-gap / `0.798 mm` `slip05` pinned under back-wall
-     sensitivity at `h = 2.0 mm`, dropping to `0.561-0.630 mm` at finer
-     exact-plate `h = 4/3 mm`; coupled Small Drum A `0.470-0.659 mm` bearing
-     seat / `0.502-0.719 mm` back-wall; D59).
+     compliance and bore slip-fit clearance) at the gated conservative
+     `h = 2.0 mm` mesh, winding `A-` outboard (`all4`) exceeds the `0.800 mm`
+     running-gap gate (`0.803-0.816 mm` pinned; `0.807-0.829 mm` under
+     back-wall-included `coupled_series` + slip; at the finer exact-plate
+     `h = 4/3 mm` mesh unconstrained `all4` drops to `0.644-0.662 mm <=
+     0.800 mm`, so `A+` outboard is mandated for conservative-mesh gate
+     compliance and extra running-gap margin rather than physical necessity),
+     whereas mandatory `A+` outboard clears `<= 0.800 mm` across **every** BC
+     and **both** Small Drum B and Small Drum A on both `FL` and `FR`
+     (`0.681-0.695 mm` coupled / `0.729-0.741 mm` pinned on exact bearing seat;
+     `<= 0.740 mm` coupled / `0.787-0.788 mm` zero-gap / `0.798 mm` `slip05`
+     pinned under back-wall sensitivity at `h = 2.0 mm`, dropping to
+     `0.561-0.630 mm` at finer exact-plate `h = 4/3 mm`; coupled Small Drum A
+     `0.470-0.659 mm` bearing seat / `0.502-0.719 mm` back-wall; D59).
    - **Ab/ad drives (upper `+Z` strand inboard mandatory):** physically, on
      every ab/ad small drum (front and rear, left and right), you **MUST** wind
      the **upper (`+Z`, hip-spine-side) strand onto the inboard half** of the

@@ -999,30 +999,36 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
         assert m[f"{pfx}pinned_landing_stress_p995_gp_mpa"] <= 15.0, (pfx, m)
     # Honest sensitivity guard: unpinned 100% cantilever (zero 693 credit) + bare shaft flex exceeds 0.80 mm (693 is mandatory).
     assert m["bolt_only_cantilever_landing_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, m
-    # NEON-R5-4: 345/0 slack-out + flange-edge (rope_x +/- 4.5 mm) + physical motor-stator torque + build-axis +sigma_xx.
+    # NEON-R5-4 & OPUS-R10-1: 345/0 slack-out + flange-edge (rope_x +/- 4.5 mm) + physical motor-stator torque +
+    # uniform material-derived PETG interlayer tension gate (GP p99.5 +sigma_xx <= PETG_INTERLAYER_TENSION_ALLOW_MPA = 10.0 MPa;
+    # raw corner peaks still recorded honestly as diagnostics).
     assert m["flange_edge_checked"] == 1.0 and m["stator_torque_included"] == 1.0, m
-    assert m["pinned_landing_sigma_xx_max_mpa"] <= 15.0, m
-    assert m["bolt_only_pinned_landing_sigma_xx_max_mpa"] <= 15.0, m
+    assert hasattr(P, "PETG_INTERLAYER_TENSION_ALLOW_MPA") and P.PETG_INTERLAYER_TENSION_ALLOW_MPA == pytest.approx(10.0)
+    assert m["pinned_landing_sigma_xx_p995_mpa"] <= P.PETG_INTERLAYER_TENSION_ALLOW_MPA, m
+    assert m["bolt_only_pinned_landing_sigma_xx_p995_mpa"] <= P.PETG_INTERLAYER_TENSION_ALLOW_MPA, m
+    assert m["pinned_landing_sigma_xx_max_mpa"] >= m["pinned_landing_sigma_xx_p995_mpa"], m
+    assert m["bolt_only_pinned_landing_sigma_xx_max_mpa"] >= m["bolt_only_pinned_landing_sigma_xx_p995_mpa"], m
 
-    # CARBON-R8-2, OPUS-R8-1, NEON-R9-1/2/4 & OPUS-R9-3/5: +/-2.6 mm matched-X outer-groove coupled + monolithic
-    # 3D+1D FBD (incl. monolithic_pinned, one-sided slip, production moment eq, slip convergence), M4 bolt tension/
+    # CARBON-R8-2, OPUS-R8-1, NEON-R9-1/2/4, OPUS-R9-3/5 & NEON-R10-3: +/-2.6 mm matched-X outer-groove coupled + monolithic
+    # 3D+1D FBD anchored on the single physical motor mounting face (motor_face_x, z0 ~ -5 mm), M4 bolt tension/
     # shear/friction-slip/washer-area parity, and importable hip_fea_gate_checks() with perturbation tests!
     assert m["outer_groove_offset_mm"] == pytest.approx(2.0 * P.ROPE_GROOVE_PITCH), m
     assert m["outer_groove_moment_eq_res_nmm"] < 1.0, m
     assert m["outer_groove_monolithic_moment_eq_res_nmm"] < 1.0, m
     assert m["bolt_only_outer_groove_monolithic_slip_converged"] == 1.0, m
     assert m["bolt_only_outer_groove_monolithic_slip_max_viol_mm"] <= 1e-9, m
-    # NEON-R9-2: Matched-X Right-side series_slip05 is ~0.723 mm at h=2.0 (never under-reported as 0.620 mm!):
+    # NEON-R9-2 & NEON-R10-3: Matched-X Right-side series_slip05 is ~0.722 mm and monolithic_pinned_slip05 is ~0.745 mm at h=2.0:
     assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] > 0.70, m
-    assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.723, abs=0.01), m
+    assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.722, abs=0.01), m
+    assert m["bolt_only_outer_groove_upper_inboard_monolithic_pinned_slip05_total_mm"] == pytest.approx(0.745, abs=0.01), m
     for key_ui in H.HIP_UPPER_INBOARD_GAP_KEYS:
         assert m[key_ui] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (key_ui, m[key_ui])
         assert m[key_ui] * 1.05 <= 0.80 * P.CAPSTAN_RUNNING_GAP, (key_ui, m[key_ui])
     # OPUS-R8-1, NEON-R9-1 & NEON-R9-4: FEA single-bolt peak landing tension, shear, mu_req, thread bearing & washer area over M4_CLEAR:
     assert 140.0 <= m["max_bolt_tension_rope_landing_n"] <= 220.0, m
     assert 180.0 <= m["max_bolt_tension_d50_sc260_landing_n"] <= 280.0, m
-    assert m["max_bolt_shear_rope_only_n"] == pytest.approx(386.9, abs=3.0), m
-    assert m["max_bolt_shear_d50_sc260_landing_n"] == pytest.approx(747.6, abs=5.0), m
+    assert m["max_bolt_shear_rope_only_n"] == pytest.approx(387.1, abs=3.0), m
+    assert m["max_bolt_shear_d50_sc260_landing_n"] == pytest.approx(747.8, abs=5.0), m
     assert m["max_bolt_mu_req_rope_only_min_preload"] == pytest.approx(0.64, abs=0.03), m
     assert m["max_bolt_mu_req_landing_min_preload"] == pytest.approx(1.60, abs=0.05), m
     assert m["max_bolt_thread_bearing_mpa"] == pytest.approx(39.5, abs=1.0), m
@@ -1041,6 +1047,9 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert any("outer-groove" in k.lower() for k in hip_gates)
     assert any("m4" in k.lower() and "preload" in k.lower() for k in hip_gates)
     for bad_k, bad_v in (
+        ("pinned_landing_sigma_xx_p995_mpa", P.PETG_INTERLAYER_TENSION_ALLOW_MPA + 1.0),
+        ("bolt_only_pinned_landing_sigma_xx_p995_mpa", P.PETG_INTERLAYER_TENSION_ALLOW_MPA + 1.0),
+        ("pad_left_k_printed_dir_min_n_per_mm", 250.0),
         ("bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm", 0.85),
         ("bolt_only_outer_groove_upper_inboard_monolithic_pinned_slip05_total_mm", 0.85),
         ("bolt_only_outer_groove_monolithic_slip_converged", 0.0),
@@ -1050,18 +1059,26 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
         bad_mh = dict(m)
         bad_mh[bad_k] = bad_v
         assert not all(H.hip_fea_gate_checks(bad_mh).values()), f"hip gate missed {bad_k}={bad_v}"
+    # OPUS-R10-7: Missing pad keys must FAIL hip_fea_gate_checks (never silently pass) and run_pad_checks=False with run_bolt_bcs=True must raise!
+    no_pad_mh = {k: v for k, v in m.items() if not k.startswith("pad_")}
+    assert not all(H.hip_fea_gate_checks(no_pad_mh).values()), "hip gate silently passed without pad stiffness keys"
+    with pytest.raises(ValueError, match="run_pad_checks"):
+        H.hip_block_fea_metrics(front, voxel_mm=3.0, run_pad_checks=False, run_bolt_bcs=True)
 
-    # OPUS-R5-1, CARBON-R8-2, NEON-R9-2 & OPUS-R9-5 mesh discretization check at h = 1.5 mm (136k hex):
-    # route m15 directly through hip_fea_gate_checks() and assert matched-X Right-side slip05 (~0.717 mm, never 0.604 mm)!
-    m15 = H.hip_block_fea_metrics(front, voxel_mm=1.5, run_pad_checks=False)
+    # OPUS-R5-1, CARBON-R8-2, NEON-R9-2, OPUS-R9-5, OPUS-R10-1/7 & NEON-R10-3 mesh discretization check at h = 1.5 mm (136k hex):
+    # run REAL h = 1.5 pad checks (run_pad_checks=True) and route m15 directly through hip_fea_gate_checks()!
+    m15 = H.hip_block_fea_metrics(front, voxel_mm=1.5, run_pad_checks=True)
     assert all(H.hip_fea_gate_checks(m15).values()), H.hip_fea_gate_checks(m15)
+    assert m15["pad_left_k_printed_dir_min_n_per_mm"] >= 300.0 and m15["pad_right_k_printed_dir_min_n_per_mm"] >= 300.0, m15
+    assert m15["pinned_landing_sigma_xx_p995_mpa"] <= P.PETG_INTERLAYER_TENSION_ALLOW_MPA, m15
+    assert m15["bolt_only_pinned_landing_sigma_xx_p995_mpa"] <= P.PETG_INTERLAYER_TENSION_ALLOW_MPA, m15
     assert m15["odd_ray_cols"] == 0.0 and abs(m15["vox_vol_ratio"] - 1.0) <= 0.04, m15
     assert m15["force_equilibrium_residual_n"] < 1e-9 and m15["moment_equilibrium_residual_nmm"] < 2.0, m15
     assert m15["outer_groove_moment_eq_res_nmm"] < 1.0 and m15["outer_groove_monolithic_moment_eq_res_nmm"] < 1.0, m15
     assert m15["bolt_only_outer_groove_monolithic_slip_converged"] == 1.0, m15
     assert m15["bolt_only_outer_groove_monolithic_slip_max_viol_mm"] <= 1e-9, m15
     assert m15["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] > 0.70, m15
-    assert m15["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.717, abs=0.01), m15
+    assert m15["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.714, abs=0.01), m15
     assert m15["max_bolt_shear_rope_only_n"] == pytest.approx(363.2, abs=3.0), m15
     assert m15["max_bolt_shear_d50_sc260_landing_n"] == pytest.approx(717.0, abs=5.0), m15
     assert m15["max_bolt_mu_req_rope_only_min_preload"] == pytest.approx(0.60, abs=0.03), m15
@@ -1203,23 +1220,26 @@ def test_unkeyed_m4_hip_shear_slip_and_x0_chassis_splice_within_limits():
     from cad import build_chassis as CH
     from cad import build_hip as H
 
-    mh = H.hip_block_fea_metrics(voxel_mm=2.0, run_pad_checks=False)
+    mh = H.hip_block_fea_metrics(voxel_mm=2.0)
     sm = CH.chassis_splice_bolt_metrics()
     assert H.hip_bolt_friction_slip_gate_passes(mh, mu_max=0.25), mh
     assert CH.chassis_splice_bolt_gate_passes(sm, mu_max=0.25), sm
 
 
 def test_chassis_splice_bolt_metrics_and_assembly_doc_honesty():
-    """NEON-R9-1 & NEON-R9-4: Verify exact x = 0 central chassis-splice overturning tension/shear metrics across
-    both pivots (z = +55 mm outer edge & z = +51 mm lip centroid), 1-leg & 2-leg 160/259.6 N at x = 230/330 mm,
-    washer polymer bearing over 4.5 mm M4_CLEAR, and ensure docs/assembly.md section 3 never cites the hip's
-    170-225 N tension for the x = 0 splice."""
+    """NEON-R9-1, NEON-R9-4 & NEON-R10-2: Verify exact x = 0 central chassis-splice overturning tension/shear
+    AND eccentric 1-leg diagonal-trot roll torsion (M_x = 47.4 N*m, V_comb = 200.4 N/bolt, mu_req = 0.74 > 0.25)
+    metrics across both pivots (z = +55 mm outer edge & z = +51 mm lip centroid), 1-leg & 2-leg 160/259.6 N at
+    x = 230/330 mm, washer polymer bearing over 4.5 mm M4_CLEAR, and ensure docs/assembly.md section 3 never
+    cites the hip's 170-225 N tension for the x = 0 splice."""
     from pathlib import Path
 
     from cad import build_chassis as CH
 
     sm = CH.chassis_splice_bolt_metrics()
     assert sm["n_bolts"] == 6.0
+    assert sm["bolt_group_jp_mm2"] == pytest.approx(16000.0)
+    assert sm["foot_roll_arm_y_mm"] == pytest.approx(P.FOOT_CENTRE_Y)
     assert sm["bolt_preload_min_n"] == pytest.approx(625.0)
     assert sm["bolt_preload_max_n"] == pytest.approx(875.0)
     a_wash = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - max(P.M4_WASHER_ID, P.M4_CLEAR) ** 2)
@@ -1228,6 +1248,13 @@ def test_chassis_splice_bolt_metrics_and_assembly_doc_honesty():
     assert sm["bolt_washer_stress_max_mpa"] <= P.PETG_WASHER_CREEP_LIMIT_MPA
     assert sm["bot_tension_1leg_260n_x330_outer_n"] == pytest.approx(331.51, abs=0.2)
     assert sm["bot_tension_1leg_260n_x330_lip_n"] == pytest.approx(354.26, abs=0.2)
+    assert sm["moment_x_1leg_260n_nmm"] == pytest.approx(259.6 * P.FOOT_CENTRE_Y, abs=1.0)
+    assert sm["shear_corner_bolt_1leg_260n_n"] == pytest.approx(200.45, abs=0.2)
+    assert sm["mu_req_bot_bolt_1leg_260n_x330_outer_min_preload"] == pytest.approx(0.683, abs=0.01)
+    assert sm["mu_req_bot_bolt_1leg_260n_x330_lip_min_preload"] == pytest.approx(0.740, abs=0.01)
+    assert sm["mu_req_bot_bolt_1leg_260n_x330_lip_max_preload"] == pytest.approx(0.385, abs=0.01)
+    assert sm["shear_corner_bolt_1leg_160n_n"] == pytest.approx(123.54, abs=0.2)
+    assert sm["mu_req_bot_bolt_1leg_160n_x330_lip_min_preload"] == pytest.approx(0.304, abs=0.01)
     assert sm["bot_tension_2leg_260n_x230_outer_n"] == pytest.approx(462.10, abs=0.2)
     assert sm["bot_tension_2leg_260n_x330_outer_n"] == pytest.approx(663.01, abs=0.2)
     assert sm["bot_tension_2leg_260n_x330_lip_n"] == pytest.approx(708.51, abs=0.2)
@@ -1239,12 +1266,23 @@ def test_chassis_splice_bolt_metrics_and_assembly_doc_honesty():
     assert sm["mu_req_bot_bolt_2leg_260n_x330_outer_max_preload"] == pytest.approx(0.408, abs=0.01)
     assert sm["mu_req_bot_bolt_2leg_260n_x330_lip_max_preload"] == pytest.approx(0.520, abs=0.01)
     assert CH.chassis_splice_bolt_gate_passes(sm) is False
+    # NEON-R10-2 revert-killing gate check: even if 2-leg overturning/shear were mocked to pass, 1-leg roll torsion MUST fail the gate!
+    mock_only_1leg = dict(sm)
+    mock_only_1leg["bot_tension_2leg_260n_x330_outer_n"] = 300.0
+    mock_only_1leg["bot_tension_2leg_260n_x330_lip_n"] = 300.0
+    mock_only_1leg["mu_req_global_2leg_260n_min_preload"] = 0.10
+    mock_only_1leg["mu_req_bot_bolt_2leg_260n_x330_outer_min_preload"] = 0.10
+    mock_only_1leg["mu_req_bot_bolt_2leg_260n_x330_lip_min_preload"] = 0.10
+    assert CH.chassis_splice_bolt_gate_passes(mock_only_1leg) is False
 
     root = Path(__file__).resolve().parent.parent
     asm_txt = (root / "docs" / "assembly.md").read_text()
+    dec_txt = (root / "docs" / "decisions.md").read_text()
     sec3 = asm_txt[asm_txt.index("## 3. Chassis core"):asm_txt.index("## 4. Hip blocks")]
     assert "170-225" not in sec3, "docs/assembly.md section 3 must not cite hip tension for x = 0 splice"
     assert "663.0" in sec3 and "708.5" in sec3 and "519.2" in sec3
+    assert "47.4" in sec3 and "200.4" in sec3 and "0.68-0.74" in sec3
+    assert "47.4" in dec_txt and "200.4" in dec_txt
     assert "shear key" in sec3.lower() or "dowel pin" in sec3.lower()
     assert "17.8 MPa" not in asm_txt and "18.34 MPa" in asm_txt
 
@@ -1362,7 +1400,8 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     expected_engage = P.MOTOR_SHAFT_LEN - P.PITCH_MOTOR_PLATE_T - P.ABAD_DRUM_GAP
     z_mid = C.small_drum_core_mid(P.SMALL_DRUM_B_HUB_EXT)
     grooves = (z_mid - 2.0 * P.ROPE_GROOVE_PITCH, z_mid, z_mid + 2.0 * P.ROPE_GROOVE_PITCH)
-    sf_allow = P.MOTOR_SHAFT_SY_MIN_MPA / 1.25  # 640 MPa
+    sf_allow = P.MOTOR_SHAFT_SY_MIN_MPA / P.SHAFT_STATIC_SF  # uniform SF >= 1.25 (680.0 MPa @ 850 MPa floor; OPUS-R10-2)
+    assert P.MOTOR_SHAFT_SY_MIN_MPA >= 805.0 and P.SHAFT_STATIC_SF == pytest.approx(1.25)
     df_props = C._dflat_section_props(P.SMALL_DRUM_BORE_D, P.MOTOR_SHAFT_FLAT_DEPTH)
     d50_states = (
         (340.5, (345.0 - 32.3) * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)),
@@ -1392,14 +1431,8 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
                             assert r["sleeve_nom_mpa"] <= 150.0, r
                             assert r["sleeve_peak_mpa"] <= 190.0, r
                             assert r["shaft_root_vm_mpa"] <= sf_allow, r  # m3
-                            # M1 + NEON-R8-2: live 7 mm motor shaft (z_end=None) & all D56/345-32.3/live-carrier cases
-                            # stay strictly <= 640 MPa (SF >= 1.25 on 800 MPa floor; 638.2 MPa worst-case); subtracting
-                            # the 3.2 mm PET-CF bore puts the synthetic 25 mm 52100 D56 rod on the 400 N/mm floor under
-                            # 345/0 N at 640.98 MPa (SF = 1.872 against BOM 52100/GCr15 H&G Sy = 1,200 MPa).
-                            if z_end is None or z0 == 0.0 or k_brg > P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM or f_lnd <= 340.5:
-                                assert r["shaft_dflat_vm_mpa"] <= sf_allow, r  # M1
-                            else:
-                                assert r["shaft_dflat_vm_mpa"] <= 1200.0 / 1.85, r  # 52100 H&G D56 rod (640.98 MPa)
+                            # OPUS-R10-2: Uniform SF >= 1.25 shaft allowable (P.MOTOR_SHAFT_SY_MIN_MPA / P.SHAFT_STATIC_SF) across all Drum B cases:
+                            assert r["shaft_dflat_vm_mpa"] <= sf_allow, r  # M1
                             assert r["dowel_mpa"] <= 400.0, r
                             # NEON-R5-1 + I1: bare 5 mm shaft carries 100% of M(z=0^-) with exact polygon D-flat modulus.
                             m_z0 = r["m_root_nmm"] - r["v_root_n"] * (0.0 - z0)
@@ -1427,7 +1460,8 @@ def test_small_drum_b_extended_shaft_bore_bending_and_d56_proof_fixture():
     )
     assert r_flr_345_0["shaft_dflat_vm_mpa"] == pytest.approx(638.23, abs=0.3), r_flr_345_0
     assert r_flr_345_0_5k["shaft_dflat_vm_mpa"] == pytest.approx(640.82, abs=0.3), r_flr_345_0_5k
-    assert r_flr_345_0_5k["shaft_dflat_vm_mpa"] <= 645.0, r_flr_345_0_5k
+    assert r_flr_345_0["shaft_dflat_vm_mpa"] <= sf_allow, r_flr_345_0
+    assert r_flr_345_0_5k["shaft_dflat_vm_mpa"] <= sf_allow, r_flr_345_0_5k
     assert r_flr_345_0_1s["sleeve_z2_m3_mpa"] == pytest.approx(189.47, abs=0.2), r_flr_345_0_1s
     assert r_flr_345_0_1s["sleeve_peak_vm_mpa"] == pytest.approx(198.62, abs=0.2), r_flr_345_0_1s
     assert r_flr_345_0_1s["sleeve_z2_m3_unbonded_net_vm_mpa"] == pytest.approx(216.83, abs=0.3), r_flr_345_0_1s
@@ -2115,6 +2149,14 @@ def test_small_drum_interlayer_and_sleeve_doc_parity():
     assert "216.8 MPa" in rr_txt and "216.8 MPa" in dec_txt
     assert "217.8 MPa" in rr_txt and "217.8 MPa" in dec_txt
     assert min_sf_shaft >= 1.88 and "SF >= 1.88" in rr_txt and "SF >= 1.87" in rr_txt and "SF >= 1.89" not in rr_txt
+    # CARBON-R10-2: Every <= 4.01 MPa sleeved Drum A claim must be qualified with E_petcf = 3500 MPa alongside <= 5.39 MPa at E_petcf = 5000 MPa!
+    assert "<= 4.01 MPa <= 12 MPa" not in rr_txt and "<= 4.01 MPa <= 12 MPa" not in cap_txt
+    assert "<= 4.01 MPa at E_petcf = 3500 MPa, <= 5.39 MPa at E_petcf = 5000 MPa" in cap_txt
+    assert "`<= 4.01 MPa` at `E_petcf = 3500 MPa` (`<= 5.39 MPa` at `E_petcf = 5000 MPa`" in rr_txt
+    # OPUS-R10-2: No hard-coded 645.0 MPa shaft override or 800-1000 MPa shaft floor remaining in capstan/BOM/docs:
+    assert "645.0" not in cap_txt
+    assert "800-1000 MPa" not in rr_txt and "800-1000 MPa" not in dec_txt and "800-1000 MPa" not in cap_txt
+    assert "800-1000 MPa" not in (root / "bom" / "bom.csv").read_text()
     for bad in ("53 to 75", "103 to 185", "53.0-75.7", "103.3-185.1"):
         assert bad not in rr_txt and bad not in dec_txt, f"OPUS-R7-2 stale sleeve floor range {bad!r}"
 
@@ -2241,9 +2283,10 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
     - Includes 4.0 mm PETG motor-plate rotational compliance (k_theta ~ 355 / 222 kN*mm/rad) and bore slip-fit
       clearance (gap = 0.025..0.05 mm) on the physical 693 bearing seat weighted to exact y_brg = 141.750 / 123.750 mm.
     - Satisfies exact 3D moment equilibrium (< 1.0 N*mm) directly on production monolithic reactions for BOTH B and A.
-    - Proves winding A- outboard breaches 0.800 mm (pinned & back-wall coupled_series + slip) while mandatory A+
-      outboard (physically defined as Motor-B / 8 mm thick-cheek side on all four corners FL/FR/BL/BR) passes
-      <= 0.800 mm across EVERY coupled & pinned BC and bore slip-fit clearance.
+    - Shows winding A- outboard exceeds 0.800 mm at the gated conservative h = 2.0 mm mesh (pinned & back-wall
+      coupled_series + slip; note finer exact-plate h = 4/3 mm lowers all4 to 0.644-0.662 mm <= 0.800 mm), while
+      mandatory A+ outboard (physically defined as Motor-B / 8 mm thick-cheek side on all four corners FL/FR/BL/BR)
+      preserves margin and passes <= 0.800 mm across EVERY coupled & pinned BC and bore slip-fit clearance.
     - Enforced in importable cad/build_carrier.py:carrier_fea_gate_checks() (with perturbation check)."""
     from pathlib import Path
 
@@ -2265,7 +2308,9 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
         assert m["outer_groove_slip_max_viol_mm"] <= 1e-9, (tag, m)
         assert 300_000.0 <= m["outer_groove_motor_plate_k_theta_b1_nmm_per_rad"] <= 400_000.0, (tag, m)
         assert 180_000.0 <= m["outer_groove_motor_plate_k_theta_a1_nmm_per_rad"] <= 260_000.0, (tag, m)
-        # Unconstrained all4 breaches 0.800 mm under monolithic static_pinned AND back-wall coupled_series (proving A+ mandatory):
+        # At the gated conservative h = 2.0 mm mesh, unconstrained all4 exceeds 0.800 mm under monolithic static_pinned
+        # and back-wall coupled_series (motivating A+ outboard for conservative-mesh gate compliance & extra margin;
+        # finer exact-plate h = 4/3 mm drops all4 to 0.644-0.662 mm <= 0.800 mm, OPUS-R10-8):
         assert m["boss_combined_ab_outer_groove_static_pinned_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_combined_ab_outer_groove_backwall_all4_series_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_combined_ab_outer_groove_backwall_all4_series_slip05_total_mm"] > 0.82, (tag, m)
@@ -2304,7 +2349,10 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
         pert[bad_k] = bad_v
         assert not all(K.carrier_fea_gate_checks(m_a, pert).values()), f"gate missed {bad_k}={bad_v}"
 
-    # OPUS-R9-3: Direct verification that bounded-QP fallback (force_pgs=True) matches PDAS bit-for-bit across all 4 BCs:
+    # OPUS-R9-3, CARBON-R10-1, NEON-R10-4 & OPUS-R10-6: Direct verification that zero-artificial-spring L-BFGS-B
+    # bounded-QP fallback (force_bounded_qp=True) matches PDAS bit-for-bit across all 4 BCs AND satisfies exact
+    # un-augmented bm["k_base"] nodal equilibrium (zero 1000 N*mm/rad hinge torque) on light loads and near/on the
+    # T1/T2 = 1.6380 pinned-scissor hyperplane!
     import numpy as np
 
     from cad.build_capstan import motor_bearing_series_kr_n_per_mm, small_drum_core_mid
@@ -2315,6 +2363,8 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
     z_out_a = min(P.small_drum_length(0.0) - P.SMALL_DRUM_BOSS_L, small_drum_core_mid(0.0) + 0.5 * P.LARGE_DRUM_RIM_THICK)
     bm_b_t = K._build_small_drum_1d_beam(P.SMALL_DRUM_B_HUB_EXT, P.PITCH_MOTOR_FACE_Y - st_b["y_sd0"], y_brg_b - st_b["y_sd0"], z_eval=z_out_b)
     bm_a_t = K._build_small_drum_1d_beam(0.0, P.PITCH_MOTOR_FACE_Y - st_a["y_sd0"], y_brg_a - st_a["y_sd0"], z_eval=z_out_a)
+    with pytest.raises(ValueError, match="artificial hinge spring"):
+        K._condense_small_drum_1d_beam(bm_b_t, 0.0, {})
     c_syn = np.diag([1 / 500, 1 / 2000, 1 / 350000, 1 / 500, 1 / 2000, 1 / 350000, 1 / 600, 1 / 2000, 1 / 220000, 1 / 600, 1 / 2000, 1 / 220000])
     c_syn[0, 6] = c_syn[6, 0] = 0.0005
     k_syn = np.linalg.inv(c_syn)
@@ -2327,10 +2377,51 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
     ):
         for kth_t in (None, 20000.0 * s2h, motor_bearing_series_kr_n_per_mm() * s2h, 0.0):
             for gap_t, sg_t in ((0.025, 0.0), (0.05, 0.0), (0.05, +1.0), (0.05, -1.0)):
-                gb1, ga1, cv1, vl1 = K._solve_monolithic_carrier_slip(k_syn, np.zeros(12), np.zeros(12), bm_b_t, bm_a_t, kth_t, loads_t, 0.0, 0.0, gap_t, sg_t, force_pgs=False)
-                gb2, ga2, cv2, vl2 = K._solve_monolithic_carrier_slip(k_syn, np.zeros(12), np.zeros(12), bm_b_t, bm_a_t, kth_t, loads_t, 0.0, 0.0, gap_t, sg_t, force_pgs=True)
+                gb1, ga1, cv1, vl1 = K._solve_monolithic_carrier_slip(k_syn, np.zeros(12), np.zeros(12), bm_b_t, bm_a_t, kth_t, loads_t, 0.0, 0.0, gap_t, sg_t, force_bounded_qp=False)
+                gb2, ga2, cv2, vl2 = K._solve_monolithic_carrier_slip(k_syn, np.zeros(12), np.zeros(12), bm_b_t, bm_a_t, kth_t, loads_t, 0.0, 0.0, gap_t, sg_t, force_bounded_qp=True)
                 assert cv1 and vl1 <= 1e-9 and cv2 and vl2 <= 1e-9
                 assert abs(gb1 - gb2) < 1e-10 and abs(ga1 - ga2) < 1e-10
+
+    # CARBON-R10-1 & NEON-R10-4 adversarial pinned-scissor regression (light 0.5 N load + T1=345 / T2=210.22 + exact hyperplane):
+    bm_b_z0 = K._build_small_drum_1d_beam(P.SMALL_DRUM_B_HUB_EXT, 0.0, 38.0, z_eval=z_out_b)
+    bm_a_z0 = K._build_small_drum_1d_beam(0.0, 0.0, 20.0, z_eval=z_out_a)
+    k_adv = np.diag([423.6, 5e4, 1e6, 423.6, 5e4, 1e6, 1500.0, 5e4, 1e6, 1500.0, 5e4, 1e6])
+    t2_exact = 345.0 * (38.0 - 29.85) / (38.0 - 24.65)
+    for adv_loads in (
+        [(0.5, 0.5), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)],
+        [(210.22 * s_t, 345.0 * s_t), (-210.22 * c_t, 345.0 * c_t), (127.6 * s_t, 127.6 * s_t), (-127.6 * c_t, 127.6 * c_t)],
+        [(t2_exact * s_t, 345.0 * s_t), (-t2_exact * c_t, 345.0 * c_t), (127.6 * s_t, 127.6 * s_t), (-127.6 * c_t, 127.6 * c_t)],
+    ):
+        for fbq in (False, True):
+            q_a, cd_a, cv_a, vl_a = K._solve_monolithic_4beam_unilateral(
+                k_adv, np.zeros(12), (bm_b_z0, bm_b_z0, bm_a_z0, bm_a_z0), 0.0, adv_loads, 0.05, 0.0, force_bounded_qp=fbq,
+            )
+            assert cv_a is True and vl_a <= 1e-9, (adv_loads, fbq, cv_a, vl_a)
+            for k_i in range(4):
+                bm_i, _kc, k_inv, b_d, i_d, u_i0, _kbi, _rb = cd_a[k_i]
+                q_b = q_a[3 * k_i:3 * k_i + 3]
+                u_i = u_i0 - k_inv @ q_b
+                uf = np.zeros(bm_i["ndof"])
+                for ib, dof in enumerate(b_d):
+                    if dof < bm_i["ndof"]:
+                        uf[dof] = q_b[ib]
+                for ii, dof in enumerate(i_d):
+                    uf[dof] = u_i[ii]
+                r_base = bm_i["k_base"] @ uf
+                f_ext = np.zeros(bm_i["ndof"])
+                f_ext[2 * bm_i["n1"] + 2 * bm_i["i_neg"]] += adv_loads[k_i][0]
+                f_ext[2 * bm_i["n1"] + 2 * bm_i["i_pos"]] += adv_loads[k_i][1]
+                for i1, i2 in bm_i["overlap"]:
+                    dw = uf[2 * bm_i["n1"] + 2 * i2] - uf[2 * i1]
+                    lam = 1e6 * (max(0.0, dw - 0.05) - max(0.0, -0.05 - dw))
+                    f_ext[2 * bm_i["n1"] + 2 * i2] -= lam
+                    f_ext[2 * i1] += lam
+                assert float(np.max(np.abs((r_base - f_ext)[i_d]))) < 1e-4, (adv_loads, fbq, k_i)
+    gb_light, _, cv_l, vl_l = K._solve_monolithic_carrier_slip(
+        k_adv, np.zeros(12), np.zeros(12), bm_b_t, bm_a_t, 0.0, [(0.5, 0.5), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)],
+        0.0, 0.0, 0.05, 0.0, force_bounded_qp=True,
+    )
+    assert cv_l and vl_l <= 1e-9 and gb_light > 0.010, (gb_light, cv_l, vl_l)
 
     root = Path(__file__).resolve().parent.parent
     dec_txt = (root / "docs" / "decisions.md").read_text()
@@ -2338,6 +2429,9 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
     carrier_sec = d59[d59.index("- **Carrier Joint A"):d59.index("- **Large-drum jackscrew")]
     rr_txt = " ".join((root / "docs" / "rope_routing.md").read_text().split())
     assert "2.6 mm" in carrier_sec and "monolithic" in carrier_sec.lower()
+    assert "0.644 mm" in carrier_sec and "0.662 mm" in carrier_sec
+    assert "force_pgs" not in (root / "cad" / "build_carrier.py").read_text()
+    assert "Projected Gauss-Seidel" not in (root / "cad" / "build_carrier.py").read_text()
     assert f"{m_fl['boss_combined_ab_outer_groove_a_pos_out_coupled_clamped_total_mm']:.3f} mm" in carrier_sec
     assert f"{m_fl['boss_combined_ab_outer_groove_a_pos_out_coupled_elast20k_total_mm']:.3f} mm" in carrier_sec
     assert f"{m_fl['boss_combined_ab_outer_groove_a_pos_out_coupled_series_total_mm']:.3f} mm" in carrier_sec
@@ -2439,10 +2533,24 @@ def test_no_loctite_638_on_petcf_and_m4_prevailing_torque_parity():
         assert "plastic-rated structural 2-part epoxy" in txt.lower(), lbl
         assert "7649" in txt, f"OPUS-R8-2 missing SF 7649 stainless activator in {lbl}"
 
-    # OPUS-R8-1 & NEON-R9-4: Prevailing torque T_p + 0.5-0.7 N*m (or DIN 934 + threadlocker), structural >=20 min
-    # epoxy (never consumer 5-minute epoxy!), and DIN 125 washer polymer bearing area using max(M4_WASHER_ID, M4_CLEAR):
+    # OPUS-R8-1, NEON-R9-4, OPUS-R10-4 & NEON-R10-1: Prevailing torque T_p + 0.5-0.7 N*m (or DIN 934 + threadlocker),
+    # structural >=20 min epoxy (never consumer 5-minute epoxy!) WITH required 50 ml 2:1 manual applicator gun AND
+    # 2:1 static mixing nozzles (>= 6 pack), and DIN 125 washer polymer bearing area using max(M4_WASHER_ID, M4_CLEAR):
     assert "370-500" not in asm_txt and "370-500" not in dec_txt
     assert "5 minute" not in bom_txt.lower() and "e-20hp" in bom_txt.lower()
+    import csv as _csv
+
+    with open(root / "bom" / "bom.csv", newline="") as _fh:
+        _bom_rows = list(_csv.DictReader(_fh))
+    has_cartridge = any("e-20hp" in r["part"].lower() or "50 ml" in r["part"].lower() for r in _bom_rows)
+    if has_cartridge:
+        guns = [r for r in _bom_rows if "2:1" in r["part"].lower() and ("applicator" in r["part"].lower() or "dispens" in r["part"].lower())]
+        nozzles = [r for r in _bom_rows if "2:1" in r["part"].lower() and "mixing nozzle" in r["part"].lower()]
+        assert len(guns) >= 1, "OPUS-R10-4/NEON-R10-1: missing 50 ml 2:1 manual epoxy applicator gun in bom/bom.csv"
+        assert len(nozzles) >= 1, "OPUS-R10-4/NEON-R10-1: missing 2:1 static mixing nozzles in bom/bom.csv"
+        m_nz = re.search(r"\((\d+)\s*pack\)", nozzles[0]["part"], re.I)
+        assert m_nz and int(m_nz.group(1)) * int(nozzles[0]["qty"]) >= 6, nozzles[0]
+        assert "2:1" in asm_txt and "applicator gun" in asm_txt.lower() and "static mixing nozzle" in asm_txt.lower()
     assert "prevailing" in asm_txt.lower() and "din 934" in asm_txt.lower() and "iso 2320" in asm_txt.lower()
     assert "prevailing" in dec_txt.lower() and "din 934" in dec_txt.lower()
     a_wash = math.pi / 4.0 * (P.M4_WASHER_D ** 2 - max(P.M4_WASHER_ID, P.M4_CLEAR) ** 2)
@@ -2452,6 +2560,25 @@ def test_no_loctite_638_on_petcf_and_m4_prevailing_torque_parity():
     assert f_min == pytest.approx(625.0) and f_max == pytest.approx(875.0)
     assert f_max / a_wash == pytest.approx(18.339, abs=0.01)
     assert f_max / a_wash <= P.PETG_WASHER_CREEP_LIMIT_MPA
+
+
+def test_safety_doc_fuse_lead_d53_parity():
+    """OPUS-R10-5: Whenever CAD fuse_lead_mm() exceeds FUSE_LEAD_MAX (150 mm), docs/safety.md §4 and
+    docs/wiring.md §1 must cite D53 and the live drawn lead (~173.5 mm) rather than claiming <= 150 mm is met."""
+    from pathlib import Path
+
+    from cad import build_battery as B
+
+    lead_mm = B.fuse_lead_mm()
+    root = Path(__file__).resolve().parent.parent
+    saf_txt = (root / "docs" / "safety.md").read_text()
+    wir_txt = (root / "docs" / "wiring.md").read_text()
+    sec4 = saf_txt[saf_txt.index("## 4. Battery"):saf_txt.index("## 5. Working on the robot")]
+    if lead_mm > P.FUSE_LEAD_MAX:
+        assert "The 40 A blade fuse sits within 150 mm of the adapter" not in sec4
+        assert "D53" in sec4 and (f"{lead_mm:.1f}" in sec4 or "174" in sec4)
+        assert "150 mm" in sec4 and "not fit the pack" in sec4.lower()
+        assert "D53 open" in wir_txt and f"{lead_mm:.1f}" in wir_txt
 
 
 

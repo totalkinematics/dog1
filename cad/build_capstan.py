@@ -287,8 +287,8 @@ def small_drum_b_beam_analysis(
 ) -> dict[str, float]:
     """Exact coupled two-body contact Hermite Euler-Bernoulli stepped-beam analysis of capstan_small_drum_b
     (and small_drum_a when hub_ext=0, sleeved=False; I3) over the true bearing span z in [z0, z_brg]:
-    - Body 1: 5.0 mm hardened linear/alloy shaft (E = 210 GPa, 52100/GCr15 58-62 HRC Sy >= 1200 MPa or 4140 HT /
-      17-4PH H900 Sy >= 800-1000 MPa — NEVER annealed drill rod; M5) from z0 (0.0 in D56 fixture; -5.0 mm motor
+    - Body 1: 5.0 mm hardened linear/alloy shaft (E = 210 GPa, 52100/GCr15 58-62 HRC Sy >= 1200 MPa or 4140 HT >= 34 HRC
+      [Sy >= 850 MPa] / 17-4PH H900 [Sy >= 1000 MPa] — NEVER annealed drill rod; M5) from z0 (0.0 in D56 fixture; -5.0 mm motor
       internal bearing in-situ; optional elastic two-bearing rotational spring k_r_motor_n_per_mm, I2) to
       z_shaft_end (defaults to P.SMALL_DRUM_SHAFT_ENGAGE = 7.0 mm), coupled to Body 2 ONLY physically via a
       radial set-screw pin at z = SMALL_DRUM_SET_SCREW_Z (zero rotational weld at z = 0) and unilateral radial
@@ -699,7 +699,7 @@ def small_drum_a_interlayer_metrics(
     landing (345/32.3 N & 345/0 N slack-out) loads across Joint A (k=450), Ab/Ad (k=580.8), elastic motor bearings
     (k_r = 20,000 & series internal-shaft compliance), and D56 clamped/pinned bounds (NEON-R6-3).
     Evaluates BOTH the un-sleeved PET-CF baseline (which fails at 13.95-23.90 MPa > 12 MPa!) AND the live bonded
-    8x5 mm 304 SS sleeved capstan_small_drum_a (<= 4.01 MPa <= 12 MPa)."""
+    8x5 mm 304 SS sleeved capstan_small_drum_a (<= 4.01 MPa at E_petcf = 3500 MPa, <= 5.39 MPa at E_petcf = 5000 MPa; <= 12 MPa)."""
     z_mid = small_drum_core_mid(0.0)
     grooves = (z_mid - 2.0 * P.ROPE_GROOVE_PITCH, z_mid, z_mid + 2.0 * P.ROPE_GROOVE_PITCH)
     t_wrk = (167.7 - 32.3) * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)
@@ -1027,15 +1027,16 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
         fit_a["max_hoop_mpa"] <= 10.0 and fit_a["max_hoop_notched_mpa"] <= 30.0
         and fit_a["bond_shear_landing_mpa"] <= 2.0 and fit_a["bond_sf_at_10mpa_adhesive"] >= 5.0
     )
+    sf_allow_shaft = P.MOTOR_SHAFT_SY_MIN_MPA / P.SHAFT_STATIC_SF  # uniform SF >= 1.25 for Drum A & B at E=3500 & E=5000
     da_m = small_drum_a_interlayer_metrics()
-    checks["drum A: sleeved D50 PET-CF notched sigma_zz <= 12 MPa (E=3500 & E=5000 <= 5.45 MPa), sleeve VM <= 190 MPa & shaft within yield (NEON-R6-3 / NEON-R9-3)"] = (
+    checks["drum A: sleeved D50 PET-CF notched sigma_zz <= 12 MPa (E=3500 & E=5000 <= 5.45 MPa), sleeve VM <= 190 MPa & shaft within yield (SF >= 1.25; NEON-R6-3 / NEON-R9-3 / OPUS-R10-2)"] = (
         da_m["all_converged_and_equilibrated"] == 1.0
         and da_m["sleeved_d50_max_notched_mpa"] <= 12.0
         and da_m["sleeved_d50_max_notched_mpa_e5000"] <= 5.45
         and da_m["sleeved_d50_max_sleeve_vm_mpa"] <= 190.0
         and da_m["sleeved_d50_max_sleeve_vm_mpa_e5000"] <= 190.0
-        and da_m["sleeved_d50_max_shaft_dflat_vm_mpa"] <= P.MOTOR_SHAFT_SY_MIN_MPA / 1.25
-        and da_m["sleeved_d50_max_shaft_dflat_vm_mpa_e5000"] <= P.MOTOR_SHAFT_SY_MIN_MPA / 1.25
+        and da_m["sleeved_d50_max_shaft_dflat_vm_mpa"] <= sf_allow_shaft
+        and da_m["sleeved_d50_max_shaft_dflat_vm_mpa_e5000"] <= sf_allow_shaft
         and da_m["sleeved_d50_max_dowel_mpa"] <= 400.0
     )
     checks["drum B: PET-CF wall around 8x5 steel sleeve >= 2 mm at hub, core and boss"] = (
@@ -1055,7 +1056,6 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
         (345.0, 345.0 * (P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0)),           # 345/0 N slack-out (CARBON-R6-2)
     )
     all_b = []
-    all_b_e3500 = []
     clamped_rigid = []
     for f_lnd, t_lnd in d50_states:
         for za in grooves:
@@ -1066,10 +1066,7 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
                 r_1sp = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=ep, gap_mm=0.05, one_sided_sign=+1.0, z_anchor=za)
                 r_1sm = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=True, k_brg=k_brg_b, e_petcf=ep, gap_mm=0.05, one_sided_sign=-1.0, z_anchor=za)
                 r_pn = small_drum_b_beam_analysis(f_landing_n=f_lnd, torque_nmm=t_lnd, z0=-5.0, z0_clamp=False, k_brg=k_brg_b, e_petcf=ep, gap_mm=0.05, z_anchor=za)
-                batch = [r_d56_cl, r_d56_pn, r_tight, r_1sp, r_1sm, r_pn]
-                all_b.extend(batch)
-                if ep == 3500.0:
-                    all_b_e3500.extend(batch)
+                all_b.extend([r_d56_cl, r_d56_pn, r_tight, r_1sp, r_1sm, r_pn])
                 clamped_rigid.extend([r_tight, r_1sp, r_1sm])
     checks["drum B coupled beam converges and satisfies FE nodal force & moment equilibrium"] = all(
         r["converged"] == 1.0 and r["force_eq_residual_n"] < 1e-4 and r["equilibrium_residual_nmm"] < 1e-3 for r in all_b
@@ -1077,18 +1074,14 @@ def small_drum_checks(k_brg_b: float = P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM) -
     checks["drum B D50 (345/32.3 & 345/0) PET-CF notched sigma_zz <= 12 MPa across all D56, groove, E=3500/5000 & in-situ floor bounds"] = all(
         r["petcf_notched_mpa"] <= 12.0 for r in all_b
     )
-    # NEON-R9-3: At E_petcf = 3500 MPa, worst D-flat VM is 638.235 MPa (<= 640.0 MPa, SF >= 1.25 @ 800 MPa / >= 1.88 @ 1200 MPa);
-    # at stiffer dry E_petcf = 5000 MPa, worst D-flat VM is 640.822 MPa (<= 645.0 MPa, SF = 1.248 @ 800 MPa / SF = 1.873 @ 1200 MPa 52100 H&G).
-    sf_allow_shaft_e3500 = P.MOTOR_SHAFT_SY_MIN_MPA / 1.25  # 640.0 MPa
-    sf_allow_shaft_e5000 = 645.0  # SF >= 1.24 @ 800 MPa floor / SF >= 1.86 @ 1200 MPa 52100 H&G (exact 640.822 MPa -> SF = 1.248 / 1.873)
-    checks["drum B 8x5 304 SS sleeve (VM <= 200 MPa), hardened 5 mm shaft (<= 640 MPa @ E=3500 / <= 645 MPa @ E=5000 -> SF>=1.87 @ 52100) & 3 mm dowel within yield"] = (
-        all(r["shaft_dflat_vm_mpa"] <= sf_allow_shaft_e3500 for r in all_b_e3500)
-        and all(
-            r["sleeve_peak_mpa"] <= 190.0 and r["sleeve_peak_vm_mpa"] <= 200.0
-            and r["shaft_root_vm_mpa"] <= sf_allow_shaft_e3500
-            and r["shaft_dflat_vm_mpa"] <= sf_allow_shaft_e5000
-            and r["dowel_mpa"] <= 400.0 for r in all_b
-        )
+    # NEON-R9-3 / OPUS-R10-2: Uniform shaft allowable P.MOTOR_SHAFT_SY_MIN_MPA / P.SHAFT_STATIC_SF (680.0 MPa at
+    # Sy >= 850 MPa / SF = 1.25) across BOTH Drum A and Drum B at BOTH E_petcf = 3500 MPa (worst 638.235 MPa ->
+    # SF = 1.332 @ 850 MPa / 1.880 @ 1200 MPa) and E_petcf = 5000 MPa (worst 640.822 MPa -> SF = 1.326 @ 850 MPa / 1.873 @ 1200 MPa).
+    checks["drum B 8x5 304 SS sleeve (VM <= 200 MPa), hardened 5 mm shaft (SF >= 1.25 @ >= 850 MPa floor / >= 1.87 @ 52100 across E=3500/5000) & 3 mm dowel within yield"] = all(
+        r["sleeve_peak_mpa"] <= 190.0 and r["sleeve_peak_vm_mpa"] <= 200.0
+        and r["shaft_root_vm_mpa"] <= sf_allow_shaft
+        and r["shaft_dflat_vm_mpa"] <= sf_allow_shaft
+        and r["dowel_mpa"] <= 400.0 for r in all_b
     )
     fat = small_drum_b_fatigue_metrics(k_brg=k_brg_b)
     checks["drum B rigid-clamp 693ZZ <= C0 (150 N) while consistent elastic/series motor BCs exceed C0 (151.4-177.6 N @ 400 N/mm floor; 155.1-181.2 N @ live k_b; held per D36/D59)"] = (

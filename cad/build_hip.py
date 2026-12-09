@@ -909,13 +909,21 @@ def hip_block_fea_metrics(
         b0, b1 = sorted((v["brg0"], v["back"]))
         d_yz = np.hypot(node_xyz[:, 1] - ym, node_xyz[:, 2] - zm)
         l_n = np.where((d_yz <= P.OUTBOARD_HOUSING_R + 1.0) & (node_xyz[:, 0] >= b0 - 1.0) & (node_xyz[:, 0] <= b1 + 1.0))[0]
-        p_n = np.where((d_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 3.5) & (node_xyz[:, 0] >= p0 - 0.5) & (node_xyz[:, 0] <= p1 + 0.5))[0]
+        # NEON-R10-3: Snap p_n to the single physical motor-mounting face grid plane closest to motor_face_x
+        # (matching cad/build_carrier.py:1042,1045 and eliminating full-plate 2-vs-3 X-plane aliasing & midplane z0 = -3 mm bias):
+        plate_mask = (
+            (d_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 3.5)
+            & (node_xyz[:, 0] >= p0 - 0.55 * voxel_mm)
+            & (node_xyz[:, 0] <= p1 + 0.55 * voxel_mm)
+        )
+        ux_pl = np.unique(node_xyz[plate_mask, 0])
+        x_mot = float(ux_pl[np.argmin(np.abs(ux_pl - v["motor_face_x"]))])
+        p_n = np.where(plate_mask & (np.abs(node_xyz[:, 0] - x_mot) <= 1e-3))[0]
         ya, za = axis_yz(side)
         dy, dz = ya - ym, za - zm
         ln_yz = math.hypot(dy, dz)
         e1 = np.array([dy / ln_yz, dz / ln_yz])
         e2 = np.array([-e1[1], e1[0]])
-        x_mot = 0.5 * (p0 + p1)
         x_brg = 0.5 * (v["brg0"] + v["brg1"])
         frac_b = (v["rope_x"] - x_mot) / (x_brg - x_mot)
         nodes[side] = (l_n, p_n, e1, e2, frac_b, ym, zm, b0, b1, p0, p1, x_mot, x_brg)
@@ -1209,7 +1217,7 @@ def hip_block_fea_metrics(
         return worst
 
     def _max_vm(sgp_list, away_mask, vecs):
-        mx, p995, sxx_max = 0.0, 0.0, 0.0
+        mx, p995, sxx_max, sxx_p995 = 0.0, 0.0, 0.0, 0.0
         for w in vecs:
             st_g = [sum(w[jj] * sgp_list[jj][g] for jj in range(4)) for g in range(8)]
             vm = np.max([_vmises(s) for s in st_g], axis=0)
@@ -1217,7 +1225,8 @@ def hip_block_fea_metrics(
             mx = max(mx, float(vm[away_mask].max()))
             p995 = max(p995, float(np.percentile(vm[away_mask], 99.5)))
             sxx_max = max(sxx_max, float(sxx[away_mask].max()))
-        return mx, p995, sxx_max
+            sxx_p995 = max(sxx_p995, float(np.percentile(sxx[away_mask], 99.5)))
+        return mx, p995, sxx_max, sxx_p995
 
     def _eval_bc(fd_dofs: np.ndarray) -> dict[str, float]:
         u_bc = _solve_sa_pcg(kmat, uniq_ijk, node_xyz, fd_dofs, f_all, agg=5, rtol=1e-6)
@@ -1230,15 +1239,17 @@ def hip_block_fea_metrics(
         ld_l = max(max(-_large_disp(up_bc @ np.array(w), sd)[0] for sd in SIDES) for w in land_vecs)
         sgp_p = [[up_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
         sgp_c = [[uc_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
-        p_pre_vm, _, _ = _max_vm(sgp_p, away_pin, pre_vecs)
-        p_lnd_vm, p_lnd_p995, p_lnd_sxx = _max_vm(sgp_p, away_pin, land_vecs)
-        c_pre_vm, _, _ = _max_vm(sgp_c, away_cnt, pre_vecs)
-        c_lnd_vm, c_lnd_p995, c_lnd_sxx = _max_vm(sgp_c, away_cnt, land_vecs)
+        p_pre_vm, _, _, _ = _max_vm(sgp_p, away_pin, pre_vecs)
+        p_lnd_vm, p_lnd_p995, p_lnd_sxx, p_lnd_sxx_p995 = _max_vm(sgp_p, away_pin, land_vecs)
+        c_pre_vm, _, _, _ = _max_vm(sgp_c, away_cnt, pre_vecs)
+        c_lnd_vm, c_lnd_p995, c_lnd_sxx, c_lnd_sxx_p995 = _max_vm(sgp_c, away_cnt, land_vecs)
         return {
             "pp": pp, "pl": pl, "cp": cp, "cl": cl,
             "ld_p": ld_p, "ld_l": ld_l,
-            "p_pre_vm": p_pre_vm, "p_lnd_vm": p_lnd_vm, "p_lnd_p995": p_lnd_p995, "p_lnd_sxx": p_lnd_sxx,
-            "c_pre_vm": c_pre_vm, "c_lnd_vm": c_lnd_vm, "c_lnd_p995": c_lnd_p995, "c_lnd_sxx": c_lnd_sxx,
+            "p_pre_vm": p_pre_vm, "p_lnd_vm": p_lnd_vm, "p_lnd_p995": p_lnd_p995,
+            "p_lnd_sxx": p_lnd_sxx, "p_lnd_sxx_p995": p_lnd_sxx_p995,
+            "c_pre_vm": c_pre_vm, "c_lnd_vm": c_lnd_vm, "c_lnd_p995": c_lnd_p995,
+            "c_lnd_sxx": c_lnd_sxx, "c_lnd_sxx_p995": c_lnd_sxx_p995,
         }
 
     # BC 1: Ungrounded core footprint bonded (|y| <= 50, end wall + floor + side walls).
@@ -1257,6 +1268,7 @@ def hip_block_fea_metrics(
         "pinned_landing_stress_gp_mpa": r1["p_lnd_vm"],
         "pinned_landing_stress_p995_gp_mpa": r1["p_lnd_p995"],
         "pinned_landing_sigma_xx_max_mpa": r1["p_lnd_sxx"],
+        "pinned_landing_sigma_xx_p995_mpa": r1["p_lnd_sxx_p995"],
         "cantilever_preload_gap_loss_mm": r1["cp"],
         "cantilever_preload_printed_gap_loss_mm": r1["cp"] / printed_e_factor,
         "cantilever_preload_total_mm": r1["cp"] / printed_e_factor + sf_pre,
@@ -1267,11 +1279,17 @@ def hip_block_fea_metrics(
         "cantilever_landing_stress_gp_mpa": r1["c_lnd_vm"],
         "cantilever_landing_stress_p995_gp_mpa": r1["c_lnd_p995"],
         "cantilever_landing_sigma_xx_max_mpa": r1["c_lnd_sxx"],
+        "cantilever_landing_sigma_xx_p995_mpa": r1["c_lnd_sxx_p995"],
         "large_only_preload_printed_gap_loss_mm": r1["ld_p"] / printed_e_factor,
         "large_only_landing_printed_gap_loss_mm": r1["ld_l"] / printed_e_factor,
     })
 
     if run_bolt_bcs:
+        if not run_pad_checks:
+            raise ValueError(
+                "hip_block_fea_metrics(run_bolt_bcs=True) requires run_pad_checks=True so real "
+                "mesh-computed pad stiffnesses are used (never hard-coded h=2.0 fallbacks; OPUS-R10-7)"
+            )
         # BC 2: 12x M4 DIN 125 washer pads + bilateral frictionless core normal bearing (endX, floorZ, sideY; I5a).
         r2 = _eval_bc(np.concatenate([
             3 * fix_bolts12, 3 * fix_bolts12 + 1, 3 * fix_bolts12 + 2,
@@ -1292,9 +1310,11 @@ def hip_block_fea_metrics(
             "bolt_x_pinned_landing_stress_gp_mpa": r2["p_lnd_vm"],
             "bolt_x_pinned_landing_stress_p995_gp_mpa": r2["p_lnd_p995"],
             "bolt_x_pinned_landing_sigma_xx_max_mpa": r2["p_lnd_sxx"],
+            "bolt_x_pinned_landing_sigma_xx_p995_mpa": r2["p_lnd_sxx_p995"],
             "bolt_x_cantilever_landing_stress_gp_mpa": r2["c_lnd_vm"],
             "bolt_x_cantilever_landing_stress_p995_gp_mpa": r2["c_lnd_p995"],
             "bolt_x_cantilever_landing_sigma_xx_max_mpa": r2["c_lnd_sxx"],
+            "bolt_x_cantilever_landing_sigma_xx_p995_mpa": r2["c_lnd_sxx_p995"],
             "bolt_only_pinned_preload_printed_gap_loss_mm": r3["pp"] / printed_e_factor,
             "bolt_only_pinned_preload_total_mm": r3["pp"] / printed_e_factor + sf_pre,
             "bolt_only_pinned_landing_printed_gap_loss_mm": r3["pl"] / printed_e_factor,
@@ -1306,9 +1326,11 @@ def hip_block_fea_metrics(
             "bolt_only_pinned_landing_stress_gp_mpa": r3["p_lnd_vm"],
             "bolt_only_pinned_landing_stress_p995_gp_mpa": r3["p_lnd_p995"],
             "bolt_only_pinned_landing_sigma_xx_max_mpa": r3["p_lnd_sxx"],
+            "bolt_only_pinned_landing_sigma_xx_p995_mpa": r3["p_lnd_sxx_p995"],
             "bolt_only_cantilever_landing_stress_gp_mpa": r3["c_lnd_vm"],
             "bolt_only_cantilever_landing_stress_p995_gp_mpa": r3["c_lnd_p995"],
             "bolt_only_cantilever_landing_sigma_xx_max_mpa": r3["c_lnd_sxx"],
+            "bolt_only_cantilever_landing_sigma_xx_p995_mpa": r3["c_lnd_sxx_p995"],
         })
 
         # CARBON-R8-2 & OPUS-R8-1: Exact +/-2.6 mm 5-turn outer-groove offset + coupled motor-shaft reactions +
@@ -1324,7 +1346,6 @@ def hip_block_fea_metrics(
         from cad.build_carrier import (
             _build_small_drum_1d_beam,
             _centroid_matched_weights,
-            _condense_small_drum_1d_beam,
             _solve_monolithic_4beam_unilateral,
         )
 
@@ -1333,11 +1354,11 @@ def hip_block_fea_metrics(
         t_345_0 = 345.0 * r_small
         k_r_ser = motor_bearing_series_kr_n_per_mm()
         k_brg_side = {
-            1: out.get("pad_left_k_printed_dir_min_n_per_mm", 514.9),
-            -1: out.get("pad_right_k_printed_dir_min_n_per_mm", 580.8),
+            1: out["pad_left_k_printed_dir_min_n_per_mm"],
+            -1: out["pad_right_k_printed_dir_min_n_per_mm"],
         }
 
-        # Bearing-seat-only nodes weighted to exact physical 693 midplane x_brg (zero back-wall shift) & motor pad centroid:
+        # Bearing-seat-only nodes weighted to exact physical 693 midplane x_brg (zero back-wall shift) & single-plane motor mounting face:
         og_nodes = {}
         f_bas = np.zeros((3 * nn, 24))
         imap: dict[tuple, int] = {}
@@ -1354,7 +1375,7 @@ def hip_block_fea_metrics(
                 & (node_xyz[:, 0] <= br1 + 1.0)
             )[0]
             wl = _centroid_matched_weights(node_xyz[l_seat, 0], x_brg)
-            wp_n = _centroid_matched_weights(node_xyz[p_n, 0], x_mot)
+            wp_n = np.full(len(p_n), 1.0 / len(p_n))
             og_nodes[side] = (l_seat, wl, p_n, wp_n, e1, e2, ym, zm, x_mot, x_brg)
             ry, rz = node_xyz[p_n, 1] - ym, node_xyz[p_n, 2] - zm
             ry_c, rz_c = ry - ry.mean(), rz - rz.mean()
@@ -1619,8 +1640,8 @@ def hip_block_fea_metrics(
         # Exact monolithic 3D-hip + 4-beam Schur-complement check for mandatory upper-inboard (hl=-1, hr=-1) under
         # BOTH coupled_series AND static_pinned (including 4.0 mm hip motor-plate rotational compliance, EXACT
         # matched-X z_q stations for every flange_edge_offset on both Left and Right sides, symmetric & one-sided
-        # 0.05 mm bore slip-fit with guaranteed PDAS+PGS convergence, and direct production-reaction 3D moment
-        # equilibrium; CARBON-R8-2 / NEON-R9-2 / OPUS-R9-3):
+        # 0.05 mm bore slip-fit with guaranteed PDAS + L-BFGS-B bounded-QP convergence, and direct production-reaction
+        # 3D moment equilibrium; CARBON-R8-2 / NEON-R9-2 / OPUS-R9-3 / OPUS-R10-6):
         # Sign convention: drum +z runs along (-facing) * +X; on side=-1 (facing=+1), +z is -X so M_z = -M_x.
         cols12_h = [imap[(sd, dn, k)] for sd in SIDES for dn in ("1", "2") for k in ("L", "P", "M")]
         signs12_h = np.array([
@@ -1835,10 +1856,10 @@ def hip_fea_gate_checks(
     lim = 0.80 * P.CAPSTAN_RUNNING_GAP
     df = (1.05 if mh.get("voxel_mm", 2.0) >= 1.9 else 1.0) if discretization_factor is None else discretization_factor
     pad_ok = (
-        mh["pad_left_k_printed_dir_min_n_per_mm"] >= 300.0
+        "pad_left_k_printed_dir_min_n_per_mm" in mh
+        and "pad_right_k_printed_dir_min_n_per_mm" in mh
+        and mh["pad_left_k_printed_dir_min_n_per_mm"] >= 300.0
         and mh["pad_right_k_printed_dir_min_n_per_mm"] >= 300.0
-        if "pad_left_k_printed_dir_min_n_per_mm" in mh
-        else True
     )
     base_ok = (
         mh["odd_ray_cols"] == 0.0 and abs(mh["vox_vol_ratio"] - 1.0) <= 0.04
@@ -1857,8 +1878,11 @@ def hip_fea_gate_checks(
         and mh["bolt_only_pinned_landing_total_mm"] * df <= lim
         and mh["bolt_only_pinned_landing_stress_gp_mpa"] <= 30.0
         and mh["bolt_only_pinned_landing_stress_p995_gp_mpa"] <= 15.0
-        and mh["pinned_landing_sigma_xx_max_mpa"] <= 15.0
-        and mh["bolt_only_pinned_landing_sigma_xx_max_mpa"] <= 18.0
+        # OPUS-R10-1: Uniform material-derived PETG Z-axis interlayer tension allowable (20 MPa / SF 2.0 = 10.0 MPa)
+        # applied to mesh-objective GP p99.5 +sigma_xx across BOTH bonded and bolt-only BCs at h=2.0 & h=1.5
+        # (raw corner peak *_sigma_xx_max_mpa is still recorded honestly as a diagnostic):
+        and mh["pinned_landing_sigma_xx_p995_mpa"] <= P.PETG_INTERLAYER_TENSION_ALLOW_MPA
+        and mh["bolt_only_pinned_landing_sigma_xx_p995_mpa"] <= P.PETG_INTERLAYER_TENSION_ALLOW_MPA
     )
     og_ok = (
         mh["outer_groove_offset_mm"] == 2.0 * P.ROPE_GROOVE_PITCH
@@ -2316,11 +2340,13 @@ if __name__ == "__main__":
         f"693 pad k_printed L={mh['pad_left_k_printed_dir_min_n_per_mm']:.1f} R={mh['pad_right_k_printed_dir_min_n_per_mm']:.1f} N/mm; "
         f"core-bonded pinned 0.75x FE={mh['pinned_preload_printed_gap_loss_mm']:.3f}/{mh['pinned_landing_printed_gap_loss_mm']:.3f} "
         f"(total +bare shaft flex={mh['pinned_preload_total_mm']:.3f}/{mh['pinned_landing_total_mm']:.3f} mm, "
-        f"VM={mh['pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['pinned_landing_stress_p995_gp_mpa']:.1f}); "
+        f"VM={mh['pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['pinned_landing_stress_p995_gp_mpa']:.1f}, "
+        f"+sxx p99.5={mh['pinned_landing_sigma_xx_p995_mpa']:.2f}/max={mh['pinned_landing_sigma_xx_max_mpa']:.1f} MPa); "
         f"12x M4 bolt+bearing (bilateral) pinned total={mh['bolt_x_pinned_preload_total_mm']:.3f}/{mh['bolt_x_pinned_landing_total_mm']:.3f} mm; "
         f"12x M4 bolt-only (governing prying) pinned FE={mh['bolt_only_pinned_preload_printed_gap_loss_mm']:.3f}/{mh['bolt_only_pinned_landing_printed_gap_loss_mm']:.3f} "
         f"(total +bare shaft flex={mh['bolt_only_pinned_preload_total_mm']:.3f}/{mh['bolt_only_pinned_landing_total_mm']:.3f} mm, "
-        f"VM={mh['bolt_only_pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['bolt_only_pinned_landing_stress_p995_gp_mpa']:.1f}); "
+        f"VM={mh['bolt_only_pinned_landing_stress_gp_mpa']:.1f} MPa, p99.5={mh['bolt_only_pinned_landing_stress_p995_gp_mpa']:.1f}, "
+        f"+sxx p99.5={mh['bolt_only_pinned_landing_sigma_xx_p995_mpa']:.2f}/max={mh['bolt_only_pinned_landing_sigma_xx_max_mpa']:.1f} MPa); "
         f"unpinned-cantilever sensitivity (zero 693 credit, proves 693 mandatory) total={mh['cantilever_landing_total_mm']:.3f}..{mh['bolt_only_cantilever_landing_total_mm']:.3f} mm "
         f"(12 mm steel shaft flex bare={mh['shaft_flex_bare_preload_mm']:.3f}/{mh['shaft_flex_bare_landing_mm']:.3f} mm); "
         f"outer-groove +/-{mh['outer_groove_offset_mm']:.1f} mm bolt-only (m_eq_res={mh['outer_groove_moment_eq_res_nmm']:.3f} / "

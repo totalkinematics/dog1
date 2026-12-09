@@ -1437,12 +1437,70 @@ def _build_small_drum_1d_beam(
     }
 
 
+def _pinned_scissor_mode(bm: dict) -> tuple[list[int], np.ndarray, np.ndarray]:
+    """Unit-normalized rigid-body scissor mode phi on internal DOFs i_d (excluding dof_L, dof_P)
+    of an un-contacted pinned-pinned 2-body beam (k_theta_motor == 0.0), plus its overlap gap vector dw_phi."""
+    ndof = bm["ndof"]
+    i_d = [i for i in range(ndof) if i not in (bm["dof_L"], bm["dof_P"])]
+    z0 = float(bm["z1"][0])
+    z_brg = float(bm["z2"][-1])
+    z_ss = float(bm["z1"][bm["i_ss1"]])
+    phi = np.zeros(len(i_d), dtype=float)
+    for idx_i, dof in enumerate(i_d):
+        if dof < 2 * bm["n1"]:
+            if dof % 2 == 0:
+                phi[idx_i] = (float(bm["z1"][dof // 2]) - z0) / (z_ss - z0)
+            else:
+                phi[idx_i] = 1.0 / (z_ss - z0)
+        else:
+            d2 = dof - 2 * bm["n1"]
+            if d2 % 2 == 0:
+                phi[idx_i] = (z_brg - float(bm["z2"][d2 // 2])) / (z_brg - z_ss)
+            else:
+                phi[idx_i] = -1.0 / (z_brg - z_ss)
+    phi /= float(np.linalg.norm(phi))
+    phi_full = np.zeros(ndof, dtype=float)
+    for idx_i, dof in enumerate(i_d):
+        phi_full[dof] = phi[idx_i]
+    dw_phi = np.array(
+        [phi_full[2 * bm["n1"] + 2 * i2] - phi_full[2 * i1] for i1, i2 in bm["overlap"]],
+        dtype=float,
+    )
+    return i_d, phi, dw_phi
+
+
+def _condense_pinned_saddle(bm: dict):
+    """Exact zero-artificial-spring Schur condensation of a pinned (k_theta_motor == 0.0) 2-body beam
+    on the orthogonal complement of its 1D rigid-scissor nullspace phi (CARBON-R10-1 / NEON-R10-4)."""
+    ndof = bm["ndof"]
+    i_d, phi, dw_phi = _pinned_scissor_mode(bm)
+    b_d = [bm["dof_L"], bm["dof_P"], ndof]
+    k_aug = np.zeros((ndof + 1, ndof + 1), dtype=float)
+    k_aug[:ndof, :ndof] = bm["k_base"]
+    k_bb = k_aug[np.ix_(b_d, b_d)]
+    k_bi = k_aug[np.ix_(b_d, i_d)]
+    k_ii = k_aug[np.ix_(i_d, i_d)]
+    n_i = len(i_d)
+    s_phi = math.sqrt(float(np.mean(np.diag(k_ii))))
+    s_mat = np.zeros((n_i + 1, n_i + 1), dtype=float)
+    s_mat[:n_i, :n_i] = k_ii
+    s_mat[:n_i, n_i] = s_phi * phi
+    s_mat[n_i, :n_i] = s_phi * phi
+    rhs_b = np.zeros((n_i + 1, 3), dtype=float)
+    rhs_b[:n_i, :] = k_bi.T
+    k_inv_perp = np.linalg.solve(s_mat, rhs_b)[:n_i, :]
+    k_cond_perp = k_bb - k_bi @ k_inv_perp
+    return k_cond_perp, s_mat, k_bi, k_inv_perp, b_d, i_d, phi, dw_phi
+
+
 def _condense_small_drum_1d_beam(
     bm: dict,
     k_theta_motor: float | None,
     active_dict: dict[tuple[int, int], float],
 ):
-    """Exact Schur static condensation of a 1D 2-body small-drum beam onto the 3D interface DOFs [u_L, u_P, theta_P]."""
+    """Exact Schur static condensation of a 1D 2-body small-drum beam onto the 3D interface DOFs [u_L, u_P, theta_P].
+    Never injects artificial rotational stiffness: pinned beams (k_theta_motor == 0.0) with empty active_dict must
+    use the exact saddle-point nullspace condensation `_condense_pinned_saddle` (CARBON-R10-1 / NEON-R10-4)."""
     ndof = bm["ndof"]
     k_mat = bm["k_base"].copy()
     rhs_g = np.zeros(ndof)
@@ -1473,15 +1531,10 @@ def _condense_small_drum_1d_beam(
             k_aug[d_s, d_p] -= k_theta_motor
             k_aug[d_p, d_s] -= k_theta_motor
         elif not active_dict:
-            # Well-conditioned temporary rotational stabilizer (1000 N*mm/rad -> cond(K_ii) ~ 1e10)
-            # used ONLY when active_dict is empty on a pinned beam to initiate contact search;
-            # unloaded pinned beams use the exact analytical rigid-body chord solution (dw == 0),
-            # and every loaded pinned beam converges with active_dict != {} (zero artificial stiffness).
-            d1_r, d2_r = 2 * bm["i_ss1"] + 1, 2 * bm["n1"] + 2 * bm["i_ss2"] + 1
-            k_aug[d1_r, d1_r] += 1000.0
-            k_aug[d2_r, d2_r] += 1000.0
-            k_aug[d1_r, d2_r] -= 1000.0
-            k_aug[d2_r, d1_r] -= 1000.0
+            raise ValueError(
+                "pinned beam (k_theta_motor == 0.0) with empty active_dict is singular; "
+                "use _condense_pinned_saddle instead of injecting an artificial hinge spring"
+            )
         b_dofs = [bm["dof_L"], bm["dof_P"], ndof]
         i_dofs = [i for i in range(ndof) if i not in (bm["dof_L"], bm["dof_P"])]
         k_bb = k_aug[np.ix_(b_dofs, b_dofs)]
@@ -1503,13 +1556,14 @@ def _solve_monolithic_4beam_unilateral(
     gap_mm: float,
     one_sided_sign: float = 0.0,
     cond_cache: dict | None = None,
-    force_pgs: bool = False,
+    force_bounded_qp: bool = False,
 ) -> tuple[np.ndarray, list[tuple], bool, float]:
-    """Guaranteed-convergent monolithic 3D + 4-beam unilateral bore-contact solver (OPUS-R9-3):
-    runs fast primal-dual active set (PDAS) with cycle detection and exact primal+dual KKT violation
-    reporting, falling back deterministically to a strictly-convex condensed-contact Projected
-    Gauss-Seidel (PGS) solver on the SPD contact compliance matrix A_c = C K^{-1} C^T + (1/k_cont) I
-    if PDAS ever cycles or reaches its iteration cap.
+    """Guaranteed-convergent monolithic 3D + 4-beam unilateral bore-contact solver (OPUS-R9-3 / CARBON-R10-1 /
+    NEON-R10-4 / OPUS-R10-6): runs fast primal-dual active set (PDAS) with cycle detection and exact primal+dual
+    KKT violation reporting, falling back deterministically to a strictly-convex condensed-contact L-BFGS-B
+    bounded-variable QP solver on the SPD contact compliance matrix A_c = C K^{-1} C^T + (1/k_cont) I (with exact
+    zero-artificial-spring saddle-point nullspace elimination and augmented-Lagrangian equilibrium B^T lam = f_null
+    for pinned k_theta_motor == 0.0 beams) if PDAS ever cycles or reaches its iteration cap.
     Returns (q_12, c_data, converged, max_constraint_violation_mm)."""
     if one_sided_sign > 0.0:
         g_lo, g_hi = 0.0, 2.0 * gap_mm
@@ -1525,6 +1579,16 @@ def _solve_monolithic_4beam_unilateral(
         val = cond_cache.get(ck)
         if val is None:
             val = _condense_small_drum_1d_beam(bm, k_theta_motor, act)
+            cond_cache[ck] = val
+        return val
+
+    def _cond_saddle(bm: dict):
+        if cond_cache is None:
+            return _condense_pinned_saddle(bm)
+        ck = (id(bm), "pinned_saddle")
+        val = cond_cache.get(ck)
+        if val is None:
+            val = _condense_pinned_saddle(bm)
             cond_cache[ck] = val
         return val
 
@@ -1574,7 +1638,48 @@ def _solve_monolithic_4beam_unilateral(
         for k in range(4)
     ]
 
-    def _solve_step(actives_in: list[dict[tuple[int, int], float]]):
+    # For pinned beams (k_theta_motor == 0.0), precompute exact rigid-scissor generalized load f_null_k = phi_k @ f_i:
+    f_null_by_beam = [0.0, 0.0, 0.0, 0.0]
+    saddle_by_beam: list[tuple | None] = [None, None, None, None]
+    if k_theta_motor == 0.0:
+        for k in range(4):
+            if is_unloaded_pinned[k]:
+                continue
+            bm = bms[k]
+            sd = _cond_saddle(bm)
+            saddle_by_beam[k] = sd
+            i_d, phi = sd[5], sd[6]
+            f_null_by_beam[k] = (
+                loads_4[k][0] * float(phi[i_d.index(2 * bm["n1"] + 2 * bm["i_neg"])])
+                + loads_4[k][1] * float(phi[i_d.index(2 * bm["n1"] + 2 * bm["i_pos"])])
+            )
+
+    def _pinned_seed_contact(k: int) -> dict[tuple[int, int], float]:
+        sd = saddle_by_beam[k]
+        assert sd is not None
+        dw_phi = sd[7]
+        bm = bms[k]
+        f_n = f_null_by_beam[k]
+        if abs(f_n) <= 1e-12:
+            return {}
+        # Pick the overlap station with maximum |dw_phi| (farthest from set screw z_ss) in the forced scissor direction:
+        j_far = int(np.argmax(np.abs(dw_phi)))
+        pair_far = bm["overlap"][j_far]
+        bound = g_hi if (dw_phi[j_far] * f_n > 0.0) else g_lo
+        return {pair_far: bound}
+
+    def _pinned_guard_ok(actives_in: list[dict[tuple[int, int], float]]) -> bool:
+        if k_theta_motor != 0.0:
+            return True
+        return all(
+            is_unloaded_pinned[k] or bool(actives_in[k]) or abs(f_null_by_beam[k]) <= 1e-12
+            for k in range(4)
+        )
+
+    def _solve_step(
+        actives_in: list[dict[tuple[int, int], float]],
+        alpha_pin: dict[int, float] | None = None,
+    ):
         k_sys = k_3d.copy()
         rhs_sys = rhs_ext.copy()
         c_data_loc = []
@@ -1584,6 +1689,22 @@ def _solve_monolithic_4beam_unilateral(
                 c_data_loc.append(_unloaded_pinned_data(bm))
                 continue
             f_neg, f_pos = loads_4[k]
+            if k_theta_motor == 0.0 and not actives_in[k]:
+                # Exact zero-artificial-spring saddle-point solve for empty-active pinned beams:
+                sd = saddle_by_beam[k]
+                assert sd is not None
+                k_c, s_mat, k_bi, k_inv, b_d, i_d, phi, _dw_phi = sd
+                k_sys[3 * k:3 * k + 3, 3 * k:3 * k + 3] += k_c
+                f_i = np.zeros(len(i_d) + 1, dtype=float)
+                f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_neg"])] += f_neg
+                f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_pos"])] += f_pos
+                u_i0 = np.linalg.solve(s_mat, f_i)[:len(i_d)]
+                if alpha_pin is not None and k in alpha_pin:
+                    u_i0 = u_i0 + alpha_pin[k] * phi
+                r_b = np.zeros(3, dtype=float)
+                rhs_sys[3 * k:3 * k + 3] += r_b - k_bi @ u_i0
+                c_data_loc.append((bm, k_c, k_inv, b_d, i_d, u_i0, k_bi, r_b))
+                continue
             k_c, k_ii, k_bi, k_inv, b_d, i_d, r_b, r_i = _cond(bm, actives_in[k])
             k_sys[3 * k:3 * k + 3, 3 * k:3 * k + 3] += k_c
             f_i = r_i.copy()
@@ -1643,21 +1764,29 @@ def _solve_monolithic_4beam_unilateral(
         q, c_data = _solve_step(actives)
         return q, c_data, True, 0.0
 
-    actives: list[dict[tuple[int, int], float]] = [{} for _ in bms]
+    # For pinned beams with non-zero scissor generalized load, seed PDAS directly on the physically forced extreme
+    # overlap station so zero artificial hinge spring is ever needed or introduced:
+    actives: list[dict[tuple[int, int], float]] = [
+        _pinned_seed_contact(k) if (k_theta_motor == 0.0 and not is_unloaded_pinned[k]) else {}
+        for k in range(4)
+    ]
     q = np.zeros(12)
     c_data: list[tuple] = []
     converged = False
     max_viol = math.inf
 
-    if not force_pgs:
+    if not force_bounded_qp:
         seen: set = set()
         for _it in range(50):
             q, c_data = _solve_step(actives)
             nxt_all, changed, max_viol = _check_kkt(q, c_data, actives)
-            if not changed and max_viol <= 1e-9 and (
-                k_theta_motor != 0.0 or all(is_unloaded_pinned[k] or bool(actives[k]) for k in range(4))
-            ):
+            if not changed and max_viol <= 1e-9 and _pinned_guard_ok(actives):
                 converged = True
+                break
+            if k_theta_motor == 0.0 and any(
+                not is_unloaded_pinned[k] and not nxt_all[k] and abs(f_null_by_beam[k]) > 1e-12
+                for k in range(4)
+            ):
                 break
             key = tuple(tuple(sorted((p[0], p[1], round(v, 9)) for p, v in a.items())) for a in nxt_all)
             if key in seen:
@@ -1666,14 +1795,16 @@ def _solve_monolithic_4beam_unilateral(
             actives = nxt_all
 
     if not converged:
-        # Deterministic condensed-contact bounded-variable strictly-convex QP fallback (OPUS-R9-3):
+        # Deterministic condensed-contact L-BFGS-B bounded-variable strictly-convex QP fallback
+        # (OPUS-R9-3 / CARBON-R10-1 / NEON-R10-4 / OPUS-R10-6):
         # minimizes 0.5 * (u - v)^T A_c (u - v) - d0^T (u - v) + g_hi * sum(u) - g_lo * sum(v)
-        # subject to u >= 0, v >= 0 on the strictly-SPD contact compliance matrix
-        # A_c = C K_free^{-1} C^T + (1 / k_cont) I, then extracts exact active set & polishes.
+        # subject to u >= 0, v >= 0 (and exact rigid-scissor equilibrium B^T (u - v) = f_null via
+        # augmented Lagrangian for pinned k_theta_motor == 0.0 beams — ZERO artificial rotational spring)
+        # on the strictly-SPD contact compliance matrix A_c = C K_free^{-1} C^T + (1 / k_cont) I,
+        # then extracts the exact active set & runs KKT polish.
         from scipy.optimize import minimize
 
         k_cont = 1e6
-        empty_act = [{} for _ in bms]
         k_sys0 = k_3d.copy()
         base_cond = []
         for k in range(4):
@@ -1681,9 +1812,16 @@ def _solve_monolithic_4beam_unilateral(
             if is_unloaded_pinned[k]:
                 base_cond.append(None)
                 continue
-            k_c, k_ii, k_bi, k_inv, b_d, i_d, r_b, r_i = _cond(bm, empty_act[k])
-            k_sys0[3 * k:3 * k + 3, 3 * k:3 * k + 3] += k_c
-            base_cond.append((bm, k_c, k_ii, k_bi, k_inv, b_d, i_d, r_b, r_i))
+            if k_theta_motor == 0.0:
+                sd = saddle_by_beam[k]
+                assert sd is not None
+                k_c, s_mat, k_bi, k_inv, b_d, i_d, _phi, _dw_phi = sd
+                k_sys0[3 * k:3 * k + 3, 3 * k:3 * k + 3] += k_c
+                base_cond.append((bm, k_c, s_mat, k_bi, k_inv, b_d, i_d, np.zeros(3), np.zeros(len(i_d)), True))
+            else:
+                k_c, k_ii, k_bi, k_inv, b_d, i_d, r_b, r_i = _cond(bm, {})
+                k_sys0[3 * k:3 * k + 3, 3 * k:3 * k + 3] += k_c
+                base_cond.append((bm, k_c, k_ii, k_bi, k_inv, b_d, i_d, r_b, r_i, False))
         pairs = [
             (k, i1, i2) for k, bm in enumerate(bms)
             if not is_unloaded_pinned[k]
@@ -1701,7 +1839,7 @@ def _solve_monolithic_4beam_unilateral(
                 if base_cond[k] is None:
                     u_fulls.append(None)
                     continue
-                bm, _kc, _kii, _kbi, k_inv, b_d, i_d, _rb, _ri = base_cond[k]
+                bm, _kc, _mat, _kbi, k_inv, b_d, i_d, _rb, _ri, _is_sd = base_cond[k]
                 q_b = q_v[3 * k:3 * k + 3]
                 u_i = ui0_v[k] - k_inv @ q_b
                 uf = np.zeros(bm["ndof"] + 1)
@@ -1717,24 +1855,27 @@ def _solve_monolithic_4beam_unilateral(
                 out_dw[j] = float(uf[2 * bm["n1"] + 2 * i2] - uf[2 * i1])
             return out_dw
 
-        # Unconstrained external displacement d0:
+        # Unconstrained (or nullspace-orthogonal for pinned) external displacement d0:
         rhs0 = rhs_ext.copy()
         ui0_ext: list[np.ndarray | None] = []
         for k in range(4):
             if base_cond[k] is None:
                 ui0_ext.append(None)
                 continue
-            bm, _kc, k_ii, k_bi, _kinv, _bd, i_d, r_b, r_i = base_cond[k]
+            bm, _kc, mat_k, k_bi, _kinv, _bd, i_d, r_b, r_i, is_sd = base_cond[k]
             f_i = r_i.copy()
             f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_neg"])] += loads_4[k][0]
             f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_pos"])] += loads_4[k][1]
-            ui0 = np.linalg.solve(k_ii, f_i)
+            if is_sd:
+                ui0 = np.linalg.solve(mat_k, np.append(f_i, 0.0))[:len(i_d)]
+            else:
+                ui0 = np.linalg.solve(mat_k, f_i)
             rhs0[3 * k:3 * k + 3] += r_b - k_bi @ ui0
             ui0_ext.append(ui0)
         q0 = np.linalg.solve(k_sys0, rhs0)
         d0 = _dw_from_state(q0, ui0_ext)
 
-        # Condensed contact compliance matrix G = C K_free^{-1} C^T:
+        # Condensed contact compliance matrix G = C K_free^{-1} C^T (or G_perp on phi^perp for pinned beams):
         g_mat = np.zeros((m_c, m_c), dtype=float)
         for j, (kj, i1j, i2j) in enumerate(pairs):
             rhs_u = np.zeros(12)
@@ -1742,7 +1883,7 @@ def _solve_monolithic_4beam_unilateral(
                 None if base_cond[k] is None else np.zeros(len(base_cond[k][6]))
                 for k in range(4)
             ]
-            bm, _kc, k_ii, k_bi, _kinv, b_d, i_d, _rb, _ri = base_cond[kj]
+            bm, _kc, mat_k, k_bi, _kinv, b_d, i_d, _rb, _ri, is_sd = base_cond[kj]
             f_i = np.zeros(len(i_d))
             d1_dof, d2_dof = 2 * i1j, 2 * bm["n1"] + 2 * i2j
             if d1_dof in i_d:
@@ -1753,7 +1894,10 @@ def _solve_monolithic_4beam_unilateral(
                 f_i[i_d.index(d2_dof)] -= 1.0
             else:
                 rhs_u[3 * kj + b_d.index(d2_dof)] -= 1.0
-            ui0 = np.linalg.solve(k_ii, f_i)
+            if is_sd:
+                ui0 = np.linalg.solve(mat_k, np.append(f_i, 0.0))[:len(i_d)]
+            else:
+                ui0 = np.linalg.solve(mat_k, f_i)
             ui0_u[kj] = ui0
             rhs_u[3 * kj:3 * kj + 3] -= k_bi @ ui0
             q_u = np.linalg.solve(k_sys0, rhs_u)
@@ -1765,22 +1909,86 @@ def _solve_monolithic_4beam_unilateral(
         d0_s = d0 / scale_a
         ghi_s, glo_s = g_hi / scale_a, g_lo / scale_a
 
-        def _qp_obj(z_vec: np.ndarray) -> tuple[float, np.ndarray]:
-            u_v = z_vec[:m_c]
-            v_v = z_vec[m_c:]
-            lam_v = u_v - v_v
-            al = a_s @ lam_v
-            val = 0.5 * float(lam_v @ al) - float(d0_s @ lam_v) + ghi_s * float(u_v.sum()) - glo_s * float(v_v.sum())
-            w_g = al - d0_s
-            grad = np.concatenate([w_g + ghi_s, -w_g - glo_s])
-            return val, grad
+        pin_beams = [k for k in range(4) if k_theta_motor == 0.0 and not is_unloaded_pinned[k]]
+        alpha_pin_map: dict[int, float] = {}
+        if not pin_beams:
+            def _qp_obj(z_vec: np.ndarray) -> tuple[float, np.ndarray]:
+                u_v = z_vec[:m_c]
+                v_v = z_vec[m_c:]
+                lam_v = u_v - v_v
+                al = a_s @ lam_v
+                val = 0.5 * float(lam_v @ al) - float(d0_s @ lam_v) + ghi_s * float(u_v.sum()) - glo_s * float(v_v.sum())
+                w_g = al - d0_s
+                grad = np.concatenate([w_g + ghi_s, -w_g - glo_s])
+                return val, grad
 
-        res_qp = minimize(
-            _qp_obj, np.zeros(2 * m_c), method="L-BFGS-B", jac=True,
-            bounds=[(0.0, None)] * (2 * m_c),
-            options={"ftol": 0.0, "gtol": 1e-14, "maxiter": 2000},
-        )
-        lam = res_qp.x[:m_c] - res_qp.x[m_c:]
+            res_qp = minimize(
+                _qp_obj, np.zeros(2 * m_c), method="L-BFGS-B", jac=True,
+                bounds=[(0.0, None)] * (2 * m_c),
+                options={"ftol": 0.0, "gtol": 1e-14, "maxiter": 2000},
+            )
+            lam = res_qp.x[:m_c] - res_qp.x[m_c:]
+        else:
+            # Exact augmented-Lagrangian L-BFGS-B bounded QP enforcing B^T lam = f_null (zero artificial spring):
+            n_pin = len(pin_beams)
+            b_mat = np.zeros((m_c, n_pin), dtype=float)
+            f_null_vec = np.zeros(n_pin, dtype=float)
+            for p_idx, pk in enumerate(pin_beams):
+                sd = saddle_by_beam[pk]
+                assert sd is not None
+                dw_phi = sd[7]
+                ov_map = {pair: idx_o for idx_o, pair in enumerate(bms[pk]["overlap"])}
+                for j, (kj, i1j, i2j) in enumerate(pairs):
+                    if kj == pk:
+                        b_mat[j, p_idx] = dw_phi[ov_map[(i1j, i2j)]]
+                f_null_vec[p_idx] = f_null_by_beam[pk]
+            b_norms = np.linalg.norm(b_mat, axis=0)
+            b_s = b_mat / b_norms[None, :]
+            fn_s = f_null_vec / b_norms
+            alpha_s = np.zeros(n_pin, dtype=float)
+            z_cur = np.zeros(2 * m_c, dtype=float)
+            rho = 10.0
+            prev_eq = math.inf
+            lam = np.zeros(m_c, dtype=float)
+            eq_tol = 1e-11 * max(1.0, float(np.max(np.abs(f_null_vec))))
+            for _al in range(25):
+                def _al_obj(z_vec: np.ndarray, _a_s=alpha_s, _rho=rho) -> tuple[float, np.ndarray]:
+                    u_v = z_vec[:m_c]
+                    v_v = z_vec[m_c:]
+                    lam_v = u_v - v_v
+                    al = a_s @ lam_v
+                    r_eq = b_s.T @ lam_v - fn_s
+                    val = (
+                        0.5 * float(lam_v @ al)
+                        - float(d0_s @ lam_v)
+                        + ghi_s * float(u_v.sum())
+                        - glo_s * float(v_v.sum())
+                        - float(_a_s @ r_eq)
+                        + 0.5 * _rho * float(r_eq @ r_eq)
+                    )
+                    w_g = al - d0_s + b_s @ (_rho * r_eq - _a_s)
+                    grad = np.concatenate([w_g + ghi_s, -w_g - glo_s])
+                    return val, grad
+
+                res_qp = minimize(
+                    _al_obj, z_cur, method="L-BFGS-B", jac=True,
+                    bounds=[(0.0, None)] * (2 * m_c),
+                    options={"ftol": 0.0, "gtol": 1e-14, "maxiter": 2000},
+                )
+                z_cur = res_qp.x
+                lam = z_cur[:m_c] - z_cur[m_c:]
+                r_eq_s = b_s.T @ lam - fn_s
+                alpha_s = alpha_s - rho * r_eq_s
+                eq_err = float(np.max(np.abs(b_mat.T @ lam - f_null_vec)))
+                if eq_err <= eq_tol:
+                    break
+                if eq_err > 0.25 * prev_eq:
+                    rho = min(rho * 10.0, 1e8)
+                prev_eq = eq_err
+            alpha_phys = (scale_a * alpha_s) / b_norms
+            for p_idx, pk in enumerate(pin_beams):
+                alpha_pin_map[pk] = float(alpha_phys[p_idx])
+
         actives = [{} for _ in bms]
         for j, (k, i1, i2) in enumerate(pairs):
             if lam[j] > 1e-12:
@@ -1788,11 +1996,11 @@ def _solve_monolithic_4beam_unilateral(
             elif lam[j] < -1e-12:
                 actives[k][(i1, i2)] = g_lo
 
-        # Final exact coupled linear solve + polish:
+        # Final exact coupled linear solve + KKT polish (enforcing identical zero-artificial-spring pinned guard):
         for _pol in range(15):
-            q, c_data = _solve_step(actives)
+            q, c_data = _solve_step(actives, alpha_pin=alpha_pin_map)
             nxt_all, changed, max_viol = _check_kkt(q, c_data, actives)
-            if not changed and max_viol <= 1e-9:
+            if not changed and max_viol <= 1e-9 and _pinned_guard_ok(actives):
                 converged = True
                 break
             actives = nxt_all
@@ -1813,15 +2021,15 @@ def _solve_monolithic_carrier_slip(
     gap_mm: float,
     one_sided_sign: float = 0.0,
     cond_cache: dict | None = None,
-    force_pgs: bool = False,
+    force_bounded_qp: bool = False,
 ) -> tuple[float, float, bool, float]:
     """Exact monolithic 3D-carrier + 4-beam unilateral bore-contact solve for one landing state,
     returning (gap_b_mm, gap_a_mm, converged, max_constraint_violation_mm) at z_out_hi_b = 31.75 mm
-    and z_out_hi_a = 13.75 mm (NEON-R8-1 / OPUS-R9-2 / OPUS-R9-3)."""
+    and z_out_hi_a = 13.75 mm (NEON-R8-1 / OPUS-R9-2 / OPUS-R9-3 / CARBON-R10-1 / OPUS-R10-6)."""
     q, c_data, converged, max_viol = _solve_monolithic_4beam_unilateral(
         k_car, t_b * f_t_b + t_a * f_t_a, (bm_b, bm_b, bm_a, bm_a),
         k_theta_motor, loads_4, gap_mm, one_sided_sign=one_sided_sign,
-        cond_cache=cond_cache, force_pgs=force_pgs,
+        cond_cache=cond_cache, force_bounded_qp=force_bounded_qp,
     )
     w_ev_b = []
     for k in (0, 1):
@@ -2713,6 +2921,13 @@ def plane_clearances(end: str, links: list):
 
 
 if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Build and self-check dog1 carriers.")
+    ap.add_argument("--voxel", type=float, default=2.0, help="Q6 FEA voxel size in mm (default 2.0; 4/3 = 1.3333 for exact 3-el plate refinement)")
+    ap.add_argument("--check-refinement", action="store_true", help="also run FL at h=4/3 mm and assert every gated h=2.0 A+ key >= h=4/3 value (OPUS-R10-8)")
+    cli_args = ap.parse_args()
+
     failures = []
     fronts = {side: carrier_front(side) for side in SIDES}
     built = parts(fronts)
@@ -2733,11 +2948,14 @@ if __name__ == "__main__":
           f"ab/ad shafts x {P.ABAD_SHAFT_X0:.1f}-{abad_shaft_x1(1):.1f} (left) / -{abad_shaft_x1(-1):.1f} (right), "
           f"strand trim {P.ABAD_STRAND_TRIM:.1f} mm")
     fea_gates: dict[str, bool] = {}
+    fl_b_metrics: dict[str, float] | None = None
     for side in SIDES:
         stag = "FL" if side > 0 else "FR"
-        ctx_s = _carrier_fea_setup(fronts[side], 2.0, side)
-        m_a = joint_a_strut_metrics(fronts[side], voxel_mm=2.0, side=side, _ctx=ctx_s)
-        m_b = joint_b_strut_metrics(fronts[side], voxel_mm=2.0, side=side, _ctx=ctx_s)
+        ctx_s = _carrier_fea_setup(fronts[side], cli_args.voxel, side)
+        m_a = joint_a_strut_metrics(fronts[side], voxel_mm=cli_args.voxel, side=side, _ctx=ctx_s)
+        m_b = joint_b_strut_metrics(fronts[side], voxel_mm=cli_args.voxel, side=side, _ctx=ctx_s)
+        if side == 1:
+            fl_b_metrics = m_b
         print(f"{stag} joint A 693 exact-volume 3D Q6 FEA (h={m_a['voxel_mm']:.1f} mm, {int(m_a['elements'])} hex, "
               f"V_vox/V_cad={m_a['vox_vol_ratio']:.3f}): "
               f"pad k_u={m_a['stiffness_n_per_mm']:.1f} k_v={m_a['stiffness_v_n_per_mm']:.1f} "
@@ -2786,6 +3004,22 @@ if __name__ == "__main__":
               f"|u_b.n|=[{m_b['min_brace_normal_dot_ub']:.3f},{m_b['max_brace_normal_dot_ub']:.3f}]")
         for g_k, g_ok in carrier_fea_gate_checks(m_a, m_b).items():
             fea_gates[f"{stag}: {g_k}"] = g_ok
+    if cli_args.check_refinement and fl_b_metrics is not None:
+        m_b_43 = joint_b_strut_metrics(fronts[1], voxel_mm=4.0 / 3.0, side=1)
+        ref_ok = (
+            m_b_43["outer_groove_slip_converged"] == 1.0
+            and m_b_43["outer_groove_slip_max_viol_mm"] <= 1e-9
+            and all(fl_b_metrics[k] >= m_b_43[k] for k in CARRIER_A_POS_GAP_KEYS)
+        )
+        print(
+            f"FL h=4/3 mm refinement ({int(m_b_43['elements'])} hex, V_vox/V_cad={m_b_43['vox_vol_ratio']:.4f}): "
+            f"A+ backwall pinned+slip05={m_b_43['boss_combined_ab_outer_groove_backwall_a_pos_out_static_pinned_slip05_total_mm']:.3f} mm, "
+            f"all4 backwall series={m_b_43['boss_combined_ab_outer_groove_backwall_all4_series_total_mm']:.3f}/"
+            f"slip05={m_b_43['boss_combined_ab_outer_groove_backwall_all4_series_slip05_total_mm']:.3f} mm, "
+            f"all4 pinned={m_b_43['boss_combined_ab_outer_groove_static_pinned_total_mm']:.3f}/"
+            f"slip05={m_b_43['boss_combined_ab_outer_groove_static_pinned_slip05_total_mm']:.3f} mm"
+        )
+        fea_gates["FL h=2.0 mm gated A+ keys conservatively bound exact-plate h=4/3 mm refinement (OPUS-R10-8)"] = ref_ok
     geom = {
         "pitch boss radius differs from the ab/ad hub radius": abs(P.CARRIER_PITCH_BOSS_R - P.CARRIER_HUB_R) >= 0.5,
         "pitch shaft wall beyond the cross hole >= 4 mm":

@@ -148,9 +148,15 @@ as what the robot does when disarmed.
   surface, and never unattended.
 - Do not use a pack that is swollen, dented, wet, hot or that was dropped
   hard. Recycle it.
-- The 40 A blade fuse sits within 150 mm of the adapter, on 12 AWG wire.
-  Replace it with the same rating only (40 A, 32 V d.c. or more); never
-  bridge it. Several joints held at their current limit at once can blow it
+- The 40 A blade fuse is required to sit within 150 mm of the adapter on 12 AWG
+  wire, **but as currently drawn in CAD (`cad/build_battery.py:fuse_lead_mm()`)
+  the unfused positive lead runs 173.5 mm (~174 mm), which exceeds the 150 mm
+  rule; fuse placement is still open (D53) and `battery_cradle` is HELD.**
+  Measure the unfused run on the parts you have before fitting the pack, and do
+  not fit the pack if more than 150 mm of unfused lead sits upstream of the fuse
+  (`docs/wiring.md` section 1 and section 7 step 4). Replace the fuse with the
+  same rating only (40 A, 32 V d.c. or more); never bridge it. Several joints
+  held at their current limit at once can blow it
   (`docs/wiring.md` section 1). It protects the 12 AWG trunk only: a fault
   of 25 to 40 A on a 16 AWG drop or a buck feed never opens it, one of 54 A
   may run for ten minutes, which is a third over the about 41 A taken for
