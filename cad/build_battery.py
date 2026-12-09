@@ -175,6 +175,16 @@ def cradle_box() -> tuple[np.ndarray, np.ndarray]:
     return lo, hi
 
 
+# Dowel pin lengths (bom/bom.csv, docs/assembly.md section 6, D46): pressed flush with each distal link's
+# outboard face so the 6 x 20 mm elbow pins protrude 2.5 / 3.0 mm inboard and the 6 x 30 mm knee pin
+# protrudes 4.5 mm inboard of DISTAL_FRONT_Y0 (122.5 mm vs 127.0 mm; CARBON-R15-4).
+ELBOW_PIN_LEN = 20.0
+KNEE_PIN_LEN = 30.0
+ELBOW_A_PIN_Y0 = P.DISTAL_FRONT_Y0 + P.LINK_THICK - ELBOW_PIN_LEN
+ELBOW_B_PIN_Y0 = P.PITCH_STACK_Y1 - ELBOW_PIN_LEN
+KNEE_PIN_Y0 = P.PITCH_STACK_Y1 - KNEE_PIN_LEN
+
+
 def _leg_groups(end: str) -> list:
     """Sample points of every leg part (pitch plane, relative to the hip) over
     the poses allowed at this end (D12 + D19): (name, uw, y, radius)."""
@@ -183,12 +193,16 @@ def _leg_groups(end: str) -> list:
     t = np.linspace(0.0, 1.0, 9)[None, :, None]
     lt, hw = P.LINK_THICK, P.LINK_WIDTH / 2
     rl = math.hypot(hw, lt / 2)
+    r_pin = P.LINK_PIN_D / 2.0
     groups = []
     for name, a, b, y in (("crank A", o, ea, P.CRANK_A_Y0), ("front distal link", ea, k, P.DISTAL_FRONT_Y0),
                           ("crank B", o, eb, P.CRANK_B_Y0), ("rear distal link", eb, k, P.DISTAL_REAR_Y0),
                           ("foot arm", k, f, P.DISTAL_REAR_Y0)):
         pts = (a[:, None, :] + t * (b - a)[:, None, :]).reshape(-1, 2)
         groups.append((name, pts, y + lt / 2, rl))
+    groups.append(("elbow A dowel pin", ea, ELBOW_A_PIN_Y0, r_pin))
+    groups.append(("elbow B dowel pin", eb, ELBOW_B_PIN_Y0, r_pin))
+    groups.append(("knee dowel pin", k, KNEE_PIN_Y0, r_pin))
     groups.append(("foot ball", f, P.FOOT_CENTRE_Y, P.FOOT_BALL_DIAMETER / 2))
     return groups
 
@@ -293,12 +307,14 @@ def _ik_front_left(fx: float, fy: float, fz: float):
 def contralateral_gait_leg_gap() -> tuple[float, str]:
     """Minimum bilateral Y gap (mm) between contralateral left/right legs (FL-FR, identically BL-BR by mirror
     symmetry) across the entire Stand/Trot gait + CoM-shift cylinder (hypot(ox, oy) <= GAIT_STEP_HALF_MAX = 100 mm,
-    dz in [0, GAIT_STEP_HEIGHT = 40] mm; CARBON-R7-1). Uses 2 * min_inboard_y of the left leg (oriented link cross-
-    section + 40 mm foot ball), which is exact for opposing-phase sideways trot and conservative for shared CoM shift."""
+    dz in [0, GAIT_STEP_HEIGHT = 40] mm; CARBON-R7-1 / CARBON-R15-4). Uses 2 * min_inboard_y of the left leg
+    (oriented link cross-sections, proud 6 x 20 / 6 x 30 mm elbow & knee dowel pins, and 40 mm foot ball), which
+    is exact for opposing-phase sideways trot and conservative for shared CoM shift."""
     nx = 0.5 * P.BODY_LENGTH + P.GAIT_FOOT_NEUTRAL_OFFSET_X
     ny = P.ABAD_AXIS_Y + P.FOOT_ABAD_OFFSET
     nz = -P.STANDING_HEIGHT_NOM + P.FOOT_BALL_DIAMETER / 2.0
     lt, hw = P.LINK_THICK, P.LINK_WIDTH / 2.0
+    r_pin = P.LINK_PIN_D / 2.0
     ya = P.ABAD_AXIS_Y
     t_seg = np.linspace(0.0, 1.0, 9)
     min_y, who = 1e9, "none"
@@ -330,6 +346,15 @@ def contralateral_gait_leg_gap() -> tuple[float, str]:
                     if y_in < min_y:
                         min_y = y_in
                         who = f"{name} @ abad {math.degrees(abad):+.1f} deg (ox={ox:+.0f}, oy={oy:+.0f}, dz={dz:.0f})"
+                for name, pt, y_lo in (
+                    ("elbow A dowel pin", ea, ELBOW_A_PIN_Y0),
+                    ("elbow B dowel pin", eb, ELBOW_B_PIN_Y0),
+                    ("knee dowel pin", k, KNEE_PIN_Y0),
+                ):
+                    y_pin = ya + (y_lo - ya) * ca - float(pt[1]) * sa - r_pin * abs(sa)
+                    if y_pin < min_y:
+                        min_y = y_pin
+                        who = f"{name} @ abad {math.degrees(abad):+.1f} deg (ox={ox:+.0f}, oy={oy:+.0f}, dz={dz:.0f})"
                 y_foot = ya + (P.FOOT_CENTRE_Y - ya) * ca - float(f[1]) * sa - P.FOOT_BALL_DIAMETER / 2.0
                 if y_foot < min_y:
                     min_y = y_foot
@@ -339,9 +364,11 @@ def contralateral_gait_leg_gap() -> tuple[float, str]:
 
 def contralateral_joint_mode_midline_clearance() -> dict[str, float]:
     """Quantify single-leg sagittal midline (y = 0) clearance across all per-leg firmware-allowed Joint-mode poses
-    (D12 + D19 x ab/ad in [-30, 0] deg; CARBON-R7-1). Negative min_y means simultaneous contralateral inward adduction
-    (FL+FR or BL+BR in Joint slider mode) collides across y = 0."""
+    (D12 + D19 x ab/ad in [-30, 0] deg, including proud 6 x 20 / 6 x 30 mm dowel pins; CARBON-R7-1 / CARBON-R15-4).
+    Negative min_y means simultaneous contralateral inward adduction (FL+FR or BL+BR in Joint slider mode) collides
+    across y = 0."""
     lt, hw = P.LINK_THICK, P.LINK_WIDTH / 2.0
+    r_pin = P.LINK_PIN_D / 2.0
     ya = P.ABAD_AXIS_Y
     groups = _leg_groups("front")
     ea0, eb0, k0, f0 = _planar_pose(0.0, 0.0)
@@ -353,6 +380,11 @@ def contralateral_joint_mode_midline_clearance() -> dict[str, float]:
         ("rear distal link", eb0, k0, P.DISTAL_REAR_Y0 + lt / 2.0),
         ("foot arm", k0, f0, P.DISTAL_REAR_Y0 + lt / 2.0),
     )
+    zero_pins = (
+        ("elbow A dowel pin", ea0, ELBOW_A_PIN_Y0),
+        ("elbow B dowel pin", eb0, ELBOW_B_PIN_Y0),
+        ("knee dowel pin", k0, KNEE_PIN_Y0),
+    )
 
     def _min_y_zero(abad_deg: float) -> float:
         a = math.radians(abad_deg)
@@ -362,6 +394,8 @@ def contralateral_joint_mode_midline_clearance() -> dict[str, float]:
         for _n, p0, p1, yc in zero_segs:
             ws = p0[1] + t_seg * (p1[1] - p0[1])
             best = min(best, float((ya + (yc - ya) * ca - ws * sa - y_ext).min()))
+        for _n, pt, y_lo in zero_pins:
+            best = min(best, ya + (y_lo - ya) * ca - float(pt[1]) * sa - r_pin * abs(sa))
         return best
 
     def _min_y_all(abad_deg: float) -> float:
@@ -370,7 +404,12 @@ def contralateral_joint_mode_midline_clearance() -> dict[str, float]:
         y_ext_link = (lt / 2.0) * abs(ca) + hw * abs(sa)
         best = 1e9
         for name, uw, yc, r in groups:
-            y_ext = r if name == "foot ball" else y_ext_link
+            if name == "foot ball":
+                y_ext = r
+            elif "dowel pin" in name:
+                y_ext = r * abs(sa)
+            else:
+                y_ext = y_ext_link
             best = min(best, float((ya + (yc - ya) * ca - uw[:, 1] * sa - y_ext).min()))
         return best
 

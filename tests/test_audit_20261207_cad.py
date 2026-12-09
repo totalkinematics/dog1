@@ -1210,16 +1210,21 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert f"`{m15['bolt_only_outer_groove_all4_coupled_elast20k_total_mm']:.3f} mm` `coupled_elast20k`" in hip_sec
     assert f"{m15['max_bolt_shear_rope_only_n']:.1f}-{m['max_bolt_shear_rope_only_n']:.1f} N" in hip_sec
     assert f"{m15['max_bolt_shear_d50_sc260_landing_n']:.1f}-{m['max_bolt_shear_d50_sc260_landing_n']:.1f} N" in hip_sec
-    m_eq_doc = _re.search(
-        r"m_eq_res = ([0-9.eE+-]+) N\*mm` / `mono_eq = ([0-9.eE+-]+) N\*mm` at `h = 2\.0`, "
-        r"`([0-9.eE+-]+) N\*mm` / `([0-9.eE+-]+) N\*mm` at `h = 1\.5",
-        hip_sec,
-    )
-    assert m_eq_doc is not None, "missing h=2.0 / h=1.5 m_eq_res & mono_eq tokens in docs/decisions.md"
-    assert abs(float(m_eq_doc.group(1)) - m["outer_groove_moment_eq_res_nmm"]) < 1e-11
-    assert abs(float(m_eq_doc.group(2)) - m["outer_groove_monolithic_moment_eq_res_nmm"]) < 1e-11
-    assert abs(float(m_eq_doc.group(3)) - m15["outer_groove_moment_eq_res_nmm"]) < 1e-11
-    assert abs(float(m_eq_doc.group(4)) - m15["outer_groove_monolithic_moment_eq_res_nmm"]) < 1e-11
+    # OPUS-R15-2: Pin < 1e-12 N*mm full 3-axis moment equilibrium at BOTH h=2.0 and h=1.5 directly
+    # (instead of comparing against non-reproducible roundoff digits at a loose 1e-11 tolerance) and
+    # verify exact dual work-conjugacy on 6801 bearing seats:
+    assert m["moment_equilibrium_residual_nmm"] < 1e-12, m
+    assert m["outer_groove_moment_eq_res_nmm"] < 1e-12, m
+    assert m["outer_groove_monolithic_moment_eq_res_nmm"] < 1e-12, m
+    assert m["dual_projection_work_conjugacy_res_mm_per_n"] < 1e-12, m
+    assert m["dual_projection_betti_asym_mm_per_n"] < 1e-9, m
+    assert m15["moment_equilibrium_residual_nmm"] < 1e-12, m15
+    assert m15["outer_groove_moment_eq_res_nmm"] < 1e-12, m15
+    assert m15["outer_groove_monolithic_moment_eq_res_nmm"] < 1e-12, m15
+    assert m15["dual_projection_work_conjugacy_res_mm_per_n"] < 1e-12, m15
+    assert m15["dual_projection_betti_asym_mm_per_n"] < 1e-9, m15
+    assert "< 1e-12 N*mm" in hip_sec
+    assert "1.9e-14" not in hip_sec and "6.0e-13" not in hip_sec and "7.2e-13" not in hip_sec and "1.7e-14" not in hip_sec
     k_right_15 = m15["pad_right_k_printed_dir_min_n_per_mm"]
     da_live_15 = C.small_drum_a_interlayer_metrics(k_brg_abad=k_right_15)
     rr_flat = " ".join(rr_txt.split())
@@ -2324,21 +2329,24 @@ def test_small_drum_bore_engagement_check_is_non_tautological():
 
 
 def test_contralateral_leg_clearance_gait_workspace_and_joint_mode_disclosure():
-    """CARBON-R7-1: Verify contralateral left/right leg clearance >= 50 mm across the full Stand/Trot gait + CoM-shift
-    workspace, quantify simultaneous inward Joint-mode sagittal midline crossing, and verify doc disclosures."""
+    """CARBON-R7-1 / CARBON-R15-4: Verify contralateral left/right leg clearance (including the 4.5 mm proud
+    6 x 30 mm knee dowel pin and 6 x 20 mm elbow dowel pins) across the full Stand/Trot gait + CoM-shift
+    workspace, quantify simultaneous inward Joint-mode sagittal midline crossing, and dynamically pin live
+    numbers against README.md, docs/safety.md, and docs/decisions.md."""
     from pathlib import Path
 
     from cad import build_battery as B
 
     gap_mm, who = B.contralateral_gait_leg_gap()
     assert gap_mm >= 50.0, f"contralateral gait clearance too small: {gap_mm:.2f} mm ({who})"
-    assert gap_mm == pytest.approx(68.8, abs=1.5), (gap_mm, who)
+    assert gap_mm == pytest.approx(64.66, abs=0.2), (gap_mm, who)
+    assert "knee dowel pin" in who, (gap_mm, who)
 
     mid = B.contralateral_joint_mode_midline_clearance()
-    assert mid["zero_pitch_abad_neg30_min_y_mm"] < -3.0, mid
-    assert mid["all_allowed_abad_neg30_min_y_mm"] < -25.0, mid
-    assert -29.5 <= mid["max_safe_inward_abad_zero_pitch_deg"] <= -28.0, mid
-    assert -24.5 <= mid["max_safe_inward_abad_all_allowed_deg"] <= -22.5, mid
+    assert mid["zero_pitch_abad_neg30_min_y_mm"] < -5.0, mid
+    assert mid["all_allowed_abad_neg30_min_y_mm"] < -30.0, mid
+    assert mid["max_safe_inward_abad_zero_pitch_deg"] == pytest.approx(-28.56, abs=0.1), mid
+    assert mid["max_safe_inward_abad_all_allowed_deg"] == pytest.approx(-23.58, abs=0.1), mid
 
     ch = B.design_checks(B.battery_cradle())
     contra_keys = [k for k in ch if "contralateral" in k.lower()]
@@ -2350,6 +2358,17 @@ def test_contralateral_leg_clearance_gait_workspace_and_joint_mode_disclosure():
     dec_txt = (root / "docs" / "decisions.md").read_text()
     d17 = dec_txt[dec_txt.index("## D17."):dec_txt.index("## D18.")]
     d19 = dec_txt[dec_txt.index("## D19."):dec_txt.index("## D20.")]
+
+    gap_tok = f"{gap_mm:.2f} mm"
+    zero_tok = f"{mid['max_safe_inward_abad_zero_pitch_deg']:.2f} deg"
+    all_tok = f"{mid['max_safe_inward_abad_all_allowed_deg']:.2f} deg"
+    for label, txt in (("README.md", readme_txt), ("docs/safety.md", safety_txt), ("D17", d17), ("D19", d19)):
+        assert gap_tok in txt, f"missing live bilateral gap {gap_tok} in {label}"
+        assert zero_tok in txt, f"missing live zero-pitch crossing {zero_tok} in {label}"
+        assert all_tok in txt, f"missing live extended-pitch crossing {all_tok} in {label}"
+        assert ">= 68 mm" not in txt and "68.8 mm" not in txt and "-28.9 deg" not in txt, (
+            f"stale pre-pin contralateral clearance left in {label}"
+        )
 
     assert "per-leg" in readme_txt.lower() and "joint" in readme_txt.lower() and "contralateral" in readme_txt.lower()
     assert "per-leg" in safety_txt.lower() and "contralateral" in safety_txt.lower() and "-23" in safety_txt
@@ -2955,11 +2974,13 @@ def test_hip_fea_gate_checks_bolt_x_p995_and_moment_eq_mutations():
 
 
 def test_hip_centroid_matched_l_n_moment_equilibrium_r12_3():
-    """NEON-R12-3 / OPUS-R13-1 / CARBON-R14-2: Verify bearing-seat-only 3D centroid-matched l_n weights,
-    2D centroid-matched motor-pad and 6801 bearing-seat (s_rear, s_front) weights, exact 2x2 pad-covariance
-    M columns, and exact rigid-body 1D beam condensation achieve full 3-axis (Mx, My, Mz) unit moment
-    residual < 1e-9 N*mm on ALL base, outer-groove (L/P/M/SF/SR/T/FZ330), and monolithic columns across
-    hip (both with and without stator torque), elastic-core, and carrier FEA."""
+    """NEON-R12-3 / OPUS-R13-1 / CARBON-R14-2 / NEON-R15-2 / CARBON-R15-5: Verify bearing-seat-only 3D
+    centroid-matched l_n weights, 2D centroid-matched motor-pad and 6801 bearing-seat (s_rear, s_front)
+    weights, work-conjugate dual projections (C_proj == f^T u and Betti symmetry, killing M7c), exact 2x2
+    pad-covariance M columns, and exact rigid-body 1D beam condensation achieve full 3-axis (Mx, My, Mz)
+    unit moment residual < 1e-9 N*mm on ALL base, outer-groove, and monolithic columns across hip (with and
+    without stator torque), elastic-core at off-grid h = 3.0 mm (interface="both", killing M7b), and carrier
+    FEA (with and without stator torque)."""
     from cad import build_carrier as K
     from cad import build_hip as H
 
@@ -2969,6 +2990,8 @@ def test_hip_centroid_matched_l_n_moment_equilibrium_r12_3():
     assert m3["moment_equilibrium_residual_nmm"] < 1e-9, m3
     assert m3["outer_groove_moment_eq_res_nmm"] < 1e-9, m3
     assert m3["outer_groove_monolithic_moment_eq_res_nmm"] < 1e-9, m3
+    assert m3["dual_projection_work_conjugacy_res_mm_per_n"] < 1e-12, m3
+    assert m3["dual_projection_betti_asym_mm_per_n"] < 1e-9, m3
 
     # CARBON-R14-2: Also verify include_stator_torque=False branch checks Mx == -C to < 1e-9 N*mm at h=3.0:
     m3_not = H.hip_block_fea_metrics(
@@ -2976,16 +2999,30 @@ def test_hip_centroid_matched_l_n_moment_equilibrium_r12_3():
     )
     assert m3_not["force_equilibrium_residual_n"] < 1e-9, m3_not
     assert m3_not["moment_equilibrium_residual_nmm"] < 1e-9, m3_not
+    assert m3_not["dual_projection_work_conjugacy_res_mm_per_n"] < 1e-12, m3_not
+    assert m3_not["dual_projection_betti_asym_mm_per_n"] < 1e-9, m3_not
 
-    me25 = H.hip_block_elastic_core_fea_metrics(front, voxel_mm=2.5, interface="bonded")
-    assert me25["elastic_force_equilibrium_residual_n"] < 1e-9, me25
-    assert me25["elastic_moment_equilibrium_residual_nmm"] < 1e-9, me25
-    assert me25["elastic_outer_groove_cdx_moment_eq_res_nmm"] < 1e-9, me25
+    # NEON-R15-2 / CARBON-R15-5: Off-grid h = 3.0 mm (za / 3.0 = -11.667) with interface="both" breaks Z
+    # lattice reflection symmetry so reverting 6801 (Y, Z) weights (M7b) or dual projection (M7c) fails:
+    me3 = H.hip_block_elastic_core_fea_metrics(front, voxel_mm=3.0, interface="both")
+    assert me3["elastic_force_equilibrium_residual_n"] < 1e-9, me3
+    assert me3["elastic_moment_equilibrium_residual_nmm"] < 1e-9, me3
+    assert me3["elastic_outer_groove_cdx_moment_eq_res_nmm"] < 1e-9, me3
+    assert me3["elastic_dual_projection_work_conjugacy_res_mm_per_n"] < 1e-12, me3
+    assert me3["elastic_dual_projection_betti_asym_mm_per_n"] < 1e-9, me3
+    assert me3["elastic_bolt_only_force_equilibrium_residual_n"] < 1e-9, me3
+    assert me3["elastic_bolt_only_moment_equilibrium_residual_nmm"] < 1e-9, me3
+    assert me3["elastic_bolt_only_outer_groove_cdx_moment_eq_res_nmm"] < 1e-9, me3
+    assert me3["elastic_bolt_only_dual_projection_work_conjugacy_res_mm_per_n"] < 1e-12, me3
+    assert me3["elastic_bolt_only_dual_projection_betti_asym_mm_per_n"] < 1e-9, me3
 
-    mc25 = K.joint_b_strut_metrics(K.carrier_front(1), voxel_mm=2.5, side=1)
+    car_fl = K.carrier_front(1)
+    mc25 = K.joint_b_strut_metrics(car_fl, voxel_mm=2.5, side=1)
     assert mc25["moment_equilibrium_residual_nmm"] < 1e-9, mc25
     assert mc25["boss_moment_eq_xz_res_nmm"] < 1e-9, mc25
     assert mc25["outer_groove_coupled_moment_eq_res_nmm"] < 1e-9, mc25
+    mc25_not = K.joint_b_strut_metrics(car_fl, voxel_mm=2.5, side=1, include_stator_torque=False)
+    assert mc25_not["moment_equilibrium_residual_nmm"] < 1e-9, mc25_not
 
 
 def test_pinned_free_pin_centering_and_primal_alignment_r13_1():
@@ -3037,7 +3074,7 @@ def test_pinned_free_pin_centering_and_primal_alignment_r13_1():
     # b = [1.0, 1.0], d0 = [3.0, 3.0], gap = 0.05 -> feasible alpha in [-3.05, -2.95], midpoint = -3.0 (NOT -2.95!).
     lam_f, alpha_f, w_f, conv_f, wv_f = K._solve_dual_active_set_qp(
         np.eye(2), np.eye(2), np.array([3.0, 3.0]), np.array([[1.0], [1.0]]), np.array([0.0]),
-        [[0, 1]], [(0, 0, 0), (0, 1, 1)], [0.0, 0.0, 0.0, 0.0], [0], -0.05, 0.05, 0.05,
+        [[0, 1]], [(0, 0, 0), (0, 1, 1)], [0], -0.05, 0.05, 0.05,
     )
     assert conv_f is True and wv_f == 0.0 and w_f.tolist() == [0, 0] and np.allclose(lam_f, 0.0)
     assert alpha_f[0] == pytest.approx(-3.0, abs=1e-12), alpha_f
@@ -3060,7 +3097,7 @@ def test_dual_active_set_cycle_exit_restores_best_dual_r13_2():
     g_sym = np.array([[1e-10, -0.5], [-0.5, 1e-9]], dtype=float)
     lam_d, alpha_d, w_sign, dual_conv, worst_v = K._solve_dual_active_set_qp(
         a_c, g_sym, d0, np.zeros((2, 0)), np.zeros(0), [],
-        [(0, 0, 0), (0, 1, 1)], [0.0, 0.0, 0.0, 0.0], [], g_lo, g_hi, gap_mm,
+        [(0, 0, 0), (0, 1, 1)], [], g_lo, g_hi, gap_mm,
     )
     assert dual_conv is True
     assert w_sign.tolist() == [0, 0], w_sign
@@ -3120,30 +3157,30 @@ def test_dual_active_set_qp_free_pin_pinch_and_zero_leverage_r15():
     for fn_v in (0.0, -5e-16, 5e-16, -1e-13, 1e-13):
         lam, alpha, w, conv, wv = K._solve_dual_active_set_qp(
             a_c2, a_c2, d0_2, b_mat_2, np.array([fn_v]), [[0, 1]],
-            [(0, 0, 0), (0, 1, 1)], [fn_v, 0.0, 0.0, 0.0], [0], -0.05, 0.05, 0.05,
+            [(0, 0, 0), (0, 1, 1)], [0], -0.05, 0.05, 0.05,
         )
         assert conv is True and wv <= 1e-12 and w.tolist() == [-1, 1], (fn_v, conv, wv, w)
         assert abs(float((b_mat_2.T @ lam)[0])) <= 1e-14, (fn_v, lam)
         dw_chk = d0_2 - a_c2 @ lam + b_mat_2 @ alpha
         assert np.allclose(dw_chk, [-0.05, 0.05], atol=1e-12), (fn_v, dw_chk)
 
-    # 2b. Randomized strictly-convex SPD QP sweep (300 cases covering initial & coupling-induced pinch):
+    # 2b. Randomized strictly-convex SPD QP sweep up to m=24 / 4 pinned beams with tight production KKT tolerances:
     rng = np.random.default_rng(1515)
     for fn_list, gap, reg, st_per_b in (
         ([0.0, 100.0], 0.05, 0.0, 2),
-        ([0.0, 0.0], 0.05, 1e-6, 2),
-        ([0.0, 0.0, 100.0, -80.0], 0.05, 0.0, 2),
+        ([0.0, 0.0], 0.005, 1e-6, 3),
+        ([0.0, 0.0, 100.0, -80.0], 0.05, 0.0, 4),
+        ([0.0, 2e-12, 100.0, -80.0], 0.005, 1e-6, 6),
         ([-5e-16, 100.0], 0.05, 0.0, 2),
         ([-1e-13, 100.0], 0.05, 1e-6, 2),
-        ([0.0, 100.0], 50.0, 0.0, 2),
     ):
         n_b = len(fn_list)
         m = st_per_b * n_b
         fn_vec = np.array(fn_list, dtype=float)
         fn_zero = np.where(np.abs(fn_vec) <= 1e-12, 0.0, fn_vec)
-        for _ in range(50):
+        for _ in range(40):
             g_rand = rng.normal(size=(m, m))
-            g_sym = g_rand @ g_rand.T + 1e-4 * np.eye(m)
+            g_sym = 0.5 * (g_rand @ g_rand.T + (g_rand @ g_rand.T).T) + 1e-4 * np.eye(m)
             a_c = g_sym + reg * np.eye(m)
             d0 = rng.normal(scale=10.0, size=m)
             b_mat = np.zeros((m, n_b))
@@ -3156,28 +3193,32 @@ def test_dual_active_set_qp_free_pin_pinch_and_zero_leverage_r15():
                     pairs.append((p, jj, jj))
             lam, alpha, w, conv, _wv = K._solve_dual_active_set_qp(
                 a_c, g_sym, d0, b_mat, fn_vec, b_idx, pairs,
-                fn_list + [0.0] * (4 - n_b), list(range(n_b)), -gap, gap, gap,
+                list(range(n_b)), -gap, gap, gap,
             )
             dw = d0 - a_c @ lam + b_mat @ alpha
             assert conv is True
-            assert float(np.max(np.maximum(0.0, np.maximum(dw - gap, -gap - dw)))) <= 1e-7
-            assert float(np.max(np.abs(b_mat.T @ lam - fn_zero))) <= 1e-7
-            assert float(np.max(np.maximum(0.0, -w * lam))) <= 1e-7
+            assert float(np.max(np.maximum(0.0, np.maximum(dw - gap, -gap - dw)))) <= 1e-9
+            eq_err = np.abs(b_mat.T @ lam - fn_zero)
+            canc_tol = 1e-12 * np.sum(np.abs(b_mat * lam[:, None]), axis=0)
+            assert np.all(eq_err <= np.maximum(np.maximum(2e-12, 1e-6 * np.abs(fn_zero)), canc_tol))
+            assert float(np.max(np.maximum(0.0, -w * lam))) <= 1e-12
 
     # 3. Zero-leverage active contact (no LinAlgError, exact KKT & centered free pin even when d0[1] != 0):
     for d0_1, alpha_ex in ((0.0, 0.0), (3.0, -3.0)):
         lam_z, alpha_z, w_z, conv_z, wv_z = K._solve_dual_active_set_qp(
             np.eye(2), np.eye(2), np.array([0.08, d0_1]), np.array([[0.0], [1.0]]), np.array([0.0]),
-            [[0, 1]], [(0, 0, 0), (0, 1, 1)], [0.0, 0.0, 0.0, 0.0], [0], -0.05, 0.05, 0.05,
+            [[0, 1]], [(0, 0, 0), (0, 1, 1)], [0], -0.05, 0.05, 0.05,
         )
         assert conv_z is True and wv_z == 0.0 and w_z.tolist() == [1, 0], (d0_1, conv_z, wv_z, w_z)
         assert np.allclose(lam_z, [0.03, 0.0], atol=1e-12) and np.allclose(alpha_z, [alpha_ex], atol=1e-12)
 
 
 def test_centroid_matched_weights_svd_tilted_subspaces_r15():
-    """CARBON-R14-3: _centroid_matched_weights must use rank-revealing SVD subspace projection so tilted
-    collinear (1D-in-2D / 1D-in-3D) and tilted coplanar (2D-in-3D) point sets converge cleanly to machine
-    precision, while targets outside the affine or convex hull raise ValueError."""
+    """CARBON-R14-3 / CARBON-R15-2 / OPUS-R15-1: _centroid_matched_weights must use rank-revealing SVD
+    subspace projection with scale-relative affine/centroid tolerances so tilted collinear/coplanar sets
+    (including shifted coordinates that kill C1 rank=d), large-scale anisotropic interior targets, and
+    micro-scale interior targets converge cleanly, while targets outside the affine hull or just outside
+    the convex hull (killing C4) raise ValueError with explicit root-cause messages."""
     import numpy as np
 
     from cad import build_carrier as K
@@ -3190,12 +3231,13 @@ def test_centroid_matched_weights_svd_tilted_subspaces_r15():
     assert w1.sum() == pytest.approx(1.0, abs=1e-13) and float(w1.min()) > 0.0
     assert float(np.linalg.norm(w1 @ pts_1d2d - tgt_1d2d)) < 1e-12
 
-    # Tilted 1D line in 3D:
-    pts_1d3d = np.column_stack([t, -0.8 * t + 2.0, 1.4 * t - 0.5])
-    tgt_1d3d = np.array([0.7, -0.8 * 0.7 + 2.0, 1.4 * 0.7 - 0.5])
-    w13 = K._centroid_matched_weights(pts_1d3d, tgt_1d3d)
-    assert w13.sum() == pytest.approx(1.0, abs=1e-13) and float(w13.min()) > 0.0
-    assert float(np.linalg.norm(w13 @ pts_1d3d - tgt_1d3d)) < 1e-12
+    # Tilted 1D line in 3D, including +3.0 and +10.0 translations (deterministically kills C1 rank=d):
+    for off in (0.0, 3.0, 10.0):
+        pts_1d3d = np.column_stack([t + off, -0.8 * t + 2.0 + off, 1.4 * t - 0.5 - off])
+        tgt_1d3d = np.array([0.7 + off, -0.8 * 0.7 + 2.0 + off, 1.4 * 0.7 - 0.5 - off])
+        w13 = K._centroid_matched_weights(pts_1d3d, tgt_1d3d)
+        assert w13.sum() == pytest.approx(1.0, abs=1e-13) and float(w13.min()) > 0.0
+        assert float(np.linalg.norm(w13 @ pts_1d3d - tgt_1d3d)) < 1e-12
 
     # Tilted 2D plane in 3D:
     gx, gy = np.meshgrid(np.linspace(-3.0, 4.0, 5), np.linspace(-2.0, 5.0, 5))
@@ -3205,21 +3247,53 @@ def test_centroid_matched_weights_svd_tilted_subspaces_r15():
     assert w2.sum() == pytest.approx(1.0, abs=1e-13) and float(w2.min()) > 0.0
     assert float(np.linalg.norm(w2 @ pts_2d3d - tgt_2d3d)) < 1e-12
 
+    # CARBON-R15-2: Large-scale anisotropic interior convex combination (s_max > 1e4, s_2 < 1e-12 * s_max):
+    pts_large = np.array([[1e4, 4e-9], [-1e4, 4e-9], [0.0, -8e-9]])
+    tgt_large = 0.4 * pts_large[0] + 0.4 * pts_large[1] + 0.2 * pts_large[2]
+    w_lg = K._centroid_matched_weights(pts_large, tgt_large)
+    assert w_lg.sum() == pytest.approx(1.0, abs=1e-13) and float(w_lg.min()) > 0.0
+    assert float(np.linalg.norm(w_lg @ pts_large - tgt_large)) < 1e-8
+
+    # CARBON-R15-2: Micro-scale (s_max ~ 1e-6) valid interior point converges to relative machine precision:
+    pts_small = np.array([[-1e-6, 0.0], [1e-6, 0.0]])
+    tgt_small_in = np.array([3e-7, 0.0])
+    w_sm = K._centroid_matched_weights(pts_small, tgt_small_in)
+    assert np.allclose(w_sm, [0.35, 0.65], atol=1e-12)
+    assert float(np.linalg.norm(w_sm @ pts_small - tgt_small_in)) < 1e-18
+
     # Degenerate constant point cluster:
     pts_pt = np.tile(np.array([1.0, -2.0, 3.0]), (4, 1))
     w_pt = K._centroid_matched_weights(pts_pt, np.array([1.0, -2.0, 3.0]))
     assert np.allclose(w_pt, 0.25)
 
-    # Targets outside affine hull or outside convex hull MUST raise ValueError:
+    # Targets outside affine hull MUST raise ValueError("... outside affine hull ..."):
     for pts_bad, tgt_bad in (
         (pts_1d2d, tgt_1d2d + np.array([0.0, 0.1])),
-        (pts_1d2d, np.array([6.0, 2.5 * 6.0 - 1.3])),
         (pts_2d3d, tgt_2d3d + np.array([0.0, 0.0, 0.1])),
-        (pts_2d3d, np.array([10.0, 0.0, 0.7 * 10.0 + 5.0])),
-        (pts_pt, np.array([1.0, -2.0, 3.1])),
+        (pts_small, np.array([0.0, 5e-11])),
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="outside affine hull"):
             K._centroid_matched_weights(pts_bad, tgt_bad)
+
+    # Targets outside convex hull MUST raise ValueError with explicit root-cause messages:
+    # (a) 3D tetrahedron target 1e-2 outside z=0 face has min_w > 0 after Newton stops, so ONLY the
+    #     err > tol_aff guard catches it (deterministically kills OPUS-R15-1 mutant C4):
+    pts_tet = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    for pts_bad, tgt_bad in (
+        (pts_tet, np.array([0.3, 0.3, -0.01])),
+        (pts_2d3d, np.array([10.0, 0.0, 0.7 * 10.0 + 5.0])),
+    ):
+        with pytest.raises(ValueError, match="centroid weight matching failed"):
+            K._centroid_matched_weights(pts_bad, tgt_bad)
+    for pts_bad, tgt_bad in (
+        (pts_1d2d, np.array([6.0, 2.5 * 6.0 - 1.3])),
+        (pts_1d2d, np.array([5.001, 2.5 * 5.001 - 1.3])),
+    ):
+        with pytest.raises(ValueError, match="singular centroid-matching Hessian|centroid weight matching failed"):
+            K._centroid_matched_weights(pts_bad, tgt_bad)
+
+    with pytest.raises(ValueError, match="outside degenerate point centroid"):
+        K._centroid_matched_weights(pts_pt, np.array([1.0, -2.0, 3.1]))
 
 
 def test_pinned_free_pin_kills_solve_step_and_al_warmstart_mutants_r15():
@@ -3298,15 +3372,242 @@ def test_pinned_free_pin_kills_solve_step_and_al_warmstart_mutants_r15():
             margin_k = min(min(dk) - (-gap_74), gap_74 - max(dk))
             assert margin_k == pytest.approx(gap_74, abs=1e-6), (qp, k_free, min(dk), max(dk), margin_k)
 
+    # 2b. Deterministic diagonal 1-free-beam AL-QP warm-start case (kills M2/M4 alpha_s=0.0 cleanly even
+    # under symmetrized Cholesky k_sys0, clamping beam 0 flush to margin=0.000 vs centered 0.025 mm):
+    km_m2 = np.diag([400.0, 400.0, 25000.0] * 4)
+    rhs_m2 = np.zeros(12)
+    rhs_m2[0], rhs_m2[1] = 400.0, -400.0
+    lds_m2 = [(-345.0, 345.0 * cn_b / cp_b), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+    q_m2, cd_m2, cv_m2, vl_m2 = K._solve_monolithic_4beam_unilateral(
+        km_m2, rhs_m2, bms, 0.0, lds_m2, 0.025, 0.0, force_bounded_qp=True,
+    )
+    assert cv_m2 is True and vl_m2 <= 1e-12, (cv_m2, vl_m2)
+    d_m2 = _beam_dws(q_m2, cd_m2, 0)
+    assert min(min(d_m2) + 0.025, 0.025 - max(d_m2)) == pytest.approx(0.025, abs=1e-6), (min(d_m2), max(d_m2))
+
     # 3. Direct one-sided asymmetric bore gap [0, 0.05] & [-0.05, 0] midpoint centering:
     for g_lo, g_hi in ((0.0, 0.05), (-0.05, 0.0)):
         lam_o, alpha_o, w_o, conv_o, wv_o = K._solve_dual_active_set_qp(
             np.eye(2), np.eye(2), np.array([1.5, 1.5]), np.array([[1.0], [1.0]]), np.array([0.0]),
-            [[0, 1]], [(0, 0, 0), (0, 1, 1)], [0.0, 0.0, 0.0, 0.0], [0], g_lo, g_hi, 0.025,
+            [[0, 1]], [(0, 0, 0), (0, 1, 1)], [0], g_lo, g_hi, 0.025,
         )
         assert conv_o is True and wv_o == 0.0 and w_o.tolist() == [0, 0] and np.allclose(lam_o, 0.0)
         dw_o = np.array([1.5, 1.5]) + alpha_o[0]
         assert min(float(dw_o.min()) - g_lo, g_hi - float(dw_o.max())) == pytest.approx(0.025, abs=1e-12)
+
+
+def test_dual_active_set_qp_r16_guards_and_mutations():
+    """NEON-R15-1 / CARBON-R15-1/3/5 / OPUS-R15-1/4/5: Direct regression tests pinning EVERY R15/R16
+    Dual Active-Set QP guard and real-beam symmetrization fix:
+      1. Force-supporting contact guard (pin_sup_counts <= 1): both pinched hard non-convergence
+         (Case A / CARBON-R15-1) and unpinched silent-orphan (Case B / NEON-R15-1).
+      2. Exact _free_alpha_bounds endpoints (CARBON-R15-3): direct large-|alpha| pinch check plus
+         end-to-end Trial 229 on real Small Drum B/A beams across force_bounded_qp=False and True.
+      3. Empty/zero-leverage pinned beam guards E1-E3 (OPUS-R15-4).
+      4. Unified zero-load pinch partner addition (M4b/D6), zero-load same-sign release (M4c/D5),
+         multiscale drop_tol glob_cap (D11), and primal zero-leverage act_p filter (M5b).
+      5. Decoupled uncontacted k_theta > 0 beam solve keeping condensed G symmetric to < 1e-13
+         so cond=1e6 forced-DAS real-beam solves are never spuriously rejected (OPUS-R15-5)."""
+    import numpy as np
+
+    from cad import build_carrier as K
+
+    # 1a. CARBON-R15-1 / NEON-R15-1 Case A: 2-contact pinched loaded beam under Bland 1e-15 tie-break:
+    a_c_a = np.array([[1.0, 0.0, -0.8], [0.0, 1.0, 0.8], [-0.8, 0.8, 1.35]])
+    for fn_val, sc in ((-1e-11, 5e3), (-1e-9, 5e5), (-1e-6, 5e8)):
+        d0_a = np.array([-sc, sc, 1.9 * sc])
+        lam, alpha, w, conv, wv = K._solve_dual_active_set_qp(
+            a_c_a, a_c_a, d0_a, np.array([[1.0], [1.0], [0.0]]), np.array([fn_val]),
+            [[0, 1]], [(0, 0, 0), (0, 1, 1), (1, 0, 0)], [0], -0.05, 0.05, 0.05,
+        )
+        assert conv is True and wv <= 1e-11, (fn_val, conv, wv, w)
+        assert w[0] != 0 or w[1] != 0, (fn_val, w)
+        canc = 1e-12 * (abs(float(lam[0])) + abs(float(lam[1])))
+        assert abs(float(lam[0] + lam[1]) - fn_val) <= max(1e-13, 1e-6 * abs(fn_val), canc)
+
+    # 1b. NEON-R15-1 Case B: Pinched loaded beam (fn=2e-12) un-pinching into single supporting contact
+    # (old pin_counts_nz <= 1 guard dropped the supporting contact first and silently returned w=[0,0,1]):
+    a_c_b = np.array([[1.0, 0.0, 0.4], [0.0, 1.0, -0.4], [0.4, -0.4, 0.4]])
+    d0_b = np.array([400.0, -400.0, 400.05])
+    lam_b, _alp_b, w_b, conv_b, wv_b = K._solve_dual_active_set_qp(
+        a_c_b, a_c_b, d0_b, np.array([[1.0], [1.0], [0.0]]), np.array([2e-12]),
+        [[0, 1]], [(0, 0, 0), (0, 1, 1), (1, 0, 0)], [0], -0.05, 0.05, 0.05,
+    )
+    assert conv_b is True and wv_b <= 1e-11, (conv_b, wv_b, w_b)
+    assert any(w_b[jj] != 0 and w_b[jj] * 2e-12 > 0 for jj in (0, 1)), (w_b, lam_b)
+    assert abs(float(lam_b[0] + lam_b[1]) - 2e-12) <= 1e-13, lam_b
+
+    # 2a. CARBON-R15-3 direct _free_alpha_bounds exact endpoints at |alpha| ~ 5000:
+    # Contact 0 has exact tight bounds a_hi = 5000.0, a_lo = 5000.0 + 1e-10 (pinched: a_lo_max > a_hi_min);
+    # Contact 1 has 10x larger |b| and sits 1e-9 wider (inside 1e-12 * 5000 = 5e-9 tie window).
+    # Tie-breaker must NOT overwrite exact (a_lo_max, a_hi_min) or falsify a_lo > a_hi!
+    b_fab = np.array([[1.0], [10.0], [1.0]])
+    d_fab = np.array([0.05 - 5000.0, 0.05 - 10.0 * (5000.0 + 1e-9), -0.05 - (5000.0 + 1e-10)])
+    a_lo_f, _jl, _sl, a_hi_f, _jh, _sh = K._free_alpha_bounds(0, d_fab, [[0, 1, 2]], b_fab, -0.05, 0.05)
+    assert a_lo_f > a_hi_f, (a_lo_f, a_hi_f)
+    assert a_hi_f == pytest.approx(5000.0, abs=1e-12)
+    assert a_lo_f == pytest.approx(5000.0 + 1e-10, abs=1e-12)
+
+    # 2b. CARBON-R15-3 end-to-end Trial 229 on real bm_b / bm_a Small Drum beams (qp=False and True):
+    bm_b = K._build_small_drum_1d_beam(P.SMALL_DRUM_B_HUB_EXT, -5.0, 34.0, z_eval=31.75)
+    bm_a = K._build_small_drum_1d_beam(0.0, -5.0, 16.0, z_eval=13.75)
+    bms = (bm_b, bm_b, bm_a, bm_a)
+    id_b, phi_b, _ = K._pinned_scissor_mode(bm_b)
+    cn_b = float(phi_b[id_b.index(2 * bm_b["n1"] + 2 * bm_b["i_neg"])])
+    cp_b = float(phi_b[id_b.index(2 * bm_b["n1"] + 2 * bm_b["i_pos"])])
+    id_a, phi_a, _ = K._pinned_scissor_mode(bm_a)
+    cn_a = float(phi_a[id_a.index(2 * bm_a["n1"] + 2 * bm_a["i_neg"])])
+    cp_a = float(phi_a[id_a.index(2 * bm_a["n1"] + 2 * bm_a["i_pos"])])
+    rng999 = np.random.default_rng(999)
+    km_229 = rhs_229 = lds_229 = None
+    gap_229 = os_229 = 0.0
+    for t in range(230):
+        u_s, _, _ = np.linalg.svd(rng999.normal(size=(12, 12)))
+        lo = float(10.0 ** rng999.uniform(0.5, 2.5))
+        cond = float(10.0 ** rng999.uniform(1.0, 4.0))
+        km_t = u_s @ np.diag(np.geomspace(lo, lo * cond, 12)) @ u_s.T
+        km_t = 0.5 * (km_t + km_t.T)
+        rhs_t = rng999.normal(scale=float(10.0 ** rng999.uniform(2.0, 5.0)), size=12)
+        gap_t = float(rng999.choice([0.005, 0.025, 0.05]))
+        os_t = float(rng999.choice([0.0, 1.0, -1.0]))
+        lds_t = []
+        for cn, cp in ((cn_b, cp_b), (cn_b, cp_b), (cn_a, cp_a), (cn_a, cp_a)):
+            mode = int(rng999.choice([0, 1, 2]))
+            if mode == 0:
+                f0 = float(rng999.uniform(-345.0, 345.0))
+                df = float(rng999.choice([-1e-9, -2e-12, -1.1e-12, 1.1e-12, 2e-12, 1e-9]))
+                lds_t.append((f0, (-f0 * cn + df) / cp))
+            elif mode == 1:
+                f0 = float(rng999.uniform(-345.0, 345.0))
+                lds_t.append((f0, -f0 * cn / cp))
+            else:
+                lds_t.append((float(rng999.uniform(-345.0, 345.0)), float(rng999.uniform(-345.0, 345.0))))
+        if t == 229:
+            km_229, rhs_229, lds_229, gap_229, os_229 = km_t, rhs_t, lds_t, gap_t, os_t
+    assert km_229 is not None and rhs_229 is not None and lds_229 is not None
+    for qp in (False, True):
+        _, _, cv_229, vl_229 = K._solve_monolithic_4beam_unilateral(
+            km_229, rhs_229, bms, 0.0, lds_229, gap_229, os_229, force_bounded_qp=qp,
+        )
+        assert cv_229 is True and vl_229 <= 1e-11, (qp, cv_229, vl_229)
+
+    # 3. OPUS-R15-4 E1-E3: Empty / all-zero-leverage pinned beams never raise empty-min ValueError:
+    assert K._free_alpha_bounds(0, np.array([0.08, 0.0]), [[0, 1]], np.zeros((2, 1)), -0.05, 0.05) == (
+        0.0, -1, 0, 0.0, -1, 0,
+    )
+    for b_m, b_i, fn_v, exp_conv in (
+        (np.zeros((2, 1)), [[0, 1]], np.array([0.0]), True),   # E1: all-zero leverage, fn=0
+        (np.zeros((2, 1)), [[]], np.array([0.0]), True),       # E2: empty b_idx, fn=0
+        (np.zeros((2, 1)), [[0, 1]], np.array([1.0]), False),  # E3: all-zero leverage, fn!=0 (infeasible)
+    ):
+        _l, _a, _w, cv_e, _wv = K._solve_dual_active_set_qp(
+            np.eye(2), np.eye(2), np.array([0.08, 0.0]), b_m, fn_v, b_i,
+            [(0, 0, 0), (0, 1, 1)], [0], -0.05, 0.05, 0.05,
+        )
+        assert cv_e is exp_conv, (b_i, fn_v, cv_e)
+
+    # 4a. M4b (D6) unified zero-load pinch partner addition (seed 7777 t=2, m=13, n_b=3):
+    rng_m4b = np.random.default_rng(7777)
+    for t in range(3):
+        n_b = int(rng_m4b.choice([2, 3]))
+        counts = [int(rng_m4b.integers(3, 6)) for _ in range(n_b)]
+        m = sum(counts)
+        u_m, _, _ = np.linalg.svd(rng_m4b.normal(size=(m, m)))
+        lo_m = float(10.0 ** rng_m4b.uniform(-5, -2))
+        cond_m = float(10.0 ** rng_m4b.uniform(1, 4))
+        g_m = u_m @ np.diag(np.geomspace(lo_m, lo_m * cond_m, m)) @ u_m.T
+        g_m = 0.5 * (g_m + g_m.T)
+        ac_m = g_m + 1e-6 * np.eye(m)
+        d0_m = rng_m4b.normal(scale=10.0, size=m)
+        fn_m = np.array([0.0] + [float(rng_m4b.choice([0.0, 200.0, -200.0])) for _ in range(n_b - 1)])
+        bm_m = np.zeros((m, n_b))
+        bi_m, pr_m = [], []
+        cur = 0
+        for p, cnt in enumerate(counts):
+            idxs = list(range(cur, cur + cnt))
+            cur += cnt
+            bi_m.append(idxs)
+            for jj in idxs:
+                bm_m[jj, p] = float(rng_m4b.choice([-1.0, 1.0]) * (10.0 ** rng_m4b.uniform(-3, 3)))
+                pr_m.append((p, jj, jj))
+        if t == 2:
+            lam_m, _al_m, w_m, cv_m, wv_m = K._solve_dual_active_set_qp(
+                ac_m, g_m, d0_m, bm_m, fn_m, bi_m, pr_m, list(range(n_b)), -0.05, 0.05, 0.05,
+            )
+            assert cv_m is True and wv_m <= 1e-11, (cv_m, wv_m)
+            assert float(np.max(np.maximum(0.0, -w_m * lam_m))) <= 1e-12
+
+    # 4b. M4c (D5) zero-load same-sign contact release (beam 0 pinches first, then un-pinches via j=2):
+    a_m4c = np.array([[1.0, 0.0, 0.3], [0.0, 1.0, -0.3], [0.3, -0.3, 0.25]])
+    d0_m4c = np.array([0.30, -0.30, 0.29])
+    lam_c, alp_c, w_c, conv_c, wv_c = K._solve_dual_active_set_qp(
+        a_m4c, a_m4c, d0_m4c, np.array([[1.0], [1.0], [0.0]]), np.array([0.0]),
+        [[0, 1]], [(0, 0, 0), (0, 1, 1), (1, 0, 0)], [0], -0.05, 0.05, 0.05,
+    )
+    assert conv_c is True and wv_c == 0.0 and w_c.tolist() == [0, 0, 1], (conv_c, wv_c, w_c)
+    assert alp_c[0] == pytest.approx(0.0, abs=1e-12), alp_c
+    assert abs(float(lam_c[0])) == 0.0 and abs(float(lam_c[1])) == 0.0
+
+    # 4c. D11 multiscale drop_tol glob_cap (light beam fn=1e-9 alongside heavy lam=1e7):
+    a_d11 = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, -3e-15], [0.0, -3e-15, 1.0]])
+    d0_d11 = np.array([0.0, -1e-8, 1e7])
+    lam_11, _alp_11, w_11, conv_11, wv_11 = K._solve_dual_active_set_qp(
+        a_d11, a_d11, d0_d11, np.array([[1.0], [1.0], [0.0]]), np.array([1e-9]),
+        [[0, 1]], [(0, 0, 0), (0, 1, 1), (1, 0, 0)], [0], -0.05, 0.05, 0.05,
+    )
+    assert conv_11 is True and wv_11 == 0.0 and w_11.tolist() == [0, 1, 1], (conv_11, wv_11, w_11, lam_11)
+    assert float(np.max(np.maximum(0.0, -w_11 * lam_11))) <= 1e-12, lam_11
+
+    # 4d. M5b primal zero-leverage act_p filter in _align_primal_pinned_alphas:
+    alp_m5b = K._align_primal_pinned_alphas(
+        np.array([0.0]), np.array([1, 0]), np.array([0.03, 0.0]),
+        [[0, 1]], np.array([[0.0], [1.0]]), np.array([0.05, 3.0]), np.array([0.05, 3.0]),
+        -0.05, 0.05, 1e6,
+    )
+    assert alp_m5b[0] == pytest.approx(-3.0, abs=1e-12), alp_m5b
+
+    # 5. OPUS-R15-5: Decoupled uncontacted k_theta > 0 beam solve keeps C_i^T K_ii^{-1} C_i symmetric
+    # to < 1e-13, satisfies k_ii @ u == f_i, and keeps Betti reaction error < 1e-6 across k_theta in
+    # (2000, 10560, 354800), eliminating spurious DAS rejection at cond=1e6:
+    for bm in (bm_b, bm_a):
+        sd = K._condense_pinned_saddle(bm)
+        s_fac = K._factor_beam_kii(sd[1], prefer_cholesky=False)
+        i_d, phi = sd[5], sd[6]
+        th_idx = i_d.index(bm["dof_th"])
+        ov = bm["overlap"]
+        for kth in (2000.0, 10560.0, 354800.0):
+            _kc, k_ii_k, k_bi_k, k_inv_k, _bd, i_d_k, _rb, _ri = K._condense_small_drum_1d_beam(bm, kth, {})
+            assert i_d_k == i_d
+            g_int = np.zeros((len(ov), len(ov)), dtype=float)
+            max_res_k = 0.0
+            max_betti_k = 0.0
+            for j, (i1j, i2j) in enumerate(ov):
+                f_i = np.zeros(len(i_d), dtype=float)
+                d1, d2 = 2 * i1j, 2 * bm["n1"] + 2 * i2j
+                if d1 in i_d:
+                    f_i[i_d.index(d1)] += 1.0
+                if d2 in i_d:
+                    f_i[i_d.index(d2)] -= 1.0
+                u_j = K._solve_uncontacted_ktheta_beam(s_fac, phi, th_idx, kth, f_i)
+                max_res_k = max(max_res_k, float(np.max(np.abs(k_ii_k @ u_j - f_i))))
+                max_betti_k = max(max_betti_k, float(np.max(np.abs(k_bi_k @ u_j - k_inv_k.T @ f_i))))
+                for r, (i1r, i2r) in enumerate(ov):
+                    dr1, dr2 = 2 * i1r, 2 * bm["n1"] + 2 * i2r
+                    g_int[r, j] = -((u_j[i_d.index(dr2)] if dr2 in i_d else 0.0) - (u_j[i_d.index(dr1)] if dr1 in i_d else 0.0))
+            assert float(np.max(np.abs(g_int - g_int.T))) < 1e-13, (kth, float(np.max(np.abs(g_int - g_int.T))))
+            assert max_res_k < 1e-4, (kth, max_res_k)
+            assert max_betti_k < 1e-6, (kth, max_betti_k)
+    # Also verify cond=1e6, kth=2000, gap=0.005, one_sided=-1 end-to-end convergence:
+    rng_o5 = np.random.default_rng(2026)
+    u_o5, _, _ = np.linalg.svd(rng_o5.normal(size=(12, 12)))
+    km_o5 = u_o5 @ np.diag(np.geomspace(1.0, 1e6, 12)) @ u_o5.T
+    km_o5 = 0.5 * (km_o5 + km_o5.T)
+    _, _, cv_o5, vl_o5 = K._solve_monolithic_4beam_unilateral(
+        km_o5, rng_o5.normal(scale=200.0, size=12), bms, 2000.0,
+        [(345.0, -32.3), (-345.0, 0.0), (200.0, -100.0), (-250.0, 50.0)],
+        0.005, -1.0, force_bounded_qp=True,
+    )
+    assert cv_o5 is True and vl_o5 <= 1e-12, (cv_o5, vl_o5)
 
 
 

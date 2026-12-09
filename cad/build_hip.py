@@ -1286,6 +1286,33 @@ def hip_block_fea_metrics(
         cl = max(_cnt_gap_loss(uc_bc @ np.array(w)) for w in land_vecs)
         ld_p = max(max(-_large_disp(up_bc @ np.array(w), sd)[0] for sd in SIDES) for w in pre_vecs)
         ld_l = max(max(-_large_disp(up_bc @ np.array(w), sd)[0] for sd in SIDES) for w in land_vecs)
+        # CARBON-R15-5: Verify exact dual work-conjugacy C_proj == f_all[:, :4]^T up_bc and Betti symmetry
+        # directly through _large_disp so non-work-conjugate seat averaging cannot pass silently:
+        dual_proj_res = 0.0
+        betti_asym = 0.0
+        if include_boss_reaction:
+            c_proj = np.zeros((4, 4), dtype=float)
+            for col_j in range(4):
+                u_j = up_bc[:, col_j]
+                for idx_s, sd in enumerate(SIDES):
+                    l_n, wl, p_n, e1, e2, fb_s, ym_s, zm_s, *_rest, wp_n = nodes[sd]
+                    du_l, dv_l = _large_disp(u_j, sd)
+                    dm1 = float((wp_n @ u_j[3 * p_n + 1]) * e1[0] + (wp_n @ u_j[3 * p_n + 2]) * e1[1])
+                    db1 = float((wl @ u_j[3 * l_n + 1]) * e1[0] + (wl @ u_j[3 * l_n + 2]) * e1[1])
+                    dm2 = float((wp_n @ u_j[3 * p_n + 1]) * e2[0] + (wp_n @ u_j[3 * p_n + 2]) * e2[1])
+                    db2 = float((wl @ u_j[3 * l_n + 1]) * e2[0] + (wl @ u_j[3 * l_n + 2]) * e2[1])
+                    mx_w = 0.0
+                    if include_stator_torque:
+                        ry_p = node_xyz[p_n, 1] - ym_s
+                        rz_p = node_xyz[p_n, 2] - zm_s
+                        ry_c, rz_c = ry_p - ry_p.mean(), rz_p - rz_p.mean()
+                        r2_p = float((ry_c ** 2 + rz_c ** 2).sum())
+                        mx_w = (-r_small / c_th) * float((-rz_c @ u_j[3 * p_n + 1] + ry_c @ u_j[3 * p_n + 2]) / r2_p)
+                    c_proj[2 * idx_s, col_j] = (dm1 + fb_s * (db1 - dm1)) - du_l
+                    c_proj[2 * idx_s + 1, col_j] = (dm2 + fb_s * (db2 - dm2)) - dv_l + mx_w
+            c_exact = f_all[:, :4].T @ up_bc
+            dual_proj_res = float(np.max(np.abs(c_proj - c_exact)))
+            betti_asym = float(np.max(np.abs(c_proj - c_proj.T)))
         sgp_p = [[up_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
         sgp_c = [[uc_bc[edofs, jj] @ dbg.T for dbg in db_gps] for jj in range(4)]
         p_pre_vm, _, _, _, _ = _max_vm(sgp_p, away_pin, pre_vecs)
@@ -1295,6 +1322,7 @@ def hip_block_fea_metrics(
         return {
             "pp": pp, "pl": pl, "cp": cp, "cl": cl,
             "ld_p": ld_p, "ld_l": ld_l,
+            "dual_proj_res": dual_proj_res, "betti_asym": betti_asym,
             "p_pre_vm": p_pre_vm, "p_lnd_vm": p_lnd_vm, "p_lnd_p995": p_lnd_p995,
             "p_lnd_sxx": p_lnd_sxx, "p_lnd_sxx_p995": p_lnd_sxx_p995, "p_lnd_sxx_vol": p_lnd_sxx_vol,
             "c_pre_vm": c_pre_vm, "c_lnd_vm": c_lnd_vm, "c_lnd_p995": c_lnd_p995,
@@ -1307,6 +1335,8 @@ def hip_block_fea_metrics(
     sf_lnd = out["shaft_flex_bare_landing_mm"]
     r1 = _eval_bc(np.concatenate([3 * core_all, 3 * core_all + 1, 3 * core_all + 2]))
     out.update({
+        "dual_projection_work_conjugacy_res_mm_per_n": r1["dual_proj_res"],
+        "dual_projection_betti_asym_mm_per_n": r1["betti_asym"],
         "pinned_preload_gap_loss_mm": r1["pp"],
         "pinned_preload_printed_gap_loss_mm": r1["pp"] / printed_e_factor,
         "pinned_preload_total_mm": r1["pp"] / printed_e_factor + sf_pre,
@@ -2276,15 +2306,48 @@ def hip_block_elastic_core_fea_metrics(
         up = u_el[:, :4]
         udx = u_el[:, n_base_cols:n_base_cols + 4]
 
+        def _seat_proj_el(u_mat: np.ndarray, side: int):
+            _l, _wl, _p, e1, e2, *_rest = nodes[side]
+            s_rear, ws_r, s_front, ws_f, _xr_m, _xf_m = boss_seats[side]
+            dr1 = (ws_r @ u_mat[3 * s_rear + 1]) * e1[0] + (ws_r @ u_mat[3 * s_rear + 2]) * e1[1]
+            df1 = (ws_f @ u_mat[3 * s_front + 1]) * e1[0] + (ws_f @ u_mat[3 * s_front + 2]) * e1[1]
+            dr2 = (ws_r @ u_mat[3 * s_rear + 1]) * e2[0] + (ws_r @ u_mat[3 * s_rear + 2]) * e2[1]
+            df2 = (ws_f @ u_mat[3 * s_front + 1]) * e2[0] + (ws_f @ u_mat[3 * s_front + 2]) * e2[1]
+            return dr1, df1, dr2, df2
+
+        # CARBON-R15-5: Verify exact dual work-conjugacy C_proj == f_all[:, :4]^T up and Betti symmetry
+        # directly through _seat_proj_el so non-work-conjugate seat averaging cannot pass silently:
+        c_proj_el = np.zeros((4, 4), dtype=float)
+        for col_j in range(4):
+            u_j = up[:, col_j]
+            for idx_s, side in enumerate(SIDES):
+                l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg, wp_n = nodes[side]
+                _sr, _wr, _sf, _wf, xr_m, xf_m = boss_seats[side]
+                dr1_j, df1_j, dr2_j, df2_j = _seat_proj_el(u_j, side)
+                tl = (st_d[side]["rope_x"] - xr_m) / (xf_m - xr_m)
+                du_l = float(dr1_j + tl * (df1_j - dr1_j))
+                dv_l = float(dr2_j + tl * (df2_j - dr2_j))
+                fb_q = (st_d[side]["rope_x"] - x_mot) / (x_brg - x_mot)
+                dm1 = float((wp_n @ u_j[3 * p_n + 1]) * e1[0] + (wp_n @ u_j[3 * p_n + 2]) * e1[1])
+                db1 = float((wl @ u_j[3 * l_n + 1]) * e1[0] + (wl @ u_j[3 * l_n + 2]) * e1[1])
+                dm2 = float((wp_n @ u_j[3 * p_n + 1]) * e2[0] + (wp_n @ u_j[3 * p_n + 2]) * e2[1])
+                db2 = float((wl @ u_j[3 * l_n + 1]) * e2[0] + (wl @ u_j[3 * l_n + 2]) * e2[1])
+                ry_p, rz_p = hip_node_xyz[p_n, 1] - ym, hip_node_xyz[p_n, 2] - zm
+                ry_c, rz_c = ry_p - ry_p.mean(), rz_p - rz_p.mean()
+                r2_p = float((ry_c ** 2 + rz_c ** 2).sum())
+                mx_w = (-r_small / c_th) * float((-rz_c @ u_j[3 * p_n + 1] + ry_c @ u_j[3 * p_n + 2]) / r2_p)
+                c_proj_el[2 * idx_s, col_j] = (dm1 + fb_q * (db1 - dm1)) - du_l
+                c_proj_el[2 * idx_s + 1, col_j] = (dm2 + fb_q * (db2 - dm2)) - dv_l + mx_w
+        c_exact_el = f_all[:, :4].T @ up
+        dual_proj_res_el = float(np.max(np.abs(c_proj_el - c_exact_el)))
+        betti_asym_el = float(np.max(np.abs(c_proj_el - c_proj_el.T)))
+
         def _gl(u: np.ndarray, pinned: bool) -> float:
             worst = 0.0
             for side in SIDES:
                 l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg, wp_n = nodes[side]
-                s_rear, ws_r, s_front, ws_f, xr_m, xf_m = boss_seats[side]
-                dr1 = float((ws_r @ u[3 * s_rear + 1]) * e1[0] + (ws_r @ u[3 * s_rear + 2]) * e1[1])
-                df1 = float((ws_f @ u[3 * s_front + 1]) * e1[0] + (ws_f @ u[3 * s_front + 2]) * e1[1])
-                dr2 = float((ws_r @ u[3 * s_rear + 1]) * e2[0] + (ws_r @ u[3 * s_rear + 2]) * e2[1])
-                df2 = float((ws_f @ u[3 * s_front + 1]) * e2[0] + (ws_f @ u[3 * s_front + 2]) * e2[1])
+                _sr, _wr, _sf, _wf, xr_m, xf_m = boss_seats[side]
+                dr1, df1, dr2, df2 = (float(v) for v in _seat_proj_el(u, side))
                 dm1 = float((wp_n @ u[3 * p_n + 1]) * e1[0] + (wp_n @ u[3 * p_n + 2]) * e1[1])
                 dm2 = float((wp_n @ u[3 * p_n + 1]) * e2[0] + (wp_n @ u[3 * p_n + 2]) * e2[1])
                 if pinned:
@@ -2321,12 +2384,9 @@ def hip_block_elastic_core_fea_metrics(
         el_proj = {}
         for side in SIDES:
             l_n, wl, p_n, e1, e2, _ym, _zm, _xm, _xb, wp_n = nodes[side]
-            s_rear, ws_r, s_front, ws_f, _xr_m, _xf_m = boss_seats[side]
+            dr1_8, df1_8, dr2_8, df2_8 = _seat_proj_el(u_og_8, side)
             el_proj[side] = (
-                (ws_r @ u_og_8[3 * s_rear + 1, :]) * e1[0] + (ws_r @ u_og_8[3 * s_rear + 2, :]) * e1[1],
-                (ws_f @ u_og_8[3 * s_front + 1, :]) * e1[0] + (ws_f @ u_og_8[3 * s_front + 2, :]) * e1[1],
-                (ws_r @ u_og_8[3 * s_rear + 1, :]) * e2[0] + (ws_r @ u_og_8[3 * s_rear + 2, :]) * e2[1],
-                (ws_f @ u_og_8[3 * s_front + 1, :]) * e2[0] + (ws_f @ u_og_8[3 * s_front + 2, :]) * e2[1],
+                dr1_8, df1_8, dr2_8, df2_8,
                 (wp_n @ u_og_8[3 * p_n + 1, :]) * e1[0] + (wp_n @ u_og_8[3 * p_n + 2, :]) * e1[1],
                 (wp_n @ u_og_8[3 * p_n + 1, :]) * e2[0] + (wp_n @ u_og_8[3 * p_n + 2, :]) * e2[1],
                 (wl @ u_og_8[3 * l_n + 1, :]) * e1[0] + (wl @ u_og_8[3 * l_n + 2, :]) * e1[1],
@@ -2386,6 +2446,8 @@ def hip_block_elastic_core_fea_metrics(
                 "elastic_force_equilibrium_residual_n": max_f_el,
                 "elastic_moment_equilibrium_residual_nmm": max_m_el,
                 "elastic_outer_groove_cdx_moment_eq_res_nmm": max_m_cdx,
+                "elastic_dual_projection_work_conjugacy_res_mm_per_n": dual_proj_res_el,
+                "elastic_dual_projection_betti_asym_mm_per_n": betti_asym_el,
                 "elastic_pinned_landing_printed_gap_loss_mm": pin_lnd,
                 "elastic_pinned_landing_total_with_bare_shaft_mm": pin_lnd + shaft_bare_lnd,
                 "elastic_pinned_outer_groove_upper_inboard_total_mm": og_el_ui + shaft_bare_lnd + flex_a_pin_el,
@@ -2399,6 +2461,8 @@ def hip_block_elastic_core_fea_metrics(
             "elastic_bolt_only_force_equilibrium_residual_n": max_f_el,
             "elastic_bolt_only_moment_equilibrium_residual_nmm": max_m_el,
             "elastic_bolt_only_outer_groove_cdx_moment_eq_res_nmm": max_m_cdx,
+            "elastic_bolt_only_dual_projection_work_conjugacy_res_mm_per_n": dual_proj_res_el,
+            "elastic_bolt_only_dual_projection_betti_asym_mm_per_n": betti_asym_el,
             "elastic_bolt_only_merged_pad_nodes": float(merged_pads),
             "elastic_bolt_only_pinned_landing_printed_gap_loss_mm": pin_lnd,
             "elastic_bolt_only_pinned_landing_total_with_bare_shaft_mm": pin_lnd + shaft_bare_lnd,
