@@ -956,9 +956,10 @@ def hip_block_fea_metrics(
         e1 = np.array([dy / ln_yz, dz / ln_yz])
         e2 = np.array([-e1[1], e1[0]])
         x_brg = 0.5 * (v["brg0"] + v["brg1"])
-        wl = _centroid_matched_weights(node_xyz[l_n, 0], x_brg)
+        wl = _centroid_matched_weights(node_xyz[l_n], (x_brg, ym, zm))
+        wp_n = _centroid_matched_weights(node_xyz[p_n, 1:], (ym, zm))
         frac_b = (v["rope_x"] - x_mot) / (x_brg - x_mot)
-        nodes[side] = (l_n, wl, p_n, e1, e2, frac_b, ym, zm, b0, b1, p0, p1, x_mot, x_brg)
+        nodes[side] = (l_n, wl, p_n, e1, e2, frac_b, ym, zm, b0, b1, p0, p1, x_mot, x_brg, wp_n)
         da_yz = np.hypot(node_xyz[:, 1] - ya, node_xyz[:, 2] - za)
         r_lo, r_hi = r6801 - 1.5, r6801 + max(2.0, voxel_mm)
         s_rear = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (node_xyz[:, 0] >= x_aft - 0.5) & (node_xyz[:, 0] <= x_aft + w6801 + 0.5))[0]
@@ -990,7 +991,7 @@ def hip_block_fea_metrics(
     # 1. Pad-only fixed 693 stiffness & GP von Mises stress on both Left (+1) and Right (-1).
     if run_pad_checks:
         for side, tag in ((1, "left"), (-1, "right")):
-            l_n, wl, p_n, e1, e2, _fb, ym, zm, b0, b1, p0, p1, _xm, _xb = nodes[side]
+            l_n, wl, p_n, e1, e2, _fb, ym, zm, b0, b1, p0, p1, _xm, _xb, _wp = nodes[side]
             fd = np.concatenate([3 * p_n, 3 * p_n + 1, 3 * p_n + 2])
             fp = np.zeros((3 * nn, 2))
             for jj, e in enumerate((e1, e2)):
@@ -1034,7 +1035,7 @@ def hip_block_fea_metrics(
     r_small = P.CAPSTAN_SMALL_DRUM_D_EFF / 2.0
     f_all = np.zeros((3 * nn, 8))
     for idx_s, side in enumerate(SIDES):
-        l_n, wl, p_n, e1, e2, frac_b, ym, zm, _b0, _b1, p0, p1, x_mot, _xb = nodes[side]
+        l_n, wl, p_n, e1, e2, frac_b, ym, zm, _b0, _b1, p0, p1, x_mot, _xb, wp_n = nodes[side]
         s_rear, s_front, xr_m, xf_m = boss_seats[side]
         frac_m = 1.0 - frac_b
         dx_arm = st_d[side]["rope_x"] - x_mot
@@ -1052,11 +1053,11 @@ def hip_block_fea_metrics(
             c_pin = 2 * idx_s + j2
             f_all[3 * l_n + 1, c_pin] += e[0] * frac_b * wl
             f_all[3 * l_n + 2, c_pin] += e[1] * frac_b * wl
-            f_all[3 * p_n + 1, c_pin] += e[0] * frac_m / len(p_n)
-            f_all[3 * p_n + 2, c_pin] += e[1] * frac_m / len(p_n)
+            f_all[3 * p_n + 1, c_pin] += e[0] * frac_m * wp_n
+            f_all[3 * p_n + 2, c_pin] += e[1] * frac_m * wp_n
             c_cnt = 4 + 2 * idx_s + j2
-            f_all[3 * p_n + 1, c_cnt] += e[0] / len(p_n)
-            f_all[3 * p_n + 2, c_cnt] += e[1] / len(p_n)
+            f_all[3 * p_n + 1, c_cnt] += e[0] * wp_n
+            f_all[3 * p_n + 2, c_cnt] += e[1] * wp_n
             c_ab = np.linalg.solve(cov_p, -dx_arm * e)
             f_all[3 * p_n, c_cnt] += c_ab[0] * ry_c + c_ab[1] * rz_c
             if include_stator_torque and j2 == 1:
@@ -1177,12 +1178,12 @@ def hip_block_fea_metrics(
         ya, za = axis_yz(side)
         da = np.hypot(el_xyz[:, 1] - ya, el_xyz[:, 2] - za)
         away_pin &= ~((da <= r6801 + 3.0) & ((el_xyz[:, 0] <= x_aft + w6801 + 2.0) | (el_xyz[:, 0] >= x_boss1 - w6801 - 2.0)))
-        _l, _wl, _p, _e1, _e2, _fb, ym, zm, b0, b1, p0, p1, _xm, _xb = nodes[side]
+        _l, _wl, _p, _e1, _e2, _fb, ym, zm, b0, b1, p0, p1, _xm, _xb, _wp = nodes[side]
         de_yz = np.hypot(el_xyz[:, 1] - ym, el_xyz[:, 2] - zm)
         away_pin &= ~((de_yz <= P.OUTBOARD_HOUSING_R + 3.0) & (el_xyz[:, 0] >= b0 - 2.0) & (el_xyz[:, 0] <= b1 + 2.0))
     away_cnt = away_pin.copy()
     for side in SIDES:
-        _l, _wl, _p, _e1, _e2, _fb, ym, zm, b0, b1, p0, p1, _xm, _xb = nodes[side]
+        _l, _wl, _p, _e1, _e2, _fb, ym, zm, b0, b1, p0, p1, _xm, _xb, _wp = nodes[side]
         de_yz = np.hypot(el_xyz[:, 1] - ym, el_xyz[:, 2] - zm)
         away_cnt &= ~((de_yz <= P.MOTOR_BOLT_CIRCLE / 2 + 4.0) & (el_xyz[:, 0] >= p0 - 2.0) & (el_xyz[:, 0] <= p1 + 2.0))
 
@@ -1221,10 +1222,10 @@ def hip_block_fea_metrics(
     def _pin_gap_loss(u: np.ndarray) -> float:
         worst = 0.0
         for side in SIDES:
-            l_n, wl, p_n, e1, e2, _fb, _ym, _zm, _b0, _b1, _p0, _p1, x_mot, x_brg = nodes[side]
-            dm1 = float(u[3 * p_n + 1].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
+            l_n, wl, p_n, e1, e2, _fb, _ym, _zm, _b0, _b1, _p0, _p1, x_mot, x_brg, wp_n = nodes[side]
+            dm1 = float((wp_n @ u[3 * p_n + 1]) * e1[0] + (wp_n @ u[3 * p_n + 2]) * e1[1])
             db1 = float((wl @ u[3 * l_n + 1]) * e1[0] + (wl @ u[3 * l_n + 2]) * e1[1])
-            dm2 = float(u[3 * p_n + 1].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
+            dm2 = float((wp_n @ u[3 * p_n + 1]) * e2[0] + (wp_n @ u[3 * p_n + 2]) * e2[1])
             db2 = float((wl @ u[3 * l_n + 1]) * e2[0] + (wl @ u[3 * l_n + 2]) * e2[1])
             for dx_off in flange_edge_offsets:
                 xq = st_d[side]["rope_x"] + dx_off
@@ -1238,10 +1239,10 @@ def hip_block_fea_metrics(
     def _cnt_gap_loss(u: np.ndarray) -> float:
         worst = 0.0
         for side in SIDES:
-            _l, _wl, p_n, e1, e2, _fb, ym, zm, _b0, _b1, _p0, _p1, x_mot, _xb = nodes[side]
+            _l, _wl, p_n, e1, e2, _fb, ym, zm, _b0, _b1, _p0, _p1, x_mot, _xb, wp_n = nodes[side]
             ry, rz = node_xyz[p_n, 1] - ym, node_xyz[p_n, 2] - zm
-            du0 = float(u[3 * p_n + 1].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
-            dv0 = float(u[3 * p_n + 1].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
+            du0 = float((wp_n @ u[3 * p_n + 1]) * e1[0] + (wp_n @ u[3 * p_n + 2]) * e1[1])
+            dv0 = float((wp_n @ u[3 * p_n + 1]) * e2[0] + (wp_n @ u[3 * p_n + 2]) * e2[1])
             tilt1 = -float(np.polyfit(ry * e1[0] + rz * e1[1], u[3 * p_n], 1)[0])
             tilt2 = -float(np.polyfit(ry * e2[0] + rz * e2[1], u[3 * p_n], 1)[0])
             for dx_off in flange_edge_offsets:
@@ -1410,13 +1411,16 @@ def hip_block_fea_metrics(
         ci = 0
         for side in SIDES:
             v = st_d[side]
-            l_seat, wl, p_n, e1, e2, _fb, ym, zm, _b0, _b1, p0, p1, x_mot, x_brg = nodes[side]
+            l_seat, wl, p_n, e1, e2, _fb, ym, zm, _b0, _b1, p0, p1, x_mot, x_brg, wp_n = nodes[side]
             s_rear, s_front, xr_m, xf_m = boss_seats[side]
-            wp_n = np.full(len(p_n), 1.0 / len(p_n))
             og_nodes[side] = (l_seat, wl, p_n, wp_n, e1, e2, ym, zm, x_mot, x_brg)
             ry, rz = node_xyz[p_n, 1] - ym, node_xyz[p_n, 2] - zm
             ry_c, rz_c = ry - ry.mean(), rz - rz.mean()
             r2_sum = float((ry_c ** 2 + rz_c ** 2).sum())
+            cov_p = np.array([
+                [float(np.dot(ry_c, ry_c)), float(np.dot(ry_c, rz_c))],
+                [float(np.dot(ry_c, rz_c)), float(np.dot(rz_c, rz_c))],
+            ])
             for dname, e in (("1", e1), ("2", e2)):
                 f_bas[3 * l_seat + 1, ci] = e[0] * wl
                 f_bas[3 * l_seat + 2, ci] = e[1] * wl
@@ -1426,9 +1430,9 @@ def hip_block_fea_metrics(
                 f_bas[3 * p_n + 2, ci] = e[1] * wp_n
                 imap[(side, dname, "P")] = ci
                 ci += 1
-                re = ry * e[0] + rz * e[1]
-                re_c = re - re.mean()
-                f_bas[3 * p_n, ci] = -re_c / float((re_c ** 2).sum())
+                # OPUS-R13-1: Exact 2x2 pad-covariance couple (matching base columns):
+                c_m = np.linalg.solve(cov_p, -e)
+                f_bas[3 * p_n, ci] = c_m[0] * ry_c + c_m[1] * rz_c
                 imap[(side, dname, "M")] = ci
                 ci += 1
                 f_bas[3 * s_front + 1, ci] = e[0] / len(s_front)
@@ -1602,7 +1606,7 @@ def hip_block_fea_metrics(
         ):
             tr: dict[tuple[int, int], tuple[float, float, float, float, float]] = {}
             for side in SIDES:
-                _ls, _wl, _pn, _wp, e1, _e2, ym, zm, x_mot, x_brg = og_nodes[side]
+                _ls, _wl, _pn, _wp, e1, e2, ym, zm, x_mot, x_brg = og_nodes[side]
                 _sr, _sf, xr_m, xf_m = boss_seats[side]
                 v = st_d[side]
                 span_s = xf_m - xr_m
@@ -1625,14 +1629,15 @@ def hip_block_fea_metrics(
                 if bc_key == "coupled_series":
                     rb_e, vp_e, mp_e, _ff, _fr = tr[(side, +1)]
                     x_s_e = v["motor_end"] - v["facing"] * (z_mid_a + dy_out)
-                    f_chk = (
-                        rb_e * f_bas[:, imap[(side, "1", "L")]]
-                        + vp_e * f_bas[:, imap[(side, "1", "P")]]
-                        + mp_e * f_bas[:, imap[(side, "1", "M")]]
-                    )
-                    m_app = np.cross(node_xyz - np.array([x_mot, ym, zm]), f_chk.reshape(-1, 3)).sum(axis=0)
-                    m_ex = np.cross(np.array([x_s_e - x_mot, 0.0, 0.0]), np.array([0.0, e1[0], e1[1]]))
-                    og_m_res = max(og_m_res, float(np.linalg.norm(m_app - m_ex)))
+                    for dn_e, e_v in (("1", e1), ("2", e2)):
+                        f_chk = (
+                            rb_e * f_bas[:, imap[(side, dn_e, "L")]]
+                            + vp_e * f_bas[:, imap[(side, dn_e, "P")]]
+                            + mp_e * f_bas[:, imap[(side, dn_e, "M")]]
+                        )
+                        m_app = np.cross(node_xyz - np.array([x_mot, ym, zm]), f_chk.reshape(-1, 3)).sum(axis=0)
+                        m_ex = np.cross(np.array([x_s_e - x_mot, 0.0, 0.0]), np.array([0.0, e_v[0], e_v[1]]))
+                        og_m_res = max(og_m_res, float(np.linalg.norm(m_app - m_ex)))
 
             flex_a = small_drum_b_beam_analysis(
                 f_landing_n=345.0, torque_nmm=t_345_0, z0=-5.0, z0_clamp=z0_cl, k_brg=1e12,
@@ -1729,30 +1734,32 @@ def hip_block_fea_metrics(
                 rows_l.append((r1_v / printed_e_factor, r2_v / printed_e_factor))
             l_disp_mats[side] = rows_l
 
-        # NEON-R9-2: Direct unit-normalized 3D moment equilibrium verification on PRODUCTION monolithic f_b_car
-        # reactions for BOTH Left and Right sides (across both monolithic_series and monolithic_pinned):
+        # NEON-R9-2 / OPUS-R13-1: Direct unit-normalized 3D moment equilibrium verification on PRODUCTION
+        # monolithic f_b_car reactions for BOTH Left & Right sides and BOTH e1 & e2 directions:
         mono_m_res = 0.0
         hip_cond_cache: dict = {}
         for kth_chk in (kth_ser_h, 0.0):
             for idx_s, side in enumerate(SIDES):
-                loads_unit = [(0.0, 0.0) for _ in range(4)]
-                loads_unit[2 * idx_s] = (0.0, 1.0)  # unit +1 N at +dy_out (i_pos) on strand dir "1" (e1)
-                q_u, c_u, _cv, _vl = _solve_monolithic_4beam_unilateral(
-                    k_hip, np.zeros(12), bms_hip_4, kth_chk, loads_unit, 0.0,
-                    cond_cache=hip_cond_cache,
-                )
-                _bm, kc_u, _kinv, _bd, _id, ui0_u, kbi_u, rb_u = c_u[2 * idx_s]
-                f_b_car_u = rb_u - kbi_u @ ui0_u - kc_u @ q_u[6 * idx_s:6 * idx_s + 3]
-                _ls, _wl, _pn, _wp, e1, _e2, ym, zm, x_mot, _xb = og_nodes[side]
+                _ls, _wl, _pn, _wp, e1, e2, ym, zm, x_mot, _xb = og_nodes[side]
                 x_s_u = st_d[side]["motor_end"] - st_d[side]["facing"] * (z_mid_a + dy_out)
-                f_eq_u = (
-                    f_b_car_u[0] * f_bas[:, imap[(side, "1", "L")]]
-                    + f_b_car_u[1] * f_bas[:, imap[(side, "1", "P")]]
-                    + (f_b_car_u[2] * float(-st_d[side]["facing"])) * f_bas[:, imap[(side, "1", "M")]]
-                )
-                m_app_u = np.cross(node_xyz - np.array([x_mot, ym, zm]), f_eq_u.reshape(-1, 3)).sum(axis=0)
-                m_ex_u = np.cross(np.array([x_s_u - x_mot, 0.0, 0.0]), np.array([0.0, e1[0], e1[1]]))
-                mono_m_res = max(mono_m_res, float(np.linalg.norm(m_app_u - m_ex_u)))
+                for dir_idx, (dn_u, e_u) in enumerate((("1", e1), ("2", e2))):
+                    loads_unit = [(0.0, 0.0) for _ in range(4)]
+                    loads_unit[2 * idx_s + dir_idx] = (0.0, 1.0)
+                    q_u, c_u, _cv, _vl = _solve_monolithic_4beam_unilateral(
+                        k_hip, np.zeros(12), bms_hip_4, kth_chk, loads_unit, 0.0,
+                        cond_cache=hip_cond_cache,
+                    )
+                    bm_u, kc_u, kinv_u, _bd, id_u, _ui0, _kbi, _rb = c_u[2 * idx_s + dir_idx]
+                    sl_u = slice(6 * idx_s + 3 * dir_idx, 6 * idx_s + 3 * dir_idx + 3)
+                    f_b_car_u = -kinv_u[id_u.index(2 * bm_u["n1"] + 2 * bm_u["i_pos"]), :] - kc_u @ q_u[sl_u]
+                    f_eq_u = (
+                        f_b_car_u[0] * f_bas[:, imap[(side, dn_u, "L")]]
+                        + f_b_car_u[1] * f_bas[:, imap[(side, dn_u, "P")]]
+                        + (f_b_car_u[2] * float(-st_d[side]["facing"])) * f_bas[:, imap[(side, dn_u, "M")]]
+                    )
+                    m_app_u = np.cross(node_xyz - np.array([x_mot, ym, zm]), f_eq_u.reshape(-1, 3)).sum(axis=0)
+                    m_ex_u = np.cross(np.array([x_s_u - x_mot, 0.0, 0.0]), np.array([0.0, e_u[0], e_u[1]]))
+                    mono_m_res = max(mono_m_res, float(np.linalg.norm(m_app_u - m_ex_u)))
         og_m_res = max(og_m_res, mono_m_res)
 
         def _hip_mono_ui_eval(
@@ -1799,11 +1806,11 @@ def hip_block_fea_metrics(
                 coef24 = np.zeros(24)
                 for idx_c, col_i in enumerate(ext_cols):
                     coef24[col_i] = c_ext[idx_c]
+                f_b_all = k_hip @ q_h - rhs_base
                 for k in range(4):
                     side = SIDES[k // 2]
                     dn = "1" if (k % 2 == 0) else "2"
-                    _bm, kc_s, _kinv, _bd, _id, ui0, kbi_s, rb_s = c_d[k]
-                    f_b_car = rb_s - kbi_s @ ui0 - kc_s @ q_h[3 * k:3 * k + 3]
+                    f_b_car = f_b_all[3 * k:3 * k + 3]
                     coef24[imap[(side, dn, "L")]] = f_b_car[0]
                     coef24[imap[(side, dn, "P")]] = f_b_car[1]
                     coef24[imap[(side, dn, "M")]] = f_b_car[2] * float(-st_d[side]["facing"])
@@ -1935,8 +1942,8 @@ def hip_fea_gate_checks(
     )
     og_ok = (
         mh["outer_groove_offset_mm"] == 2.0 * P.ROPE_GROOVE_PITCH
-        and mh["outer_groove_moment_eq_res_nmm"] < 1.0
-        and mh["outer_groove_monolithic_moment_eq_res_nmm"] < 1.0
+        and mh["outer_groove_moment_eq_res_nmm"] < 1e-9
+        and mh["outer_groove_monolithic_moment_eq_res_nmm"] < 1e-9
         and mh["bolt_only_outer_groove_monolithic_slip_converged"] == 1.0
         and mh["bolt_only_outer_groove_monolithic_slip_max_viol_mm"] <= 1e-9
         and all(mh[k] * df <= lim for k in HIP_UPPER_INBOARD_GAP_KEYS)
@@ -1961,7 +1968,7 @@ def hip_block_elastic_core_fea_metrics(
     """Coupled multi-material 3D Wilson Q6 FEA of elastic chassis_core_front (4 mm PLA+, E = 3000 MPa) +
     hip_block_front (PETG, E = 2100 MPa), both scaled by 0.75x printed E_eff and anchored ONLY at the x = 0
     central chassis splice face (NEON-R5-4, OPUS-R6-3, NEON-R11-3, CARBON-R11-2). Supports BOTH:
-      - interface='bonded': all shared hip/core lattice nodes merged (0.706-0.721 mm <= 0.800 mm),
+      - interface='bonded': all shared hip/core lattice nodes merged (0.709-0.721 mm <= 0.800 mm),
       - interface='bolt_pads': ONLY shared nodes within r = 4.5 mm (DIN 125 M4 washer radius) of the 12 bolt
         axes merged with body-aware SA-PCG aggregation (zero face-contact credit prying bound: 0.871-0.891 mm),
       - interface='both': evaluates both bounds on the same exact voxelization so true preloaded unilateral
@@ -2141,8 +2148,9 @@ def hip_block_elastic_core_fea_metrics(
             e1 = np.array([dy / ln_yz, dz / ln_yz])
             e2 = np.array([-e1[1], e1[0]])
             x_brg = 0.5 * (v["brg0"] + v["brg1"])
-            wl = _centroid_matched_weights(hip_node_xyz[l_n, 0], x_brg)
-            nodes[side] = (l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg)
+            wl = _centroid_matched_weights(hip_node_xyz[l_n], (x_brg, ym, zm))
+            wp_n = _centroid_matched_weights(hip_node_xyz[p_n, 1:], (ym, zm))
+            nodes[side] = (l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg, wp_n)
             da_yz = np.hypot(hip_node_xyz[:, 1] - ya, hip_node_xyz[:, 2] - za)
             r_lo, r_hi = r6801 - 1.5, r6801 + max(2.0, voxel_mm)
             s_rear = np.where((da_yz >= r_lo) & (da_yz <= r_hi) & (hip_node_xyz[:, 0] >= x_aft - 0.5) & (hip_node_xyz[:, 0] <= x_aft + w6801 + 0.5))[0]
@@ -2154,7 +2162,7 @@ def hip_block_elastic_core_fea_metrics(
         n_base_cols = 8 if mode == "bonded" else 4
         f_all = np.zeros((3 * nn, n_base_cols + 4))
         for idx_s, side in enumerate(SIDES):
-            l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg = nodes[side]
+            l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg, wp_n = nodes[side]
             s_rear, s_front, xr_m, xf_m = boss_seats[side]
             frac_b = (st_d[side]["rope_x"] - x_mot) / (x_brg - x_mot)
             frac_m = 1.0 - frac_b
@@ -2175,12 +2183,12 @@ def hip_block_elastic_core_fea_metrics(
                 cols = (c_pin, 4 + 2 * idx_s + j2) if mode == "bonded" else (c_pin,)
                 f_all[3 * l_n + 1, c_pin] += e[0] * frac_b * wl
                 f_all[3 * l_n + 2, c_pin] += e[1] * frac_b * wl
-                f_all[3 * p_n + 1, c_pin] += e[0] * frac_m / len(p_n)
-                f_all[3 * p_n + 2, c_pin] += e[1] * frac_m / len(p_n)
+                f_all[3 * p_n + 1, c_pin] += e[0] * frac_m * wp_n
+                f_all[3 * p_n + 2, c_pin] += e[1] * frac_m * wp_n
                 if mode == "bonded":
                     c_cnt = cols[1]
-                    f_all[3 * p_n + 1, c_cnt] += e[0] / len(p_n)
-                    f_all[3 * p_n + 2, c_cnt] += e[1] / len(p_n)
+                    f_all[3 * p_n + 1, c_cnt] += e[0] * wp_n
+                    f_all[3 * p_n + 2, c_cnt] += e[1] * wp_n
                     c_ab = np.linalg.solve(cov_p, -dx_arm * e)
                     f_all[3 * p_n, c_cnt] += c_ab[0] * ry_c + c_ab[1] * rz_c
                 if j2 == 1:
@@ -2197,8 +2205,8 @@ def hip_block_elastic_core_fea_metrics(
                 c_dx = n_base_cols + 2 * idx_s + j2
                 f_all[3 * l_n + 1, c_dx] += e[0] * df_dx_brg * wl
                 f_all[3 * l_n + 2, c_dx] += e[1] * df_dx_brg * wl
-                f_all[3 * p_n + 1, c_dx] -= e[0] * df_dx_brg / len(p_n)
-                f_all[3 * p_n + 2, c_dx] -= e[1] * df_dx_brg / len(p_n)
+                f_all[3 * p_n + 1, c_dx] -= e[0] * df_dx_brg * wp_n
+                f_all[3 * p_n + 2, c_dx] -= e[1] * df_dx_brg * wp_n
                 f_all[3 * s_front + 1, c_dx] -= e[0] / (span * len(s_front))
                 f_all[3 * s_front + 2, c_dx] -= e[1] / (span * len(s_front))
                 f_all[3 * s_rear + 1, c_dx] += e[0] / (span * len(s_rear))
@@ -2239,14 +2247,14 @@ def hip_block_elastic_core_fea_metrics(
         def _gl(u: np.ndarray, pinned: bool) -> float:
             worst = 0.0
             for side in SIDES:
-                l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg = nodes[side]
+                l_n, wl, p_n, e1, e2, ym, zm, x_mot, x_brg, wp_n = nodes[side]
                 s_rear, s_front, xr_m, xf_m = boss_seats[side]
                 dr1 = float(u[3 * s_rear + 1].mean() * e1[0] + u[3 * s_rear + 2].mean() * e1[1])
                 df1 = float(u[3 * s_front + 1].mean() * e1[0] + u[3 * s_front + 2].mean() * e1[1])
                 dr2 = float(u[3 * s_rear + 1].mean() * e2[0] + u[3 * s_rear + 2].mean() * e2[1])
                 df2 = float(u[3 * s_front + 1].mean() * e2[0] + u[3 * s_front + 2].mean() * e2[1])
-                dm1 = float(u[3 * p_n + 1].mean() * e1[0] + u[3 * p_n + 2].mean() * e1[1])
-                dm2 = float(u[3 * p_n + 1].mean() * e2[0] + u[3 * p_n + 2].mean() * e2[1])
+                dm1 = float((wp_n @ u[3 * p_n + 1]) * e1[0] + (wp_n @ u[3 * p_n + 2]) * e1[1])
+                dm2 = float((wp_n @ u[3 * p_n + 1]) * e2[0] + (wp_n @ u[3 * p_n + 2]) * e2[1])
                 if pinned:
                     db1 = float((wl @ u[3 * l_n + 1]) * e1[0] + (wl @ u[3 * l_n + 2]) * e1[1])
                     db2 = float((wl @ u[3 * l_n + 1]) * e2[0] + (wl @ u[3 * l_n + 2]) * e2[1])
@@ -2280,15 +2288,15 @@ def hip_block_elastic_core_fea_metrics(
         u_og_8 = np.hstack([up, udx])
         el_proj = {}
         for side in SIDES:
-            l_n, wl, p_n, e1, e2, _ym, _zm, _xm, _xb = nodes[side]
+            l_n, wl, p_n, e1, e2, _ym, _zm, _xm, _xb, wp_n = nodes[side]
             s_rear, s_front, _xr_m, _xf_m = boss_seats[side]
             el_proj[side] = (
                 u_og_8[3 * s_rear + 1, :].mean(axis=0) * e1[0] + u_og_8[3 * s_rear + 2, :].mean(axis=0) * e1[1],
                 u_og_8[3 * s_front + 1, :].mean(axis=0) * e1[0] + u_og_8[3 * s_front + 2, :].mean(axis=0) * e1[1],
                 u_og_8[3 * s_rear + 1, :].mean(axis=0) * e2[0] + u_og_8[3 * s_rear + 2, :].mean(axis=0) * e2[1],
                 u_og_8[3 * s_front + 1, :].mean(axis=0) * e2[0] + u_og_8[3 * s_front + 2, :].mean(axis=0) * e2[1],
-                u_og_8[3 * p_n + 1, :].mean(axis=0) * e1[0] + u_og_8[3 * p_n + 2, :].mean(axis=0) * e1[1],
-                u_og_8[3 * p_n + 1, :].mean(axis=0) * e2[0] + u_og_8[3 * p_n + 2, :].mean(axis=0) * e2[1],
+                (wp_n @ u_og_8[3 * p_n + 1, :]) * e1[0] + (wp_n @ u_og_8[3 * p_n + 2, :]) * e1[1],
+                (wp_n @ u_og_8[3 * p_n + 1, :]) * e2[0] + (wp_n @ u_og_8[3 * p_n + 2, :]) * e2[1],
                 (wl @ u_og_8[3 * l_n + 1, :]) * e1[0] + (wl @ u_og_8[3 * l_n + 2, :]) * e1[1],
                 (wl @ u_og_8[3 * l_n + 1, :]) * e2[0] + (wl @ u_og_8[3 * l_n + 2, :]) * e2[1],
             )
@@ -2309,7 +2317,7 @@ def hip_block_elastic_core_fea_metrics(
                     c8 = np.concatenate([np.array(w), dx_w])
                     w_gl = 0.0
                     for side in SIDES:
-                        _l, _wl, _p, _e1, _e2, _ym, _zm, x_mot, x_brg = nodes[side]
+                        _l, _wl, _p, _e1, _e2, _ym, _zm, x_mot, x_brg, _wp = nodes[side]
                         _sr, _sf, xr_m, xf_m = boss_seats[side]
                         r_dr1, r_df1, r_dr2, r_df2, r_dm1, r_dm2, r_db1, r_db2 = el_proj[side]
                         dr1, df1 = float(r_dr1 @ c8), float(r_df1 @ c8)
@@ -2441,8 +2449,8 @@ if __name__ == "__main__":
         f"vol>10={mh['bolt_only_pinned_landing_sigma_xx_vol_above_allow_cm3']:.3f} cm3); "
         f"unpinned-cantilever sensitivity (zero 693 credit, proves 693 mandatory) total={mh['cantilever_landing_total_mm']:.3f}..{mh['bolt_only_cantilever_landing_total_mm']:.3f} mm "
         f"(12 mm steel shaft flex bare={mh['shaft_flex_bare_preload_mm']:.3f}/{mh['shaft_flex_bare_landing_mm']:.3f} mm); "
-        f"outer-groove +/-{mh['outer_groove_offset_mm']:.1f} mm bolt-only (m_eq_res={mh['outer_groove_moment_eq_res_nmm']:.3f} / "
-        f"mono_eq={mh['outer_groove_monolithic_moment_eq_res_nmm']:.3f} N*mm, "
+        f"outer-groove +/-{mh['outer_groove_offset_mm']:.1f} mm bolt-only (m_eq_res={mh['outer_groove_moment_eq_res_nmm']:.2e} / "
+        f"mono_eq={mh['outer_groove_monolithic_moment_eq_res_nmm']:.2e} N*mm, "
         f"slip_conv={int(mh['bolt_only_outer_groove_monolithic_slip_converged'])}, "
         f"viol={mh['bolt_only_outer_groove_monolithic_slip_max_viol_mm']:.1e} mm, "
         f"mandatory upper-strand inboard [gated @ +5.5% mesh factor]: pinned+0.05={mh['bolt_only_outer_groove_upper_inboard_static_pinned_total_mm']:.3f}, "

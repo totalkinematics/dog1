@@ -257,18 +257,18 @@ turn freely; tape the large drum in place so it stays there.
      carrier + 4-beam coupling (including the 4.0 mm PETG motor-plate rotational
      compliance and bore slip-fit clearance) at the gated conservative
      `h = 2.0 mm` mesh, winding `A-` outboard (`all4`) exceeds the `0.800 mm`
-     running-gap gate (`0.803-0.816 mm` pinned; `0.807-0.829 mm` under
+     running-gap gate (`0.803-0.814 mm` pinned; `0.806-0.829 mm` under
      back-wall-included `coupled_series` + slip; at the finer exact-plate
-     `h = 4/3 mm` mesh unconstrained `all4` drops to `0.644-0.662 mm <=
+     `h = 4/3 mm` mesh unconstrained `all4` drops to `0.643-0.662 mm <=
      0.800 mm`, so `A+` outboard is mandated for conservative-mesh gate
      compliance and extra running-gap margin rather than physical necessity),
      whereas mandatory `A+` outboard clears `<= 0.800 mm` across **every** BC
      and **both** Small Drum B and Small Drum A on both `FL` and `FR`
-     (`0.681-0.695 mm` coupled / `0.729-0.741 mm` pinned on exact bearing seat;
+     (`0.680-0.693 mm` coupled / `0.729-0.740 mm` pinned on exact bearing seat;
      `<= 0.740 mm` coupled / `0.787-0.788 mm` zero-gap / `0.798 mm` `slip05`
      pinned under back-wall sensitivity at `h = 2.0 mm`, dropping to
      `0.561-0.630 mm` at finer exact-plate `h = 4/3 mm`; coupled Small Drum A
-     `0.470-0.659 mm` bearing seat / `0.502-0.719 mm` back-wall; D59).
+     `0.475-0.656 mm` bearing seat / `0.502-0.720 mm` back-wall; D59).
    - **Ab/ad drives (upper `+Z` strand inboard mandatory):** physically, on
      every ab/ad small drum (front and rear, left and right), you **MUST** wind
      the **upper (`+Z`, hip-spine-side) strand onto the inboard half** of the

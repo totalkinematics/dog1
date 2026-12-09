@@ -800,7 +800,7 @@ def test_carrier_joint_a_and_combined_boss_fea_with_doc_parity():
     for tag, m in (("FL", m_bl), ("FR", m_br)):
         assert m["stiffness_printed_dir_min_n_per_mm"] >= P.JOINT_B_693_STIFFNESS_FLOOR_N_PER_MM, (tag, m)
         assert m["stator_torque_included"] == 1.0, (tag, m)
-        assert m["moment_equilibrium_residual_nmm"] < 1.0, (tag, m)
+        assert m["moment_equilibrium_residual_nmm"] < 1e-9, (tag, m)
         assert m["boss_moment_eq_xz_res_nmm"] < 1e-9, (tag, m)
         assert m["boss_pad_y_mean_b_mm"] == pytest.approx(P.PITCH_MOTOR_FACE_Y, abs=1e-6), (tag, m)
         assert m["boss_pad_y_mean_a_mm"] == pytest.approx(P.PITCH_MOTOR_FACE_Y, abs=1e-6), (tag, m)
@@ -1035,14 +1035,14 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     # 3D+1D FBD anchored on the single physical motor mounting face (motor_face_x, z0 ~ -5 mm), M4 bolt tension/
     # shear/friction-slip/washer-area parity, and importable hip_fea_gate_checks() with perturbation tests!
     assert m["outer_groove_offset_mm"] == pytest.approx(2.0 * P.ROPE_GROOVE_PITCH), m
-    assert m["outer_groove_moment_eq_res_nmm"] < 1.0, m
-    assert m["outer_groove_monolithic_moment_eq_res_nmm"] < 1.0, m
+    assert m["outer_groove_moment_eq_res_nmm"] < 1e-9, m
+    assert m["outer_groove_monolithic_moment_eq_res_nmm"] < 1e-9, m
     assert m["bolt_only_outer_groove_monolithic_slip_converged"] == 1.0, m
     assert m["bolt_only_outer_groove_monolithic_slip_max_viol_mm"] <= 1e-9, m
-    # NEON-R9-2 & NEON-R10-3: Matched-X Right-side series_slip05 is ~0.722 mm and monolithic_pinned_slip05 is ~0.745 mm at h=2.0:
+    # NEON-R9-2 & NEON-R10-3: Matched-X Right-side series_slip05 is ~0.725 mm and monolithic_pinned_slip05 is ~0.746 mm at h=2.0:
     assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] > 0.70, m
-    assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.722, abs=0.01), m
-    assert m["bolt_only_outer_groove_upper_inboard_monolithic_pinned_slip05_total_mm"] == pytest.approx(0.745, abs=0.01), m
+    assert m["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] == pytest.approx(0.725, abs=0.01), m
+    assert m["bolt_only_outer_groove_upper_inboard_monolithic_pinned_slip05_total_mm"] == pytest.approx(0.746, abs=0.01), m
     for key_ui in H.HIP_UPPER_INBOARD_GAP_KEYS:
         assert m[key_ui] <= 0.80 * P.CAPSTAN_RUNNING_GAP, (key_ui, m[key_ui])
         assert m[key_ui] * 1.055 <= 0.80 * P.CAPSTAN_RUNNING_GAP, (key_ui, m[key_ui])
@@ -1084,7 +1084,8 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
         ("bolt_only_outer_groove_upper_inboard_monolithic_pinned_slip05_total_mm", 0.85),
         ("bolt_only_outer_groove_monolithic_slip_converged", 0.0),
         ("bolt_only_outer_groove_monolithic_slip_max_viol_mm", 1e-6),
-        ("outer_groove_monolithic_moment_eq_res_nmm", 1.5),
+        ("outer_groove_moment_eq_res_nmm", 1e-6),
+        ("outer_groove_monolithic_moment_eq_res_nmm", 1e-6),
     ):
         bad_mh = dict(m)
         bad_mh[bad_k] = bad_v
@@ -1112,7 +1113,7 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert m15["bolt_only_pinned_landing_sigma_xx_vol_above_allow_cm3"] <= P.PETG_INTERLAYER_HOT_VOL_MAX_CM3, m15
     assert m15["odd_ray_cols"] == 0.0 and abs(m15["vox_vol_ratio"] - 1.0) <= 0.04, m15
     assert m15["force_equilibrium_residual_n"] < 1e-9 and m15["moment_equilibrium_residual_nmm"] < 1e-9, m15
-    assert m15["outer_groove_moment_eq_res_nmm"] < 1.0 and m15["outer_groove_monolithic_moment_eq_res_nmm"] < 1.0, m15
+    assert m15["outer_groove_moment_eq_res_nmm"] < 1e-9 and m15["outer_groove_monolithic_moment_eq_res_nmm"] < 1e-9, m15
     assert m15["bolt_only_outer_groove_monolithic_slip_converged"] == 1.0, m15
     assert m15["bolt_only_outer_groove_monolithic_slip_max_viol_mm"] <= 1e-9, m15
     assert m15["bolt_only_outer_groove_upper_inboard_monolithic_series_right_slip05_total_mm"] > 0.70, m15
@@ -1153,7 +1154,7 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
 
     # Coupled multi-material elastic chassis_core_front (4 mm PLA+, E=3000 MPa) + hip_block_front (PETG, E=2100 MPa):
     # OPUS-R6-3, CARBON-R8-2, NEON-R11-3 & CARBON-R11-2: single-plane motor_face_x p_n (120/120 at h=2.5, 186/186 at h=2.0),
-    # BOTH bonded interface (0.706-0.721 mm <= 0.800 mm even with +/-2.6 mm outer groove + 0.05 mm slip!) AND
+    # BOTH bonded interface (0.709-0.721 mm <= 0.800 mm even with +/-2.6 mm outer groove + 0.05 mm slip!) AND
     # converged 12x M4 DIN 125 washer-pads-only prying bound (0.871-0.891 mm mid / <= 0.96 mm outer groove) across h=2.5 & 2.0!
     me25 = H.hip_block_elastic_core_fea_metrics(front, voxel_mm=2.5, interface="both")
     me20 = H.hip_block_elastic_core_fea_metrics(front, voxel_mm=2.0, interface="both")
@@ -1191,10 +1192,13 @@ def test_hip_block_3d_q6_fea_stiffness_stress_and_gap_loss():
     assert f"{m['bolt_only_pinned_landing_total_mm']:.3f} mm" in d59
     assert f"{m15['bolt_only_pinned_landing_total_mm']:.3f} mm" in d59
     assert f"{m['bolt_only_pinned_landing_stress_gp_mpa']:.1f} MPa" in d59
-    # CARBON-R8-2 doc parity for mandatory ab/ad upper-strand-inboard winding rule & converged h=1.5 outer-groove numbers:
-    assert f"{m15['bolt_only_outer_groove_upper_inboard_static_pinned_total_mm']:.3f} mm" in d59
-    assert f"{m15['bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm']:.3f} mm" in d59
-    assert f"{m15['bolt_only_outer_groove_upper_inboard_monolithic_series_total_mm']:.3f} mm" in d59
+    # CARBON-R8-2 & OPUS-R13-2 doc parity for mandatory ab/ad upper-strand-inboard winding rule & converged h=1.5 outer-groove numbers:
+    hip_sec = d59[d59.index("- **Hip block"):d59.index("- **Carrier Joint A")]
+    assert f"{m15['bolt_only_outer_groove_upper_inboard_static_pinned_total_mm']:.3f} mm" in hip_sec
+    assert f"{m15['bolt_only_outer_groove_upper_inboard_coupled_clamped_total_mm']:.3f} mm" in hip_sec
+    assert f"{m15['bolt_only_outer_groove_upper_inboard_monolithic_series_total_mm']:.3f} mm" in hip_sec
+    assert f"`{m15['bolt_only_outer_groove_all4_coupled_clamped_total_mm']:.3f} mm` `coupled_clamped`" in hip_sec
+    assert f"`{m15['bolt_only_outer_groove_all4_coupled_elast20k_total_mm']:.3f} mm` `coupled_elast20k`" in hip_sec
     assert "216.9" in rr_txt and "226.9" in rr_txt and "222.1" in rr_txt and "232.1" in rr_txt
     assert "upper" in rr_txt.lower() and "inboard" in rr_txt.lower()
     assert "all three Q6 voxel levels" not in rr_txt and "1.25 mm" not in rr_txt
@@ -1256,7 +1260,7 @@ def test_front_6801_within_branded_c0_under_d50_landing_full_stride_x330():
     reason="owner's decision (D59, OPUS-R6-3 / NEON-R11-3; chassis_core_front/rear and hip_block_front/rear HELD): "
            "coupled elastic PLA+ chassis_core + PETG hip_block FEA with 12x M4 DIN 125 washer pads only "
            "(zero face-contact credit, single-plane motor_face_x p_n, centroid-matched 693 seat l_n) reaches 0.871 mm (h = 2.0) / 0.891 mm (h = 2.5) > 0.800 mm gate "
-           "(vs 0.706-0.721 mm bonded; true preloaded unilateral contact lies in between). Hold printing "
+           "(vs 0.709-0.721 mm bonded; true preloaded unilateral contact lies in between). Hold printing "
            "chassis_core halves until unilateral-contact verification or core interface stiffening clears.",
 )
 def test_hip_block_elastic_core_washer_pads_only_within_80pct_running_gap():
@@ -2373,9 +2377,9 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
     4-beam coupled outer-groove solver (+/-2.6 mm across all 4 handednesses & 64 B x A combos) for BOTH FL and FR:
     - Includes 4.0 mm PETG motor-plate rotational compliance (k_theta ~ 355 / 222 kN*mm/rad) and bore slip-fit
       clearance (gap = 0.025..0.05 mm) on the physical 693 bearing seat weighted to exact y_brg = 141.750 / 123.750 mm.
-    - Satisfies exact 3D moment equilibrium (< 1.0 N*mm) directly on production monolithic reactions for BOTH B and A.
+    - Satisfies exact 3D moment equilibrium (< 1e-9 N*mm) directly on production monolithic reactions for BOTH B and A.
     - Shows winding A- outboard exceeds 0.800 mm at the gated conservative h = 2.0 mm mesh (pinned & back-wall
-      coupled_series + slip; note finer exact-plate h = 4/3 mm lowers all4 to 0.644-0.662 mm <= 0.800 mm), while
+      coupled_series + slip; note finer exact-plate h = 4/3 mm lowers all4 to 0.643-0.662 mm <= 0.800 mm), while
       mandatory A+ outboard (physically defined as Motor-B / 8 mm thick-cheek side on all four corners FL/FR/BL/BR)
       preserves margin and passes <= 0.800 mm across EVERY coupled & pinned BC and bore slip-fit clearance.
     - Enforced in importable cad/build_carrier.py:carrier_fea_gate_checks() (with perturbation check)."""
@@ -2394,14 +2398,14 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
         m = _carrier_b_metrics(side)
         assert m["outer_groove_offset_mm"] == pytest.approx(2.0 * P.ROPE_GROOVE_PITCH), (tag, m)
         assert m["outer_groove_c_car_sym_err"] < 1e-11, (tag, m)
-        assert m["outer_groove_coupled_moment_eq_res_nmm"] < 1.0, (tag, m)
+        assert m["outer_groove_coupled_moment_eq_res_nmm"] < 1e-9, (tag, m)
         assert m["outer_groove_slip_converged"] == 1.0, (tag, m)
         assert m["outer_groove_slip_max_viol_mm"] <= 1e-9, (tag, m)
         assert 300_000.0 <= m["outer_groove_motor_plate_k_theta_b1_nmm_per_rad"] <= 400_000.0, (tag, m)
         assert 180_000.0 <= m["outer_groove_motor_plate_k_theta_a1_nmm_per_rad"] <= 260_000.0, (tag, m)
         # At the gated conservative h = 2.0 mm mesh, unconstrained all4 exceeds 0.800 mm under monolithic static_pinned
         # and back-wall coupled_series (motivating A+ outboard for conservative-mesh gate compliance & extra margin;
-        # finer exact-plate h = 4/3 mm drops all4 to 0.644-0.662 mm <= 0.800 mm, OPUS-R10-8):
+        # finer exact-plate h = 4/3 mm drops all4 to 0.643-0.662 mm <= 0.800 mm, OPUS-R10-8):
         assert m["boss_combined_ab_outer_groove_static_pinned_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_combined_ab_outer_groove_backwall_all4_series_total_mm"] > 0.80 * P.CAPSTAN_RUNNING_GAP, (tag, m)
         assert m["boss_combined_ab_outer_groove_backwall_all4_series_slip05_total_mm"] > 0.82, (tag, m)
@@ -2430,7 +2434,8 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
     assert any("outer-groove" in k.lower() and "coupled" in k.lower() for k in gates), list(gates)
     assert any("outer-groove" in k.lower() and "static-pinned" in k.lower() for k in gates), list(gates)
     pert_cases = [
-        ("outer_groove_coupled_moment_eq_res_nmm", 1.5),
+        ("moment_equilibrium_residual_nmm", 1e-6),
+        ("outer_groove_coupled_moment_eq_res_nmm", 1e-6),
         ("outer_groove_slip_converged", 0.0),
         ("outer_groove_slip_max_viol_mm", 1e-6),
         *[(k, 0.85) for k in K.CARRIER_A_POS_GAP_KEYS],
@@ -2565,7 +2570,7 @@ def test_carrier_outer_groove_offset_and_coupled_shaft_bc_parity():
     carrier_sec = d59[d59.index("- **Carrier Joint A"):d59.index("- **Large-drum jackscrew")]
     rr_txt = " ".join((root / "docs" / "rope_routing.md").read_text().split())
     assert "2.6 mm" in carrier_sec and "monolithic" in carrier_sec.lower()
-    assert "0.644 mm" in carrier_sec and "0.662 mm" in carrier_sec
+    assert "0.643 mm" in carrier_sec and "0.662 mm" in carrier_sec
     car_src = (root / "cad" / "build_carrier.py").read_text()
     assert "force_pgs" not in car_src
     assert "Projected Gauss-Seidel" not in car_src
@@ -2866,8 +2871,8 @@ def test_hip_fea_gate_checks_bolt_x_p995_and_moment_eq_mutations():
         "bolt_only_pinned_landing_sigma_xx_p995_mpa": 3.5,
         "bolt_only_pinned_landing_sigma_xx_vol_above_allow_cm3": 0.056,
         "outer_groove_offset_mm": 2.0 * P.ROPE_GROOVE_PITCH,
-        "outer_groove_moment_eq_res_nmm": 0.1,
-        "outer_groove_monolithic_moment_eq_res_nmm": 0.15,
+        "outer_groove_moment_eq_res_nmm": 0.0,
+        "outer_groove_monolithic_moment_eq_res_nmm": 0.0,
         "bolt_only_outer_groove_monolithic_slip_converged": 1.0,
         "bolt_only_outer_groove_monolithic_slip_max_viol_mm": 0.0,
         "bolt_preload_min_n": 625.0,
@@ -2888,6 +2893,8 @@ def test_hip_fea_gate_checks_bolt_x_p995_and_moment_eq_mutations():
         ("bolt_only_pinned_landing_stress_p995_gp_mpa", 29.9),
         ("moment_equilibrium_residual_nmm", 1e-6),
         ("moment_equilibrium_residual_nmm", 1.0),
+        ("outer_groove_moment_eq_res_nmm", 1e-6),
+        ("outer_groove_monolithic_moment_eq_res_nmm", 1e-6),
     ):
         mut = dict(mh_ok)
         mut[bad_k] = bad_v
@@ -2895,20 +2902,110 @@ def test_hip_fea_gate_checks_bolt_x_p995_and_moment_eq_mutations():
 
 
 def test_hip_centroid_matched_l_n_moment_equilibrium_r12_3():
-    """NEON-R12-3: Verify bearing-seat-only centroid-matched l_n weights eliminate the 2 mm 693 back-wall
-    centroid shift and +7.24% outer-groove c_dx moment imbalance in BOTH hip_block_fea_metrics and
-    hip_block_elastic_core_fea_metrics (unit moment residual < 1e-9 N*mm on all columns)."""
+    """NEON-R12-3 / OPUS-R13-1: Verify bearing-seat-only 3D centroid-matched l_n weights, 2D centroid-matched
+    motor-pad weights, exact 2x2 pad-covariance M columns, and exact rigid-body 1D beam condensation achieve
+    unit 3D moment residual < 1e-9 N*mm on ALL base, outer-groove, and monolithic columns across hip,
+    elastic-core, and carrier FEA."""
+    from cad import build_carrier as K
     from cad import build_hip as H
 
     front = H.hip_block_front()
-    m3 = H.hip_block_fea_metrics(front, voxel_mm=3.0, run_pad_checks=False, run_bolt_bcs=False)
+    m3 = H.hip_block_fea_metrics(front, voxel_mm=3.0, run_pad_checks=True, run_bolt_bcs=True)
     assert m3["force_equilibrium_residual_n"] < 1e-9, m3
     assert m3["moment_equilibrium_residual_nmm"] < 1e-9, m3
+    assert m3["outer_groove_moment_eq_res_nmm"] < 1e-9, m3
+    assert m3["outer_groove_monolithic_moment_eq_res_nmm"] < 1e-9, m3
 
     me25 = H.hip_block_elastic_core_fea_metrics(front, voxel_mm=2.5, interface="bonded")
     assert me25["elastic_force_equilibrium_residual_n"] < 1e-9, me25
     assert me25["elastic_moment_equilibrium_residual_nmm"] < 1e-9, me25
     assert me25["elastic_outer_groove_cdx_moment_eq_res_nmm"] < 1e-9, me25
+
+    mc25 = K.joint_b_strut_metrics(K.carrier_front(1), voxel_mm=2.5, side=1)
+    assert mc25["moment_equilibrium_residual_nmm"] < 1e-9, mc25
+    assert mc25["boss_moment_eq_xz_res_nmm"] < 1e-9, mc25
+    assert mc25["outer_groove_coupled_moment_eq_res_nmm"] < 1e-9, mc25
+
+
+def test_pinned_free_pin_centering_and_primal_alignment_r13_1():
+    """NEON-R13-1: Free pinned beams (abs(f_null) <= 1e-12) must NEVER falsely clamp flush to a wall when
+    0 not in [a_lo, a_hi] and MUST receive primal alpha_d alignment, guaranteeing conv=True (viol <= 1e-12)
+    with zero spurious scissor contact reaction lam_phi on well-conditioned (cond=100, lo_ev=5..10) SPD
+    systems across both force_bounded_qp=False and True."""
+    import numpy as np
+
+    from cad import build_carrier as K
+
+    bm_b = K._build_small_drum_1d_beam(P.SMALL_DRUM_B_HUB_EXT, -5.0, 34.0, z_eval=31.75)
+    bm_a = K._build_small_drum_1d_beam(0.0, -5.0, 16.0, z_eval=13.75)
+    bms = (bm_b, bm_b, bm_a, bm_a)
+    id_a, phi_a, dw_phi_a = K._pinned_scissor_mode(bm_a)
+    cn_a = float(phi_a[id_a.index(2 * bm_a["n1"] + 2 * bm_a["i_neg"])])
+    cp_a = float(phi_a[id_a.index(2 * bm_a["n1"] + 2 * bm_a["i_pos"])])
+
+    rng = np.random.default_rng(1337)
+    _ = rng.normal(size=(12, 12))
+    u_svd, _, _ = np.linalg.svd(rng.normal(size=(12, 12)))
+    lds = [(345.0, -100.0), (1e-5, 0.0), (-345.0, 345.0 * cn_a / cp_a), (0.0, -1e-7)]
+
+    for lo_ev, cond in ((10.0, 100.0), (5.0, 100.0), (10.0, 1e5)):
+        k_mat = u_svd @ np.diag(np.geomspace(lo_ev, lo_ev * cond, 12)) @ u_svd.T
+        for qp in (False, True):
+            q, cd, conv, viol = K._solve_monolithic_4beam_unilateral(
+                k_mat, np.zeros(12), bms, 0.0, lds, 0.05, 0.0, force_bounded_qp=qp,
+            )
+            assert conv is True and viol <= 1e-12, (lo_ev, cond, qp, conv, viol)
+            bm_k, _kc, k_inv, b_d, i_d, u_i0, _kbi, _rb = cd[2]
+            u_i = u_i0 - k_inv @ q[6:9]
+            uf = np.zeros(bm_k["ndof"])
+            for ib, dof in enumerate(b_d):
+                if dof < bm_k["ndof"]:
+                    uf[dof] = q[6 + ib]
+            for ii, dof in enumerate(i_d):
+                uf[dof] = u_i[ii]
+            dws = [float(uf[2 * bm_k["n1"] + 2 * i2] - uf[2 * i1]) for i1, i2 in bm_k["overlap"]]
+            # Centered inside open clearance (-0.05, +0.05) with zero spurious contact reaction:
+            assert min(dws) > -0.049 and max(dws) < 0.049, (lo_ev, cond, qp, min(dws), max(dws))
+            lam_phi = sum(
+                1e6 * (max(0.0, dw - 0.05) - max(0.0, -0.05 - dw)) * float(dw_phi_a[idx])
+                for idx, dw in enumerate(dws)
+            )
+            assert abs(lam_phi) <= 1e-12, (lo_ev, cond, qp, lam_phi)
+
+    # Direct _solve_dual_active_set_qp free_pins centering check when 0 not in [a_lo, a_hi]:
+    # b = [1.0, 1.0], d0 = [3.0, 3.0], gap = 0.05 -> feasible alpha in [-3.05, -2.95], midpoint = -3.0 (NOT -2.95!).
+    lam_f, alpha_f, w_f, conv_f, wv_f = K._solve_dual_active_set_qp(
+        np.eye(2), np.eye(2), np.array([3.0, 3.0]), np.array([[1.0], [1.0]]), np.array([0.0]),
+        [[0, 1]], [(0, 0, 0), (0, 1, 1)], [0.0, 0.0, 0.0, 0.0], [0], -0.05, 0.05, 0.05,
+    )
+    assert conv_f is True and wv_f == 0.0 and w_f.tolist() == [0, 0] and np.allclose(lam_f, 0.0)
+    assert alpha_f[0] == pytest.approx(-3.0, abs=1e-12), alpha_f
+
+
+def test_dual_active_set_cycle_exit_restores_best_dual_r13_2():
+    """NEON-R13-2: When Dual Active-Set cycle detection (w_key in seen_w) sets dual_conv=True because
+    best_dual[0] <= 1e-11, it MUST restore best_dual cleanly instead of returning the cycling iterate."""
+    import numpy as np
+
+    from cad import build_carrier as K
+
+    g_lo, g_hi, gap_mm = -0.05, 0.05, 0.05
+    # Step 0: w=[0,0], worst_v=2e-12 <= 1e-11 -> recorded as best_dual.
+    # Step 1: w=[+1,0], worst_v=1e-2 -> w_next=[+1,+1].
+    # Step 2: w=[+1,+1], lam_star[1]<0 -> drops j=1 back to w=[+1,0].
+    # Step 3: w=[+1,0], worst_v=1e-2 -> w_next=[+1,+1] in seen_w! Must restore Step 0 best_dual, not Step 3.
+    d0 = np.array([g_hi + 2e-12, g_hi + 1e-12], dtype=float)
+    a_c = np.array([[1e-10, 2e-10], [2e-10, 1e-9]], dtype=float)
+    g_sym = np.array([[1e-10, -0.5], [-0.5, 1e-9]], dtype=float)
+    lam_d, alpha_d, w_sign, dual_conv, worst_v = K._solve_dual_active_set_qp(
+        a_c, g_sym, d0, np.zeros((2, 0)), np.zeros(0), [],
+        [(0, 0, 0), (0, 1, 1)], [0.0, 0.0, 0.0, 0.0], [], g_lo, g_hi, gap_mm,
+    )
+    assert dual_conv is True
+    assert w_sign.tolist() == [0, 0], w_sign
+    assert np.allclose(lam_d, 0.0), lam_d
+    assert len(alpha_d) == 0
+    assert worst_v == pytest.approx(2e-12, rel=1e-4), worst_v
 
 
 

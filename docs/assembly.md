@@ -74,7 +74,7 @@ measuring the section 7 parts for `cam_mount` and `ebox_lid`):
 clearance bore, D59), and `leg_foot_cup`. **Hold** `chassis_core_front` and
 `chassis_core_rear` alongside the hip blocks: (1) coupled multi-material elastic-core
 3D Q6 FEA (`cad/build_hip.py:hip_block_elastic_core_fea_metrics`) brackets D50
-landing capstan gap loss between `0.706-0.721 mm` (fully bonded interface,
+landing capstan gap loss between `0.709-0.721 mm` (fully bonded interface,
 passes `<= 0.800 mm`) and `0.871-0.891 mm` (12x M4 DIN 125 washer pads only,
 zero face-contact credit, above `0.800 mm`); (2) unkeyed `4.5 mm` clearance-hole
 M4 hip-to-core shear reaches `363-387 N` rope-only (`mu_req = 0.60-0.64`) and
