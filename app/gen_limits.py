@@ -8,7 +8,10 @@ and the check keeps it in step with the CAD parameters.
 """
 
 import json
+import os
+import secrets
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,15 +52,33 @@ def render() -> str:
     return json.dumps(data(), indent=2) + "\n"
 
 
+def _write_text_atomic(out: Path, text: str) -> None:
+    """Write text to a unique sibling temp file and atomically replace out (NEON-R54-2)."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(
+        f".{out.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(6)}.tmp"
+    )
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def main(argv: list[str]) -> int:
     text = render()
     if "--check" in argv:
-        ok = OUT.exists() and OUT.read_text() == text
+        try:
+            ok = OUT.read_text(encoding="utf-8") == text
+        except FileNotFoundError:
+            ok = False
         print("app/src/limits.json is up to date" if ok else
               "app/src/limits.json is stale: run uv run python app/gen_limits.py")
         return 0 if ok else 1
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text)
+    _write_text_atomic(OUT, text)
     print(f"wrote {OUT.relative_to(ROOT)}")
     return 0
 

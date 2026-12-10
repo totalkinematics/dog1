@@ -11,7 +11,10 @@ The header is written only when its content changes, and it is not committed.
 """
 
 import math
+import os
+import secrets
 import sys
+import threading
 from pathlib import Path
 
 # ST UM2510 / Pololu VL53L1X hardware minimums: 20 ms in Short mode, 33 ms in Medium/Long mode,
@@ -166,6 +169,22 @@ def render(P) -> str:
     return "\n".join(lines)
 
 
+def _write_text_atomic(out: Path, text: str) -> None:
+    """Write text to a unique sibling temp file and atomically replace out (NEON-R54-2)."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(
+        f".{out.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(6)}.tmp"
+    )
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def generate(project_dir: Path) -> Path:
     project_dir = project_dir.resolve()
     root = project_dir.parent
@@ -175,9 +194,12 @@ def generate(project_dir: Path) -> Path:
 
     out = project_dir / "include" / "dog1_params.h"
     text = render(P)
-    if not out.exists() or out.read_text() != text:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text)
+    try:
+        existing = out.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        existing = None
+    if existing != text:
+        _write_text_atomic(out, text)
     return out
 
 
@@ -190,7 +212,10 @@ def check(project_dir: Path) -> bool:
 
     out = project_dir / "include" / "dog1_params.h"
     text = render(P)
-    return out.exists() and out.read_text() == text
+    try:
+        return out.read_text(encoding="utf-8") == text
+    except FileNotFoundError:
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:
