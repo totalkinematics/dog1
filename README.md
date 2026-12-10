@@ -141,11 +141,11 @@ uv run python -m sim.model --check         # model vs firmware kinematics, stand
   down by the coupled 5-bar limits (D12) and the toward-centre limit (D19),
   clearing the torso, battery cradle, and same-side front/rear (`FL`/`BL`)
   legs across every allowed pose, and clearing contralateral left/right
-  (`FL`/`FR`, `BL`/`BR`) legs by >= 68 mm across the full **Stand**/**Trot**
-  gait + CoM-shift workspace (`cad/build_battery.py`). Simultaneous inward
-  adduction of both left and right legs past ~-23 deg ab/ad (-28.9 deg at zero
-  pitch) in **Joint** slider mode is not blocked by `jointPoseAllowed` and can
-  collide across the sagittal midline (`docs/safety.md` section 3). The full
+  (`FL`/`FR`, `BL`/`BR`) legs by 64.66 mm (including the 4.5 mm proud 6 x 30 mm
+  knee dowel pins) across the full **Stand**/**Trot** gait + CoM-shift
+  workspace (`cad/build_battery.py`). Simultaneous inward adduction of both
+  left and right legs past -23.58 deg ab/ad (-28.56 deg at zero pitch) in
+  **Joint** slider mode is not blocked by `jointPoseAllowed` and can collide across the sagittal midline (`docs/safety.md` section 3). The full
   independent +/-60 deg square contains crossed and inverted leg poses that no
   build could clear.
 - **Check 5/8 video.** JPEG frames over WebSocket, not H.264 over WebRTC (D25).

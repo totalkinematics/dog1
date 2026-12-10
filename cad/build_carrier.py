@@ -1309,24 +1309,27 @@ def _centroid_matched_weights(coord: np.ndarray, target: float | np.ndarray | tu
     c_mean = c_2d.mean(axis=0)
     c_cen = c_2d - c_mean[None, :]
     t_cen = t_1d - c_mean
+    mean_norm = float(np.linalg.norm(c_mean))
     _u_svd, s_vals, vt = np.linalg.svd(c_cen, full_matrices=False)
     s_max = float(s_vals[0]) if len(s_vals) > 0 else 0.0
-    if s_max <= 1e-12:
-        if float(np.linalg.norm(t_cen)) > 1e-10:
+    if s_max <= max(1e-30, 1e-14 * mean_norm):
+        tol_deg = max(1e-12, 1e-12 * mean_norm)
+        if float(np.linalg.norm(t_cen)) > tol_deg:
             raise ValueError(
                 f"target {t_1d.tolist()} outside degenerate point centroid {c_mean.tolist()}"
             )
         return np.full(n, 1.0 / n, dtype=float)
     rank = int(np.sum(s_vals > 1e-12 * s_max))
     v_act = vt[:rank, :]
+    tol_aff = 1e-10 * s_max + 1e-13 * mean_norm
     orth_res = float(np.linalg.norm(t_cen - v_act.T @ (v_act @ t_cen)))
-    if orth_res > 1e-10:
+    if orth_res > tol_aff:
         raise ValueError(
             f"target {t_1d.tolist()} outside affine hull of coordinates (orth_res={orth_res:.3e})"
         )
     r_full = c_2d - t_1d[None, :]
     r_act = r_full @ v_act.T
-    scales = np.maximum(np.max(np.abs(r_act), axis=0), 1.0)
+    scales = np.maximum(np.max(np.abs(r_act), axis=0), 1e-15 * s_max)
     r_s = r_act / scales[None, :]
     theta = np.zeros(rank, dtype=float)
 
@@ -1340,7 +1343,7 @@ def _centroid_matched_weights(coord: np.ndarray, target: float | np.ndarray | tu
 
     phi0, w, g = _eval_obj(theta)
     for _ in range(40):
-        if float(np.linalg.norm(g * scales)) <= 1e-13:
+        if float(np.linalg.norm(g)) <= 1e-13:
             break
         rg = r_s - g[None, :]
         hess = (rg.T * w) @ rg
@@ -1364,7 +1367,7 @@ def _centroid_matched_weights(coord: np.ndarray, target: float | np.ndarray | tu
         if not accepted:
             break
     err = float(np.linalg.norm(w @ r_full))
-    if (not np.isfinite(w).all()) or float(w.min()) <= 0.0 or err > 1e-10:
+    if (not np.isfinite(w).all()) or float(w.min()) <= 0.0 or err > tol_aff:
         raise ValueError(
             f"centroid weight matching failed (err={err:.3e}, min_w={float(w.min()):.3e}) targeting {t_1d.tolist()}"
         )
@@ -1559,18 +1562,57 @@ def _beam_rigid_modes(bm: dict, i_d: list[int]) -> tuple[np.ndarray, np.ndarray,
     return u1, u2, span
 
 
-def _solve_beam_kii(mat: np.ndarray, rhs: np.ndarray) -> np.ndarray:
-    """Diagonally equilibrated LU solve with 2 iterative-refinement steps for stiff 1D beam systems
-    so k_bi @ u_i0 matches the exact Betti reciprocal reaction k_inv.T @ f_i to < 1e-8 N."""
-    from scipy.linalg import lu_factor, lu_solve
+def _factor_beam_kii(mat: np.ndarray, prefer_cholesky: bool = False):
+    """Pre-factor a diagonally equilibrated 1D beam internal stiffness or saddle matrix for reuse."""
+    from scipy.linalg import cho_factor, lu_factor
 
     diag = np.abs(np.diag(mat))
     d = np.where(diag > 1e-30, 1.0 / np.sqrt(np.maximum(diag, 1e-30)), 1.0)
-    lu_piv = lu_factor((mat * d[:, None]) * d[None, :])
-    x = lu_solve(lu_piv, rhs * d) * d
+    ms = (mat * d[:, None]) * d[None, :]
+    if prefer_cholesky:
+        try:
+            return ("cho", cho_factor(0.5 * (ms + ms.T)), d, mat)
+        except np.linalg.LinAlgError:
+            pass
+    return ("lu", lu_factor(ms), d, mat)
+
+
+def _apply_beam_kii_factor(fac, rhs: np.ndarray) -> np.ndarray:
+    """Solve with a pre-factored beam operator (exact symmetric Cholesky without unscaled noise, or refined LU)."""
+    from scipy.linalg import cho_solve, lu_solve
+
+    kind, piv, d, mat = fac
+    if kind == "cho":
+        return cho_solve(piv, rhs * d) * d
+    x = lu_solve(piv, rhs * d) * d
     for _ in range(2):
-        x = x + lu_solve(lu_piv, (rhs - mat @ x) * d) * d
+        x = x + lu_solve(piv, (rhs - mat @ x) * d) * d
     return x
+
+
+def _solve_beam_kii(mat: np.ndarray, rhs: np.ndarray) -> np.ndarray:
+    """Diagonally equilibrated LU solve with 2 iterative-refinement steps for stiff 1D beam systems
+    so k_bi @ u_i0 matches the exact Betti reciprocal reaction k_inv.T @ f_i to < 1e-8 N."""
+    return _apply_beam_kii_factor(_factor_beam_kii(mat, prefer_cholesky=False), rhs)
+
+
+def _solve_uncontacted_ktheta_beam(
+    s_fac,
+    phi: np.ndarray,
+    th_idx: int,
+    k_theta_motor: float,
+    f_i: np.ndarray,
+) -> np.ndarray:
+    """Exact rank-1 decoupled scissor solve of (k_ii_0 + k_theta * e_th e_th^T) u = f_i for an uncontacted
+    2-body beam with finite k_theta_motor > 0. Eliminates O(1e11) scissor-mode ill-conditioning so the
+    condensed contact compliance matrix G = C K^{-1} C^T stays symmetric and accurate to ~1e-15 (OPUS-R15-5)."""
+    phi_th = float(phi[th_idx])
+    p_dot_f = float(np.dot(phi, f_i))
+    f_rhs = f_i.copy()
+    f_rhs[th_idx] -= p_dot_f / phi_th
+    u_perp = _apply_beam_kii_factor(s_fac, np.append(f_rhs, 0.0))[:len(f_i)]
+    u_th = p_dot_f / (k_theta_motor * phi_th)
+    return u_perp + ((u_th - float(u_perp[th_idx])) / phi_th) * phi
 
 
 def _condense_pinned_saddle(bm: dict):
@@ -1688,7 +1730,8 @@ def _free_alpha_bounds(
     g_lo: float,
     g_hi: float,
 ) -> tuple[float, int, int, float, int, int]:
-    """Exact feasible rigid-scissor interval [a_lo, a_hi] for free pinned beam p_idx given gap vector d_eff."""
+    """Exact feasible rigid-scissor interval [a_lo_max, a_hi_min] and max-leverage pivot indices
+    (j_lo, s_lo, j_hi, s_hi) for free pinned beam p_idx given gap vector d_eff (CARBON-R15-3 / OPUS-R15-4)."""
     hi_c: list[tuple[float, int, int]] = []
     lo_c: list[tuple[float, int, int]] = []
     for jj in b_idx_d[p_idx]:
@@ -1701,17 +1744,52 @@ def _free_alpha_bounds(
         else:
             hi_c.append(((g_lo - d_eff[jj]) / bp, jj, -1))
             lo_c.append(((g_hi - d_eff[jj]) / bp, jj, +1))
+    if not hi_c or not lo_c:
+        return 0.0, -1, 0, 0.0, -1, 0
     a_hi_min = min(t[0] for t in hi_c)
     a_lo_max = max(t[0] for t in lo_c)
-    a_hi, j_hi, s_hi = max(
+    _a_hi_sel, j_hi, s_hi = max(
         (t for t in hi_c if t[0] <= a_hi_min + 1e-12 * max(1.0, abs(a_hi_min))),
         key=lambda t: abs(b_mat_d[t[1], p_idx]),
     )
-    a_lo, j_lo, s_lo = max(
+    _a_lo_sel, j_lo, s_lo = max(
         (t for t in lo_c if t[0] >= a_lo_max - 1e-12 * max(1.0, abs(a_lo_max))),
         key=lambda t: abs(b_mat_d[t[1], p_idx]),
     )
-    return a_lo, j_lo, s_lo, a_hi, j_hi, s_hi
+    return a_lo_max, j_lo, s_lo, a_hi_min, j_hi, s_hi
+
+
+def _align_primal_pinned_alphas(
+    alpha_d: np.ndarray,
+    w_sign: np.ndarray,
+    lam_d: np.ndarray,
+    b_idx_d: list[list[int]],
+    b_mat_d: np.ndarray,
+    dw_base_d: np.ndarray,
+    dw_pre: np.ndarray,
+    g_lo: float,
+    g_hi: float,
+    k_cont: float,
+) -> np.ndarray:
+    """Align primal rigid-scissor multipliers alpha_d[p] against primal gap vector dw_pre on active
+    nonzero-leverage contacts, and center free/zero-leverage-only pinned beams strictly at the midpoint
+    of their exact feasible primal interval [a_lo_p, a_hi_p] (NEON-R13-1 / CARBON-R15-5)."""
+    out = alpha_d.copy()
+    for p in range(len(out)):
+        act_p = [jj for jj in b_idx_d[p] if w_sign[jj] != 0 and abs(b_mat_d[jj, p]) > 1e-12]
+        if act_p:
+            g_p = np.where(w_sign[act_p] > 0, g_hi, g_lo)
+            dw_tgt = g_p + lam_d[act_p] / k_cont
+            b_p = b_mat_d[act_p, p]
+            bb = float(np.dot(b_p, b_p))
+            if bb > 1e-24:
+                out[p] += float(np.dot(b_p, dw_tgt - dw_pre[act_p])) / bb
+        else:
+            a_lo_p, _j_lo, _s_lo, a_hi_p, _j_hi, _s_hi = _free_alpha_bounds(
+                p, dw_base_d, b_idx_d, b_mat_d, g_lo, g_hi
+            )
+            out[p] = 0.5 * (a_lo_p + a_hi_p)
+    return out
 
 
 def _solve_dual_active_set_qp(
@@ -1722,7 +1800,6 @@ def _solve_dual_active_set_qp(
     fn_vec_d: np.ndarray,
     b_idx_d: list[list[int]],
     pairs: list[tuple[int, int, int]],
-    f_null_by_beam: list[float],
     pin_beams: list[int],
     g_lo: float,
     g_hi: float,
@@ -1730,8 +1807,8 @@ def _solve_dual_active_set_qp(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool, float]:
     """Finitely-terminating strictly-convex Dual Active-Set QP completion (Nocedal & Wright Algorithm 16.3)
     on compliance matrix A_c with exact B^T lam = f_null equality constraints, unified 1e-12 free-pin
-    contract, opposite-pair two-wall pinch seeding/addition, zero-leverage singular-row guards, centered
-    free_pins, and cycle detection restoring best_dual cleanly (NEON-R13-1/2 / NEON-R14-1 / CARBON-R14-1)."""
+    contract, force-supporting contact invariant, unified two-wall zero-load pinch addition/release,
+    zero-leverage guards, centered free_pins, and clean best_dual restoration (NEON-R15-1 / CARBON-R15-1/3)."""
     m_c = len(d0)
     n_pin_d = len(pin_beams)
     fn_eff = np.where(np.abs(fn_vec_d) <= 1e-12, 0.0, fn_vec_d)
@@ -1740,19 +1817,30 @@ def _solve_dual_active_set_qp(
     lam_d = np.zeros(m_c, dtype=float)
     for p_idx in range(n_pin_d):
         fn_p = float(fn_eff[p_idx])
-        a_lo, j_lo, s_lo, a_hi, j_hi, s_hi = _free_alpha_bounds(p_idx, d0, b_idx_d, b_mat_d, g_lo, g_hi)
+        _a_lo, j_lo, s_lo, _a_hi, j_hi, s_hi = _free_alpha_bounds(p_idx, d0, b_idx_d, b_mat_d, g_lo, g_hi)
+        if s_hi == 0 or s_lo == 0:
+            if abs(fn_p) > 1e-12:
+                wv_inf = float(np.max(np.maximum(0.0, np.maximum(d0 - g_hi, g_lo - d0)))) if m_c else 0.0
+                return lam_d, np.zeros(n_pin_d, dtype=float), w_sign, False, wv_inf
+            continue
         if fn_p > 1e-12:
             w_sign[j_hi] = s_hi
             lam_d[j_hi] = fn_p / b_mat_d[j_hi, p_idx]
         elif fn_p < -1e-12:
             w_sign[j_lo] = s_lo
             lam_d[j_lo] = fn_p / b_mat_d[j_lo, p_idx]
-        elif a_lo > a_hi:
-            # NEON-R14-1 / CARBON-R14-1: Seed both opposing pinch contacts on a zero-load pinned beam
-            # so the KKT system enters a self-equilibrated 2-contact state instead of cycling on 1 contact.
-            w_sign[j_hi] = s_hi
-            if j_lo != j_hi:
-                w_sign[j_lo] = s_lo
+
+    def _loaded_pins_supported(ws: np.ndarray) -> bool:
+        return all(
+            any(
+                ws[jj] != 0
+                and abs(b_mat_d[jj, p]) > 1e-12
+                and ws[jj] * b_mat_d[jj, p] * float(fn_eff[p]) > 0.0
+                for jj in b_idx_d[p]
+            )
+            for p in range(n_pin_d)
+            if abs(float(fn_eff[p])) > 1e-12
+        )
 
     alpha_d = np.zeros(n_pin_d, dtype=float)
     dual_conv = False
@@ -1796,15 +1884,21 @@ def _solve_dual_active_set_qp(
                 except np.linalg.LinAlgError:
                     lam_star[act_idx], *_ = np.linalg.lstsq(a_aa, d0[act_idx] - g_a, rcond=None)
 
-        # Guard sole active nonzero-leverage contact on any force-loaded pinned beam (|fn| > 1e-12) and
-        # suppress O(1e-14 * lam_glob) KKT linear-solve roundoff without masking multiscale light-beam drops:
+        # NEON-R15-1 / CARBON-R15-1: Guard the sole active force-supporting contact (w*b*fn > 0) on any
+        # force-loaded pinned beam (|fn| > 1e-12) so Bland's 1e-15 tie-breaker never drops it before an
+        # opposing pinch contact and never orphans a loaded beam into free_pins.
         lam_glob = max(
             float(np.max(np.abs(lam_star))) if m_c else 0.0,
             float(np.max(np.abs(lam_d))) if m_c else 0.0,
             1.0,
         )
-        pin_counts_nz = {
-            p: sum(1 for jj in b_idx_d[p] if w_sign[jj] != 0 and abs(b_mat_d[jj, p]) > 1e-12)
+        pin_sup_counts = {
+            p: sum(
+                1 for jj in b_idx_d[p]
+                if w_sign[jj] != 0
+                and abs(b_mat_d[jj, p]) > 1e-12
+                and w_sign[jj] * b_mat_d[jj, p] * float(fn_eff[p]) > 0.0
+            )
             for p in range(n_pin_d)
         }
         bad_act: list[int] = []
@@ -1814,17 +1908,15 @@ def _solve_dual_active_set_qp(
             if (
                 p_jj is not None
                 and abs(b_mat_d[jj, p_jj]) > 1e-12
-                and pin_counts_nz[p_jj] <= 1
+                and pin_sup_counts[p_jj] <= 1
                 and fn_jj > 1e-12
                 and (w_sign[jj] * b_mat_d[jj, p_jj] * float(fn_eff[p_jj]) > 0.0)
             ):
                 continue
-            loc_sc = max(abs(lam_d[jj]), abs(lam_star[jj]), 1e-6)
+            loc_sc = max(abs(lam_star[jj]), 1e-6)
             if p_jj is not None and fn_jj > 1e-12:
                 glob_cap = min(1e-13 * lam_glob, 1e-3 * fn_jj / max(abs(b_mat_d[jj, p_jj]), 1.0))
                 drop_tol = max(1e-14 * loc_sc, glob_cap)
-            elif p_jj is not None and pin_counts_nz[p_jj] <= 1:
-                drop_tol = max(1e-14 * loc_sc, 1e-12 * lam_glob)
             else:
                 drop_tol = max(1e-14 * loc_sc, 1e-13 * lam_glob)
             if w_sign[jj] * lam_star[jj] < -drop_tol:
@@ -1877,30 +1969,30 @@ def _solve_dual_active_set_qp(
                 worst_v, add_j, add_s = v_hi, int(jj), +1
             if v_lo > worst_v:
                 worst_v, add_j, add_s = v_lo, int(jj), -1
-        if best_dual is None or worst_v < best_dual[0]:
+        sup_ok = _loaded_pins_supported(w_sign)
+        if sup_ok and (best_dual is None or worst_v < best_dual[0]):
             best_dual = (worst_v, lam_d.copy(), alpha_d.copy(), w_sign.copy())
         tol_dw = max(1e-14, 1e-12 * max(gap_mm, float(np.max(np.abs(dw_d))) if m_c else 1.0))
-        if worst_v <= tol_dw:
+        if worst_v <= tol_dw and sup_ok:
             dual_conv = True
             break
         w_next = w_sign.copy()
         w_next[add_j] = add_s
-        # NEON-R14-1 / CARBON-R14-1: When adding a nonzero-leverage contact on a zero-load free pin
-        # that became pinched (a_lo > a_hi) mid-solve, add its opposing pinch partner simultaneously
-        # so the beam enters a self-equilibrated 2-contact state instead of cycling on 1 contact.
+        # Unified zero-load two-wall pinch handler (NEON-R14-1 / CARBON-R14-1 / CARBON-R15-5):
+        # When adding a nonzero-leverage contact on a pinched zero-load free pin (initial or mid-solve),
+        # add its opposing pinch partner simultaneously so the beam enters a self-equilibrated 2-contact state.
         p_add = pin_beam_to_p.get(pairs[add_j][0])
         if p_add is not None and p_add in free_bounds and fn_eff[p_add] == 0.0 and abs(b_mat_d[add_j, p_add]) > 1e-12:
             _a_lo_p, j_lo_p, s_lo_p, _a_hi_p, j_hi_p, s_hi_p = free_bounds[p_add]
             if add_s * b_mat_d[add_j, p_add] > 0.0:
-                if j_lo_p != add_j and w_next[j_lo_p] == 0:
+                if j_lo_p >= 0 and j_lo_p != add_j and w_next[j_lo_p] == 0:
                     w_next[j_lo_p] = s_lo_p
             else:
-                if j_hi_p != add_j and w_next[j_hi_p] == 0:
+                if j_hi_p >= 0 and j_hi_p != add_j and w_next[j_hi_p] == 0:
                     w_next[j_hi_p] = s_hi_p
         w_key = tuple(int(x) for x in w_next.tolist())
         if w_key in seen_w:
             if best_dual is not None and best_dual[0] <= 1e-11:
-                worst_v, lam_d, alpha_d, w_sign = best_dual
                 dual_conv = True
             break
         seen_w.add(w_key)
@@ -2300,6 +2392,49 @@ def _solve_monolithic_4beam_unilateral(
                 out_dw[j] = float(uf[2 * bm["n1"] + 2 * i2] - uf[2 * i1])
             return out_dw
 
+        # Pre-factor base beam operators & symmetrized k_sys0 so G = C K^{-1} C^T is symmetric and accurate to ~1e-15
+        # across clamped (Cholesky), finite k_theta > 0 (decoupled scissor saddle solve), and pinned beams (OPUS-R15-5):
+        k_sys0_sym = 0.5 * (k_sys0 + k_sys0.T)
+        try:
+            from scipy.linalg import cho_factor as _cho_f, cho_solve as _cho_s
+            _k_sys0_cho = _cho_f(k_sys0_sym)
+        except np.linalg.LinAlgError:
+            _k_sys0_cho = None
+
+        def _solve_ksys0(rhs_v: np.ndarray) -> np.ndarray:
+            if _k_sys0_cho is not None:
+                return _cho_s(_k_sys0_cho, rhs_v)
+            return np.linalg.solve(k_sys0_sym, rhs_v)
+
+        beam_base_solvers: list[tuple | None] = []
+        for k in range(4):
+            if base_cond[k] is None:
+                beam_base_solvers.append(None)
+                continue
+            bm, _kc, mat_k, _kbi, _kinv, _bd, i_d, _rb, _ri, is_sd = base_cond[k]
+            if is_sd:
+                beam_base_solvers.append(("sd", _factor_beam_kii(mat_k, prefer_cholesky=False)))
+            elif k_theta_motor is not None and k_theta_motor > 0.0:
+                sd_k = _cond_saddle(bm)
+                beam_base_solvers.append((
+                    "kth",
+                    _factor_beam_kii(sd_k[1], prefer_cholesky=False),
+                    sd_k[6],
+                    i_d.index(bm["dof_th"]),
+                ))
+            else:
+                beam_base_solvers.append(("spd", _factor_beam_kii(mat_k, prefer_cholesky=True)))
+
+        def _solve_base_beam(k_idx: int, f_i_v: np.ndarray) -> np.ndarray:
+            bs = beam_base_solvers[k_idx]
+            assert bs is not None
+            if bs[0] == "sd":
+                return _apply_beam_kii_factor(bs[1], np.append(f_i_v, 0.0))[:len(f_i_v)]
+            if bs[0] == "kth":
+                assert k_theta_motor is not None
+                return _solve_uncontacted_ktheta_beam(bs[1], bs[2], bs[3], k_theta_motor, f_i_v)
+            return _apply_beam_kii_factor(bs[1], f_i_v)
+
         # Unconstrained (or nullspace-orthogonal for pinned) external displacement d0:
         rhs0 = rhs_ext.copy()
         ui0_ext: list[np.ndarray | None] = []
@@ -2307,17 +2442,14 @@ def _solve_monolithic_4beam_unilateral(
             if base_cond[k] is None:
                 ui0_ext.append(None)
                 continue
-            bm, _kc, mat_k, k_bi, k_inv, _bd, i_d, r_b, r_i, is_sd = base_cond[k]
+            bm, _kc, _mat_k, _kbi, k_inv, _bd, i_d, r_b, r_i, _is_sd = base_cond[k]
             f_i = r_i.copy()
             f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_neg"])] += loads_4[k][0]
             f_i[i_d.index(2 * bm["n1"] + 2 * bm["i_pos"])] += loads_4[k][1]
-            if is_sd:
-                ui0 = _solve_beam_kii(mat_k, np.append(f_i, 0.0))[:len(i_d)]
-            else:
-                ui0 = _solve_beam_kii(mat_k, f_i)
+            ui0 = _solve_base_beam(k, f_i)
             rhs0[3 * k:3 * k + 3] += r_b - k_inv.T @ f_i
             ui0_ext.append(ui0)
-        q0 = np.linalg.solve(k_sys0, rhs0)
+        q0 = _solve_ksys0(rhs0)
         d0 = _dw_from_state(q0, ui0_ext)
 
         # Condensed contact compliance matrix G = C K_free^{-1} C^T (or G_perp on phi^perp for pinned beams),
@@ -2335,7 +2467,7 @@ def _solve_monolithic_4beam_unilateral(
                 None if base_cond[k] is None else np.zeros(len(base_cond[k][6]))
                 for k in range(4)
             ]
-            bm, _kc, mat_k, k_bi, k_inv, b_d, i_d, _rb, _ri, is_sd = base_cond[kj]
+            bm, _kc, _mat_k, _kbi, k_inv, b_d, i_d, _rb, _ri, _is_sd = base_cond[kj]
             f_i = np.zeros(len(i_d))
             d1_dof, d2_dof = 2 * i1j, 2 * bm["n1"] + 2 * i2j
             if d1_dof in i_d:
@@ -2350,16 +2482,13 @@ def _solve_monolithic_4beam_unilateral(
                 idx_b2 = b_d.index(d2_dof)
                 rhs_u[3 * kj + idx_b2] -= 1.0
                 rb_u_all[3 * kj + idx_b2, j] -= 1.0
-            if is_sd:
-                ui0 = _solve_beam_kii(mat_k, np.append(f_i, 0.0))[:len(i_d)]
-            else:
-                ui0 = _solve_beam_kii(mat_k, f_i)
+            ui0 = _solve_base_beam(kj, f_i)
             ui0_u[kj] = ui0
             ui0_u_kj = ui0_u_all[kj]
             assert ui0_u_kj is not None
             ui0_u_kj[:, j] = ui0
             rhs_u[3 * kj:3 * kj + 3] -= k_inv.T @ f_i
-            q_u = np.linalg.solve(k_sys0, rhs_u)
+            q_u = _solve_ksys0(rhs_u)
             q_u_all[:, j] = q_u
             g_mat[:, j] = -_dw_from_state(q_u, ui0_u)
 
@@ -2428,19 +2557,22 @@ def _solve_monolithic_4beam_unilateral(
                     else:
                         hi_cand.append(((glo_s - d0_s[j]) / bs, j, g_lo))
                         lo_cand.append(((ghi_s - d0_s[j]) / bs, j, g_hi))
+                if not hi_cand or not lo_cand:
+                    alpha_s[p_idx] = 0.0
+                    continue
                 a_hi_min = min(t[0] for t in hi_cand)
                 a_lo_max = max(t[0] for t in lo_cand)
-                a_hi, j_hi, bnd_hi = max(
+                _a_hi_sel, j_hi, bnd_hi = max(
                     (t for t in hi_cand if t[0] <= a_hi_min + 1e-8 * max(1.0, abs(a_hi_min))),
                     key=lambda t: abs(b_s[t[1], p_idx]),
                 )
-                a_lo, j_lo, bnd_lo = max(
+                _a_lo_sel, j_lo, bnd_lo = max(
                     (t for t in lo_cand if t[0] >= a_lo_max - 1e-8 * max(1.0, abs(a_lo_max))),
                     key=lambda t: abs(b_s[t[1], p_idx]),
                 )
                 fn_p = f_null_vec[p_idx]
                 if fn_p > 1e-12:
-                    alpha_s[p_idx] = a_hi
+                    alpha_s[p_idx] = a_hi_min
                     seed_contact[pk] = (j_hi, bnd_hi)
                     lam_0 = fn_p / b_mat[j_hi, p_idx]
                     if lam_0 >= 0.0:
@@ -2448,7 +2580,7 @@ def _solve_monolithic_4beam_unilateral(
                     else:
                         z_cur[m_c + j_hi] = -lam_0
                 elif fn_p < -1e-12:
-                    alpha_s[p_idx] = a_lo
+                    alpha_s[p_idx] = a_lo_max
                     seed_contact[pk] = (j_lo, bnd_lo)
                     lam_0 = fn_p / b_mat[j_lo, p_idx]
                     if lam_0 >= 0.0:
@@ -2456,7 +2588,7 @@ def _solve_monolithic_4beam_unilateral(
                     else:
                         z_cur[m_c + j_lo] = -lam_0
                 else:
-                    alpha_s[p_idx] = 0.5 * (a_lo + a_hi)
+                    alpha_s[p_idx] = 0.5 * (a_lo_max + a_hi_min)
             lam_init = z_cur[:m_c] - z_cur[m_c:]
             al_init = a_s @ lam_init
             for p_idx, pk in enumerate(pin_beams):
@@ -2575,7 +2707,7 @@ def _solve_monolithic_4beam_unilateral(
                 b_idx_d = []
 
             lam_d, alpha_d, w_sign, dual_conv, _worst_v = _solve_dual_active_set_qp(
-                a_c, g_sym, d0, b_mat_d, fn_vec_d, b_idx_d, pairs, f_null_by_beam,
+                a_c, g_sym, d0, b_mat_d, fn_vec_d, b_idx_d, pairs,
                 pin_beams, g_lo, g_hi, gap_mm,
             )
             # Exact saddle-point primal reconstruction (q_d, c_data_d) directly from (lam_d, alpha_d),
@@ -2595,20 +2727,9 @@ def _solve_monolithic_4beam_unilateral(
                     for k in range(4)
                 ]
                 dw_pre = _dw_from_state(q_d, ui0_tmp)
-                for p in range(n_pin_d):
-                    act_p = [jj for jj in b_idx_d[p] if w_sign[jj] != 0 and abs(b_mat_d[jj, p]) > 1e-12]
-                    if act_p:
-                        g_p = np.where(w_sign[act_p] > 0, g_hi, g_lo)
-                        dw_tgt = g_p + lam_d[act_p] / k_cont
-                        b_p = b_mat_d[act_p, p]
-                        bb = float(np.dot(b_p, b_p))
-                        if bb > 1e-24:
-                            alpha_d[p] += float(np.dot(b_p, dw_tgt - dw_pre[act_p])) / bb
-                    else:
-                        a_lo_p, _j_lo, _s_lo, a_hi_p, _j_hi, _s_hi = _free_alpha_bounds(
-                            p, dw_base_d, b_idx_d, b_mat_d, g_lo, g_hi
-                        )
-                        alpha_d[p] = 0.5 * (a_lo_p + a_hi_p)
+                alpha_d = _align_primal_pinned_alphas(
+                    alpha_d, w_sign, lam_d, b_idx_d, b_mat_d, dw_base_d, dw_pre, g_lo, g_hi, k_cont,
+                )
             alpha_d_map = {pin_beams[p]: float(alpha_d[p]) for p in range(n_pin_d)}
             c_data_d: list[tuple] = []
             for k in range(4):
@@ -2637,12 +2758,26 @@ def _solve_monolithic_4beam_unilateral(
                     viol_d = max(viol_d, max(0.0, float(dw_primal[jj]) - g_lo))
                 else:
                     viol_d = max(viol_d, max(0.0, float(dw_primal[jj]) - g_hi, g_lo - float(dw_primal[jj])))
-            eq_d_ok = (n_pin_d == 0) or bool(
-                np.all(
-                    np.abs(b_mat_d.T @ lam_d - fn_vec_d)
-                    <= np.maximum(2e-12, 1e-6 * np.abs(fn_vec_d))
-                )
-            )
+            eq_d_ok = True
+            if n_pin_d > 0:
+                eq_res_d = np.abs(b_mat_d.T @ lam_d - fn_vec_d)
+                for p in range(n_pin_d):
+                    fn_abs = abs(float(fn_vec_d[p]))
+                    canc_sc = 1e-12 * float(np.sum(np.abs(b_mat_d[:, p] * lam_d)))
+                    if fn_abs > 1e-12:
+                        has_sup = any(
+                            w_sign[jj] != 0
+                            and abs(b_mat_d[jj, p]) > 1e-12
+                            and w_sign[jj] * b_mat_d[jj, p] * float(fn_vec_d[p]) > 0.0
+                            for jj in b_idx_d[p]
+                        )
+                        eq_tol_p = max(1e-6 * fn_abs, min(0.1 * fn_abs, 1e-13), canc_sc)
+                        if (not has_sup) or float(eq_res_d[p]) > eq_tol_p:
+                            eq_d_ok = False
+                            break
+                    elif float(eq_res_d[p]) > max(1e-12, canc_sc):
+                        eq_d_ok = False
+                        break
             if dual_conv and viol_d <= 1e-9 and eq_d_ok:
                 q, c_data, max_viol, converged = q_d, c_data_d, viol_d, True
             elif best_pol is not None and best_pol[0] < viol_d:
@@ -3187,14 +3322,12 @@ def joint_b_strut_metrics(
         mx_rp = float(np.sum((node_xyz[all_n, 1] - y_rp) * fz_a))
         mz_rp = float(np.sum(-(node_xyz[all_n, 1] - y_rp) * fx_a))
         m_eq_xz_res = max(m_eq_xz_res, abs(mx_rp), abs(mz_rp))
-        if is_v and include_stator_torque:
-            m_y_o = float(np.sum(
-                (node_xyz[all_n, 2] - ZA) * fx_a
-                - (node_xyz[all_n, 0] - XH) * fz_a
-            ))
-            m_eq_res = max(m_eq_res, abs(m_y_o - (-r_large / c_th)), abs(mx_rp), abs(mz_rp))
-        else:
-            m_eq_res = max(m_eq_res, abs(mx_rp), abs(mz_rp))
+        m_y_o = float(np.sum(
+            (node_xyz[all_n, 2] - ZA) * fx_a
+            - (node_xyz[all_n, 0] - XH) * fz_a
+        ))
+        my_ex = 0.0 if not is_v else (-r_large / c_th if include_stator_torque else -P.CAPSTAN_CENTRE_DIST)
+        m_eq_res = max(m_eq_res, abs(m_y_o - my_ex), abs(mx_rp), abs(mz_rp))
     lu_boss = _SAPCGSolver(ctx["kmat_csr"], ctx["uniq_ijk"], node_xyz, fd_boss, fr_boss, agg=5, rtol=1e-9)
     u_boss = np.zeros((3 * nn, 4))
     u_boss[fr_boss] = lu_boss.solve(f_boss[fr_boss])
