@@ -5,7 +5,7 @@ import { request as httpRequest } from "node:http";
 
 import {
   ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, armPoseBand, buildCommand, buildSync, driveFromGamepad,
-  driveFromKeys, gamepadActive, jointPoseAllowed, mradPoseAllowedF32, parseMessage,
+  driveFromKeys, gamepadActive, jointPoseAllowed, mradPoseAllowedF32, parseMessage, quantizeAllowedLegPose,
 } from "../src/protocol.js";
 import { RobotLink } from "../src/robot.js";
 import { startServer } from "../serve.mjs";
@@ -806,4 +806,39 @@ test("R51 (OPUS-R50-1 / CARBON-R50-1): serve.mjs sends anti-framing headers and 
     server.closeAllConnections?.();
     await new Promise((ok) => server.close(ok));
   }
+});
+
+test("R52 (NEON-R51-1): mradPoseAllowedF32 enforces spread_max_deg and all 7 float32 facets, pulling inward on quantization", () => {
+  // Continuous pose q passes float64 jointPoseAllowed (spread 139.99945 deg <= 140.0 deg),
+  // but Pi D23 int16 mrad rounding (0, 448, -447) yields Teensy float32 spread 140.0407 deg > 140.0 deg.
+  const q = [0, 0.44751, -0.44677];
+  assert.equal(jointPoseAllowed(L, "front", q), true);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, 448, -447), false);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, 447, -447), true);
+  assert.deepEqual(quantizeAllowedLegPose(L, "front", q), [0, 0.447, -0.447]);
+
+  // Independently pin all 7 float32 facets of mradPoseAllowedF32 at 1-mrad boundary resolution:
+  // (1) abad_range_deg (30 deg)
+  assert.equal(mradPoseAllowedF32(L, "front", 524, 0, 0), false);
+  assert.equal(mradPoseAllowedF32(L, "front", 523, 0, 0), true);
+  // (2) joint_a_range_deg (60 deg; qb=436 keeps spread and direction strictly inside)
+  assert.equal(mradPoseAllowedF32(L, "front", 0, 1048, 436), false);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, 1047, 436), true);
+  // (3) joint_b_range_deg (60 deg; rear with qa=-436 keeps spread and direction strictly inside)
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, -436, -1048), false);
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, -436, -1047), true);
+  // (4) spread_min_deg (20 deg)
+  assert.equal(mradPoseAllowedF32(L, "front", 0, -600, 601), false);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, -600, 600), true);
+  // (5) spread_max_deg (140 deg)
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, 448, -447), false);
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, 447, -447), true);
+  // (6) direction_max_deg (45 deg, away from centre so toward_centre passes)
+  assert.equal(mradPoseAllowedF32(L, "front", 0, 786, 786), false);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, 785, 785), true);
+  // (7) toward_centre_max_deg (20 deg, front negative / rear positive)
+  assert.equal(mradPoseAllowedF32(L, "front", 0, -350, -350), false);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, -349, -349), true);
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, 350, 350), false);
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, 349, 349), true);
 });
