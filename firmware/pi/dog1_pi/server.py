@@ -75,6 +75,8 @@ def _is_loopback_origin(origin: str) -> bool:
         return False
     if parts.scheme not in ("http", "https") or host not in LOOPBACK_HOSTS:
         return False
+    if port is not None and port < 1:
+        return False
     host_netloc = f"[{host}]" if ":" in host else host
     port_part = f":{port}" if port is not None else ""
     return origin == f"{parts.scheme}://{host_netloc}{port_part}"

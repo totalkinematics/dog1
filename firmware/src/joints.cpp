@@ -144,6 +144,7 @@ float countedFollowError(float target_rad, float measured_rad, float rate_rad_s)
 }
 
 LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_rad) {
+  if (!(max_step_rad > 0.0f) || !(max_step_rad - max_step_rad == 0.0f)) return from;
   const float d0 = to.abad - from.abad;
   const float d1 = to.a - from.a;
   const float d2 = to.b - from.b;
@@ -161,7 +162,7 @@ bool armPoseAllowed(Leg leg, const LegJoints& q) {
 bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],
                  float dt_s, bool settling, uint32_t& rejected) {
   const float speed = settling ? param::ARM_SPEED_MAX_RAD_S : param::JOINT_SPEED_MAX_RAD_S;
-  const float max_step_rad = (dt_s > 0.0f && dt_s - dt_s == 0.0f) ? speed * dt_s : 0.0f;
+  const float max_step_rad = speed * dt_s;
   bool reached = true;
   for (uint8_t l = 0; l < kLegCount; ++l) {
     const LegJoints before = target[l];

@@ -3451,3 +3451,292 @@ def test_r52_exact_boundary_timing_predicates():
     assert dj_gap_lost.heartbeat(0, 0) and dj_gap_lost.reading(0.0, 0)
     assert dj_gap_lost.heartbeat(WATCHDOG_EXPIRED, restart_gap) is False
     assert dj_gap_lost.lost() is True, f"M-FW-6: DriverJoint did not lose turn at exact dt={restart_gap}"
+
+
+def test_r53_guard_target_step_toward_and_step_targets_sanitization():
+    """Council R53 (NEON-R52-1):
+    (1) guardTarget() and stepTargets() reject disallowed poses across every D12/D19 facet
+        and NaN inputs, holding the prior target and counting rejections (FW-JNT-9).
+    (2) stepToward() / guardTarget() / stepTargets() hold current unchanged for non-positive
+        or non-finite max_step_rad / dt_s (including NaN, 0, -0.05, +-inf, overflow 1e38)
+        without teleporting, stepping backwards, or producing NaN when current == requested
+        (FW-JNT-7 + stepToward sanitization)."""
+    # (1) Disallowed poses across all 7 facets + NaN rejected by guardTarget() (FW-JNT-9).
+    disallowed_cases = [
+        (0, np.radians([31.0, 0.0, 0.0]), "abad_range"),
+        (0, np.radians([0.0, 61.0, 25.0]), "joint_a_range"),
+        (2, np.radians([0.0, -25.0, -61.0]), "joint_b_range"),
+        (0, np.radians([0.0, -35.0, 35.0]), "spread_min"),
+        (0, np.radians([0.0, 26.0, -26.0]), "spread_max"),
+        (0, np.radians([0.0, 46.0, 46.0]), "direction_max"),
+        (0, np.radians([0.0, -21.0, -21.0]), "toward_centre_front"),
+        (2, np.radians([0.0, 21.0, 21.0]), "toward_centre_rear"),
+        (0, [float("nan"), 0.0, 0.0], "nan_abad"),
+        (1, [0.0, float("nan"), 0.0], "nan_a"),
+        (3, [0.0, 0.0, float("nan")], "nan_b"),
+    ]
+    cur = np.array([0.0, 0.0, 0.0])
+    for leg, bad_req, label in disallowed_cases:
+        assert fw.allowed(leg, bad_req) is False, f"{label} expected disallowed"
+        assert fw.guard(leg, cur, bad_req, 0.05) is None, f"FW-JNT-9: guardTarget accepted {label}"
+
+    # stepTargets() rejects disallowed poses per leg, holds that leg's target, advances valid legs.
+    valid_req = np.array([0.05, 0.05, 0.05])
+    for bad_leg, bad_pose in (
+        (0, np.radians([31.0, 0.0, 0.0])),
+        (1, np.radians([0.0, 26.0, -26.0])),
+        (2, np.radians([0.0, 21.0, 21.0])),
+        (3, [0.0, float("nan"), 0.0]),
+    ):
+        targets = np.zeros((4, 3))
+        requests = np.tile(valid_req, (4, 1))
+        requests[bad_leg] = bad_pose
+        nxt, reached, rej = fw.step_targets(targets, requests, [True] * 4, 0.001, settling=False)
+        assert rej == 1 and reached is False, (bad_leg, rej, reached)
+        assert np.all(np.isfinite(nxt))
+        assert np.array_equal(nxt[bad_leg], targets[bad_leg]), f"rejected leg {bad_leg} moved"
+        for ok_leg in range(4):
+            if ok_leg != bad_leg:
+                assert np.allclose(nxt[ok_leg], np.full(3, P.JOINT_SPEED_MAX_RAD_S * 0.001), atol=1e-6)
+
+    # (2) stepToward() / guardTarget() with non-positive / non-finite max_step_rad holds current
+    #     for both current != requested and current == requested.
+    req_ok = np.array([0.2, 0.2, 0.2])
+    assert fw.allowed(0, req_ok) is True
+    for bad_step in (-0.05, 0.0, -0.0, float("nan"), float("inf"), float("-inf")):
+        for base, dest in (
+            ([0.0, 0.0, 0.0], req_ok),
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+            ([0.1, -0.1, 0.1], [0.1, -0.1, 0.1]),
+        ):
+            base_f32 = np.asarray(base, dtype=np.float32).astype(float)
+            out = fw.guard(0, base, dest, bad_step)
+            assert out is not None, f"valid pose rejected for max_step={bad_step}"
+            assert np.all(np.isfinite(out)), f"non-finite output for max_step={bad_step}: {out}"
+            assert np.array_equal(out, base_f32), (
+                f"stepToward did not hold current for max_step={bad_step}, base={base}, dest={dest}: got {out}"
+            )
+
+    # Positive finite max_step still rate-limits proportionally and reaches within max_step.
+    stepped = fw.guard(0, [0.0, 0.0, 0.0], [0.2, 0.1, -0.1], 0.05)
+    assert stepped is not None and np.allclose(stepped, [0.05, 0.025, -0.025], atol=1e-6)
+    reached_pt = fw.guard(0, [0.0, 0.0, 0.0], [0.2, 0.1, -0.1], 0.25)
+    assert reached_pt is not None and np.allclose(reached_pt, [0.2, 0.1, -0.1], atol=1e-6)
+
+    # (3) stepTargets() with non-positive / non-finite / overflow dt_s holds every target (FW-JNT-7).
+    base_targets = np.array([[0.05, 0.0, 0.0]] * 4)
+    base_targets_f32 = base_targets.astype(np.float32).astype(float)
+    diff_requests = np.array([[0.2, 0.1, -0.1]] * 4)
+    for leg in range(4):
+        assert fw.allowed(leg, base_targets[leg]) and fw.allowed(leg, diff_requests[leg])
+    for settling in (False, True):
+        bad_dts = [-1.0, 0.0, -0.0, float("nan"), float("inf"), float("-inf")]
+        if not settling:
+            bad_dts.append(1e38)  # JOINT_SPEED_MAX_RAD_S (15) * 1e38f overflows to +inf
+        for bad_dt in bad_dts:
+            nxt, reached, rej = fw.step_targets(base_targets, diff_requests, [True] * 4, bad_dt, settling=settling)
+            assert rej == 0 and reached is False, (settling, bad_dt, rej, reached)
+            assert np.all(np.isfinite(nxt))
+            assert np.array_equal(nxt, base_targets_f32), (
+                f"FW-JNT-7: stepTargets moved for dt={bad_dt}, settling={settling}: {nxt}"
+            )
+            same_nxt, same_reached, same_rej = fw.step_targets(
+                base_targets, base_targets, [True] * 4, bad_dt, settling=settling
+            )
+            assert same_rej == 0 and same_reached is True
+            assert np.all(np.isfinite(same_nxt)) and np.array_equal(same_nxt, base_targets_f32)
+
+
+def test_r53_firmware_safety_joint_gait_and_rollover_guards():
+    """Council R53 (NEON-R52-2 & NEON-R52-I1): pin all 5 unpinned firmware guards plus
+    the 2 49.7-day uint32 rollover guards:
+      (1) safety.cpp:259 & 290 (FW-SAF-9a/9b): tipped_ vs tilted_ on NaN fault tick in Active & Holding
+      (2) safety.cpp:119 (FW-SAF-17): !encoder_seen_[i] & !heartbeat_seen_[i] during boot window (< 200 ms)
+      (3) safety.cpp:246 (FW-SAF-20): follow_over_ms_ zeroed on Idle -> Active re-arm within 1 s window
+      (4) joints.cpp:76 (FW-JNT-10): DriverJoint::onReading rejects non-finite driver_turns_s
+      (5) gait.cpp:42 (FW-GAI-3): Gait::step clamps dt_s > GAIT_PERIOD_S (3e38f overflow & 1.5*period)
+      (6) safety.cpp:317 (FW-SAF-21): Mode::Fault !fresh reset across 49.7-day uint32 rollover
+      (7) joints.cpp:129 (FW-JNT-6): DriverJoint::fresh() !doubt_ guard across 49.7-day uint32 rollover"""
+    import math
+
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+    tilt_rad = math.radians(P.TILT_FAULT_DEG)
+    tilt_ms = int(P.TILT_FAULT_MS)
+    follow_rad = P.FOLLOW_ERROR_MAX_RAD
+    follow_ms = int(P.FOLLOW_ERROR_MS)
+    follow_win = int(P.FOLLOW_ERROR_WINDOW_MS)
+
+    def healthy_all(s, t, state=fw.AXIS_CLOSED_LOOP):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0, state)
+            s.encoder(n, t)
+
+    def boot_active():
+        s = fw.Supervisor(timeout, feedback)
+        s.limits(tilt_rad, tilt_ms, follow_rad, follow_ms, follow_win)
+        for t, en in ((0, False), (10, True), (20, True)):
+            healthy_all(s, t, fw.AXIS_CLOSED_LOOP)
+            s.command(t, en)
+            s.motion(t, 0.0, 0.0, 0)
+            assert s.update(t) == (0 if not en else 1)
+        return s, 20
+
+    def boot_holding():
+        s, t = boot_active()
+        for step in range(1, timeout + 2):
+            t += 1
+            if step % 10 == 0:
+                healthy_all(s, t, fw.AXIS_CLOSED_LOOP)
+            s.motion(t, 0.0, 0.0, 0)
+            mode = s.update(t)
+        assert mode == 2
+        return s, t
+
+    # (1) safety.cpp:259 & 290 (FW-SAF-9a / FW-SAF-9b): tipped_ vs tilted_ in Active & Holding.
+    #     When a tilt stretch includes a tipped reading but ends on a NaN (IMU-stale) tick at
+    #     dt == tilt_ms, tilted_ is False while tipped_ is True -> must fault Tilt (4), not ImuStale (8).
+    tipped = tilt_rad + 0.15
+    for mode_name, expected_mode, boot_fn, send_cmd in (
+        ("Active", 1, boot_active, True),
+        ("Holding", 2, boot_holding, False),
+    ):
+        for tipped_tick in (0, tilt_ms // 2):
+            sup, t0 = boot_fn()
+            t_start = t0 + 1
+            for dt in range(tilt_ms + 1):
+                t = t_start + dt
+                if dt % 10 == 0:
+                    healthy_all(sup, t, fw.AXIS_CLOSED_LOOP)
+                    if send_cmd:
+                        sup.command(t, True)
+                tilt_val = tipped if dt == tipped_tick else float("nan")
+                sup.motion(t, tilt_val, 0.0, 0)
+                m = sup.update(t)
+                if dt < tilt_ms:
+                    assert m == expected_mode, f"{mode_name} faulted early at dt={dt}"
+                else:
+                    assert m == 3 and sup.fault() == 4, (
+                        f"FW-SAF-9 ({mode_name}, tipped_tick={tipped_tick}): expected FaultCode::Tilt (4) "
+                        f"on NaN final tick, got mode={m}, fault={sup.fault()}"
+                    )
+
+    # (2) safety.cpp:119 (FW-SAF-17): boot window now_ms < feedback_timeout_ms with missing encoder or heartbeat.
+    t_boot = 50
+    assert t_boot < feedback
+    s_no_enc = fw.Supervisor(timeout, feedback)
+    for n in range(1, 13):
+        s_no_enc.heartbeat(n, t_boot, 0, fw.AXIS_IDLE)
+        if n != 7:
+            s_no_enc.encoder(n, t_boot)
+    s_no_enc.command(t_boot - 10, False)
+    assert s_no_enc.update(t_boot - 10) == 0
+    s_no_enc.command(t_boot, True)
+    assert s_no_enc.update(t_boot) == 3 and (s_no_enc.fault(), s_no_enc.fault_node()) == (1, 7), (
+        f"FW-SAF-17: armed without encoder reading on node 7 at t={t_boot}"
+    )
+
+    s_no_hb = fw.Supervisor(timeout, feedback)
+    for n in range(1, 13):
+        if n != 4:
+            s_no_hb.heartbeat(n, t_boot, 0, fw.AXIS_IDLE)
+        s_no_hb.encoder(n, t_boot)
+    s_no_hb.command(t_boot - 10, False)
+    assert s_no_hb.update(t_boot - 10) == 0
+    s_no_hb.command(t_boot, True)
+    assert s_no_hb.update(t_boot) == 3 and (s_no_hb.fault(), s_no_hb.fault_node()) == (1, 4)
+
+    # (3) safety.cpp:246 (FW-SAF-20): follow_over_ms_ zeroed on Idle -> Active re-arm within follow_window_ms.
+    s_rearm, t = boot_active()
+    for _ in range(follow_ms - 10):
+        t += 1
+        if t % 10 == 0:
+            healthy_all(s_rearm, t, fw.AXIS_CLOSED_LOOP)
+            s_rearm.command(t, True)
+        s_rearm.motion(t, 0.0, follow_rad + 0.1, 3)
+        assert s_rearm.update(t) == 1
+    # Disarm to Idle, then re-arm well inside the 1000 ms sliding window.
+    t += 10
+    healthy_all(s_rearm, t, fw.AXIS_CLOSED_LOOP)
+    s_rearm.command(t, False)
+    s_rearm.motion(t, 0.0, 0.0, 0)
+    assert s_rearm.update(t) == 0
+    t += 10
+    healthy_all(s_rearm, t, fw.AXIS_CLOSED_LOOP)
+    s_rearm.command(t, True)
+    s_rearm.motion(t, 0.0, 0.0, 0)
+    assert s_rearm.update(t) == 1
+    # Inject 20 ms of following error (< follow_ms): must NOT carry prior 90 ms budget and false-fault.
+    for k in range(1, follow_ms + 1):
+        t += 1
+        if k % 10 == 0:
+            healthy_all(s_rearm, t, fw.AXIS_CLOSED_LOOP)
+            s_rearm.command(t, True)
+        s_rearm.motion(t, 0.0, follow_rad + 0.1, 3)
+        m = s_rearm.update(t)
+        if k < follow_ms:
+            assert m == 1, f"FW-SAF-20: prior following-error budget leaked across re-arm at k={k}"
+        else:
+            assert m == 3 and (s_rearm.fault(), s_rearm.fault_node()) == (5, 3)
+
+    # (4) joints.cpp:76 (FW-JNT-10): DriverJoint::onReading rejects non-finite driver_turns_s.
+    dj = fw.DriverJoint(0.0, 1.0)
+    assert dj.reading(0.1, 10, 0.25) is True and dj.kept() is True
+    rate0 = dj.rate()
+    joint0 = dj.joint()
+    assert math.isfinite(rate0) and rate0 != 0.0
+    for idx, bad_vel in enumerate((float("nan"), float("inf"), float("-inf")), start=1):
+        t_bad = 10 + 10 * idx
+        assert dj.reading(0.2, t_bad, bad_vel) is True
+        assert dj.kept() is False, f"FW-JNT-10: kept reading with driver_turns_s={bad_vel}"
+        assert dj.rate() == rate0 and dj.joint() == joint0
+        assert math.isfinite(fw.follow_error(0.0, dj.joint(), dj.rate()))
+    # Bad-velocity readings must not refresh heard_ms_ / reading_ms_.
+    assert dj.reading(0.2, 10 + feedback - 10, float("nan")) is True and dj.kept() is False
+    assert dj.fresh(10 + feedback) is False
+
+    # (5) gait.cpp:42 (FW-GAI-3): Gait::step clamps dt_s > GAIT_PERIOD_S (float32 phase overflow & cap).
+    g_huge = fw.Gait()
+    feet_huge = g_huge.step(3e38, 300.0, 0.0, 0.0, True)
+    assert np.all(np.isfinite(feet_huge)) and math.isfinite(g_huge.phase), (
+        f"FW-GAI-3: 3e38 dt_s overflowed gait phase to {g_huge.phase}"
+    )
+    feet_next = g_huge.step(0.001, 300.0, 0.0, 0.0, True)
+    assert np.all(np.isfinite(feet_next)) and math.isfinite(g_huge.phase)
+
+    g_cap = fw.Gait()
+    g_cap.step(1.5 * P.GAIT_PERIOD_S, 300.0, 0.0, 0.0, True)
+    assert abs(g_cap.phase) < 1e-6, f"FW-GAI-3: dt_s > GAIT_PERIOD_S not clamped (phase={g_cap.phase})"
+
+    # (6) safety.cpp:317 (FW-SAF-21): Mode::Fault !fresh reset survives a 49.7-day uint32 wraparound.
+    s_wrap = fw.Supervisor(timeout, feedback)
+    healthy_all(s_wrap, 1000, fw.AXIS_IDLE)
+    s_wrap.heartbeat(1, 1000, 0x10, fw.AXIS_IDLE)
+    s_wrap.command(1000, False)
+    assert s_wrap.update(1000) == 0
+    s_wrap.command(1010, True)
+    assert s_wrap.update(1010) == 3 and s_wrap.fault() == 2  # DriverError -> Mode::Fault
+    # Record enable_ = False at t = 1020 while Fault, then let commands go stale at t = 1500.
+    s_wrap.command(1020, False)
+    assert s_wrap.update(1020) == 3
+    assert s_wrap.update(1020 + timeout + 200) == 3  # !fresh in Mode::Fault resets enable_ = True
+    # Wrap now_ms by 2^32 ms back into [1020, 1020 + timeout) so commandsFresh() aliases to True.
+    t_clear = (1020 + (1 << 32) + 40) & 0xFFFFFFFF
+    healthy_all(s_wrap, t_clear, fw.AXIS_IDLE)
+    s_wrap.clear_fault(t_clear)
+    assert s_wrap.update(t_clear) == 0  # Fault -> Idle
+    t_arm = (t_clear + 20) & 0xFFFFFFFF  # >= kClearDrainMs (15) and still < 1020 + timeout
+    healthy_all(s_wrap, t_arm, fw.AXIS_IDLE)
+    s_wrap.command(t_arm, True)  # single enable=True with no fresh enable=False edge must NOT arm
+    assert s_wrap.update(t_arm) == 0, "FW-SAF-21: stale Fault enable_=False survived 49.7-day rollover and armed"
+
+    # (7) joints.cpp:129 (FW-JNT-6): DriverJoint::fresh() !doubt_ guard across 49.7-day uint32 rollover.
+    dj_wrap = fw.DriverJoint(0.0, 1.0)
+    assert dj_wrap.heartbeat(0, 1000) is True
+    assert dj_wrap.reading(0.0, 1000) is True and dj_wrap.kept() is True
+    assert dj_wrap.fresh(1000) is True
+    # Silence >= feedback sets doubt_=True without advancing reading_ms_ (stays 1000).
+    assert dj_wrap.reading(0.1, 1000 + feedback) is True and dj_wrap.kept() is False
+    # 49.7 days later, (now_ms - reading_ms_) wraps back to 50 < feedback, yet doubt_ is still True.
+    t_alias = (1000 + (1 << 32) + 50) & 0xFFFFFFFF
+    assert dj_wrap.fresh(t_alias) is False, "FW-JNT-6: DriverJoint::fresh() returned True while doubt_ across wrap"

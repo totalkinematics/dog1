@@ -4106,3 +4106,169 @@ def test_r52_origin_strict_rfc6454_slip_dangling_esc_and_single_chunk_pause_writ
         assert events == ["write:11", "pause_reading", "abort"], events
 
     asyncio.run(check_single_chunk_pause())
+
+
+def test_r53_origin_port_zero_command_gait_bounds_and_video_backpressure():
+    """Council R53 (NEON-R52-3, NEON-R52-4, NEON-R52-I1):
+    (1) _is_loopback_origin() / Bridge.check_token() rejects port 0 (valid ports 1..65535).
+    (2) Command.decode() returns None (never ValueError) on valid-CRC packets with out-of-range
+        gait bytes (3, 4, 255) while decoding valid gait modes 0..2 (PI-LNK-3).
+    (3) Bridge._video() drops frames while transport.get_write_buffer_size() > 0 without tripping
+        pause_writing(), resumes once drained (PI-SRV-10), and dynamically raises the write-buffer
+        high-water mark to len(frame) + VIDEO_WRITE_HEADROOM for JPEGs > 192 KiB / > 256 KiB
+        (PI-SRV-21)."""
+    from http import HTTPStatus
+    import struct
+    import types
+    from websockets.datastructures import Headers
+    from websockets.exceptions import ConnectionClosedOK
+    from websockets.protocol import State
+    from websockets.server import ServerProtocol
+
+    from dog1_pi.link import TYPE_COMMAND, crc16
+    from dog1_pi.server import (
+        VIDEO_WRITE_BUFFER_MIN,
+        VIDEO_WRITE_HEADROOM,
+        _NonBlockingServerConnection,
+    )
+
+    # --- (1) Loopback Origin port bounds: reject port 0, accept 1..65535 ---
+    bridge = Bridge(None, None, {})
+    conn = types.SimpleNamespace(respond=lambda status, body: (status, body))
+    for origin, allowed in (
+        ("http://127.0.0.1:0", False),
+        ("https://127.0.0.1:0", False),
+        ("http://[::1]:0", False),
+        ("https://[::1]:0", False),
+        ("http://localhost:0", False),
+        ("http://127.0.0.1:65536", False),
+        ("http://127.0.0.1:1", True),
+        ("http://[::1]:1", True),
+        ("http://127.0.0.1:65535", True),
+        ("http://[::1]:65535", True),
+    ):
+        req = types.SimpleNamespace(headers=Headers([("Origin", origin)]), path="/control")
+        resp = bridge.check_token(conn, req)
+        if allowed:
+            assert resp is None, f"valid loopback port rejected: {origin!r} -> {resp}"
+        else:
+            assert resp is not None and resp[0] == HTTPStatus.FORBIDDEN, (
+                f"invalid port origin allowed: {origin!r} -> {resp}"
+            )
+
+    # --- (2) Command.decode() gait bounds with valid CRC (PI-LNK-3) ---
+    for valid_gait in (GaitMode.STAND, GaitMode.TROT, GaitMode.JOINT):
+        raw = struct.pack("<4B3h12h", TYPE_COMMAND, 1, 0, int(valid_gait), 0, 0, 0, *([0] * 12))
+        pkt = raw + struct.pack("<H", crc16(raw))
+        decoded = Command.decode(pkt)
+        assert decoded is not None and decoded.gait is valid_gait
+    for bad_gait in (3, 4, 255):
+        raw = struct.pack("<4B3h12h", TYPE_COMMAND, 1, 0, bad_gait, 0, 0, 0, *([0] * 12))
+        pkt = raw + struct.pack("<H", crc16(raw))
+        assert Command.decode(pkt) is None, f"PI-LNK-3: invalid gait {bad_gait} was not rejected as None"
+
+    # --- (3) /video backpressure single-frame drop (PI-SRV-10) & large-JPEG headroom (PI-SRV-21) ---
+    async def check_video_backpressure():
+        loop = asyncio.get_running_loop()
+        frames = LatestFrame(loop)
+        br = Bridge(frames, None, {"robot": "dog1"})
+        ws = _NonBlockingServerConnection(ServerProtocol(), types.SimpleNamespace())
+        ws.protocol.state = State.OPEN
+        recv_fut: asyncio.Future[bytes] = loop.create_future()
+        ws.recv = lambda: recv_fut  # type: ignore[method-assign]
+
+        class FakeVideoTransport:
+            def __init__(self) -> None:
+                self.low = 16 * 1024
+                self.high = 32 * 1024
+                self.buf = bytearray()
+                self.write_calls = 0
+                self.aborted = False
+
+            def is_closing(self) -> bool:
+                return self.aborted
+
+            def can_write_eof(self) -> bool:
+                return False
+
+            def get_write_buffer_size(self) -> int:
+                return len(self.buf)
+
+            def get_write_buffer_limits(self) -> tuple[int, int]:
+                return (self.low, self.high)
+
+            def set_write_buffer_limits(self, high: int | None = None, low: int | None = None) -> None:
+                if high is not None:
+                    self.high = high
+                if low is not None:
+                    self.low = low
+
+            def write(self, data: bytes) -> None:
+                self.write_calls += 1
+                self.buf.extend(data)
+                if len(self.buf) > self.high:
+                    ws.pause_writing()
+
+            def pause_reading(self) -> None:
+                pass
+
+            def abort(self) -> None:
+                self.aborted = True
+
+        transport = FakeVideoTransport()
+        ws.transport = transport
+
+        async def pump() -> None:
+            for _ in range(8):
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(br._video(ws))
+        await pump()
+        assert transport.get_write_buffer_limits()[1] == VIDEO_WRITE_BUFFER_MIN
+
+        # (a) PI-SRV-10: drop intermediate frames while transport write buffer is non-empty,
+        #     then resume cleanly once drained.
+        frame_40k = b"\xff\xd8" + b"\x11" * (40 * 1024 - 4) + b"\xff\xd9"
+        frames.publish(frame_40k)
+        await pump()
+        assert transport.write_calls == 1
+        buf_after_first = transport.get_write_buffer_size()
+        assert buf_after_first >= len(frame_40k)
+        assert ws.paused is False and transport.aborted is False and not task.done()
+
+        for i in range(5):
+            frames.publish(b"\xff\xd8" + bytes([0x20 + i]) * (40 * 1024 - 4) + b"\xff\xd9")
+            await pump()
+        assert transport.write_calls == 1, "PI-SRV-10: _video wrote while write buffer was non-empty"
+        assert transport.get_write_buffer_size() == buf_after_first
+        assert ws.paused is False and transport.aborted is False and not task.done()
+
+        # Drain and verify streaming resumes cleanly on the next published frame.
+        transport.buf.clear()
+        frame_resume = b"\xff\xd8" + b"\x33" * (10 * 1024 - 4) + b"\xff\xd9"
+        frames.publish(frame_resume)
+        await pump()
+        assert transport.write_calls == 2
+        assert transport.get_write_buffer_size() >= len(frame_resume)
+        assert ws.paused is False and transport.aborted is False
+
+        # (b) PI-SRV-21: JPEGs > 192 KiB (220 KiB) and > 256 KiB (300 KiB) raise high-water mark
+        #     to len(frame) + VIDEO_WRITE_HEADROOM without tripping pause_writing().
+        for idx, size_kib in ((3, 220), (4, 300)):
+            transport.buf.clear()
+            big_frame = b"\xff\xd8" + bytes([0x40 + idx]) * (size_kib * 1024 - 4) + b"\xff\xd9"
+            frames.publish(big_frame)
+            await pump()
+            expected_high = len(big_frame) + VIDEO_WRITE_HEADROOM
+            assert transport.get_write_buffer_limits()[1] >= expected_high, (
+                f"PI-SRV-21: high-water limit {transport.get_write_buffer_limits()[1]} < {expected_high} "
+                f"for {size_kib} KiB JPEG"
+            )
+            assert transport.write_calls == idx
+            assert transport.get_write_buffer_size() >= len(big_frame)
+            assert ws.paused is False and transport.aborted is False and not task.done()
+
+        recv_fut.set_exception(ConnectionClosedOK(None, None))
+        await asyncio.wait_for(task, 2.0)
+
+    asyncio.run(check_video_backpressure())
