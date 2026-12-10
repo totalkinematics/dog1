@@ -9,11 +9,12 @@ as ?token= is refused at the handshake, on both paths (D41). The bridge never ma
 the app or the Wi-Fi drops, commands stop and the Teensy holds within its
 300 ms watchdog (D22).
 
-The tty is non-blocking. Commands queue and drain as it takes them, whole frames
-only; consecutive commands with the same flags collapse to the newest, so every
-change of the enable or clear bit reaches the Teensy in order and a disarm is
-never dropped. A lost link (end of file, a read error) is dropped and reopened
-(Neon review 2026-12-02, C30).
+The tty is non-blocking. Commands queue (bounded to TX_MAX) and drain as it takes
+them, whole frames only; consecutive commands with the same flags collapse to the
+newest, so up to TX_MAX flag transitions reach the Teensy in order and under a
+stalled tty the newest state (including any disarm) is always kept while older
+entries past TX_MAX are evicted. A lost link (end of file, a read error) is
+dropped and reopened (Neon review 2026-12-02, C30).
 """
 
 from __future__ import annotations

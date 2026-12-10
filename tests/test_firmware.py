@@ -2814,3 +2814,58 @@ def test_r40_same_pass_final_disarm_cancels_idle_arm_and_holding_resume():
         healthy(s_h, t_d + 10, fw.AXIS_IDLE)
         s_h.command(t_d + 10, False, False)
         assert s_h.update(t_d + 10) == 0
+
+
+def test_r51_supervisor_feedback_timeout_exact_boundary():
+    """Council R51 (Opus O1 / MF06): Supervisor::checkDrivers must fault with DriverSilent at exact
+    DRIVER_FEEDBACK_TIMEOUT_MS (200 ms) while staying Active at DRIVER_FEEDBACK_TIMEOUT_MS - 1 (199 ms),
+    independently for heartbeat silence (safety.cpp:120) and encoder silence (safety.cpp:121)."""
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+
+    def boot_active(s):
+        for t, en in ((0, False), (10, True), (20, True)):
+            for n in range(1, 13):
+                s.heartbeat(n, t, 0)
+                s.encoder(n, t)
+            s.command(t, en)
+            assert s.update(t) == (0 if not en else 1)
+        assert s.closed_loop_confirmed() is True
+
+    # (1) Heartbeat silence on node 1 while all encoders and nodes 2..12 heartbeats stay fresh.
+    s_hb = fw.Supervisor(timeout, feedback)
+    boot_active(s_hb)
+    t_ok = 20 + feedback - 1
+    s_hb.command(t_ok, True)
+    for n in range(1, 13):
+        s_hb.encoder(n, t_ok)
+    for n in range(2, 13):
+        s_hb.heartbeat(n, t_ok, 0)
+    assert s_hb.update(t_ok) == 1, f"heartbeat age {feedback - 1} ms unexpectedly faulted"
+
+    t_fault = 20 + feedback
+    s_hb.command(t_fault, True)
+    for n in range(1, 13):
+        s_hb.encoder(n, t_fault)
+    for n in range(2, 13):
+        s_hb.heartbeat(n, t_fault, 0)
+    assert s_hb.update(t_fault) == 3, f"heartbeat age {feedback} ms must fault DriverSilent"
+    assert s_hb.fault() == 1 and s_hb.fault_node() == 1
+
+    # (2) Encoder silence on node 12 while all heartbeats and nodes 1..11 encoders stay fresh.
+    s_enc = fw.Supervisor(timeout, feedback)
+    boot_active(s_enc)
+    s_enc.command(t_ok, True)
+    for n in range(1, 13):
+        s_enc.heartbeat(n, t_ok, 0)
+    for n in range(1, 12):
+        s_enc.encoder(n, t_ok)
+    assert s_enc.update(t_ok) == 1, f"encoder age {feedback - 1} ms unexpectedly faulted"
+
+    s_enc.command(t_fault, True)
+    for n in range(1, 13):
+        s_enc.heartbeat(n, t_fault, 0)
+    for n in range(1, 12):
+        s_enc.encoder(n, t_fault)
+    assert s_enc.update(t_fault) == 3, f"encoder age {feedback} ms must fault DriverSilent"
+    assert s_enc.fault() == 1 and s_enc.fault_node() == 12

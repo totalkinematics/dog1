@@ -13,6 +13,11 @@ const TYPES = {
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
 };
+const SECURITY_HEADERS = {
+  "x-frame-options": "DENY",
+  "content-security-policy": "frame-ancestors 'none'",
+  "x-content-type-options": "nosniff",
+};
 
 function arg(name, dflt) {
   const i = process.argv.indexOf(`--${name}`);
@@ -25,23 +30,24 @@ export function startServer(port = 8080, host = "127.0.0.1") {
     try {
       path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
     } catch {
-      res.writeHead(400).end();
+      res.writeHead(400, SECURITY_HEADERS).end();
       return;
     }
     const file = resolve(ROOT, "." + (path.endsWith("/") ? path + "index.html" : path));
     if (!file.startsWith(ROOT + sep)) {
-      res.writeHead(403).end();
+      res.writeHead(403, SECURITY_HEADERS).end();
       return;
     }
     try {
       const body = await readFile(file);
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         "content-type": TYPES[extname(file)] ?? "application/octet-stream",
         "cache-control": "no-store",
       });
       res.end(body);
     } catch {
-      res.writeHead(404, { "content-type": "text/plain" }).end("not found");
+      res.writeHead(404, { ...SECURITY_HEADERS, "content-type": "text/plain" }).end("not found");
     }
   });
   return new Promise((ok) => server.listen(port, host, () => ok(server)));

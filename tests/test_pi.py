@@ -222,7 +222,10 @@ def test_any_client_can_stop_and_a_web_page_cannot_drive_the_loopback_bridge():
                 assert len(got) == 1 and got[0] is not None and got[0].flags & 1 == 0, got
             for origin, ok in ((None, True), ("http://127.0.0.1:8080", True), ("http://localhost:8080", True),
                                ("http://[::1]:8080", True), ("https://evil.example", False),
-                               ("http://127.0.0.1.evil.example", False)):
+                               ("http://127.0.0.1.evil.example", False), ("ws://127.0.0.1:8080", False),
+                               ("http://user@127.0.0.1:8080", False), ("http://user:pass@127.0.0.1:8080", False),
+                               ("http://127.0.0.1:8080/x", False), ("http://127.0.0.1:8080?q", False),
+                               ("http://127.0.0.1:8080#f", False)):
                 if ok:
                     async with connect(url, origin=origin) as c:
                         await c.recv()
@@ -460,6 +463,11 @@ def test_malformed_control_messages_are_dropped_and_counted_without_closing_sock
         {"type": "command", "vx": 10 ** 400},
         {"type": "command", "wz": 1e308},
         {"type": "command", "joints": [10 ** 400] + [0.0] * 11},
+        # OPUS-R50-2 (MB13): Python bool is an int subclass; JSON true/false must be rejected in numeric fields.
+        {"type": "command", "vx": True},
+        {"type": "command", "vy": False},
+        {"type": "command", "wz": True},
+        {"type": "command", "gait": "joint", "joints": [True] + [0.0] * 11},
         [1, 2, 3],
     ):
         with pytest.raises(ValueError):
@@ -484,6 +492,7 @@ def test_malformed_control_messages_are_dropped_and_counted_without_closing_sock
                     '{"type": "command", "vx": ' + str(10 ** 400) + '}',
                     "[" * 1001 + "]" * 1001,
                     '{"type": "command", "vx": NaN}',
+                    '{"type": "command", "wz": true}',
                     "[1, 2, 3]",
                 ]
                 for payload in malformed:
