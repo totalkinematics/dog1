@@ -22,7 +22,7 @@ TYPE_TELEMETRY = 0x81
 JOINT_COUNT = 12
 COMMAND_LEN = 34
 SYNC_LEN = 2
-TELEMETRY_LEN = 40
+TELEMETRY_LEN = 41
 MAX_PACKET = 64
 FLAG_ENABLE = 0x01
 FLAG_CLEAR_FAULT = 0x02
@@ -34,6 +34,7 @@ STATUS_CONTACT_FL = 0x02  # FL, FR, BL, BR in bits 1-4
 STATUS_SELF_TEST_OK = 0x20
 STATUS_BATTERY_LOW = 0x40  # D45
 STATUS_IMU_STALE = 0x80
+EXT_BATTERY_KNOWN = 0x01  # D45 / OPUS-R53-2: at least one finite Get_Vbus reply received
 NO_READING_MRAD = -32768  # INT16_MIN sentinel for unheard/silent driver or non-finite angle (OPUS-R8-2, D23, D32)
 MRAD_MIN = -32767
 MRAD_MAX = 32767
@@ -41,7 +42,8 @@ LEGS = ("FL", "FR", "BL", "BR")
 
 _COMMAND = struct.Struct("<4B3h12h")
 _SYNC = struct.Struct("<2B")
-_TELEMETRY = struct.Struct("<7B2hH12h3B")
+_TELEMETRY = struct.Struct("<7B2hH12h4B")
+_F32 = struct.Struct("<f")
 assert _COMMAND.size == COMMAND_LEN and _SYNC.size == SYNC_LEN and _TELEMETRY.size == TELEMETRY_LEN
 
 
@@ -108,15 +110,23 @@ def i16(value: float) -> int:
 
 
 def to_mrad(rad: float | None) -> int:
-    """Encode radians to telemetry int16 mrad: None/non-finite -> NO_READING_MRAD (-32768);
-    finite values clamp to [-32767, 32767] so real readings never collide with the sentinel."""
+    """Encode radians to telemetry int16 mrad matching C++ dog1::link::toMrad(float):
+    None/non-finite -> NO_READING_MRAD (-32768); finite values clamp to [-32767, 32767]
+    using float32 scaling and round-half-away-from-zero (lroundf) so sim and firmware match."""
     if rad is None or not math.isfinite(rad):
         return NO_READING_MRAD
     if rad >= 32.767:
         return MRAD_MAX
     if rad <= -32.767:
         return MRAD_MIN
-    return max(MRAD_MIN, min(MRAD_MAX, int(round(rad * 1000.0))))
+    r32 = _F32.unpack(_F32.pack(rad))[0]
+    if r32 >= 32.767:
+        return MRAD_MAX
+    if r32 <= -32.767:
+        return MRAD_MIN
+    scaled = _F32.unpack(_F32.pack(r32 * 1000.0))[0]
+    rounded = int(math.floor(scaled + 0.5)) if scaled >= 0.0 else -int(math.floor(-scaled + 0.5))
+    return max(MRAD_MIN, min(MRAD_MAX, rounded))
 
 
 def _name(enum, value: int) -> str:
@@ -182,13 +192,15 @@ class Telemetry:
     ack_flags: int = 0
     cmd_ack: int = 0
     sync_ack: int = 0
+    ext_flags: int = 0
 
     def encode(self) -> bytes:
         if len(self.joint_mrad) != JOINT_COUNT:
             raise ValueError("telemetry needs 12 joint values")
         raw = _TELEMETRY.pack(TYPE_TELEMETRY, self.seq & 0xFF, self.mode, self.fault, self.fault_node,
                               self.gait, self.status, self.roll_mrad, self.pitch_mrad, self.range_mm,
-                              *self.joint_mrad, self.ack_flags & 0xFF, self.cmd_ack & 0xFF, self.sync_ack & 0xFF)
+                              *self.joint_mrad, self.ack_flags & 0xFF, self.cmd_ack & 0xFF, self.sync_ack & 0xFF,
+                              self.ext_flags & 0xFF)
         return slip_frame(_with_crc(raw))
 
     @classmethod
@@ -196,7 +208,7 @@ class Telemetry:
         if len(p) != TELEMETRY_LEN + 2 or p[0] != TYPE_TELEMETRY or not _crc_ok(p):
             return None
         f = _TELEMETRY.unpack_from(p)
-        return cls(*f[1:10], tuple(f[10:22]), f[22], f[23], f[24])
+        return cls(*f[1:10], tuple(f[10:22]), f[22], f[23], f[24], f[25])
 
     def to_json(
         self,
@@ -217,6 +229,7 @@ class Telemetry:
             "contact": {leg: bool(self.status & (STATUS_CONTACT_FL << i)) for i, leg in enumerate(LEGS)},
             "self_test_ok": bool(self.status & STATUS_SELF_TEST_OK),
             "battery_low": bool(self.status & STATUS_BATTERY_LOW),
+            "battery_known": bool(self.ext_flags & EXT_BATTERY_KNOWN),
             "imu_ok": not self.status & STATUS_IMU_STALE,
             "roll": None if self.roll_mrad == NO_READING_MRAD else self.roll_mrad / 1000.0,
             "pitch": None if self.pitch_mrad == NO_READING_MRAD else self.pitch_mrad / 1000.0,

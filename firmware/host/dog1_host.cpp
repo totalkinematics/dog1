@@ -150,6 +150,28 @@ void dog1_obstacle_reading(void* o, unsigned int now_ms, int valid, float range_
 int dog1_obstacle_blocked(void* o, unsigned int now_ms) {
   return static_cast<dog1::ObstacleStop*>(o)->blocked(now_ms) ? 1 : 0;
 }
+float dog1_obstacle_gate_vx(void* o, float vx_mm_s, unsigned int now_ms) {
+  return static_cast<dog1::ObstacleStop*>(o)->gateForwardSpeed(vx_mm_s, now_ms);
+}
+unsigned int dog1_telemetry_range_mm(void* o, float range_mm, unsigned int now_ms) {
+  return dog1::telemetryRangeMm(*static_cast<dog1::ObstacleStop*>(o), range_mm, now_ms);
+}
+void* dog1_bat_new() { return new (std::nothrow) dog1::BatteryMonitor(); }
+void dog1_bat_free(void* b) { delete static_cast<dog1::BatteryMonitor*>(b); }
+void dog1_bat_reading(void* b, float vbus_v, unsigned int now_ms) {
+  static_cast<dog1::BatteryMonitor*>(b)->onReading(vbus_v, now_ms);
+}
+int dog1_bat_known(void* b) { return static_cast<dog1::BatteryMonitor*>(b)->known() ? 1 : 0; }
+int dog1_bat_low(void* b, unsigned int now_ms) {
+  return static_cast<dog1::BatteryMonitor*>(b)->low(now_ms) ? 1 : 0;
+}
+void dog1_bat_apply_telemetry(void* b, unsigned int now_ms, unsigned char* status, unsigned char* ext_flags) {
+  uint8_t st = *status;
+  uint8_t ex = *ext_flags;
+  static_cast<dog1::BatteryMonitor*>(b)->applyTelemetry(now_ms, st, ex);
+  *status = st;
+  *ext_flags = ex;
+}
 
 float dog1_body_tilt_rad(int imu_fresh, float roll, float pitch_up) {
   return dog1::bodyTiltRad(imu_fresh != 0, roll, pitch_up);

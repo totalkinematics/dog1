@@ -709,6 +709,9 @@ def test_r26_sim_server_validates_fps_and_obstacle_inputs():
         ["--obstacle", "nan"],
         ["--obstacle", "inf"],
         ["--obstacle", "-inf"],
+        ["--obstacle", "0"],
+        ["--obstacle", "-1"],
+        ["--obstacle", "-500"],
     ):
         with pytest.raises(SystemExit) as exc_info:
             SS.parse(bad_argv)
@@ -728,7 +731,7 @@ def test_r26_sim_server_validates_fps_and_obstacle_inputs():
             with pytest.raises(ValueError):
                 SS.SimRobot(b, lambda _: None, fps=bad_fps)
 
-        for bad_obs in (float("nan"), float("inf"), float("-inf"), True, False, 10**400):
+        for bad_obs in (float("nan"), float("inf"), float("-inf"), 0, 0.0, -1.0, -500.0, True, False, 10**400):
             with pytest.raises(ValueError):
                 SS.model_xml(bad_obs)
             with pytest.raises(ValueError):
@@ -765,3 +768,124 @@ def test_r51_sim_server_refuses_non_loopback_host():
         assert parsed.host == ok_host
         srv = SS.SimServer(host=ok_host, fps=0.0)
         assert srv.host == ok_host
+
+
+def test_r54_firmware_lib_preserves_siblings_hashes_compiler_and_copies_step_targets(tmp_path, monkeypatch):
+    """Council R54 (OPUS-R53-3 / I-25): firmware_lib.build() never deletes sibling build folders
+    (eliminating the concurrent FileNotFoundError race), hashes resolved CXX + --version into
+    the cache key, and step_targets() never aliases or mutates contiguous float32 inputs."""
+    import os
+    import stat
+    import numpy as np
+    from sim import firmware_lib as fw
+
+    # Redirect BUILD into tmp_path so we don't pollute sim/.build during the test.
+    build_root = tmp_path / "build"
+    sibling = build_root / "deadbeefcafebabe"
+    sibling.mkdir(parents=True)
+    in_flight = sibling / ".libdog1fw.dylib.99999.tmp"
+    in_flight.write_bytes(b"in-flight-build")
+
+    monkeypatch.setattr(fw, "BUILD", build_root)
+    fw._compiler_identity.cache_clear()
+    out1 = fw.build()
+    assert out1.exists()
+    assert sibling.exists() and in_flight.exists(), "OPUS-R53-3: build() deleted sibling build directory"
+
+    # A distinct CXX wrapper returning a different --version must hash to a distinct directory
+    # and still keep out1 + sibling intact.
+    real_cxx = os.environ.get("CXX", "c++")
+    wrapper = tmp_path / "cxx_alt.sh"
+    wrapper.write_text(
+        f"#!/bin/sh\n"
+        f"if [ \"$1\" = \"--version\" ]; then echo 'dog1-alt-cxx 99.0'; exit 0; fi\n"
+        f"exec {real_cxx} \"$@\"\n"
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("CXX", str(wrapper))
+    fw._compiler_identity.cache_clear()
+    out2 = fw.build()
+    assert out2.exists()
+    assert out2.parent != out1.parent, f"OPUS-R53-3: switching CXX reused cache key {out1.parent}"
+    assert out1.exists() and sibling.exists() and in_flight.exists()
+
+    # I-25: step_targets() must not mutate a contiguous float32 targets array in place.
+    orig = np.zeros((4, 3), dtype=np.float32)
+    req = np.full((4, 3), 0.1, dtype=np.float32)
+    nxt, reached, rej = fw.step_targets(orig, req, [True, True, True, True], 0.01, settling=False)
+    assert rej == 0 and reached is True
+    assert np.allclose(nxt, 0.1, atol=1e-5)
+    assert np.all(orig == 0.0), f"I-25: step_targets mutated caller float32 input in place: {orig}"
+
+
+def test_r54_sim_max_lag_drop_whole_ms_timestep_and_runtime_crash_surfacing(monkeypatch):
+    """Council R54 (I-7 SS4, I-20, I-23):
+    (1) SimRobot._loop() drops lag past MAX_LAG_S instead of spinning to catch up (kills SS4).
+    (2) Controller rejects non-whole-ms timesteps (I-20).
+    (3) Post-startup SimRobot crash shuts down socketpair and surfaces RuntimeError in amain() (I-23)."""
+    import argparse
+    import asyncio
+    import socket
+    import types
+    import mujoco
+    from sim import dog1_sim as S
+    from sim import sim_server as SS
+
+    # (1) I-20: Controller rejects fractional-ms timestep.
+    model = M.load()
+    model.opt.timestep = 0.0015
+    data = mujoco.MjData(model)
+    with pytest.raises(ValueError, match="whole millisecond"):
+        S.Controller(model, data)
+
+    # (2) I-7 (SS4): 2.0 s host clock jump drops ~(2.0 - MAX_LAG_S) s instead of running 2000 ticks.
+    a, b = socket.socketpair()
+    try:
+        bot = SS.SimRobot(b, lambda _: None, fps=0.0)
+        bot.ctl = types.SimpleNamespace(t_ms=0)
+        bot.cam = None
+        bot.data = types.SimpleNamespace(qpos=[0.0, 0.0, 0.0])
+        ticks = [0]
+
+        def fake_tick():
+            ticks[0] += 1
+            bot.ctl.t_ms += 1
+
+        bot._tick = fake_tick
+        clock_vals = iter([100.0, 102.0])
+
+        def fake_monotonic():
+            try:
+                return next(clock_vals)
+            except StopIteration:
+                bot.stop_event.set()
+                return 102.0
+
+        def fake_sleep(_):
+            bot.stop_event.set()
+
+        monkeypatch.setattr(SS.time, "monotonic", fake_monotonic)
+        monkeypatch.setattr(SS.time, "sleep", fake_sleep)
+        bot._loop()
+        assert bot.stats["dropped_s"] == pytest.approx(2.0 - SS.MAX_LAG_S, abs=0.02), bot.stats
+        assert 200 <= ticks[0] <= 260, f"SS4: expected ~250 ticks (MAX_LAG_S), ran {ticks[0]}"
+    finally:
+        a.close()
+        b.close()
+
+    # (3) I-23: post-startup crash in SimRobot._loop() surfaces RuntimeError in amain().
+    orig_loop = SS.SimRobot._loop
+
+    def exploding_loop(self):
+        raise RuntimeError("injected physics crash")
+
+    monkeypatch.setattr(SS.SimRobot, "_loop", exploding_loop)
+    try:
+        async def run_crash():
+            args = argparse.Namespace(host="127.0.0.1", port=0, fps=0.0, obstacle=None)
+            with pytest.raises(RuntimeError, match="injected physics crash"):
+                await asyncio.wait_for(SS.amain(args), timeout=10.0)
+
+        asyncio.run(run_crash())
+    finally:
+        monkeypatch.setattr(SS.SimRobot, "_loop", orig_loop)

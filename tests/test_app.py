@@ -83,7 +83,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=360, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 122" in r.stdout, tail(r)
+    assert "# pass 126" in r.stdout, tail(r)
 
 
 class CDP:
@@ -216,8 +216,8 @@ FAKE_PAD = """(() => {
 
 TELEMETRY = """(() => {
   window.dog1.state.telemetry = {type: 'telemetry', mode: 'idle', fault: 'none', fault_node: 0, battery_low: false,
-    obstacle_stop: false, contact: {}, imu_ok: true, roll: 0, pitch: 0, range_mm: 700, self_test_ok: true,
-    joints: [0.1, 'x']};
+    battery_known: true, obstacle_stop: false, contact: {}, imu_ok: true, roll: 0, pitch: 0, range_mm: 700,
+    self_test_ok: true, joints: [0.1, 'x']};
   window.dog1.state.telemetryAt = performance.now();
 })()"""
 
@@ -950,7 +950,7 @@ def test_r26_cdp_batched_idle_telemetry_expires_arm_confirm(app_url, tmp_path):
     def _idle_msg(ack, sync_ack):
         return json.dumps({
             "type": "telemetry", "mode": "idle", "fault": "none", "fault_node": 0,
-            "battery_low": False, "obstacle_stop": False,
+            "battery_low": False, "battery_known": True, "obstacle_stop": False,
             "contact": {"FL": True, "FR": True, "BL": True, "BR": True},
             "imu_ok": True, "roll": 0.0, "pitch": 0.0, "range_mm": 800,
             "self_test_ok": True, "joints": [0.0] * 12,

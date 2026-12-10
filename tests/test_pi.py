@@ -4272,3 +4272,166 @@ def test_r53_origin_port_zero_command_gait_bounds_and_video_backpressure():
         await asyncio.wait_for(task, 2.0)
 
     asyncio.run(check_video_backpressure())
+
+
+def test_r54_pi_seq_validation_max_size_unknown_path_token_encoding_and_to_mrad():
+    """Council R54 (OPUS-R53-7 P2b/SV10, I-1 SV12, I-2 SV13, I-3 P3b, I-6 LP5, I-13):
+    Pin protocol seq integer & _MAX_SAFE_SEQ bounds, WebSocket 64 KiB max_size (1009),
+    unknown path rejection (pre-upgrade HTTP 404 + handler 1008 fallback), malformed path &
+    lone-surrogate token handling (403 without 500/UnicodeEncodeError), and to_mrad overflow clamp."""
+    import types
+    from http import HTTPStatus
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosedError, InvalidStatus
+    from dog1_pi.link import MRAD_MAX, MRAD_MIN, NO_READING_MRAD, to_mrad
+    from dog1_pi.protocol import _MAX_SAFE_SEQ, command_from_json, command_seq_from_json, sync_seq_from_json
+
+    # (1) I-6 (LP5): to_mrad positive/negative early clamp avoids OverflowError on 1e306.
+    assert to_mrad(1e306) == MRAD_MAX
+    assert to_mrad(-1e306) == MRAD_MIN
+    assert to_mrad(32.767) == MRAD_MAX
+    assert to_mrad(-32.767) == MRAD_MIN
+    assert to_mrad(None) == NO_READING_MRAD
+    assert to_mrad(float("nan")) == NO_READING_MRAD
+    assert to_mrad(float("inf")) == NO_READING_MRAD
+    assert to_mrad(float("-inf")) == NO_READING_MRAD
+
+    # (2) P2b & I-3 (P3b): seq integer validation and exact _MAX_SAFE_SEQ boundary.
+    assert command_seq_from_json({"type": "command", "seq": 1}) == 1
+    assert command_seq_from_json({"type": "command", "seq": _MAX_SAFE_SEQ}) == _MAX_SAFE_SEQ
+    assert sync_seq_from_json({"type": "sync", "seq": _MAX_SAFE_SEQ}) == _MAX_SAFE_SEQ
+    assert command_from_json({"type": "command", "seq": _MAX_SAFE_SEQ}, 1).seq == 1
+    for bad_seq in (1.5, float("nan"), float("inf"), "1", True, False, 0, -1, _MAX_SAFE_SEQ + 1):
+        with pytest.raises(ValueError):
+            command_seq_from_json({"type": "command", "seq": bad_seq})
+        with pytest.raises(ValueError):
+            command_from_json({"type": "command", "seq": bad_seq}, 1)
+        with pytest.raises(ValueError):
+            sync_seq_from_json({"type": "sync", "seq": bad_seq})
+
+    # (3) I-2 (SV13) & I-13: check_token() handles malformed urlsplit path ("//[") and
+    # lone-surrogate token strings cleanly with HTTP 403 (never ValueError/UnicodeEncodeError).
+    class FakeConn:
+        def respond(self, status, body):
+            return (status, body)
+
+    br_tok = Bridge(LatestFrame(None), None, {"robot": "dog1"}, token="s3cret")
+    for bad_path in ("//[", "/control?token=\ud800", "/control?token=wrong", "/unknown?token=wrong"):
+        resp = br_tok.check_token(FakeConn(), types.SimpleNamespace(path=bad_path, headers={}))
+        assert resp is not None and resp[0] == HTTPStatus.FORBIDDEN, (bad_path, resp)
+    assert br_tok.check_token(FakeConn(), types.SimpleNamespace(path="/control?token=s3cret", headers={})) is None
+    resp_404 = br_tok.check_token(FakeConn(), types.SimpleNamespace(path="/unknown?token=s3cret", headers={}))
+    assert resp_404 is not None and resp_404[0] == HTTPStatus.NOT_FOUND
+
+    # (4) Live WebSocket server checks for P2b, SV10 (64 KiB -> 1009), I-1 (pre-upgrade 404 + SV12 1008).
+    async def body():
+        loop = asyncio.get_running_loop()
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        fd = open_serial(os.ttyname(slave), P.LINK_BAUD)
+        bridge = Bridge(LatestFrame(loop), fd, {"robot": "dog1", "source": "synthetic", "video": False})
+        server = await start_server(bridge, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        def drain_master():
+            try:
+                return os.read(master, 65536)
+            except BlockingIOError:
+                return b""
+
+        try:
+            # I-1: unknown path rejected with HTTP 404 BEFORE WebSocket upgrade.
+            with pytest.raises(InvalidStatus) as exc_404:
+                async with connect(f"ws://127.0.0.1:{port}/unknown"):
+                    pass
+            assert exc_404.value.response.status_code == 404
+
+            # I-1 (SV12): direct handler() fallback closes unknown path with 1008.
+            closed_args = []
+
+            class FakeWS:
+                request = types.SimpleNamespace(path="/unknown?x=1")
+
+                async def close(self, code=1000, reason=""):
+                    closed_args.append((code, reason))
+
+            await bridge.handler(FakeWS())
+            assert closed_args == [(1008, "unknown path")]
+
+            # P2b live: bad seq types (float, NaN, string) rejected with 0 serial bytes written.
+            async with connect(f"ws://127.0.0.1:{port}/control") as ws:
+                await ws.recv()  # hello
+                for payload in (
+                    '{"type":"command","seq":1.5,"enable":false}',
+                    '{"type":"command","seq":NaN,"enable":false}',
+                    '{"type":"command","seq":"1","enable":false}',
+                    '{"type":"sync","seq":1.5}',
+                    '{"type":"sync","seq":NaN}',
+                    '{"type":"sync","seq":"1"}',
+                ):
+                    await ws.send(payload)
+                await asyncio.sleep(0.1)
+                assert drain_master() == b"", "P2b: malformed seq wrote bytes to serial"
+                assert bridge.stats["rejected"] == 6
+
+                # Boundary valid message at exactly MAX_MESSAGE_BYTES stays connected.
+                prefix = '{"type":"command","seq":1,"enable":false,"gait":"stand"'
+                pad = " " * (config.MAX_MESSAGE_BYTES - len(prefix) - 1)
+                exact_msg = prefix + pad + "}"
+                assert len(exact_msg.encode()) == config.MAX_MESSAGE_BYTES
+                await ws.send(exact_msg)
+                await asyncio.sleep(0.05)
+                assert len(drain_master()) > 0
+
+            # SV10: message of MAX_MESSAGE_BYTES + 1 closes with WS 1009 (Message Too Big) and writes 0 serial bytes.
+            async with connect(f"ws://127.0.0.1:{port}/control", max_size=None) as ws_big:
+                await ws_big.recv()  # hello
+                oversize = '{"type":"command","enable":false}' + (" " * (config.MAX_MESSAGE_BYTES + 1 - 33))
+                assert len(oversize.encode()) == config.MAX_MESSAGE_BYTES + 1
+                await ws_big.send(oversize)
+                with pytest.raises(ConnectionClosedError) as exc_1009:
+                    await asyncio.wait_for(ws_big.recv(), 2.0)
+                assert exc_1009.value.rcvd is not None and exc_1009.value.rcvd.code == 1009
+            assert drain_master() == b""
+        finally:
+            server.close()
+            await server.wait_closed()
+            bridge.detach(loop)
+            os.close(master)
+            os.close(slave)
+
+    asyncio.run(body())
+
+
+def test_r54_pi_bridge_startup_hello_video_ready_and_sigterm_graceful_exit():
+    """Council R54 (I-16 & I-17): dog1_pi starts its camera before binding the WebSocket server
+    (so the very first hello already advertises video=True) and exits cleanly (rc=0) on SIGTERM."""
+    import signal
+    from websockets.asyncio.client import connect
+
+    port = free_port()
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "firmware" / "pi")}
+    proc = subprocess.Popen(
+        [PY, "-m", "dog1_pi", "--source", "synthetic", "--serial", "none",
+         "--host", "127.0.0.1", "--port", str(port), "--fps", "10"],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        wait_port(port, timeout=15)
+
+        async def check_hello():
+            async with connect(f"ws://127.0.0.1:{port}/control") as ws:
+                hello = json.loads(await asyncio.wait_for(ws.recv(), 5.0))
+                assert hello["type"] == "hello" and hello["video"] is True, hello
+
+        asyncio.run(check_hello())
+        proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=5)
+        assert rc == 0, f"I-16: SIGTERM exit code {rc}, stderr={proc.stderr.read()!r}"
+    finally:
+        stop(proc)

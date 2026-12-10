@@ -227,6 +227,7 @@ function sendTelemetry(ws, mode, extra = {}) {
       fault: mode === "fault" ? "tilt" : "none",
       fault_node: 0,
       battery_low: false,
+      battery_known: true,
       obstacle_stop: false,
       contact: DEFAULT_CONTACT,
       imu_ok: true,
@@ -669,8 +670,10 @@ test("CARBON-R10-1/2/3: joint-mode projection, mrad boundary quantization, recon
   tickUi();
   el("gait").value = "joint";
   el("gait").dispatchEvent(new Event("change"));
-  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\).*move the leg back by hand \(D44\)/);
-  assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\).*move the leg back by hand \(D44\)/);
+  assert.match(el("leg-FL-warn").textContent, /arming will fault \(pose\); move the leg back by hand$/);
+  assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\); move the leg back by hand$/);
+  assert.doesNotMatch(el("leg-FL-warn").textContent, /\bD\d+\b/);
+  assert.doesNotMatch(el("leg-FR-warn").textContent, /\bD\d+\b/);
   assert.match(el("leg-BL-warn").textContent, /outside the joint limits.*arming moves it to the nearest allowed pose/);
   assert.equal(el("leg-BR-warn").textContent, "");
 
@@ -973,8 +976,10 @@ test("R16 M3: D44 boundary telemetry within +-0.5 mrad warns 'may fault' instead
   sendTelemetry(ws, "idle", { joints: q });
   el("gait").value = "joint";
   el("gait").dispatchEvent(new Event("change"));
-  assert.match(el("leg-FL-warn").textContent, /arming may fault \(pose\).*move the leg back by hand \(D44\)/);
-  assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\).*move the leg back by hand \(D44\)/);
+  assert.match(el("leg-FL-warn").textContent, /reading near the arming joint limit.*arming may fault \(pose\); move the leg back by hand$/);
+  assert.match(el("leg-FR-warn").textContent, /arming will fault \(pose\); move the leg back by hand$/);
+  assert.doesNotMatch(el("leg-FL-warn").textContent, /\bD\d+\b/);
+  assert.doesNotMatch(el("leg-FR-warn").textContent, /\bD\d+\b/);
   assert.match(el("leg-BL-warn").textContent, /outside the joint limits.*nearest allowed pose/);
   assert.equal(el("leg-BR-warn").textContent, "");
 });
@@ -2250,7 +2255,7 @@ test("OPUS-R24-2 / CARBON-R24-2: unfocused window (!document.hasFocus()) gates g
     ws.readyState = WS.OPEN;
     ws.dispatchEvent(new Event("open"));
     ws.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true, has_driver: true, source: "sim" }) }));
-    ws.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "telemetry", mode: "idle", fault: "none", fault_node: 0, battery_low: false, obstacle_stop: false, contact: { FL: true, FR: true, BL: true, BR: true }, imu_ok: true, roll: 0, pitch: 0, range_mm: 800, self_test_ok: true, joints: new Array(12).fill(0) }) }));
+    ws.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "telemetry", mode: "idle", fault: "none", fault_node: 0, battery_low: false, battery_known: true, obstacle_stop: false, contact: { FL: true, FR: true, BL: true, BR: true }, imu_ok: true, roll: 0, pitch: 0, range_mm: 800, self_test_ok: true, joints: new Array(12).fill(0) }) }));
     assert.equal(window.dog1.state.windowBlurred, true, "windowBlurred must seed true when !document.hasFocus() at load");
     assert.equal(window.dog1.drive().vx, 0, "drive().vx must be 0 when loaded unfocused");
     pad.axes = [0, 0, 0, 0];
@@ -7145,6 +7150,20 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
         assert.equal(s.awaitingSync, null, `${ctx}: confirmed armed->Idle falsely paused into awaitingSync`);
         assert.doesNotMatch(readout, /Arm not confirmed:|Arm confirmed late/,
           `${ctx}: confirmed armed->Idle fabricated unconfirmed notice: '${readout}'`);
+      }
+    }
+    // Invariant 13c (OPUS-R53-1): while confirmed Active with stale downlink telemetry (>= 500 ms),
+    // zero velocity and non-trot gait must be emitted (never streaming blind velocity), and the
+    // readout must never display non-zero velocity beside "telemetry lost".
+    if (window.dog1.arm.state === "on" && s.telemetry && nowMs - s.telemetryAt >= 500) {
+      for (const c of newCmds) {
+        assert.equal(c.vx, 0, `${ctx}: OPUS-R53-1 non-zero vx=${c.vx} into stale link`);
+        assert.equal(c.vy, 0, `${ctx}: OPUS-R53-1 non-zero vy=${c.vy} into stale link`);
+        assert.equal(c.wz, 0, `${ctx}: OPUS-R53-1 non-zero wz=${c.wz} into stale link`);
+        assert.notEqual(c.gait, "trot", `${ctx}: OPUS-R53-1 trot gait streamed into stale link`);
+      }
+      if (readout.includes("vx ")) {
+        assert.match(readout, /vx 0 mm\/s, vy 0 mm\/s, wz 0\.00 rad\/s/, `${ctx}: stale Active readout leaked non-zero velocity: '${readout}'`);
       }
     }
   }
@@ -15205,4 +15224,207 @@ test("R50 (OPUS-R49-1c): Clear fault pulse never rides on the Arm prelude or ena
     [false, false, false],
     `OPUS-R49-1c: clear_fault rode on the Arm prelude (enable ${JSON.stringify(sentControl.map((c) => c.enable))}): ${JSON.stringify(sentControl.map((c) => c.clear_fault))}`,
   );
+});
+
+test("R54 (OPUS-R53-1): confirmed Active session zeroes drive velocity and holds safe standing on stale downlink (>= 500 ms) without aborting or dropping limp", () => {
+  const allZero = new Array(12).fill(0);
+  resetPageState();
+  nowMs = 12800000;
+  sentControl.length = 0;
+  sentSync.length = 0;
+
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle", { joints: allZero });
+  el("arm").click();
+  tickCommands(3);
+  sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+  el("gait").value = "trot";
+  el("gait").dispatchEvent(new Event("change"));
+  for (let i = 0; i < 4; i += 1) {
+    nowMs += 50;
+    tickCommands(1);
+    sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+  }
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(window.dog1.state.lastCommand?.enable, true);
+  assert.equal(window.dog1.state.armConfirm, null);
+  assert.equal(window.dog1.state.awaitingSync, null);
+
+  // Hold W + D + Q while fresh -> non-zero trot drive flows normally.
+  dispatchKey("w", "KeyW");
+  dispatchKey("d", "KeyD");
+  dispatchKey("q", "KeyQ");
+  nowMs += 50;
+  tickCommands(1);
+  tickUi();
+  const freshCmd = sentControl[sentControl.length - 1];
+  assert.equal(freshCmd.enable, true);
+  assert.equal(freshCmd.gait, "trot");
+  assert.ok(freshCmd.vx > 0 && freshCmd.vy !== 0 && freshCmd.wz > 0, `expected active drive: ${JSON.stringify(freshCmd)}`);
+  assert.match(el("drive-readout").textContent, /^on, trot, vx [1-9]\d* mm\/s/);
+
+  // Downlink stops for 500 ms -> even BEFORE the next command tick, tickUi() must zero the displayed velocity & gait!
+  nowMs += 500;
+  tickUi();
+  assert.equal(
+    el("drive-readout").textContent,
+    "on, stand, vx 0 mm/s, vy 0 mm/s, wz 0.00 rad/s — robot state unknown: telemetry lost",
+    `OPUS-R53-1: stale Active readout leaked velocity before next command tick: '${el("drive-readout").textContent}'`,
+  );
+
+  // Stream 60 command ticks (3 s) while telemetry stays dark with W+D+Q still held:
+  // EVERY command must hold safe standing (enable:true, resume:false, gait:"stand", vx=vy=wz=0)
+  // with ZERO enable:false limp drops and ZERO sync probes.
+  sentControl.length = 0;
+  sentSync.length = 0;
+  for (let i = 0; i < 60; i += 1) {
+    nowMs += 50;
+    tickCommands(1);
+  }
+  tickUi();
+  assert.equal(window.dog1.arm.state, "on");
+  assert.equal(window.dog1.state.awaitingSync, null);
+  assert.equal(sentSync.length, 0);
+  assert.equal(sentControl.length, 60);
+  for (const [idx, c] of sentControl.entries()) {
+    assert.equal(c.enable, true, `tick ${idx} emitted spurious enable:false`);
+    assert.equal(c.resume, false, `tick ${idx} emitted unexpected resume:true`);
+    assert.equal(c.gait, "stand", `tick ${idx} streamed trot into stale link`);
+    assert.equal(c.vx, 0, `tick ${idx} streamed non-zero vx=${c.vx} into stale link`);
+    assert.equal(c.vy, 0, `tick ${idx} streamed non-zero vy=${c.vy} into stale link`);
+    assert.equal(c.wz, 0, `tick ${idx} streamed non-zero wz=${c.wz} into stale link`);
+  }
+  assert.equal(
+    el("drive-readout").textContent,
+    "on, stand, vx 0 mm/s, vy 0 mm/s, wz 0.00 rad/s — robot state unknown: telemetry lost",
+  );
+
+  // Fresh telemetry returns -> trot & held velocity resume cleanly.
+  sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+  sentControl.length = 0;
+  nowMs += 50;
+  tickCommands(1);
+  tickUi();
+  assert.equal(sentControl[0].gait, "trot");
+  assert.ok(sentControl[0].vx > 0 && sentControl[0].wz > 0);
+  assert.doesNotMatch(el("drive-readout").textContent, /telemetry lost/);
+
+  // Joint mode on stale Active keeps gait:"joint" and sentJoints (never jumps back to stand) while zeroing drive.
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  el("j1").value = "10";
+  el("j1").dispatchEvent(new Event("input"));
+  const savedJ1 = window.dog1.state.sentJoints[1];
+  nowMs += 600;
+  sentControl.length = 0;
+  tickCommands(2);
+  tickUi();
+  assert.ok(sentControl.every((c) => c.enable === true && c.gait === "joint" && c.vx === 0 && c.vy === 0 && c.wz === 0));
+  assert.ok(Math.abs(sentControl[0].joints[1] - savedJ1) < 1e-6);
+  assert.match(el("drive-readout").textContent, /^on, joint, vx 0 mm\/s, vy 0 mm\/s, wz 0\.00 rad\/s — robot state unknown: telemetry lost$/);
+
+  // Also check stale Active hides "(gamepad)" suffix even if pad was active before stall.
+  sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+  el("gait").value = "trot";
+  el("gait").dispatchEvent(new Event("change"));
+  window.dog1.state.pad = { vx: 300, vy: 0, wz: 0, active: true };
+  nowMs += 600;
+  tickUi();
+  assert.doesNotMatch(el("drive-readout").textContent, /\(gamepad\)/);
+  window.dog1.state.pad = { vx: 0, vy: 0, wz: 0, active: false };
+});
+
+test("R54 (OPUS-R53-2 / I-8 A10 / I-15 / I-10): unknown battery rendering, telemetry panel clear on connect, frozen video STALE, and loopback-only window.dog1", () => {
+  const allZero = new Array(12).fill(0);
+  resetPageState();
+  nowMs = 12850000;
+  const ws = connectAsDriver();
+
+  const rowValue = (label) => {
+    const dl = el("telemetry").children[0];
+    assert.ok(dl, "expected telemetry <dl>");
+    for (let i = 0; i + 1 < dl.children.length; i += 2) {
+      if (dl.children[i].textContent === label) return dl.children[i + 1].textContent;
+    }
+    return null;
+  };
+
+  // (1) OPUS-R53-2: Battery MUST report "unknown (no voltage reading)" before first Vbus reply (never "ok").
+  sendTelemetry(ws, "idle", { joints: allZero, battery_low: false, battery_known: false });
+  tickUi();
+  assert.equal(rowValue("Battery"), "unknown (no voltage reading)");
+
+  // Omitted battery_known also fails closed to unknown (never "ok").
+  sendTelemetry(ws, "idle", { joints: allZero, battery_low: false, battery_known: undefined });
+  tickUi();
+  assert.equal(rowValue("Battery"), "unknown (no voltage reading)");
+
+  // Confirmed nominal Vbus renders "ok".
+  sendTelemetry(ws, "idle", { joints: allZero, battery_low: false, battery_known: true });
+  tickUi();
+  assert.equal(rowValue("Battery"), "ok");
+
+  // Low/stale Vbus renders "LOW: stop and change the pack".
+  sendTelemetry(ws, "idle", { joints: allZero, battery_low: true, battery_known: true });
+  tickUi();
+  assert.equal(rowValue("Battery"), "LOW: stop and change the pack");
+
+  // (2) I-8 (A10): connect() immediately clears #telemetry DOM so prior-link readings never linger.
+  assert.ok(el("telemetry").children.length > 0, "expected populated telemetry before reconnect");
+  el("connect").click();
+  assert.equal(el("telemetry").children.length, 0, "I-8 (A10): connect() left stale #telemetry rows on screen");
+
+  // (3) I-15: Frozen video (frames > 0, fps === 0) marks #video-status STALE with .warn-text; connect() resets it.
+  window.dog1.state.frames = 12;
+  window.dog1.state.frameSize = [1280, 720];
+  runIntervals(1000);  // first tick: 12 fps (live)
+  assert.equal(el("video-status").textContent, "1280x720, 12 fps, 12 frames");
+  assert.equal(el("video-status").className, "muted");
+  runIntervals(1000);  // second tick with 0 new frames -> frozen!
+  assert.equal(el("video-status").textContent, "1280x720, 0 fps, 12 frames — STALE (video frozen)");
+  assert.equal(el("video-status").className, "warn-text");
+  el("connect").click();
+  assert.equal(el("video-status").textContent, "no video");
+  assert.equal(el("video-status").className, "muted");
+
+  // (4) I-10: window.dog1 is exposed ONLY on loopback host targeting loopback (omitted for remote robot / LAN host).
+  for (const [href, hostname, expectedExposed] of [
+    ["http://127.0.0.1:8080/?robot=ws://127.0.0.1:8765", "127.0.0.1", true],
+    ["http://127.0.0.1:8080/?robot=ws://dog1.local:8765&token=abc", "127.0.0.1", false],
+    ["http://192.168.1.5:8080/?robot=ws://192.168.1.5:8765", "192.168.1.5", false],
+  ]) {
+    const out = execFileSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `
+        import { readFileSync } from "node:fs";
+        const L = JSON.parse(readFileSync("./app/src/limits.json", "utf8"));
+        const m = new Map();
+        class N extends EventTarget {
+          constructor(t="DIV", id="") { super(); this.tagName=t.toUpperCase(); this._id=""; this.value=""; this.textContent=""; this.className=""; this.disabled=false; this.children=[]; this.width=1280; this.height=720; if (id) this.id=id; }
+          get id() { return this._id; }
+          set id(v) { this._id=String(v); if (this._id) m.set(this._id, this); }
+          append(...xs) { this.children.push(...xs); }
+          replaceChildren(...xs) { this.children = xs; }
+          setAttribute() {}
+          getContext() { return { clearRect() {}, drawImage() {} }; }
+        }
+        for (const [id, tag] of [["robot-url","input"],["connect","button"],["link-status","span"],["video","canvas"],["video-status","div"],["arm","button"],["disarm","button"],["clear-fault","button"],["gait","select"],["speed","input"],["speed-value","span"],["drive-readout","div"],["telemetry","div"],["joints","div"]]) new N(tag, id);
+        globalThis.window = new EventTarget();
+        globalThis.document = Object.assign(new EventTarget(), { hidden:false, hasFocus:()=>true, body:new N("BODY"), documentElement:new N("HTML"), activeElement:null, getElementById:(id)=>m.get(id)??null, createElement:(t)=>new N(t) });
+        globalThis.location = { href: ${JSON.stringify(href)}, hostname: ${JSON.stringify(hostname)} };
+        globalThis.history = { replaceState() {} };
+        Object.defineProperty(globalThis, "navigator", { configurable: true, writable: true, value: { getGamepads: () => [] } });
+        globalThis.fetch = async () => ({ json: async () => L });
+        globalThis.WebSocket = class extends EventTarget { static OPEN=1; constructor() { super(); this.readyState=0; } close() {} send() {} };
+        globalThis.Node = N;
+        globalThis.requestAnimationFrame = () => 1;
+        globalThis.setInterval = () => 1;
+        globalThis.clearInterval = () => {};
+        await import("./app/src/main.js");
+        console.log(Boolean(globalThis.window.dog1));
+      `,
+    ], { cwd: new URL("../..", import.meta.url), encoding: "utf8" }).trim();
+    assert.equal(out, String(expectedExposed), `I-10 window.dog1 exposure mismatch for ${href}`);
+  }
 });

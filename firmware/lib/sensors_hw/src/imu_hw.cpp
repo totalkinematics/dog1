@@ -1,5 +1,8 @@
 #include <Arduino.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-copy"
 #include <SPI.h>
+#pragma GCC diagnostic pop
 #include <cmath>
 #include <math.h>
 #include <sh2.h>

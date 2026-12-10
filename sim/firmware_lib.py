@@ -81,6 +81,14 @@ _SIGNATURES = {
     "dog1_obstacle_free": (None, [_v]),
     "dog1_obstacle_reading": (None, [_v, _u, _i, _f, _f]),
     "dog1_obstacle_blocked": (_i, [_v, _u]),
+    "dog1_obstacle_gate_vx": (_f, [_v, _f, _u]),
+    "dog1_telemetry_range_mm": (_u, [_v, _f, _u]),
+    "dog1_bat_new": (_v, []),
+    "dog1_bat_free": (None, [_v]),
+    "dog1_bat_reading": (None, [_v, _f, _u]),
+    "dog1_bat_known": (_i, [_v]),
+    "dog1_bat_low": (_i, [_v, _u]),
+    "dog1_bat_apply_telemetry": (None, [_v, _u, ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_ubyte)]),
     "dog1_body_tilt_rad": (_f, [_i, _f, _f]),
     "dog1_joint_torque_from_iq": (_f, [_f]),
     "dog1_contact_new": (_v, []),
@@ -111,27 +119,42 @@ def _generate_header() -> Path:
     return mod.generate(FW)
 
 
+@lru_cache(maxsize=16)
+def _compiler_identity(cxx: str, path_env: str) -> bytes:
+    """Resolve the compiler path and version so switching CXX never reuses a stale library (OPUS-R53-3)."""
+    found = shutil.which(cxx, path=path_env or None)
+    resolved = os.path.realpath(found) if found else cxx
+    try:
+        proc = subprocess.run([cxx, "--version"], capture_output=True, check=False)
+        ver = proc.stdout + proc.stderr
+    except OSError:
+        ver = b""
+    return f"{cxx}\0{resolved}\0".encode() + ver
+
+
 def build() -> Path:
     """Compile the host library if needed and return its path."""
     _generate_header()
+    cxx = os.environ.get("CXX", "c++")
     h = hashlib.sha256(" ".join(FLAGS).encode())
+    h.update(_compiler_identity(cxx, os.environ.get("PATH", "")))
     for p in [*sorted((FW / "include").glob("*.h")), *SOURCES]:
         h.update(p.name.encode())
         h.update(p.read_bytes())
     ext = ".dylib" if sys.platform == "darwin" else ".so"
     out = BUILD / h.hexdigest()[:16] / f"libdog1fw{ext}"
     if not out.exists():
-        # Link to a private name and move it into place: wiping the folder first and linking to the final path
-        # broke a second build running at the same time, or one that met a leftover folder (Neon review
-        # 2026-12-02, M26 minor). Older builds are pruned after, and only if nothing holds them open.
+        # Link to a pid-private temp path and atomically rename into place. Never delete sibling hash
+        # directories: concurrent builds or open CDLL handles for another source/compiler hash must
+        # stay intact (M26, OPUS-R53-3).
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
-        cxx = os.environ.get("CXX", "c++")
-        subprocess.run([cxx, *FLAGS, f"-I{FW / 'include'}", *map(str, SOURCES), "-o", str(tmp)], check=True)
-        os.replace(tmp, out)
-        for old in BUILD.iterdir():
-            if old != out.parent and old.is_dir():
-                shutil.rmtree(old, ignore_errors=True)
+        try:
+            subprocess.run([cxx, *FLAGS, f"-I{FW / 'include'}", *map(str, SOURCES), "-o", str(tmp)], check=True)
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     return out
 
 
@@ -201,7 +224,7 @@ def follow_errors(targets, measured, rates) -> np.ndarray:
 def step_targets(targets, requests, have, dt: float, settling: bool = False) -> tuple[np.ndarray, bool, int]:
     """One control tick for the four legs: (new targets 4x3, every leg reached, requests rejected).
     The firmware itself selects ARM_SPEED_MAX_RAD_S when settling else JOINT_SPEED_MAX_RAD_S (D44)."""
-    t = np.ascontiguousarray(np.asarray(targets, dtype=np.float32).reshape(12))
+    t = np.array(targets, dtype=np.float32, copy=True, order="C").reshape(12)
     r = np.ascontiguousarray(np.asarray(requests, dtype=np.float32).reshape(12))
     h = (ctypes.c_int * 4)(*[int(bool(x)) for x in have])
     n = ctypes.c_uint(0)
@@ -322,6 +345,33 @@ class ObstacleStop(_Handle):
 
     def blocked(self, now_ms: int) -> bool:
         return bool(self._lib.dog1_obstacle_blocked(self._h, now_ms & 0xFFFFFFFF))
+
+    def gate_forward_speed(self, vx_mm_s: float, now_ms: int) -> float:
+        return float(self._lib.dog1_obstacle_gate_vx(self._h, vx_mm_s, now_ms & 0xFFFFFFFF))
+
+    def telemetry_range_mm(self, range_mm: float, now_ms: int) -> int:
+        return int(self._lib.dog1_telemetry_range_mm(self._h, range_mm, now_ms & 0xFFFFFFFF))
+
+
+class BatteryMonitor(_Handle):
+    """Fail-safe bus-voltage monitor (D45, OPUS-R53-2)."""
+
+    _prefix = "dog1_bat"
+
+    def on_reading(self, vbus_v: float, now_ms: int) -> None:
+        self._lib.dog1_bat_reading(self._h, vbus_v, now_ms & 0xFFFFFFFF)
+
+    def known(self) -> bool:
+        return bool(self._lib.dog1_bat_known(self._h))
+
+    def low(self, now_ms: int) -> bool:
+        return bool(self._lib.dog1_bat_low(self._h, now_ms & 0xFFFFFFFF))
+
+    def apply_telemetry(self, now_ms: int, status: int = 0, ext_flags: int = 0) -> tuple[int, int]:
+        st = ctypes.c_ubyte(status & 0xFF)
+        ex = ctypes.c_ubyte(ext_flags & 0xFF)
+        self._lib.dog1_bat_apply_telemetry(self._h, now_ms & 0xFFFFFFFF, ctypes.byref(st), ctypes.byref(ex))
+        return int(st.value), int(ex.value)
 
 
 class FootContact(_Handle):

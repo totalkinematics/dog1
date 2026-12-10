@@ -1,6 +1,9 @@
 #include <Arduino.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <VL53L1X.h>
 #include <Wire.h>
+#pragma GCC diagnostic pop
 
 #if defined(__IMXRT1062__) || defined(DOG1_TOF_HOST_LPI2C_MOCK)
 #include "board_pins.h"

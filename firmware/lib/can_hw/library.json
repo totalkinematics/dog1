@@ -1,0 +1,12 @@
+{
+  "name": "can_hw",
+  "version": "0.0.0",
+  "build": {
+    "flags": [
+      "-Wall",
+      "-Wextra",
+      "-Wdouble-promotion",
+      "-Werror"
+    ]
+  }
+}

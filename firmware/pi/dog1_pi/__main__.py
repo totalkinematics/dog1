@@ -7,6 +7,7 @@ import asyncio
 import logging
 import math
 import os
+import signal
 from pathlib import Path
 
 from . import config
@@ -69,6 +70,19 @@ async def amain(args: argparse.Namespace) -> None:
     bridge = None
     server = None
     source_started = False
+    stop_fut: asyncio.Future[None] = loop.create_future()
+
+    def _request_stop() -> None:
+        if not stop_fut.done():
+            stop_fut.set_result(None)
+
+    installed_signals: list[signal.Signals] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _request_stop)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
     try:
         if args.serial != "none":
             path = find_uart3() if args.serial == "auto" else args.serial
@@ -78,26 +92,35 @@ async def amain(args: argparse.Namespace) -> None:
             def reopen() -> int:  # after the link is lost (a USB lead out, a Teensy reset)
                 return open_serial(find_uart3() if args.serial == "auto" else args.serial, config.LINK_BAUD)
 
-        bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source, "video": False}, token, reopen=reopen)
-        server = await start_server(bridge, args.host, args.port)
+        # Start the camera before binding the WebSocket server so early clients receive accurate
+        # hello.video status with zero startup race (I-17), while still degrading gracefully to
+        # /control-only if camera initialization fails (OPUS-R21-1).
         if not isinstance(args.fps, bool) and args.fps == 0:
-            log.info("video disabled (--fps 0); serving ws://%s:%d/control only", args.host, args.port)
+            pass
         else:
             try:
                 source = cls(frames.publish, args.width, args.height, args.fps)
                 source.start()
                 source_started = True
-                bridge.info["video"] = True
             except Exception as exc:
                 # Degrade gracefully when the camera fails to start so /control, telemetry, and Disarm stay up (OPUS-R21-1).
                 log.warning("camera failed to start (%s); serving /control without video", exc)
-            if source_started:
-                log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
-                         args.host, args.port, args.width, args.height, args.fps)
-            else:
-                log.info("serving ws://%s:%d/control only (camera unavailable)", args.host, args.port)
-        await asyncio.Future()
+        bridge = Bridge(frames, fd, {"robot": "dog1", "source": args.source, "video": source_started}, token, reopen=reopen)
+        server = await start_server(bridge, args.host, args.port)
+        if not isinstance(args.fps, bool) and args.fps == 0:
+            log.info("video disabled (--fps 0); serving ws://%s:%d/control only", args.host, args.port)
+        elif source_started:
+            log.info("serving ws://%s:%d/video and /control (%dx%d at %g fps)",
+                     args.host, args.port, args.width, args.height, args.fps)
+        else:
+            log.info("serving ws://%s:%d/control only (camera unavailable)", args.host, args.port)
+        await stop_fut
     finally:
+        for sig in installed_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError):
+                pass
         if server is not None:
             server.close()
             await server.wait_closed()
