@@ -1929,27 +1929,30 @@ stop, the four foot contacts, roll and pitch, range and self-test.
 **Tests.**
 
 - `app/test/main_guards.test.mjs` covers the control-app safety state machine,
-  reconnect cleanup, joint-slider guards, and bounded abstract-state BFS
-  harnesses over finite quotients (sequence numbers collapse to causal-order
-  and floor predicates; Part A tracks exact saturated timer ages — telemetry
-  age capped at `500 ms` on all connected links including viewers, `armConfirm`
-  deadline age capped at `arm_confirm_ms = 500 ms`, and `awaitingSync` retry
-  age capped at `250 ms` — alongside `armNotice` and `readoutCommand !== null`
-  for a forward-stable simulation quotient with 0 observable splits across all
-  transitions and 0 quotient splits across Part B's 6,000-step fuzzer, while
-  Part D's `sliderKey` preserves the `500 ms` telemetry-freshness bit across
-  all connected links including viewers, `OPUS-R47-1`, `CARBON-R47-2`; all
-  three close without truncation, `truncated === false`:
-  Part A 23-action causal/reconnect/demotion 236,081 abstract states / 5,429,863
-  transitions (3,744,713 non-self-loop transitions) at max depth 37 < 99
-  (180,970 post-reset pre-existing cmd acks, 105 post-reopen `Holding -> Arm ->
-  Idle(ack < unconfirmedPowerSeq)` pause edges, 35,505 post-serial-reopen
-  `Holding(ack: null) -> Fault(ack: null)` edges, 44,139 total driver
-  `Holding(ack: null) -> Fault(ack: null)` edges, and 38,278 fresh-telemetry
-  `arm_confirm_ms` deadline expiry edges), plus 6,000-step seeded Part B
-  fuzzing; Part C passive viewer 72 states / 792 transitions (368 non-self-loop
-  transitions); Part D joint sliders 6,109 states / 91,635 transitions (43,526
-  non-self-loop transitions);
+  reconnect cleanup, joint-slider guards, and closed abstract-state BFS
+  harnesses over finite simulation quotients (sequence numbers collapse to
+  causal-order, floor, wire-order `syncAfterCmd`, per-candidate edge-ack, and
+  tier-3 `fallbackPreSeq` predicates; Parts A and D both track exact saturated
+  timer ages — telemetry age capped at `500 ms`, `armConfirm` deadline age
+  capped at `arm_confirm_ms = 500 ms`, and `awaitingSync` retry age capped at
+  `250 ms` — alongside `armNotice` and `readoutCommand` so Parts A, C, and D
+  each form a closed, forward-stable simulation quotient with 0 observable
+  splits, 0 two-step Q1 forward-stability splits, and 0 quotient splits across
+  Part B's 500,000-step fuzzer and Part D's 80,000-step fuzzer, `OPUS-R47-1`,
+  `CARBON-R47-2`, `NEON-R48-1`, `CARBON-R48-1`, `OPUS-R48-1`; all three close
+  without truncation, `truncated === false`:
+  Part A 23-action causal/reconnect/demotion 278,816 abstract states / 6,412,768
+  transitions (4,484,918 non-self-loop transitions) at max depth 39 < 99
+  (253,251 post-reset pre-existing cmd acks, 105 post-reopen `Holding -> Arm ->
+  Idle(ack < unconfirmedPowerSeq)` pause edges, 43,182 post-serial-reopen
+  `Holding(ack: null) -> Fault(ack: null)` edges, 53,015 total driver
+  `Holding(ack: null) -> Fault(ack: null)` edges, and 55,076 fresh-telemetry
+  `arm_confirm_ms` deadline expiry edges), plus 500,000-step seeded Part B
+  fuzzing (5,000 seeds x 100 steps) and strided two-step Q1 checks; Part C
+  passive viewer 72 states / 792 transitions (368 non-self-loop transitions)
+  with 100% two-step Q1 verification; Part D joint sliders 39,041 states /
+  585,615 transitions (392,719 non-self-loop transitions) at max depth 35 < 99
+  with strided two-step Q1 and 80,000-step fuzz verification;
   both Part A `abstractKey` and Part D `sliderKey` distinguish
   `resuming:${count}:${resumeHigh}` and `lastCommand.resume` (`CARBON-R46-1`);
   exact deterministic equality assertions on these state counts, non-self-loop
@@ -1974,7 +1977,7 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
   `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
   discriminator in `abstractKey` (directly computed and asserted inside Part A:
-  the remaining `abstractKey` components already distinguish all 51,316 reachable
+  the remaining `abstractKey` components already distinguish all 57,114 reachable
   states where `powPreSeq > env.cmdAckFloor` differs from `powPreSeq > pf.cmdFloor`,
   so adding `powPreSeq > env.cmdAckFloor` splits 0 additional abstract states,
   `OPUS-R42-2`, `OPUS-R46-1`) so post-reopen

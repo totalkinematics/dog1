@@ -6775,16 +6775,16 @@ test("R36 (CARBON-R35-2): awaitingSync late-armed resolution via sync_ack clears
 const BFS_PINS = {
   partA: {
     actions: 23,
-    states: 236081,
-    transitions: 5429863,
-    nonSelfLoop: 3744713,
-    maxDepth: 37,
-    postResetPreExistingCmdAcks: 180970,
+    states: 278816,
+    transitions: 6412768,
+    nonSelfLoop: 4484918,
+    maxDepth: 39,
+    postResetPreExistingCmdAcks: 253251,
     postResetPowPreEdges: 105,
-    postResetHoldingFaultEdges: 35505,
-    holdingNullFaultEdges: 44139,
-    freshArmConfirmExpiryEdges: 38278,
-    powPreDiffStates: 51316,
+    postResetHoldingFaultEdges: 43182,
+    holdingNullFaultEdges: 53015,
+    freshArmConfirmExpiryEdges: 55076,
+    powPreDiffStates: 57114,
   },
   partC: {
     actions: 11,
@@ -6794,13 +6794,14 @@ const BFS_PINS = {
   },
   partD: {
     actions: 15,
-    states: 6109,
-    transitions: 91635,
-    nonSelfLoop: 43526,
+    states: 39041,
+    transitions: 585615,
+    nonSelfLoop: 392719,
+    maxDepth: 35,
   },
 };
 
-test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-step seeded fuzzer (Part B) over modeled actions", () => {
+test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/C/D) and 500,000-step seeded fuzzer (Part B) over modeled actions", () => {
   const allZero = new Array(12).fill(0);
 
   function checkUniversalInvariants(ctx, newCmds, prevStateSnap, isExplicitDisarm = false, env = null, newSyncs = []) {
@@ -6875,8 +6876,9 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
     }
 
     // Invariant 7: Connected viewer or disconnected link with power risk MUST display an honest power warning,
-    // preserving priorLinkPowerRisk.label before first telemetry and flagging stale telemetry on connected links
-    // (CARBON-R47-2, CARBON-R47-3, NEON-R47-1).
+    // preserving priorLinkPowerRisk.label before first telemetry, preserving ownUnconfirmed when label===null,
+    // distinguishing pre-telemetry reconnect vs post-telemetry disconnect, and flagging stale telemetry on
+    // connected links (CARBON-R47-2, CARBON-R47-3, NEON-R47-1, NEON-R48-2).
     if (isConnected && !isDriver && (s.unconfirmedPowerRisk || s.priorLinkPowerRisk)) {
       assert.match(readout, /viewer only:/, `${ctx}: viewer power risk missing readout warning: '${readout}'`);
       if (s.telemetry === null && s.priorLinkPowerRisk?.label) {
@@ -6884,6 +6886,17 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
           readout,
           new RegExp(`viewer only: waiting for robot state \\(last robot state ${s.priorLinkPowerRisk.label}\\)`),
           `${ctx}: viewer reconnect missing priorLinkPowerRisk.label (${s.priorLinkPowerRisk.label}): '${readout}'`,
+        );
+      }
+      if (
+        s.telemetry === null &&
+        !s.priorLinkPowerRisk?.label &&
+        (s.priorLinkPowerRisk?.unconfirmedArm || s.demotedUnconfirmed)
+      ) {
+        assert.match(
+          readout,
+          /viewer only: prior Arm unconfirmed \(waiting for robot state\)/,
+          `${ctx}: viewer reconnect with label===null and ownUnconfirmed missing warning: '${readout}'`,
         );
       }
       if (s.telemetry !== null && nowMs - s.telemetryAt >= 500) {
@@ -6895,7 +6908,19 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       }
     }
     if (!isConnected && (s.unconfirmedPowerRisk || s.priorLinkPowerRisk)) {
-      assert.match(readout, /link lost:|reconnecting:/, `${ctx}: disconnected power risk missing warning: '${readout}'`);
+      if (s.telemetry === null && s.priorLinkPowerRisk !== null) {
+        assert.match(
+          readout,
+          /reconnecting:/,
+          `${ctx}: disconnected pre-telemetry reconnect risk missing 'reconnecting:' warning: '${readout}'`,
+        );
+      } else {
+        assert.match(
+          readout,
+          /link lost:/,
+          `${ctx}: disconnected power risk missing 'link lost:' warning: '${readout}'`,
+        );
+      }
     }
     if (
       isConnected &&
@@ -7215,7 +7240,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
   }
 
   function recordWireSends(env, cmdStart, syncStart) {
-    for (const c of sentControl.slice(cmdStart)) {
+    for (let i = cmdStart; i < sentControl.length; i += 1) {
+      const c = sentControl[i];
       const wasEnable = env.wirePrevEnable;
       const wasResume = env.wirePrevResume;
       env.wirePrevEnable = c.enable === true;
@@ -7242,7 +7268,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.localDisarmSeq = c.seq;
       }
     }
-    for (const sy of sentSync.slice(syncStart)) {
+    for (let i = syncStart; i < sentSync.length; i += 1) {
+      const sy = sentSync[i];
       if (env.ownEnableUnresolved && env.syncAfterEnable === null && typeof sy.seq === "number") {
         env.syncAfterEnable = sy.seq;
       }
@@ -7262,35 +7289,48 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
   function pfloor(env) {
     let cmdFloor = Math.max(env.cmdAckFloor, env.maxWireAck ?? 0);
     let syncFloor = Math.max(env.syncAckFloor, env.maxSyncAckEver ?? 0);
+    if (cmdFloor === 0 && syncFloor === 0) return { cmdFloor: 0, syncFloor: 0 };
     let cmdOrd = -1;
     if (cmdFloor > 0) {
-      for (let i = env.cmdBase; i < sentControl.length; i += 1) {
-        if (sentControl[i].seq === cmdFloor) {
-          cmdOrd = sentControl[i].__ord;
-          break;
+      const idx = env.cmdBase + cmdFloor - 1;
+      if (idx < sentControl.length && sentControl[idx].seq === cmdFloor) {
+        cmdOrd = sentControl[idx].__ord;
+      } else {
+        for (let i = sentControl.length - 1; i >= env.cmdBase; i -= 1) {
+          if (sentControl[i].seq === cmdFloor) {
+            cmdOrd = sentControl[i].__ord;
+            break;
+          }
         }
       }
     }
     let syncOrd = -1;
     if (syncFloor > 0) {
-      for (let i = env.syncBase; i < sentSync.length; i += 1) {
-        if (sentSync[i].seq === syncFloor) {
-          syncOrd = sentSync[i].__ord;
-          break;
+      const idx = env.syncBase + syncFloor - 1;
+      if (idx < sentSync.length && sentSync[idx].seq === syncFloor) {
+        syncOrd = sentSync[idx].__ord;
+      } else {
+        for (let i = sentSync.length - 1; i >= env.syncBase; i -= 1) {
+          if (sentSync[i].seq === syncFloor) {
+            syncOrd = sentSync[i].__ord;
+            break;
+          }
         }
       }
     }
     if (cmdOrd >= 0) {
-      for (let i = env.syncBase; i < sentSync.length; i += 1) {
-        if (sentSync[i].__ord < cmdOrd && typeof sentSync[i].seq === "number" && sentSync[i].seq > syncFloor) {
-          syncFloor = sentSync[i].seq;
+      for (let i = sentSync.length - 1; i >= env.syncBase; i -= 1) {
+        if (sentSync[i].__ord < cmdOrd && typeof sentSync[i].seq === "number") {
+          if (sentSync[i].seq > syncFloor) syncFloor = sentSync[i].seq;
+          break;
         }
       }
     }
     if (syncOrd >= 0) {
-      for (let i = env.cmdBase; i < sentControl.length; i += 1) {
-        if (sentControl[i].__ord < syncOrd && typeof sentControl[i].seq === "number" && sentControl[i].seq > cmdFloor) {
-          cmdFloor = sentControl[i].seq;
+      for (let i = sentControl.length - 1; i >= env.cmdBase; i -= 1) {
+        if (sentControl[i].__ord < syncOrd && typeof sentControl[i].seq === "number") {
+          if (sentControl[i].seq > cmdFloor) cmdFloor = sentControl[i].seq;
+          break;
         }
       }
     }
@@ -7425,12 +7465,12 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
 
   function applyAction(env, action, trace = "", verify = true) {
     const s = window.dog1.state;
-    const prev = snapshot();
+    const prev = verify ? snapshot() : null;
     const cmdStart = sentControl.length;
     const syncStart = sentSync.length;
-    const label = trace ? `${trace}->${action}` : action;
+    const label = verify ? (trace ? `${trace}->${action}` : action) : "";
     const beforeDemotedU = s.demotedUnconfirmed;
-    const beforeAwaiting = s.awaitingSync ? { ...s.awaitingSync } : null;
+    const beforeAwaiting = verify && s.awaitingSync ? { ...s.awaitingSync } : null;
     const beforePrior = s.priorLinkPowerRisk ? { ...s.priorLinkPowerRisk } : null;
     // Ground-truth client intent: whether THIS client actually emitted an enable:true on the wire
     // whose outcome has not yet been causally resolved (independent of main.js internal latches!).
@@ -7465,24 +7505,26 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         if (env.ws.readyState === FakeWS.OPEN) {
           nowMs += 20;
           emitTel(env, "idle", { ack: null, sync_ack: null });
-          // NEON-R37-1: Non-causal Idle(ack:null) on demoted viewer MUST NEVER clear power risk regardless of prevMode!
-          if (!prev.isDriver && beforeDemotedU) {
-            assert.equal(s.unconfirmedPowerRisk, true, `BFS(${label}): lagIdleNull cleared viewer power risk`);
-            assert.equal(s.demotedUnconfirmed, true, `BFS(${label}): lagIdleNull cleared demotedUnconfirmed`);
-          }
-          // Non-causal Idle(ack:null) during awaitingSync MUST NEVER clear awaitingSync!
-          if (beforeAwaiting !== null) {
-            assert.notEqual(s.awaitingSync, null, `BFS(${label}): lagIdleNull cleared awaitingSync`);
-          }
-          // CARBON-R43-1: Confirmed armed -> Idle(ack:null) outside pre-arm must disarm arm.state!
-          if (
-            prev.isDriver &&
-            (prev.lastConfirmedMode === "active" || prev.lastConfirmedMode === "holding") &&
-            !prev.localDisarmPending &&
-            !prev.hadAwaitingSync &&
-            (prev.armStartSeq === null || prev.armConfirmedAck)
-          ) {
-            assert.equal(window.dog1.arm.state, "off", `BFS(${label}): confirmed-${prev.lastConfirmedMode}->Idle(ack:null) left arm.state=${window.dog1.arm.state}`);
+          if (verify) {
+            // NEON-R37-1: Non-causal Idle(ack:null) on demoted viewer MUST NEVER clear power risk regardless of prevMode!
+            if (!prev.isDriver && beforeDemotedU) {
+              assert.equal(s.unconfirmedPowerRisk, true, `BFS(${label}): lagIdleNull cleared viewer power risk`);
+              assert.equal(s.demotedUnconfirmed, true, `BFS(${label}): lagIdleNull cleared demotedUnconfirmed`);
+            }
+            // Non-causal Idle(ack:null) during awaitingSync MUST NEVER clear awaitingSync!
+            if (beforeAwaiting !== null) {
+              assert.notEqual(s.awaitingSync, null, `BFS(${label}): lagIdleNull cleared awaitingSync`);
+            }
+            // CARBON-R43-1: Confirmed armed -> Idle(ack:null) outside pre-arm must disarm arm.state!
+            if (
+              prev.isDriver &&
+              (prev.lastConfirmedMode === "active" || prev.lastConfirmedMode === "holding") &&
+              !prev.localDisarmPending &&
+              !prev.hadAwaitingSync &&
+              (prev.armStartSeq === null || prev.armConfirmedAck)
+            ) {
+              assert.equal(window.dog1.arm.state, "off", `BFS(${label}): confirmed-${prev.lastConfirmedMode}->Idle(ack:null) left arm.state=${window.dog1.arm.state}`);
+            }
           }
         }
         break;
@@ -7496,7 +7538,7 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
           if ((s.cmdSeq === 0 || preSeq <= s.cmdSeq) && (!env.isDriver || preSeq > env.cmdAckFloor)) {
             nowMs += 20;
             emitTel(env, "idle", { ack: preSeq, sync_ack: env.wireSyncAck });
-            if (!prev.isDriver && beforeDemotedU && beforePrior && beforePrior.driverEpoch !== null && env.epoch <= beforePrior.driverEpoch) {
+            if (verify && !prev.isDriver && beforeDemotedU && beforePrior && beforePrior.driverEpoch !== null && env.epoch <= beforePrior.driverEpoch) {
               assert.equal(s.unconfirmedPowerRisk, true, `BFS(${label}): same-epoch lagIdlePreAck cleared viewer power risk`);
             }
           }
@@ -7509,7 +7551,7 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         if (env.ws.readyState === FakeWS.OPEN) {
           nowMs += 20;
           emitTel(env, "holding", { ack: null, sync_ack: null });
-          if (beforeAwaiting?.requireSync) {
+          if (verify && beforeAwaiting?.requireSync) {
             assert.notEqual(s.awaitingSync, null, `BFS(${label}): lagHoldingNull cleared requireSync awaitingSync`);
           }
         }
@@ -7616,16 +7658,18 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
           env.ws.dispatchEvent(new MessageEvent("message", {
             data: JSON.stringify({ type: "hello", driver: false, has_driver: true, driver_epoch: env.epoch, demoted: true, source: "sim" }),
           }));
-          if (ownEnableUnresolvedBefore) {
-            assert.equal(s.demotedUnconfirmed, true, `BFS(${label}): demote dropped demotedUnconfirmed with unresolved wire enable:true`);
-          } else {
-            assert.equal(s.demotedUnconfirmed, false, `BFS(${label}): demote fabricated demotedUnconfirmed with zero unresolved enable:true`);
-            assert.equal(s.unconfirmedPowerEpoch, null, `BFS(${label}): demote kept stale unconfirmedPowerEpoch`);
-            assert.equal(s.unconfirmedPowerBridgeId, null, `BFS(${label}): demote kept stale unconfirmedPowerBridgeId`);
-          }
-          if (!ownEnableUnresolvedBefore && prev.telMode === "fault" && !prev.unconfirmedPowerRisk) {
-            assert.equal(s.demotedUnconfirmed, false, `BFS(${label}): demote after causal Fault fabricated demotedUnconfirmed`);
-            assert.equal(s.unconfirmedPowerRisk, false, `BFS(${label}): demote after causal Fault left unconfirmedPowerRisk`);
+          if (verify) {
+            if (ownEnableUnresolvedBefore) {
+              assert.equal(s.demotedUnconfirmed, true, `BFS(${label}): demote dropped demotedUnconfirmed with unresolved wire enable:true`);
+            } else {
+              assert.equal(s.demotedUnconfirmed, false, `BFS(${label}): demote fabricated demotedUnconfirmed with zero unresolved enable:true`);
+              assert.equal(s.unconfirmedPowerEpoch, null, `BFS(${label}): demote kept stale unconfirmedPowerEpoch`);
+              assert.equal(s.unconfirmedPowerBridgeId, null, `BFS(${label}): demote kept stale unconfirmedPowerBridgeId`);
+            }
+            if (!ownEnableUnresolvedBefore && prev.telMode === "fault" && !prev.unconfirmedPowerRisk) {
+              assert.equal(s.demotedUnconfirmed, false, `BFS(${label}): demote after causal Fault fabricated demotedUnconfirmed`);
+              assert.equal(s.unconfirmedPowerRisk, false, `BFS(${label}): demote after causal Fault left unconfirmedPowerRisk`);
+            }
           }
         }
         break;
@@ -7819,8 +7863,8 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
     }
 
     recordWireSends(env, cmdStart, syncStart);
-    const newCmds = sentControl.slice(cmdStart);
     if (verify) {
+      const newCmds = sentControl.slice(cmdStart);
       // NEON-R43-2: Causal driver Idle during localDisarmPending mirrors Fault by clearing power risk
       // when zero own enable:true commands remain unresolved on the wire.
       if (
@@ -7928,11 +7972,31 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         ? s.unconfirmedPowerSeq - 1
         : 1;
       const powPreSeq = env.maxWireAck !== null ? Math.max(env.maxWireAck, powPreUpper) : powPreUpper;
+      const fallbackPreSeq = env.maxWireAck !== null ? env.maxWireAck : 1;
       const lastCmdOrd = sentControl.length > env.cmdBase ? sentControl[sentControl.length - 1].__ord : -1;
       const lastSyncOrd = sentSync.length > env.syncBase ? sentSync[sentSync.length - 1].__ord : -1;
-      const edgeAckVal = [s.awaitingSync?.cmdSeq, s.armConfirm?.cmdSeq, s.armFirstSeq].find(
-        (v) => v !== null && v !== undefined && v < s.cmdSeq,
-      ) ?? null;
+      let maxCmdBeforeSync = 0;
+      if (env.isDriver && lastSyncOrd >= 0) {
+        for (let i = sentControl.length - 1; i >= env.cmdBase; i -= 1) {
+          if (sentControl[i].__ord < lastSyncOrd) {
+            maxCmdBeforeSync = sentControl[i].seq;
+            break;
+          }
+        }
+      }
+      const syncAfterCmd = (seq) => (
+        maxCmdBeforeSync > 0 && seq !== null && seq !== undefined && seq > 0 && seq <= maxCmdBeforeSync ? 1 : 0
+      );
+      // NEON-R48-1 / CARBON-R48-1 / OPUS-R48-1: close all sequence/order quotient splits via
+      // (a) full per-candidate relational signatures over [awaitingSync.cmdSeq, armConfirm.cmdSeq, armFirstSeq]
+      //     (including candidates currently === s.cmdSeq),
+      // (b) powPreUpper/preAckUpper/idleAckVal order vs each edge candidate,
+      // (c) wire-order syncAfterCmd(...) for idleAckVal, preSeq, powPreSeq, edge candidates, and
+      //     tier-3 fallbackPreSeq (maxWireAck ?? 1) exposed when Fault/Idle clears armStartSeq & unconfirmedPowerSeq.
+      const edgeCandSig = (v) => {
+        if (!env.isDriver || v === null || v === undefined) return "n";
+        return `${v < s.cmdSeq ? 1 : 0}${v > env.cmdAckFloor ? 1 : 0}${v > pf.cmdFloor ? 1 : 0}${env.maxWireAck === null || v >= env.maxWireAck ? 1 : 0}${preAckUpper > v ? 1 : 0}${powPreUpper > v ? 1 : 0}${idleAckVal > v ? 1 : 0}${syncAfterCmd(v)}`;
+      };
       parts.push(
         env.ownEnableUnresolved ? 1 : 0,
         relEpoch(env.ownEnableEpoch, env.epoch),
@@ -7959,11 +8023,20 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
         env.isDriver && powPreSeq > pf.cmdFloor ? 1 : 0,
         env.isDriver && s.cmdSeq > idleAckVal ? 1 : 0,
         env.isDriver && lastSyncOrd > lastCmdOrd ? 1 : 0,
+        syncAfterCmd(idleAckVal),
+        syncAfterCmd(preSeq),
+        syncAfterCmd(powPreSeq),
+        env.isDriver && fallbackPreSeq > env.cmdAckFloor ? 1 : 0,
+        env.isDriver && fallbackPreSeq > pf.cmdFloor ? 1 : 0,
+        env.isDriver && s.cmdSeq > fallbackPreSeq ? 1 : 0,
+        syncAfterCmd(fallbackPreSeq),
         relSeq(env.ownUnackedEnableSeq, env.wireAck),
         envArmEdgeRel,
         env.causalResumeAckSeen ? 1 : 0,
         relSeq(env.attemptFirstEnableSeq, env.wireAck),
-        env.isDriver && edgeAckVal !== null && edgeAckVal > env.cmdAckFloor && (env.maxWireAck === null || edgeAckVal >= env.maxWireAck) ? 1 : 0,
+        edgeCandSig(s.awaitingSync?.cmdSeq ?? null),
+        edgeCandSig(s.armConfirm?.cmdSeq ?? null),
+        edgeCandSig(s.armFirstSeq ?? null),
       );
       const key = parts.join("|");
       if (recordPowPre) {
@@ -8202,7 +8275,7 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
   let freshArmConfirmExpiryEdges = 0;
   let obsSplits = 0;
   let bfsBase = 2000000;
-  const MAX_STATES = 300000;
+  const MAX_STATES = 400000;
   const MAX_DEPTH = 99;
 
   // Seed initial state.
@@ -8330,7 +8403,82 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
   assert.equal(powPreDiffStates, BFS_PINS.partA.powPreDiffStates, `OPUS-R46-1: Part A powPreDiffStates drifted: ${powPreDiffStates}`);
   assert.equal(powPreSplitStates, 0, `OPUS-R46-1: powPreSeq > env.cmdAckFloor split ${powPreSplitStates} additional abstract states`);
 
-  // ---- Part B: Deterministic seeded adversarial fuzzer (100 seeds x 60 steps = 6,000 transitions) ----
+  // NEON-R48-1 / CARBON-R48-1 / OPUS-R48-1: explicit deterministic quotient-closure witnesses for all
+  // three Round 48 split families plus the post-Fault tier-3 fallbackPreSeq witness.
+  {
+    const actionIdx = new Map(ACTIONS.map((a, i) => [a, i]));
+    const replayAndCheckQuotient = (trace, baseNow, tag) => {
+      const env = createSession(baseNow);
+      for (let i = 0; i < trace.length; i += 1) {
+        const srcKey = abstractKey(env, false);
+        assert.ok(visited.has(srcKey), `${tag}: pre-step ${i} state outside Part A visited`);
+        const ai = actionIdx.get(trace[i]);
+        applyAction(env, trace[i], trace.slice(0, i).join("->"), true);
+        const dstKey = abstractKey(env, false);
+        assert.ok(visited.has(dstKey), `${tag}: step ${i} (${trace[i]}) escaped Part A visited`);
+        assert.equal(dstKey, transTable.get(srcKey)?.[ai], `${tag}: step ${i} (${trace[i]}) split Part A quotient`);
+        assert.equal(obsSignature(), obsByKey.get(dstKey), `${tag}: step ${i} (${trace[i]}) split Part A obsSignature`);
+      }
+      return abstractKey(env, false);
+    };
+    const distinctPairs = [
+      ["FamilyA-Neon", ["arm", "tick3", "causalActiveAck"], ["arm", "tick1", "tick3", "causalActiveAck"], ["tick1"]],
+      ["FamilyA-OpusW0", ["arm", "tick3", "causalActiveAck"], ["arm", "tick3", "tick3", "tick3", "causalActiveAck"], ["tick1"]],
+      ["FamilyA-Carbon", ["arm", "tick3", "causalHoldingAck"], ["arm", "tick3", "tick3", "causalHoldingAck"], ["tick3", "causalActiveEdgeAck"]],
+      ["FamilyB-Neon", ["arm", "tick1", "tick3", "timeout"], ["arm", "tick3", "tick3", "timeout"], ["causalActiveEdgeAck", "lagHoldingNull", "lagIdlePreAck"]],
+      ["FamilyB-Carbon", ["arm", "tick3", "tick1", "timeout"], ["arm", "tick3", "tick3", "timeout"], ["causalHoldingEdgeAck", "lagHoldingNull", "arm", "lagIdlePreAck"]],
+      ["FamilyC-Neon", ["arm", "timeout", "fault", "tick3"], ["arm", "tick1", "timeout", "fault", "tick3"], ["lagIdlePreAck", "lagHoldingNull", "causalIdleSync"]],
+      ["FamilyC-Carbon", ["arm", "timeout", "fault", "tick1", "fault", "tick1"], ["lagIdleNull", "tick1", "arm", "timeout", "fault", "tick1"], ["lagIdlePreAck", "lagHoldingNull", "causalIdleSync"]],
+    ];
+    for (let idx = 0; idx < distinctPairs.length; idx += 1) {
+      const [tag, p1, p2, suffix] = distinctPairs[idx];
+      const k1 = replayAndCheckQuotient(p1, 3500000 + idx * 40000, `${tag}-p1`);
+      const k2 = replayAndCheckQuotient(p2, 3510000 + idx * 40000, `${tag}-p2`);
+      assert.notEqual(k1, k2, `${tag}: pre-suffix paths collided in Part A abstractKey`);
+      replayAndCheckQuotient([...p1, ...suffix], 3520000 + idx * 40000, `${tag}-p1+suf`);
+      replayAndCheckQuotient([...p2, ...suffix], 3530000 + idx * 40000, `${tag}-p2+suf`);
+    }
+    replayAndCheckQuotient(
+      ["arm", "lagHoldingNull", "tick1", "timeout", "causalIdleSync", "arm", "tick3", "fault"],
+      3900000,
+      "FallbackPreSeq-Fault",
+    );
+  }
+
+  // OPUS-R48-1: strided two-step Q1 forward-stability cross-check over Part A queue entries
+  // (verifies every b-successor from non-representative a-successors matches transTable and obsByKey).
+  {
+    const Q1_STRIDE = 500;
+    let q1Checked = 0;
+    for (let qi = 0; qi < queue.length; qi += Q1_STRIDE) {
+      const path = queue[qi];
+      bfsBase += 2000;
+      const baseEnv = createSession(bfsBase);
+      for (let i = 0; i < path.length; i += 1) applyAction(baseEnv, path[i], "", false);
+      const snapA = captureConcrete(baseEnv);
+      for (let ai = 0; ai < ACTIONS.length; ai += 1) {
+        const envA = restoreConcrete(snapA);
+        applyAction(envA, ACTIONS[ai], "", false);
+        const k1 = abstractKey(envA, false);
+        const expRow = transTable.get(k1);
+        assert.ok(expRow !== undefined, `Part A Q1 (qi=${qi}, a=${ACTIONS[ai]}): k1 outside transTable`);
+        const snapB = captureConcrete(envA);
+        for (let bi = 0; bi < ACTIONS.length; bi += 1) {
+          const envB = restoreConcrete(snapB);
+          applyAction(envB, ACTIONS[bi], "", false);
+          const k2 = abstractKey(envB, false);
+          assert.ok(visited.has(k2), `Part A Q1 (qi=${qi}, a=${ACTIONS[ai]}, b=${ACTIONS[bi]}): k2 escaped visited`);
+          assert.equal(k2, expRow[bi], `Part A Q1 (qi=${qi}, a=${ACTIONS[ai]}, b=${ACTIONS[bi]}): split simulation quotient`);
+          assert.equal(obsSignature(), obsByKey.get(k2), `Part A Q1 (qi=${qi}, a=${ACTIONS[ai]}, b=${ACTIONS[bi]}): obsSignature split`);
+          q1Checked += 1;
+        }
+      }
+    }
+    assert.ok(q1Checked > 250000, `Part A Q1 checked too few two-step transitions: ${q1Checked}`);
+  }
+
+  // ---- Part B: Deterministic seeded adversarial fuzzer (5,000 seeds x 100 steps = 500,000 transitions) ----
+  // Seeds 1..5000 explicitly include R48 split witnesses (804, 1105, 1218, 1912, 2719, 2926, 3777, 3956).
   function mulberry32(seed) {
     let a = seed >>> 0;
     return () => {
@@ -8342,25 +8490,30 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
   }
 
   let fuzzSteps = 0;
-  for (let seed = 1; seed <= 100; seed += 1) {
+  for (let seed = 1; seed <= 5000; seed += 1) {
     const rng = mulberry32(seed * 2654435761);
     const env = createSession(4000000 + seed * 20000);
-    for (let step = 0; step < 60; step += 1) {
+    for (let step = 0; step < 100; step += 1) {
       const srcKey = abstractKey(env, false);
       const ai = Math.floor(rng() * ACTIONS.length);
       const action = ACTIONS[ai];
       applyAction(env, action);
       const dstKey = abstractKey(env, false);
-      assert.ok(visited.has(dstKey), `OPUS-R47-1: Part B fuzzer (seed=${seed}, step=${step}, act=${action}) reached state outside Part A quotient`);
+      assert.ok(visited.has(dstKey), `NEON-R48-1: Part B fuzzer (seed=${seed}, step=${step}, act=${action}) reached state outside Part A quotient`);
       assert.equal(
         dstKey,
         transTable.get(srcKey)?.[ai],
-        `OPUS-R47-1: Part B fuzzer (seed=${seed}, step=${step}, act=${action}) split Part A simulation quotient`,
+        `NEON-R48-1: Part B fuzzer (seed=${seed}, step=${step}, act=${action}) split Part A simulation quotient`,
+      );
+      assert.equal(
+        obsSignature(),
+        obsByKey.get(dstKey),
+        `NEON-R48-1: Part B fuzzer (seed=${seed}, step=${step}, act=${action}) split Part A obsSignature`,
       );
       fuzzSteps += 1;
     }
   }
-  assert.equal(fuzzSteps, 6000);
+  assert.equal(fuzzSteps, 500000);
 
   // ---- Part C: Passive-viewer BFS (zero enable:true ever sent -> never latches demotedUnconfirmed or awaitingSync) ----
   const VIEWER_ACTIONS = [
@@ -8486,28 +8639,41 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
     }
   }
   const vVisited = new Set();
+  const vObsByKey = new Map();
+  const vTransTable = new Map();
   const vQueue = [[]];
   const vQueueKeys = [];
+  let vHead = 0;
   let vTransitions = 0;
   let vNonSelfLoopTransitions = 0;
+  let vObsSplits = 0;
   let vBase = 6500000;
   const V_MAX_STATES = 2000;
   const viewerKey = (env) => `${abstractKey()}|hd:${window.dog1.state.hello?.has_driver === false ? 0 : 1}|cd:${env.claimedDriver ? 1 : 0}`;
   const initViewerEnv = createViewerSession(vBase);
   const initVKey = viewerKey(initViewerEnv);
   vVisited.add(initVKey);
+  vObsByKey.set(initVKey, obsSignature());
   vQueueKeys.push(initVKey);
-  while (vQueue.length > 0 && vVisited.size < V_MAX_STATES) {
-    const srcVKey = vQueueKeys.shift();
-    const path = vQueue.shift();
+  while (vHead < vQueue.length && vVisited.size < V_MAX_STATES) {
+    const srcVKey = vQueueKeys[vHead];
+    const path = vQueue[vHead++];
     if (path.length >= 99) continue;
-    for (const action of VIEWER_ACTIONS) {
+    const outArr = new Array(VIEWER_ACTIONS.length);
+    vTransTable.set(srcVKey, outArr);
+    for (let ai = 0; ai < VIEWER_ACTIONS.length; ai += 1) {
+      const action = VIEWER_ACTIONS[ai];
       vBase += 1000;
       const env = createViewerSession(vBase);
       for (const step of path) applyViewerAction(env, step, path.join("->"));
       applyViewerAction(env, action, path.join("->"));
       vTransitions += 1;
       const key = viewerKey(env);
+      outArr[ai] = key;
+      const sig = obsSignature();
+      const prevSig = vObsByKey.get(key);
+      if (prevSig === undefined) vObsByKey.set(key, sig);
+      else if (prevSig !== sig) vObsSplits += 1;
       if (key !== srcVKey) vNonSelfLoopTransitions += 1;
       if (!vVisited.has(key)) {
         vVisited.add(key);
@@ -8517,7 +8683,26 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       }
     }
   }
-  assert.equal(vQueue.length, 0, `ViewerBFS truncated at ${vVisited.size} states with ${vQueue.length} queued`);
+  assert.equal(vHead, vQueue.length, `ViewerBFS truncated at ${vVisited.size} states with ${vQueue.length - vHead} queued`);
+  assert.equal(vObsSplits, 0, `ViewerBFS had ${vObsSplits} observable splits`);
+  // Exhaustive 100% two-step Q1 forward-stability check on Part C (72 x 11 x 11 = 8,712 transitions).
+  for (let qi = 0; qi < vQueue.length; qi += 1) {
+    const path = vQueue[qi];
+    for (let ai = 0; ai < VIEWER_ACTIONS.length; ai += 1) {
+      for (let bi = 0; bi < VIEWER_ACTIONS.length; bi += 1) {
+        vBase += 1000;
+        const env = createViewerSession(vBase);
+        for (const step of path) applyViewerAction(env, step, "");
+        applyViewerAction(env, VIEWER_ACTIONS[ai], "");
+        const k1 = viewerKey(env);
+        applyViewerAction(env, VIEWER_ACTIONS[bi], "");
+        const k2 = viewerKey(env);
+        assert.ok(vVisited.has(k2), `Part C Q1 escaped visited at qi=${qi}`);
+        assert.equal(k2, vTransTable.get(k1)?.[bi], `Part C Q1 split quotient at qi=${qi}`);
+        assert.equal(obsSignature(), vObsByKey.get(k2), `Part C Q1 split obsSignature at qi=${qi}`);
+      }
+    }
+  }
   // OPUS-R42-1: Exact deterministic fixed-order ViewerBFS pins (re-baseline deliberately on model change).
   assert.equal(VIEWER_ACTIONS.length, BFS_PINS.partC.actions);
   assert.equal(vVisited.size, BFS_PINS.partC.states, `OPUS-R42-1: ViewerBFS abstract state count drifted: ${vVisited.size}`);
@@ -8736,12 +8921,49 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       );
     }
   }
+  function captureSliderConcrete(env) {
+    const base = captureConcrete(env);
+    base.jVals = [];
+    base.jTexts = [];
+    for (let i = 0; i < 12; i += 1) {
+      base.jVals.push(el(`j${i}`).value);
+      base.jTexts.push(el(`j${i}-value`).textContent);
+    }
+    base.legDisabled = ["FL", "FR", "BL", "BR"].map((l) => el(`leg-${l}`).disabled);
+    base.legWarns = ["FL", "FR", "BL", "BR"].map((l) => el(`leg-${l}-warn`).textContent);
+    return base;
+  }
+  function restoreSliderConcrete(snap) {
+    const env = restoreConcrete(snap);
+    for (let i = 0; i < 12; i += 1) {
+      el(`j${i}`).value = snap.jVals[i];
+      el(`j${i}-value`).textContent = snap.jTexts[i];
+    }
+    ["FL", "FR", "BL", "BR"].forEach((l, idx) => {
+      el(`leg-${l}`).disabled = snap.legDisabled[idx];
+      el(`leg-${l}-warn`).textContent = snap.legWarns[idx];
+    });
+    return env;
+  }
   const sVisited = new Set();
+  const sObsByKey = new Map();
+  const sTransTable = new Map();
   const sQueue = [[]];
+  const sQueueKeys = [];
+  let sHead = 0;
   let sTransitions = 0;
+  let sObsSplits = 0;
+  let sMaxDepth = 0;
   let sBase = 8000000;
-  const S_MAX_STATES = 15000;
+  const S_MAX_STATES = 80000;
   const S_MAX_DEPTH = 99;
+  const sliderObsSignature = () => (
+    `${obsSignature()}#${el("j1").value}#${el("leg-FL").disabled ? 1 : 0}#${window.dog1.state.legEdited[0] ? 1 : 0}#${window.dog1.state.armedLegEdited[0] ? 1 : 0}`
+  );
+  // NEON-R48-1: Part D sliderKey tracks exact saturated timer ages (telemetryAt capped at 500 ms,
+  // armConfirm capped at arm_confirm_ms, awaitingSync capped at 250 ms), readoutCommand.gait,
+  // relSeq(armStartSeq/armFirstSeq, telAck), and relEpoch(telemetry.driver_epoch, env.epoch)
+  // so Part D forms a closed, forward-stable simulation quotient with 0 observable or transition splits.
   const sliderKey = (env) => {
     const s = window.dog1.state;
     const telAck = s.telemetry?.ack ?? null;
@@ -8772,41 +8994,56 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       s.localDisarmPending ? 1 : 0,
       relSeq(s.localDisarmSeq, telAck),
       s.allowDisarmSend ? 1 : 0,
-      s.armStartSeq !== null ? 1 : 0,
-      s.armFirstSeq !== null ? 1 : 0,
+      relSeq(s.armStartSeq, telAck),
+      relSeq(s.armFirstSeq, telAck),
       s.armConfirmedAck ? 1 : 0,
       s.sawDriverAck ? 1 : 0,
       Boolean(s.lastCommand?.enable) ? 1 : 0,
       Boolean(s.lastCommand?.resume) ? 1 : 0,
       telAck !== null ? 1 : 0,
       (s.telemetry?.sync_ack ?? null) !== null ? 1 : 0,
-      ((Boolean(s.link?.connected) || s.gait !== "joint") && s.telemetry !== null && nowMs - s.telemetryAt < 500) ? 1 : 0,
+      ((Boolean(s.link?.connected) || s.gait !== "joint") && s.telemetry !== null) ? Math.min(nowMs - s.telemetryAt, 500) : -1,
+      relEpoch(s.telemetry?.driver_epoch ?? null, env.epoch),
       s.cmdSeq > 0 ? 1 : 0,
       s.syncSeq > 0 ? 1 : 0,
       s.armNotice,
+      s.armConfirm !== null ? Math.min(nowMs - s.armConfirm.sinceAt, LIMITS.arm_confirm_ms) : -1,
+      s.awaitingSync !== null ? Math.min(nowMs - s.awaitingSync.sentAt, 250) : -1,
+      s.readoutCommand ? s.readoutCommand.gait : "null",
       el("j1").value,
       s.legEdited[0] ? 1 : 0,
       s.armedLegEdited[0] ? 1 : 0,
     ].join("|");
   };
-  const sQueueKeys = [];
   let sNonSelfLoopTransitions = 0;
   const initSliderEnv = createSliderSession(sBase);
   const initSKey = sliderKey(initSliderEnv);
   sVisited.add(initSKey);
+  sObsByKey.set(initSKey, sliderObsSignature());
   sQueueKeys.push(initSKey);
-  while (sQueue.length > 0 && sVisited.size < S_MAX_STATES) {
-    const srcSKey = sQueueKeys.shift();
-    const path = sQueue.shift();
+  while (sHead < sQueue.length && sVisited.size < S_MAX_STATES) {
+    const srcSKey = sQueueKeys[sHead];
+    const path = sQueue[sHead++];
+    if (path.length > sMaxDepth) sMaxDepth = path.length;
     if (path.length >= S_MAX_DEPTH) continue;
     const pathTrace = path.join("->");
-    for (const action of SLIDER_ACTIONS) {
-      sBase += 1000;
-      const env = createSliderSession(sBase);
-      for (let i = 0; i < path.length; i += 1) applySliderAction(env, path[i], "", false);
+    sBase += 2000;
+    const baseEnv = createSliderSession(sBase);
+    for (let i = 0; i < path.length; i += 1) applySliderAction(baseEnv, path[i], "", false);
+    const snap = captureSliderConcrete(baseEnv);
+    const outArr = new Array(SLIDER_ACTIONS.length);
+    sTransTable.set(srcSKey, outArr);
+    for (let ai = 0; ai < SLIDER_ACTIONS.length; ai += 1) {
+      const action = SLIDER_ACTIONS[ai];
+      const env = restoreSliderConcrete(snap);
       applySliderAction(env, action, pathTrace, true);
       sTransitions += 1;
       const key = sliderKey(env);
+      outArr[ai] = key;
+      const sig = sliderObsSignature();
+      const prevSig = sObsByKey.get(key);
+      if (prevSig === undefined) sObsByKey.set(key, sig);
+      else if (prevSig !== sig) sObsSplits += 1;
       if (key !== srcSKey) sNonSelfLoopTransitions += 1;
       if (!sVisited.has(key)) {
         sVisited.add(key);
@@ -8816,13 +9053,85 @@ test("R36 (Property / BFS): bounded abstract-state BFS (Parts A/C/D) and 6,000-s
       }
     }
   }
-  assert.equal(sQueue.length, 0, `SliderBFS truncated at ${sVisited.size} states with ${sQueue.length} queued`);
-  // OPUS-R42-1 / R44 / R45 / R46: Exact deterministic fixed-order SliderBFS pins (re-baseline deliberately on model change).
+  assert.equal(sHead, sQueue.length, `SliderBFS truncated at ${sVisited.size} states with ${sQueue.length - sHead} queued`);
+  assert.equal(sObsSplits, 0, `NEON-R48-1: SliderBFS had ${sObsSplits} observable splits`);
+  // OPUS-R42-1 / R44 / R45 / R46 / NEON-R48-1: Exact deterministic fixed-order SliderBFS pins.
   assert.equal(SLIDER_ACTIONS.length, BFS_PINS.partD.actions);
   assert.equal(sVisited.size, BFS_PINS.partD.states, `OPUS-R42-1: SliderBFS abstract state count drifted: ${sVisited.size}`);
   assert.equal(sTransitions, BFS_PINS.partD.transitions);
   assert.equal(sTransitions, sVisited.size * SLIDER_ACTIONS.length);
   assert.equal(sNonSelfLoopTransitions, BFS_PINS.partD.nonSelfLoop, `OPUS-R42-1: SliderBFS non-self-loop edge count drifted: ${sNonSelfLoopTransitions}`);
+  assert.equal(sMaxDepth, BFS_PINS.partD.maxDepth, `NEON-R48-1: SliderBFS max depth drifted: ${sMaxDepth}`);
+
+  // NEON-R48-1: explicit Part D split witness (arm->tick3 vs arm->tick3 x 3) + strided Q1 + 1,000-seed walk.
+  {
+    const sIdx = new Map(SLIDER_ACTIONS.map((a, i) => [a, i]));
+    const replaySlider = (trace, baseNow, tag) => {
+      const env = createSliderSession(baseNow);
+      for (let i = 0; i < trace.length; i += 1) {
+        const sk = sliderKey(env);
+        assert.ok(sVisited.has(sk), `${tag}: pre-step ${i} escaped sVisited`);
+        applySliderAction(env, trace[i], trace.slice(0, i).join("->"), true);
+        const dk = sliderKey(env);
+        assert.ok(sVisited.has(dk), `${tag}: step ${i} (${trace[i]}) escaped sVisited`);
+        assert.equal(dk, sTransTable.get(sk)?.[sIdx.get(trace[i])], `${tag}: step ${i} (${trace[i]}) split sliderKey`);
+        assert.equal(sliderObsSignature(), sObsByKey.get(dk), `${tag}: step ${i} (${trace[i]}) split sliderObsSignature`);
+      }
+      return sliderKey(env);
+    };
+    const sk1 = replaySlider(["arm", "tick3"], 89000000, "PartD-short");
+    const sk2 = replaySlider(["arm", "tick3", "tick3", "tick3"], 89010000, "PartD-long");
+    assert.notEqual(sk1, sk2, "NEON-R48-1: arm->tick3 collided with arm->tick3 x 3 in sliderKey");
+    replaySlider(["arm", "tick3", "tick3"], 89020000, "PartD-short+tick3");
+    replaySlider(["arm", "tick3", "tick3", "tick3", "tick3"], 89030000, "PartD-long+tick3");
+
+    // Strided two-step Q1 forward-stability cross-check on Part D.
+    const DQ1_STRIDE = 100;
+    let dq1Checked = 0;
+    for (let qi = 0; qi < sQueue.length; qi += DQ1_STRIDE) {
+      const path = sQueue[qi];
+      sBase += 2000;
+      const baseEnv = createSliderSession(sBase);
+      for (let i = 0; i < path.length; i += 1) applySliderAction(baseEnv, path[i], "", false);
+      const snapA = captureSliderConcrete(baseEnv);
+      for (let ai = 0; ai < SLIDER_ACTIONS.length; ai += 1) {
+        const envA = restoreSliderConcrete(snapA);
+        applySliderAction(envA, SLIDER_ACTIONS[ai], "", false);
+        const k1 = sliderKey(envA);
+        const expRow = sTransTable.get(k1);
+        assert.ok(expRow !== undefined, `Part D Q1 (qi=${qi}, a=${SLIDER_ACTIONS[ai]}): k1 outside sTransTable`);
+        const snapB = captureSliderConcrete(envA);
+        for (let bi = 0; bi < SLIDER_ACTIONS.length; bi += 1) {
+          const envB = restoreSliderConcrete(snapB);
+          applySliderAction(envB, SLIDER_ACTIONS[bi], "", false);
+          const k2 = sliderKey(envB);
+          assert.ok(sVisited.has(k2), `Part D Q1 (qi=${qi}, a=${SLIDER_ACTIONS[ai]}, b=${SLIDER_ACTIONS[bi]}): k2 escaped sVisited`);
+          assert.equal(k2, expRow[bi], `Part D Q1 (qi=${qi}, a=${SLIDER_ACTIONS[ai]}, b=${SLIDER_ACTIONS[bi]}): split sliderKey`);
+          assert.equal(sliderObsSignature(), sObsByKey.get(k2), `Part D Q1 (qi=${qi}, a=${SLIDER_ACTIONS[ai]}, b=${SLIDER_ACTIONS[bi]}): split obs`);
+          dq1Checked += 1;
+        }
+      }
+    }
+    assert.ok(dq1Checked > 80000, `Part D Q1 checked too few two-step transitions: ${dq1Checked}`);
+
+    // 1,000-seed x 80-step = 80,000-step restore-free Part D walk.
+    let dFuzzSteps = 0;
+    for (let seed = 1; seed <= 1000; seed += 1) {
+      const rng = mulberry32(seed * 2654435761);
+      const env = createSliderSession(90000000 + seed * 20000);
+      for (let step = 0; step < 80; step += 1) {
+        const sk = sliderKey(env);
+        const ai = Math.floor(rng() * SLIDER_ACTIONS.length);
+        applySliderAction(env, SLIDER_ACTIONS[ai], "", true);
+        const dk = sliderKey(env);
+        assert.ok(sVisited.has(dk), `NEON-R48-1: Part D fuzzer (seed=${seed}, step=${step}) escaped sVisited`);
+        assert.equal(dk, sTransTable.get(sk)?.[ai], `NEON-R48-1: Part D fuzzer (seed=${seed}, step=${step}) split sliderKey`);
+        assert.equal(sliderObsSignature(), sObsByKey.get(dk), `NEON-R48-1: Part D fuzzer (seed=${seed}, step=${step}) split sliderObsSignature`);
+        dFuzzSteps += 1;
+      }
+    }
+    assert.equal(dFuzzSteps, 80000);
+  }
 });
 
 test("R37 (NEON-R36-2 / OPUS-R36-1): passive bystander hellos never latch demotedUnconfirmed and own-intent epoch clears all PROBE-1..5 cleanly", () => {
@@ -13815,10 +14124,11 @@ test("R46 (NEON-R45-2 / CARBON-R45-1): docs/decisions.md BFS counts and action c
     `${fmt(A.holdingNullFaultEdges)} total driver`,
     `${fmt(A.freshArmConfirmExpiryEdges)} fresh-telemetry`,
     `Part C passive viewer ${fmt(C.states)} states / ${fmt(C.transitions)} transitions (${fmt(C.nonSelfLoop)} non-self-loop transitions)`,
-    `Part D joint sliders ${fmt(D.states)} states / ${fmt(D.transitions)} transitions (${fmt(D.nonSelfLoop)} non-self-loop transitions)`,
+    `Part D joint sliders ${fmt(D.states)} states / ${fmt(D.transitions)} transitions (${fmt(D.nonSelfLoop)} non-self-loop transitions) at max depth ${D.maxDepth} < 99`,
     `all ${fmt(A.powPreDiffStates)} reachable states where \`powPreSeq > env.cmdAckFloor\``,
     "splits 0 additional abstract states",
     "0 observable splits",
+    "500,000-step",
   ];
   const normalized = decisions.replace(/\s+/g, " ");
   for (const snippet of expectedSnippets) {
@@ -14617,5 +14927,155 @@ test("R48 (OPUS-R47-1): standalone composite tick3 expiry wire-order and fresh-t
     assert.equal(window.dog1.state.awaitingSync?.pendingMode, "holding");
     assert.equal(window.dog1.state.awaitingSync?.cmdSeq, 3);
     assert.equal(window.dog1.state.armNotice, "Arm not confirmed: waiting for robot state");
+  }
+});
+
+test("R49 (NEON-R48-2): renderDriveReadout guards on disconnected priorLinkPowerRisk with telemetry and viewer reconnect with null prior label", () => {
+  const allZero = new Array(12).fill(0);
+
+  // (1) Disconnected priorLinkPowerRisk guard (`state.priorLinkPowerRisk && !state.telemetry`):
+  //     (1a) Holding -> Arm -> Tick 3 -> Connect(driver:true) -> non-causal Idle(ack:null) -> WS close:
+  //          telemetry is non-null Idle while priorLinkPowerRisk is still latched, so unexpected disconnect
+  //          MUST surface "link lost: Arm was not confirmed (robot may be powered)", NOT "reconnecting:".
+  //          Kills mutating `state.priorLinkPowerRisk && !state.telemetry` -> `state.priorLinkPowerRisk`.
+  {
+    resetPageState();
+    nowMs = 12600000;
+    sentControl.length = 0;
+    sentSync.length = 0;
+    const ws1 = connectAsDriver();
+    sendTelemetry(ws1, "holding", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    tickCommands(3);
+    assert.ok(window.dog1.state.unconfirmedPowerSeq > 0);
+
+    el("connect").click();
+    const ws2 = latestControlWS();
+    ws2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, demoted: false, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.telemetry, null);
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.label, "Holding");
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.unconfirmedArm, true);
+
+    // Non-causal Idle(ack:null, sync_ack:null) populates state.telemetry without clearing priorLinkPowerRisk.
+    nowMs += 20;
+    sendTelemetry(ws2, "idle", { joints: allZero, ack: null, sync_ack: null, driver_epoch: 2 });
+    assert.equal(window.dog1.state.telemetry?.mode, "idle");
+    assert.notEqual(window.dog1.state.priorLinkPowerRisk, null);
+
+    // Unexpected disconnect after receiving Idle telemetry MUST show "link lost:", not "reconnecting:".
+    ws2.readyState = 3;
+    ws2.dispatchEvent(new Event("close"));
+    assert.equal(window.dog1.state.armNotice, "");
+    assert.equal(
+      el("drive-readout").textContent,
+      "disarmed — link lost: Arm was not confirmed (robot may be powered)",
+      "NEON-R48-2 (1a): disconnected post-telemetry priorLinkPowerRisk showed reconnecting instead of link lost",
+    );
+  }
+
+  //     (1b) Same trace closing BEFORE first telemetry on ws2 (`telemetry === null`, `priorLinkPowerRisk !== null`):
+  //          MUST preserve "reconnecting: last robot state Holding (may still be powered)".
+  //          Kills mutating `state.priorLinkPowerRisk && !state.telemetry` -> `false`.
+  {
+    resetPageState();
+    nowMs = 12610000;
+    sentControl.length = 0;
+    sentSync.length = 0;
+    const ws1 = connectAsDriver();
+    sendTelemetry(ws1, "holding", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    tickCommands(3);
+
+    el("connect").click();
+    const ws2 = latestControlWS();
+    ws2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: true, has_driver: true, driver_epoch: 2, demoted: false, source: "sim" }),
+    }));
+    ws2.readyState = 3;
+    ws2.dispatchEvent(new Event("close"));
+    assert.equal(window.dog1.state.telemetry, null);
+    assert.notEqual(window.dog1.state.priorLinkPowerRisk, null);
+    assert.equal(
+      el("drive-readout").textContent,
+      "disarmed — reconnecting: last robot state Holding (may still be powered)",
+      "NEON-R48-2 (1b): disconnected pre-telemetry reconnect dropped reconnecting notice",
+    );
+  }
+
+  // (2) Viewer reconnect with `priorLinkPowerRisk.label === null` guard (`ownUnconfirmed`):
+  //     (2a) Idle -> Arm -> Tick 3 -> Connect(driver:false) before first telemetry:
+  //          telemetry === null, priorLinkPowerRisk.label === null, demotedUnconfirmed === true.
+  //          MUST render "disarmed — viewer only: prior Arm unconfirmed (waiting for robot state)".
+  //          Kills mutating `: ownUnconfirmed` -> `: false`.
+  {
+    resetPageState();
+    nowMs = 12620000;
+    sentControl.length = 0;
+    sentSync.length = 0;
+    const ws1 = connectAsDriver();
+    sendTelemetry(ws1, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("arm").click();
+    tickCommands(3);
+    assert.equal(window.dog1.state.telemetry?.mode, "idle");
+    assert.ok(window.dog1.state.unconfirmedPowerSeq > 0);
+
+    el("connect").click();
+    const ws2 = latestControlWS();
+    ws2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, driver_epoch: 2, demoted: false, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.telemetry, null);
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.label, null);
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.unconfirmedArm, true);
+    assert.equal(window.dog1.state.demotedUnconfirmed, true);
+    assert.equal(
+      el("drive-readout").textContent,
+      "disarmed — viewer only: prior Arm unconfirmed (waiting for robot state)",
+      "NEON-R48-2 (2a): viewer reconnect with label===null dropped prior Arm unconfirmed warning",
+    );
+  }
+
+  //     (2b) Holding(ack:null) -> Disarm -> lagging Idle(ack:null) -> Connect(driver:false)
+  //          before first telemetry: telemetry === null, priorLinkPowerRisk.label === null, ownUnconfirmed === false.
+  //          MUST render "disarmed — viewer only: waiting for robot state" without fabricating prior Arm unconfirmed.
+  //          Kills mutating `: ownUnconfirmed` -> `: true`.
+  {
+    resetPageState();
+    nowMs = 12630000;
+    sentControl.length = 0;
+    sentSync.length = 0;
+    const ws1 = connectAsDriver();
+    sendTelemetry(ws1, "holding", { joints: allZero, ack: null, driver_epoch: 1 });
+    el("disarm").click();
+    nowMs += 20;
+    sendTelemetry(ws1, "idle", { joints: allZero, ack: null, driver_epoch: 1 });
+    assert.equal(window.dog1.state.telemetry?.mode, "idle");
+    assert.equal(window.dog1.state.unconfirmedPowerRisk, true);
+    assert.equal(window.dog1.state.unconfirmedPowerSeq, null);
+
+    el("connect").click();
+    const ws2 = latestControlWS();
+    ws2.readyState = FakeWS.OPEN;
+    ws2.dispatchEvent(new Event("open"));
+    ws2.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "hello", driver: false, has_driver: true, driver_epoch: 2, demoted: false, source: "sim" }),
+    }));
+    assert.equal(window.dog1.state.telemetry, null);
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.label, null);
+    assert.equal(window.dog1.state.priorLinkPowerRisk?.unconfirmedArm, false);
+    assert.equal(window.dog1.state.demotedUnconfirmed, false);
+    assert.equal(
+      el("drive-readout").textContent,
+      "disarmed — viewer only: waiting for robot state",
+      "NEON-R48-2 (2b): viewer reconnect without unresolved own arm fabricated prior Arm unconfirmed",
+    );
   }
 });
