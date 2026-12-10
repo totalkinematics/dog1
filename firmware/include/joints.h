@@ -101,7 +101,8 @@ float countedFollowError(float target_rad, float measured_rad, float rate_rad_s)
 
 // Move from `from` toward `to` by at most max_step_rad on every joint, along
 // the straight line between them. The allowed set (per-joint ranges, D12,
-// D19) is convex, so every step between two allowed poses is allowed.
+// D19) is convex, so every step between two allowed poses is allowed. A
+// non-positive or non-finite max_step_rad holds `from` unchanged.
 LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_rad);
 
 // A pose to arm from: inside the allowed set dilated about the zero pose by
@@ -110,7 +111,8 @@ LegJoints stepToward(const LegJoints& from, const LegJoints& to, float max_step_
 bool armPoseAllowed(Leg leg, const LegJoints& q);
 
 // One control tick for all four legs: each target steps toward its request at
-// ARM_SPEED_MAX_RAD_S while `settling` (D44) or JOINT_SPEED_MAX_RAD_S otherwise.
+// ARM_SPEED_MAX_RAD_S while `settling` (D44) or JOINT_SPEED_MAX_RAD_S otherwise
+// (a non-positive or non-finite dt_s holds every target unchanged via stepToward()).
 // A request that is missing or fails the guard leaves its target alone and counts
 // in rejected. True when every leg's target is on an accepted request.
 bool stepTargets(LegJoints target[kLegCount], const LegJoints request[kLegCount], const bool have[kLegCount],

@@ -842,3 +842,29 @@ test("R52 (NEON-R51-1): mradPoseAllowedF32 enforces spread_max_deg and all 7 flo
   assert.equal(mradPoseAllowedF32(L, "rear", 0, 350, 350), false);
   assert.equal(mradPoseAllowedF32(L, "rear", 0, 349, 349), true);
 });
+
+test("R53 (NEON-R52-5): quantizeAllowedLegPose pulls inward on negative half-mrad ties where JS Math.round and Python half-to-even diverge", () => {
+  // At q = [-0.5235, 0, 0] (-29.99434 deg), continuous float64 passes and JS Math.round(-523.5) = -523
+  // passes Teensy float32, but Python round-half-to-even produces -524 (-30.023 deg), rejected by Teensy.
+  const qAbadNeg = [-0.5235, 0, 0];
+  assert.equal(jointPoseAllowed(L, "front", qAbadNeg), true);
+  assert.equal(Math.round(qAbadNeg[0] * 1000), -523);
+  assert.equal(mradPoseAllowedF32(L, "front", -523, 0, 0), true);
+  assert.equal(mradPoseAllowedF32(L, "front", -524, 0, 0), false);
+  assert.deepEqual(quantizeAllowedLegPose(L, "front", qAbadNeg), [-0.523, 0, 0]);
+
+  // Rear direction_max negative half-mrad tie: (-785 + -785.5)/2 = -44.9915 deg (allowed),
+  // JS Math.round(-785.5) = -785 (allowed), Python round-half-to-even = -786 (-45.0058 deg, rejected).
+  const qDirNeg = [0, -0.785, -0.7855];
+  assert.equal(jointPoseAllowed(L, "rear", qDirNeg), true);
+  assert.equal(Math.round(qDirNeg[2] * 1000), -785);
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, -785, -785), true);
+  assert.equal(mradPoseAllowedF32(L, "rear", 0, -785, -786), false);
+  assert.deepEqual(quantizeAllowedLegPose(L, "rear", qDirNeg), [0, -0.785, -0.785]);
+
+  // Positive half-mrad tie also pulls strictly inward to +0.523.
+  const qAbadPos = [0.5235, 0, 0];
+  assert.equal(jointPoseAllowed(L, "front", qAbadPos), true);
+  assert.equal(mradPoseAllowedF32(L, "front", 524, 0, 0), false);
+  assert.deepEqual(quantizeAllowedLegPose(L, "front", qAbadPos), [0.523, 0, 0]);
+});
