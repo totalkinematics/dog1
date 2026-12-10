@@ -40,7 +40,7 @@ from dog1_pi.link import (  # noqa: E402
     STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
     Command, GaitMode, SlipDecoder, Sync, Telemetry, to_mrad,
 )
-from dog1_pi.server import Bridge, start_server  # noqa: E402
+from dog1_pi.server import LOOPBACK_HOSTS, Bridge, start_server  # noqa: E402
 from sim import firmware_lib as fw  # noqa: E402
 from sim import model as M  # noqa: E402
 from sim.dog1_sim import Controller  # noqa: E402
@@ -84,6 +84,13 @@ def _validate_obstacle_mm(obstacle_mm: float | None) -> float | None:
     if not math.isfinite(val):
         raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}")
     return val
+
+
+def _validate_host(host: str) -> str:
+    if not isinstance(host, str) or host not in LOOPBACK_HOSTS:
+        allowed = ", ".join(sorted(LOOPBACK_HOSTS))
+        raise ValueError(f"simulator serves without a token and must bind to a loopback host ({allowed}), got {host!r}")
+    return host
 
 
 def model_xml(obstacle_mm: float | None = None) -> str:
@@ -329,7 +336,8 @@ class SimServer:
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0, fps: float = DEFAULT_FPS,
                  obstacle_mm: float | None = None) -> None:
-        self.host, self.port = host, port
+        self.host = _validate_host(host)
+        self.port = port
         self.fps = _validate_fps(fps)
         self.obstacle_mm = _validate_obstacle_mm(obstacle_mm)
         self.server = None
@@ -400,6 +408,10 @@ def parse(argv=None) -> argparse.Namespace:
     ap.add_argument("--fps", type=float, default=DEFAULT_FPS, help="camera frames per second (0: none)")
     ap.add_argument("--obstacle", type=float, help="place a box this many mm ahead of the start")
     args = ap.parse_args(argv)
+    try:
+        args.host = _validate_host(args.host)
+    except ValueError as exc:
+        ap.error(f"--host: {exc}")
     try:
         args.fps = _validate_fps(args.fps)
     except ValueError as exc:

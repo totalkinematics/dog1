@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 
 import {
   ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, armPoseBand, buildCommand, buildSync, driveFromGamepad,
   driveFromKeys, gamepadActive, jointPoseAllowed, mradPoseAllowedF32, parseMessage,
 } from "../src/protocol.js";
 import { RobotLink } from "../src/robot.js";
+import { startServer } from "../serve.mjs";
 
 const L = JSON.parse(readFileSync(new URL("../src/limits.json", import.meta.url), "utf8"));
 const rad = (d) => (d * Math.PI) / 180;
@@ -714,5 +716,94 @@ test("R44 (OPUS-R43-1): server/network control socket close resets link.driver, 
     globalThis.WebSocket = savedWS;
     globalThis.setInterval = savedSetInterval;
     globalThis.clearInterval = savedClearInterval;
+  }
+});
+
+test("R51 (OPUS-R50-1 / CARBON-R50-1): serve.mjs sends anti-framing headers and blocks traversal, sibling-prefix, and malformed URIs", async () => {
+  const server = await startServer(0, "127.0.0.1");
+  const { port } = server.address();
+
+  const rawGet = (rawPath) => new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: "127.0.0.1", port, path: rawPath, method: "GET", agent: false },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        }));
+      },
+    );
+    req.setTimeout(2000, () => req.destroy(new Error(`request timeout for ${rawPath}`)));
+    req.on("error", reject);
+    req.end();
+  });
+
+  const assertSecurityHeaders = (res, label) => {
+    assert.equal(res.headers["x-frame-options"], "DENY", `${label}: missing X-Frame-Options: DENY`);
+    assert.ok(
+      String(res.headers["content-security-policy"] ?? "").includes("frame-ancestors 'none'"),
+      `${label}: missing CSP frame-ancestors 'none' (${res.headers["content-security-policy"]})`,
+    );
+    assert.equal(res.headers["x-content-type-options"], "nosniff", `${label}: missing X-Content-Type-Options: nosniff`);
+  };
+
+  try {
+    // 200 OK responses carry anti-framing & nosniff headers (kills OPUS-R50-1).
+    for (const okPath of ["/", "/index.html"]) {
+      const res = await rawGet(okPath);
+      assert.equal(res.status, 200, okPath);
+      assert.equal(res.headers["content-type"], "text/html; charset=utf-8");
+      assert.equal(res.headers["cache-control"], "no-store");
+      assert.ok(res.body.includes("<title>dog1 control</title>"));
+      assertSecurityHeaders(res, okPath);
+    }
+
+    const lim = await rawGet("/limits.json");
+    assert.equal(lim.status, 200);
+    assert.equal(lim.headers["content-type"], "application/json; charset=utf-8");
+    assertSecurityHeaders(lim, "/limits.json");
+
+    // Percent-encoded parent traversal returns 403 with empty body (kills M01).
+    for (const trav of ["/%2e%2e%2fpackage.json", "/..%2fserve.mjs"]) {
+      const res = await rawGet(trav);
+      assert.equal(res.status, 403, `${trav} must return 403`);
+      assert.equal(res.body, "");
+      assertSecurityHeaders(res, trav);
+    }
+
+    // Sibling-directory prefix sharing ROOT ("app/src-sibling/..." and "app/src" itself)
+    // must return 403, never 404 or 200 (kills M01b: dropping "+ sep").
+    for (const sib of ["/..%2fsrc-sibling%2fsecret.txt", "/..%2fsrc"]) {
+      const res = await rawGet(sib);
+      assert.equal(res.status, 403, `${sib} must return 403, not ${res.status}`);
+      assert.equal(res.body, "");
+      assertSecurityHeaders(res, sib);
+    }
+
+    // Malformed percent-encoding returns 400 and leaves server alive (kills M02).
+    for (const badUri of ["/%ZZ", "/%E0%A4%A"]) {
+      const res = await rawGet(badUri);
+      assert.equal(res.status, 400, `${badUri} must return 400`);
+      assert.equal(res.body, "");
+      assertSecurityHeaders(res, badUri);
+    }
+
+    // Server remains healthy after malformed URI requests.
+    const afterBad = await rawGet("/");
+    assert.equal(afterBad.status, 200);
+    assertSecurityHeaders(afterBad, "/ after malformed URI");
+
+    // Missing file inside ROOT returns 404 with security headers.
+    const missing = await rawGet("/nonexistent.js");
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers["content-type"], "text/plain");
+    assert.equal(missing.body, "not found");
+    assertSecurityHeaders(missing, "/nonexistent.js");
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((ok) => server.close(ok));
   }
 });

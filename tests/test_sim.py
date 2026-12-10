@@ -746,3 +746,22 @@ def test_r26_sim_server_validates_fps_and_obstacle_inputs():
     finally:
         a.close()
         b.close()
+
+
+def test_r51_sim_server_refuses_non_loopback_host():
+    """Council R51 (Opus O5 / F1): SimServer runs without a token (D41) and must refuse
+    non-loopback bind hosts in both CLI parse() and SimServer.__init__()."""
+    from sim import sim_server as SS
+
+    for bad_host in ("0.0.0.0", "::", "192.168.1.10", "example.com", ""):
+        with pytest.raises(SystemExit) as exc_info:
+            SS.parse(["--host", bad_host])
+        assert exc_info.value.code == 2, (bad_host, exc_info.value.code)
+        with pytest.raises(ValueError):
+            SS.SimServer(host=bad_host, fps=0.0)
+
+    for ok_host in ("127.0.0.1", "localhost", "::1"):
+        parsed = SS.parse(["--host", ok_host])
+        assert parsed.host == ok_host
+        srv = SS.SimServer(host=ok_host, fps=0.0)
+        assert srv.host == ok_host
