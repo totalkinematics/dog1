@@ -4020,3 +4020,174 @@ def test_r54_odrive_can_rtr_dlc_and_saturate16_guards(tmp_path):
                     f"-I{ROOT / 'firmware' / 'include'}", str(src), str(ROOT / "firmware" / "src" / "odrive_can.cpp"),
                     "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+
+def test_r55_gen_params_and_gen_limits_atomic_write(tmp_path, monkeypatch):
+    """Council R55 (NEON-R54-2): firmware/gen_params.py::generate() and app/gen_limits.py::main()
+    commit generated files atomically via unique sibling temp files + os.replace(), preventing
+    0-byte or partially written reads under concurrent writers and leaving zero orphan .tmp files."""
+    import importlib.util
+    import threading
+    from pathlib import Path
+
+    def _load(name: str, path: Path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    # (1) firmware/gen_params.py::generate() concurrent writers + continuous readers.
+    gp = _load("dog1_gen_params_r55_atomic", ROOT / "firmware" / "gen_params.py")
+    fake_proj = tmp_path / "firmware"
+    out = gp.generate(fake_proj)
+    text_a = out.read_text(encoding="utf-8")
+    text_b = text_a + "// atomic-variant-b\n"
+    assert len(text_a) > 2000 and text_a != text_b
+
+    toggle_lock = threading.Lock()
+    toggle = [0]
+
+    def alternating_render(_P):
+        with toggle_lock:
+            toggle[0] += 1
+            return text_a if (toggle[0] & 1) else text_b
+
+    monkeypatch.setattr(gp, "render", alternating_render)
+
+    stop = threading.Event()
+    anomalies: list[str] = []
+    reads = [0]
+    read_lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def gp_writer() -> None:
+        barrier.wait(timeout=10.0)
+        for _ in range(250):
+            try:
+                gp.generate(fake_proj)
+            except BaseException as exc:  # pragma: no cover - asserted empty below
+                anomalies.append(f"writer error: {exc!r}")
+
+    def gp_reader() -> None:
+        barrier.wait(timeout=10.0)
+        local_reads = 0
+        while not stop.is_set() or local_reads < 100:
+            try:
+                content = out.read_text(encoding="utf-8")
+            except BaseException as exc:  # pragma: no cover
+                anomalies.append(f"reader error: {exc!r}")
+                break
+            local_reads += 1
+            if content not in (text_a, text_b):
+                anomalies.append(f"non-atomic header read: len={len(content)} (expected {len(text_a)} or {len(text_b)})")
+                if len(anomalies) >= 10:
+                    break
+        with read_lock:
+            reads[0] += local_reads
+
+    writers = [threading.Thread(target=gp_writer) for _ in range(2)]
+    readers = [threading.Thread(target=gp_reader) for _ in range(2)]
+    for t in [*writers, *readers]:
+        t.start()
+    for t in writers:
+        t.join(timeout=30.0)
+        assert not t.is_alive(), "gen_params writer hung"
+    stop.set()
+    for t in readers:
+        t.join(timeout=30.0)
+        assert not t.is_alive(), "gen_params reader hung"
+
+    assert reads[0] >= 200, f"expected high-rate concurrent reads, got {reads[0]}"
+    assert anomalies == [], f"NEON-R54-2 non-atomic gen_params reads/writes: {anomalies[:5]}"
+    assert sorted(p.name for p in out.parent.iterdir()) == ["dog1_params.h"]
+
+    # Failed os.replace() cleans up temp file and preserves the previous valid header intact.
+    before_fail = out.read_text(encoding="utf-8")
+    monkeypatch.setattr(gp, "render", lambda _P: before_fail + "// fail-payload\n")
+    orig_replace = gp.os.replace
+
+    def fail_replace(src, dst):
+        raise OSError("injected replace failure")
+
+    monkeypatch.setattr(gp.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="injected replace failure"):
+        gp.generate(fake_proj)
+    monkeypatch.setattr(gp.os, "replace", orig_replace)
+    assert out.read_text(encoding="utf-8") == before_fail
+    assert sorted(p.name for p in out.parent.iterdir()) == ["dog1_params.h"]
+
+    # (2) app/gen_limits.py::main() atomic write parity under concurrent writers + readers.
+    gl = _load("dog1_gen_limits_r55_atomic", ROOT / "app" / "gen_limits.py")
+    lim_out = tmp_path / "app" / "src" / "limits.json"
+    monkeypatch.setattr(gl, "ROOT", tmp_path)
+    monkeypatch.setattr(gl, "OUT", lim_out)
+    lim_a = gl.render()
+    lim_b = lim_a + "\n"
+    assert gl.main([]) == 0
+    assert lim_out.read_text(encoding="utf-8") == lim_a
+
+    lim_toggle = [0]
+
+    def alternating_limits():
+        with toggle_lock:
+            lim_toggle[0] += 1
+            return lim_a if (lim_toggle[0] & 1) else lim_b
+
+    monkeypatch.setattr(gl, "render", alternating_limits)
+    stop.clear()
+    anomalies.clear()
+    reads[0] = 0
+    barrier = threading.Barrier(4)
+
+    def gl_writer() -> None:
+        barrier.wait(timeout=10.0)
+        for _ in range(150):
+            try:
+                rc = gl.main([])
+                if rc != 0:
+                    anomalies.append(f"gen_limits rc={rc}")
+            except BaseException as exc:  # pragma: no cover
+                anomalies.append(f"gen_limits writer error: {exc!r}")
+
+    def gl_reader() -> None:
+        barrier.wait(timeout=10.0)
+        local_reads = 0
+        while not stop.is_set() or local_reads < 100:
+            try:
+                content = lim_out.read_text(encoding="utf-8")
+            except BaseException as exc:  # pragma: no cover
+                anomalies.append(f"gen_limits reader error: {exc!r}")
+                break
+            local_reads += 1
+            if content not in (lim_a, lim_b):
+                anomalies.append(f"non-atomic limits.json read: len={len(content)}")
+                if len(anomalies) >= 10:
+                    break
+        with read_lock:
+            reads[0] += local_reads
+
+    writers = [threading.Thread(target=gl_writer) for _ in range(2)]
+    readers = [threading.Thread(target=gl_reader) for _ in range(2)]
+    for t in [*writers, *readers]:
+        t.start()
+    for t in writers:
+        t.join(timeout=30.0)
+        assert not t.is_alive(), "gen_limits writer hung"
+    stop.set()
+    for t in readers:
+        t.join(timeout=30.0)
+        assert not t.is_alive(), "gen_limits reader hung"
+
+    assert reads[0] >= 200, f"expected high-rate concurrent limits reads, got {reads[0]}"
+    assert anomalies == [], f"NEON-R54-2 non-atomic gen_limits reads/writes: {anomalies[:5]}"
+    assert sorted(p.name for p in lim_out.parent.iterdir()) == ["limits.json"]
+
+    # Failed os.replace() cleans up temp file and preserves limits.json intact.
+    before_lim_fail = lim_out.read_text(encoding="utf-8")
+    monkeypatch.setattr(gl, "render", lambda: '{"partial": true}\n')
+    monkeypatch.setattr(gl.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="injected replace failure"):
+        gl.main([])
+    monkeypatch.setattr(gl.os, "replace", orig_replace)
+    assert lim_out.read_text(encoding="utf-8") == before_lim_fail
+    assert sorted(p.name for p in lim_out.parent.iterdir()) == ["limits.json"]

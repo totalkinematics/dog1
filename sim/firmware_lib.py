@@ -14,9 +14,11 @@ import ctypes
 import hashlib
 import importlib.util
 import os
+import secrets
 import shutil
 import subprocess
 import sys
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -112,6 +114,11 @@ _SIGNATURES = {
 }
 
 
+_BUILD_LOCK = threading.Lock()
+_LIB_LOCK = threading.Lock()
+_LIB_CACHE: ctypes.CDLL | None = None
+
+
 def _generate_header() -> Path:
     spec = importlib.util.spec_from_file_location("dog1_gen_params", FW / "gen_params.py")
     mod = importlib.util.module_from_spec(spec)
@@ -134,38 +141,58 @@ def _compiler_identity(cxx: str, path_env: str) -> bytes:
 
 def build() -> Path:
     """Compile the host library if needed and return its path."""
-    _generate_header()
-    cxx = os.environ.get("CXX", "c++")
-    h = hashlib.sha256(" ".join(FLAGS).encode())
-    h.update(_compiler_identity(cxx, os.environ.get("PATH", "")))
-    for p in [*sorted((FW / "include").glob("*.h")), *SOURCES]:
-        h.update(p.name.encode())
-        h.update(p.read_bytes())
-    ext = ".dylib" if sys.platform == "darwin" else ".so"
-    out = BUILD / h.hexdigest()[:16] / f"libdog1fw{ext}"
-    if not out.exists():
-        # Link to a pid-private temp path and atomically rename into place. Never delete sibling hash
-        # directories: concurrent builds or open CDLL handles for another source/compiler hash must
-        # stay intact (M26, OPUS-R53-3).
-        out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
-        try:
-            subprocess.run([cxx, *FLAGS, f"-I{FW / 'include'}", *map(str, SOURCES), "-o", str(tmp)], check=True)
-            os.replace(tmp, out)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    return out
+    with _BUILD_LOCK:
+        _generate_header()
+        cxx = os.environ.get("CXX", "c++")
+        h = hashlib.sha256(" ".join(FLAGS).encode())
+        h.update(_compiler_identity(cxx, os.environ.get("PATH", "")))
+        for p in [*sorted((FW / "include").glob("*.h")), *SOURCES]:
+            h.update(p.name.encode())
+            h.update(p.read_bytes())
+        ext = ".dylib" if sys.platform == "darwin" else ".so"
+        out = BUILD / h.hexdigest()[:16] / f"libdog1fw{ext}"
+        if not out.exists():
+            # Link to a per-invocation unique sibling temp path and atomically rename into place.
+            # _BUILD_LOCK serializes intra-process cold builds while unique temp paths keep
+            # simultaneous separate processes race-free. Never delete sibling hash directories:
+            # concurrent builds or open CDLL handles for another source/compiler hash must
+            # stay intact (M26, OPUS-R53-3, NEON-R54-1).
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(
+                f".{out.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(6)}.tmp"
+            )
+            try:
+                subprocess.run([cxx, *FLAGS, f"-I{FW / 'include'}", *map(str, SOURCES), "-o", str(tmp)], check=True)
+                os.replace(tmp, out)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        return out
 
 
-@lru_cache(maxsize=1)
 def lib() -> ctypes.CDLL:
-    so = ctypes.CDLL(str(build()))
-    for name, (res, args) in _SIGNATURES.items():
-        fn = getattr(so, name)
-        fn.restype = res
-        fn.argtypes = args
-    return so
+    global _LIB_CACHE
+    so = _LIB_CACHE
+    if so is not None:
+        return so
+    with _LIB_LOCK:
+        if _LIB_CACHE is None:
+            loaded = ctypes.CDLL(str(build()))
+            for name, (res, args) in _SIGNATURES.items():
+                fn = getattr(loaded, name)
+                fn.restype = res
+                fn.argtypes = args
+            _LIB_CACHE = loaded
+        return _LIB_CACHE
+
+
+def _lib_cache_clear() -> None:
+    global _LIB_CACHE
+    with _LIB_LOCK:
+        _LIB_CACHE = None
+
+
+lib.cache_clear = _lib_cache_clear  # type: ignore[attr-defined]
 
 
 def _arr(x, n: int = 3) -> np.ndarray:

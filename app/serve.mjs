@@ -36,17 +36,21 @@ export function parsePort(raw) {
   return n;
 }
 
-function isAllowedLoopbackHostHeader(header) {
+function isValidTcpPort(port) {
+  return /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535;
+}
+
+export function isAllowedLoopbackHostHeader(header) {
   if (typeof header !== "string" || header.length === 0) return false;
   const h = header.trim().toLowerCase();
   if (h.startsWith("[::1]")) {
     const rest = h.slice(5);
-    return rest === "" || /^:\d{1,5}$/.test(rest);
+    return rest === "" || (rest.startsWith(":") && isValidTcpPort(rest.slice(1)));
   }
   const colon = h.indexOf(":");
   const name = colon >= 0 ? h.slice(0, colon) : h;
   const port = colon >= 0 ? h.slice(colon + 1) : "";
-  if (colon >= 0 && !/^\d{1,5}$/.test(port)) return false;
+  if (colon >= 0 && !isValidTcpPort(port)) return false;
   return name === "127.0.0.1" || name === "localhost";
 }
 

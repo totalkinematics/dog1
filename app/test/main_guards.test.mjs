@@ -4,6 +4,8 @@ import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { isAllowedLoopbackHostHeader, startServer } from "../serve.mjs";
 
 const LIMITS = JSON.parse(readFileSync(new URL("../src/limits.json", import.meta.url), "utf8"));
 
@@ -15426,5 +15428,217 @@ test("R54 (OPUS-R53-2 / I-8 A10 / I-15 / I-10): unknown battery rendering, telem
       `,
     ], { cwd: new URL("../..", import.meta.url), encoding: "utf8" }).trim();
     assert.equal(out, String(expectedExposed), `I-10 window.dog1 exposure mismatch for ${href}`);
+  }
+});
+
+test("R55 (NEON-R54-3): stale-downlink confirmed Active joint mode disables leg fieldsets, blocks slider and direct setJoint mutations, resumes on fresh telemetry, and preserves disarmed editing", () => {
+  const allZero = new Array(12).fill(0);
+  const legIds = ["leg-FL", "leg-FR", "leg-BL", "leg-BR"];
+  resetPageState();
+  nowMs = 12900000;
+  sentControl.length = 0;
+
+  // Enter confirmed Active + joint mode.
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "idle", { joints: allZero });
+  el("arm").click();
+  tickCommands(3);
+  sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  for (const id of legIds) assert.equal(el(id).disabled, false, `${id} should be enabled in fresh Active joint mode`);
+
+  // Normal edit while fresh updates sentJoints and streams in currentCommand().
+  el("j1").value = "12";
+  el("j1").dispatchEvent(new Event("input"));
+  const savedJ1 = window.dog1.state.sentJoints[1];
+  const savedJoint1 = window.dog1.state.joints[1];
+  assert.ok(Math.abs(savedJ1 - (12 * Math.PI) / 180) < 0.002, `expected ~12 deg in rad, got ${savedJ1}`);
+  assert.equal(el("j1-value").textContent, "12.0°");
+  tickCommands(1);
+  assert.equal(sentControl[sentControl.length - 1].gait, "joint");
+  assert.ok(Math.abs(sentControl[sentControl.length - 1].joints[1] - savedJ1) < 1e-6);
+
+  // (1) Racing slider event right as downlink turns stale (>= 500 ms), BEFORE everyTenth() runs:
+  //     setJoint() itself must refuse mutation, disable all leg fieldsets, and keep slider UI + sentJoints frozen.
+  nowMs += 500;
+  el("j1").value = "25";
+  el("j1").dispatchEvent(new Event("input"));
+  assert.equal(window.dog1.state.sentJoints[1], savedJ1, "NEON-R54-3: racing slider input mutated sentJoints while stale");
+  assert.equal(window.dog1.state.joints[1], savedJoint1, "NEON-R54-3: racing slider input mutated state.joints while stale");
+  assert.equal(el("j1").value, "12.0", "NEON-R54-3: racing slider DOM value was not restored to frozen pose");
+  assert.equal(el("j1-value").textContent, "12.0°", "NEON-R54-3: racing slider readout was not restored to frozen pose");
+  for (const id of legIds) assert.equal(el(id).disabled, true, `NEON-R54-3: ${id} not disabled after stale slider guard`);
+
+  // Direct setJoint() on an unedited leg (FR) must also be blocked without flipping legEdited/armedLegEdited.
+  window.dog1.setJoint(4, 0.4);
+  assert.equal(window.dog1.state.sentJoints[4], 0);
+  assert.equal(window.dog1.state.joints[4], 0);
+  assert.equal(window.dog1.state.legEdited[1], false);
+  assert.equal(window.dog1.state.armedLegEdited[1], false);
+  assert.equal(el("j4").value, "0.0");
+  assert.equal(el("j4-value").textContent, "0.0°");
+
+  // (2) Fresh telemetry returns -> fieldsets immediately re-enable; then stall AGAIN and verify
+  //     everyTenth() (tickUi) disables #leg-FL..#leg-BR on its own without any slider event!
+  sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+  for (const id of legIds) assert.equal(el(id).disabled, false, `NEON-R54-3: ${id} did not re-enable on fresh telemetry`);
+
+  nowMs += 500;
+  tickUi();
+  for (const id of legIds) {
+    assert.equal(el(id).disabled, true, `NEON-R54-3: everyTenth() failed to disable ${id} on stale Active downlink`);
+  }
+
+  // Even while fieldsets are disabled, programmatic slider events AND direct setJoint() calls cannot mutate sentJoints.
+  el("j1").value = "30";
+  el("j1").dispatchEvent(new Event("input"));
+  window.dog1.setJoint(1, 0.5);
+  assert.equal(window.dog1.state.sentJoints[1], savedJ1, "NEON-R54-3: stale Active mutation overwrote sentJoints");
+  assert.equal(el("j1").value, "12.0");
+  assert.equal(el("j1-value").textContent, "12.0°");
+
+  sentControl.length = 0;
+  tickCommands(3);
+  for (const c of sentControl) {
+    assert.equal(c.enable, true);
+    assert.equal(c.gait, "joint");
+    assert.equal(c.vx, 0);
+    assert.equal(c.vy, 0);
+    assert.equal(c.wz, 0);
+    assert.ok(Math.abs(c.joints[1] - savedJ1) < 1e-6, `NEON-R54-3: command streamed drifted joint[1]=${c.joints[1]} vs ${savedJ1}`);
+  }
+  assert.equal(
+    el("drive-readout").textContent,
+    "on, joint, vx 0 mm/s, vy 0 mm/s, wz 0.00 rad/s — robot state unknown: telemetry lost",
+  );
+
+  // (3) Fresh telemetry resumption re-enables sliders and restores live joint updates.
+  sendTelemetry(ws, "active", { joints: allZero, ack: lastSentSeq() });
+  for (const id of legIds) assert.equal(el(id).disabled, false, `NEON-R54-3: ${id} stayed disabled after telemetry resumed`);
+  el("j1").value = "20";
+  el("j1").dispatchEvent(new Event("input"));
+  const updatedJ1 = window.dog1.state.sentJoints[1];
+  assert.ok(Math.abs(updatedJ1 - (20 * Math.PI) / 180) < 0.002, `expected ~20 deg after resume, got ${updatedJ1}`);
+  assert.equal(el("j1-value").textContent, "20.0°");
+  sentControl.length = 0;
+  tickCommands(1);
+  assert.ok(Math.abs(sentControl[0].joints[1] - updatedJ1) < 1e-6);
+
+  // (4) Escape disarm during stale Active joint mode disarms cleanly and re-enables sliders for disarmed editing.
+  nowMs += 500;
+  tickUi();
+  for (const id of legIds) assert.equal(el(id).disabled, true);
+  dispatchKey("Escape", "Escape", el("j1"));
+  assert.equal(window.dog1.arm.state, "off");
+  for (const id of legIds) assert.equal(el(id).disabled, false, "Escape disarm from stale Active must re-enable disarmed joint sliders");
+
+  // (5) Disarmed joint-mode slider editing remains unaffected on both fresh and stale telemetry.
+  resetPageState();
+  nowMs = 12950000;
+  const ws2 = connectAsDriver();
+  sendTelemetry(ws2, "idle", { joints: allZero });
+  el("gait").value = "joint";
+  el("gait").dispatchEvent(new Event("change"));
+  for (const id of legIds) assert.equal(el(id).disabled, false);
+  el("j1").value = "15";
+  el("j1").dispatchEvent(new Event("input"));
+  assert.ok(Math.abs(window.dog1.state.sentJoints[1] - (15 * Math.PI) / 180) < 0.002);
+
+  nowMs += 600;
+  tickUi();
+  for (const id of legIds) assert.equal(el(id).disabled, false, `disarmed stale telemetry wrongly disabled ${id}`);
+  el("j1").value = "18";
+  el("j1").dispatchEvent(new Event("input"));
+  assert.ok(Math.abs(window.dog1.state.sentJoints[1] - (18 * Math.PI) / 180) < 0.002);
+  assert.equal(el("j1-value").textContent, "18.0°");
+});
+
+test("R55 (NEON-R54-4): serve.mjs strictly validates TCP port 1..65535 on loopback Host headers (unit + raw TCP)", async () => {
+  const rejectedHosts = [
+    "localhost:0",
+    "127.0.0.1:0",
+    "localhost:00",
+    "127.0.0.1:00",
+    "localhost:08080",
+    "127.0.0.1:08080",
+    "localhost:65536",
+    "127.0.0.1:65536",
+    "localhost:99999",
+    "127.0.0.1:99999",
+    "[::1]:0",
+    "[::1]:00",
+    "[::1]:08080",
+    "[::1]:65536",
+    "[::1]:99999",
+  ];
+  const unitOnlyRejected = [
+    "",
+    "   ",
+    "localhost:",
+    "127.0.0.1:",
+    "[::1]:",
+    "localhost:655350",
+    "localhost:-1",
+    "[::1].evil.com",
+    "evil.com:8080",
+    null,
+    undefined,
+  ];
+  const acceptedHosts = [
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
+    "localhost:1",
+    "127.0.0.1:1",
+    "localhost:80",
+    "127.0.0.1:80",
+    "localhost:8080",
+    "127.0.0.1:8080",
+    "localhost:65535",
+    "127.0.0.1:65535",
+    "[::1]:1",
+    "[::1]:80",
+    "[::1]:8080",
+    "[::1]:65535",
+  ];
+
+  for (const h of [...rejectedHosts, ...unitOnlyRejected]) {
+    assert.equal(isAllowedLoopbackHostHeader(h), false, `NEON-R54-4: expected reject for Host=${JSON.stringify(h)}`);
+  }
+  for (const h of acceptedHosts) {
+    assert.equal(isAllowedLoopbackHostHeader(h), true, `NEON-R54-4: expected accept for Host=${JSON.stringify(h)}`);
+  }
+
+  const server = await startServer(0, "127.0.0.1");
+  try {
+    const { port } = server.address();
+    const rawTcpStatus = (hostHeader) => new Promise((resolve, reject) => {
+      const sock = createConnection({ host: "127.0.0.1", port }, () => {
+        sock.write(`GET / HTTP/1.1\r\nHost: ${hostHeader}\r\nConnection: close\r\n\r\n`);
+      });
+      const chunks = [];
+      sock.setTimeout(2000, () => sock.destroy(new Error(`TCP timeout for Host=${hostHeader}`)));
+      sock.on("data", (d) => chunks.push(d));
+      sock.on("error", reject);
+      sock.on("end", () => {
+        const text = Buffer.concat(chunks).toString("latin1");
+        const m = /^HTTP\/1\.1 (\d{3})\b/.exec(text);
+        if (!m) reject(new Error(`malformed HTTP response for Host=${hostHeader}: ${JSON.stringify(text.slice(0, 80))}`));
+        else resolve(Number(m[1]));
+      });
+    });
+
+    for (const h of rejectedHosts) {
+      const status = await rawTcpStatus(h);
+      assert.equal(status, 403, `NEON-R54-4 raw TCP: Host=${h} must return 403, got ${status}`);
+    }
+    for (const h of acceptedHosts) {
+      const status = await rawTcpStatus(h);
+      assert.equal(status, 200, `NEON-R54-4 raw TCP: Host=${h} must return 200, got ${status}`);
+    }
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((ok) => server.close(ok));
   }
 });

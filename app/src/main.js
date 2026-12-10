@@ -83,7 +83,7 @@ function isLoopbackTarget() {
   }
 }
 if (isLoopbackTarget()) {
-  window.dog1 = { state, arm, drive: currentDrive };
+  window.dog1 = { state, arm, drive: currentDrive, setJoint };
 }
 
 // The gamepad is read here, when a command is built: animation frames stop in a hidden tab while commands go
@@ -279,10 +279,11 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   if (!driver && (arm.state !== "off" || state.clearFault > 0)) return null;
   expireUnconfirmedArm(now);
   if (backgroundDisarmBlocked()) return null;
-  // OPUS-R53-1: never stream blind held velocity into a stale downlink while confirmed Active.
-  // Hold safe standing (vx=vy=wz=0, dropping trot to stand while keeping joint targets) with
-  // enable:true keepalives so the confirmed session is neither aborted nor dropped limp.
-  const staleActive = arm.state === "on" && !telemetryFresh(now);
+  // OPUS-R53-1 / NEON-R54-3: never stream blind held velocity or blind joint edits into a stale
+  // downlink while confirmed Active. Hold safe standing (vx=vy=wz=0, dropping trot to stand while
+  // keeping pre-stall joint targets frozen) with enable:true keepalives so the confirmed session is
+  // neither aborted nor dropped limp.
+  const staleActive = staleArmed(now);
   const drive = staleActive ? { ...NO_DRIVE } : currentDrive();
   const gait = staleActive && state.gait === "trot" ? "stand" : state.gait;
   const wasEnable = Boolean(state.lastCommand?.enable);
@@ -885,7 +886,7 @@ function connect() {
     }
     expireUnconfirmedArm(state.telemetryAt);
     syncJointsFromTelemetry();
-    updateActionButtons();
+    updateActionButtons(state.telemetryAt);
     renderDriveReadout();
   });
   link.addEventListener("frame", (e) => { if (state.link === link) onFrame(e.detail); });
@@ -1064,6 +1065,14 @@ function setJointsEnabled(on) {
   for (const leg of LEGS) $(`leg-${leg}`).disabled = !on;
 }
 
+function staleArmed(now = performance.now()) {
+  return arm.state === "on" && !telemetryFresh(now);
+}
+
+function syncJointsEnabled(now = performance.now()) {
+  setJointsEnabled(state.gait === "joint" && !staleArmed(now));
+}
+
 function showJoint(i) {
   const d = state.joints[i] * DEG_PER_RAD;
   $(`j${i}`).value = d.toFixed(1);
@@ -1105,6 +1114,13 @@ function updateLegWarning(l) {
 }
 
 function setJoint(i, rad) {
+  // NEON-R54-3: never mutate outgoing joint targets blindly while confirmed armed on a stale
+  // downlink; keep fieldsets disabled and sliders consistent with the frozen pre-stall pose.
+  if (staleArmed()) {
+    syncJointsEnabled();
+    showJoint(i);
+    return;
+  }
   const l = Math.floor(i / 3);
   state.legEdited[l] = true;
   // Minimal prime-implicant armed-edit classifier (CARBON-R36-1, NEON-R37-2, CARBON-R37-1, OPUS-R37-2):
@@ -1211,11 +1227,11 @@ function telemetryFresh(now = performance.now()) {
   return !!state.telemetry && now - state.telemetryAt < TELEMETRY_STALE_MS;
 }
 
-function canArm() {
+function canArm(now = performance.now()) {
   if (
     !state.link?.connected ||
     !state.link?.driver ||
-    !telemetryFresh() ||
+    !telemetryFresh(now) ||
     state.localDisarmPending ||
     state.awaitingSync !== null
   ) {
@@ -1227,19 +1243,20 @@ function canArm() {
   return arm.state === "off" || (mode === "holding" && arm.state === "on" && !state.armConfirm);
 }
 
-function canClearFault() {
+function canClearFault(now = performance.now()) {
   return Boolean(
     state.link?.connected &&
     state.link?.driver &&
-    telemetryFresh() &&
+    telemetryFresh(now) &&
     !state.localDisarmPending &&
     state.telemetry.mode === "fault",
   );
 }
 
-function updateActionButtons() {
-  $("arm").disabled = !canArm();
-  $("clear-fault").disabled = !canClearFault();
+function updateActionButtons(now = performance.now()) {
+  $("arm").disabled = !canArm(now);
+  $("clear-fault").disabled = !canClearFault(now);
+  syncJointsEnabled(now);
 }
 
 // Joint mode starts its sliders from the readings, so it needs a full, fresh set (M25).
@@ -1261,7 +1278,7 @@ function setGait(g) {
     state.blocked.fill(false);
     for (const leg of LEGS) $(`leg-${leg}-warn`).textContent = "";
   }
-  setJointsEnabled(g === "joint");
+  syncJointsEnabled();
 }
 
 // ---- input ------------------------------------------------------------------
@@ -1538,9 +1555,10 @@ function renderDriveReadout() {
 }
 
 function everyTenth() {
-  expireUnconfirmedArm();
+  const now = performance.now();
+  expireUnconfirmedArm(now);
   renderTelemetry();
-  updateActionButtons();
+  updateActionButtons(now);
   renderDriveReadout();
 }
 

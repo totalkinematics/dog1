@@ -889,3 +889,156 @@ def test_r54_sim_max_lag_drop_whole_ms_timestep_and_runtime_crash_surfacing(monk
         asyncio.run(run_crash())
     finally:
         monkeypatch.setattr(SS.SimRobot, "_loop", orig_loop)
+
+
+def test_r55_firmware_lib_multithread_cold_cache_build_and_lib(tmp_path, monkeypatch):
+    """Council R55 (NEON-R54-1): firmware_lib.build() and lib() must be race-free under concurrent
+    multi-thread cold-cache invocations, serialize intra-process compilation, use per-invocation
+    unique sibling temp paths (race-free even without intra-process lock), and leave zero .tmp files."""
+    import contextlib
+    import ctypes
+    import stat
+    import subprocess
+    import threading
+    from sim import firmware_lib as fw
+
+    orig_run = fw.subprocess.run
+    orig_lib_cache = fw._LIB_CACHE
+    compile_lock = threading.Lock()
+    compile_outputs: list[str] = []
+
+    def spy_run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and "-shared" in cmd and "-o" in cmd:
+            out_arg = cmd[cmd.index("-o") + 1]
+            with compile_lock:
+                compile_outputs.append(str(out_arg))
+        return orig_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(fw.subprocess, "run", spy_run)
+
+    # (1) 4 synchronized threads calling build() against a cold cache across 3 rounds:
+    #     0 exceptions, identical Path per round, 1 compile per round, distinct temp names, 0 .tmp leftovers.
+    all_round_tmps: list[str] = []
+    for round_idx in range(3):
+        build_dir = tmp_path / f"cold_build_{round_idx}"
+        monkeypatch.setattr(fw, "BUILD", build_dir)
+        compile_outputs.clear()
+        barrier = threading.Barrier(4)
+        results: list[object] = [None] * 4
+        errors: list[BaseException] = []
+
+        def worker(slot: int) -> None:
+            try:
+                barrier.wait(timeout=10.0)
+                results[slot] = fw.build()
+            except BaseException as exc:  # pragma: no cover - asserted empty below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60.0)
+            assert not t.is_alive(), f"round {round_idx}: build() thread hung"
+
+        assert errors == [], f"NEON-R54-1 round {round_idx} build() failures: {errors}"
+        paths = set(results)
+        assert len(paths) == 1, f"round {round_idx}: inconsistent build paths {paths}"
+        out = next(iter(paths))
+        assert out.exists()
+        assert len(compile_outputs) == 1, f"NEON-R54-1: expected serialized compile (1), ran {len(compile_outputs)}"
+        all_round_tmps.append(compile_outputs[0])
+        assert list(out.parent.glob("*.tmp")) == [], f"leftover .tmp files: {list(out.parent.glob('*.tmp'))}"
+        so = ctypes.CDLL(str(out))
+        so.dog1_allowed.restype = ctypes.c_int
+        so.dog1_allowed.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_float)]
+        zero = (ctypes.c_float * 3)(0.0, 0.0, 0.0)
+        assert bool(so.dog1_allowed(0, zero)) is True
+
+    # Per-invocation unique temp names must differ across cold rounds even within one PID.
+    assert len(set(all_round_tmps)) == 3, f"NEON-R54-1: non-unique temp output paths across rounds: {all_round_tmps}"
+
+    # (2) 4 synchronized threads calling lib() against a cold cache + cleared cache:
+    #     0 exceptions, identical CDLL object, 1 compile, valid ctypes call, 0 .tmp leftovers.
+    try:
+        build_dir = tmp_path / "cold_lib"
+        monkeypatch.setattr(fw, "BUILD", build_dir)
+        fw.lib.cache_clear()
+        compile_outputs.clear()
+        barrier = threading.Barrier(4)
+        libs: list[object] = [None] * 4
+        errors = []
+
+        def lib_worker(slot: int) -> None:
+            try:
+                barrier.wait(timeout=10.0)
+                libs[slot] = fw.lib()
+            except BaseException as exc:  # pragma: no cover - asserted empty below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=lib_worker, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60.0)
+            assert not t.is_alive(), "lib() thread hung"
+
+        assert errors == [], f"NEON-R54-1 cold lib() failures: {errors}"
+        assert len({id(x) for x in libs}) == 1, "NEON-R54-1: concurrent cold lib() loaded multiple CDLL instances"
+        assert len(compile_outputs) == 1, f"NEON-R54-1: cold lib() compiled {len(compile_outputs)} times"
+        assert fw.allowed(0, [0.0, 0.0, 0.0]) is True
+        assert list(build_dir.rglob("*.tmp")) == []
+    finally:
+        monkeypatch.setattr(fw, "_LIB_CACHE", orig_lib_cache)
+
+    # (3) Unserialized 4-thread cold build() (simulating concurrent processes / bypassing _BUILD_LOCK):
+    #     must succeed with 0 FileNotFoundError crashes and 0 .tmp leftovers solely via unique temp paths.
+    build_dir = tmp_path / "cold_unserialized"
+    monkeypatch.setattr(fw, "BUILD", build_dir)
+    monkeypatch.setattr(fw, "_BUILD_LOCK", contextlib.nullcontext())
+    compile_outputs.clear()
+    barrier = threading.Barrier(4)
+    results = [None] * 4
+    errors = []
+
+    def race_worker(slot: int) -> None:
+        try:
+            barrier.wait(timeout=10.0)
+            results[slot] = fw.build()
+        except BaseException as exc:  # pragma: no cover - asserted empty below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=race_worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60.0)
+        assert not t.is_alive(), "unserialized build() thread hung"
+
+    assert errors == [], f"NEON-R54-1 unserialized build() race crashed: {errors}"
+    assert len(set(results)) == 1 and results[0].exists()
+    assert len(compile_outputs) == 4 and len(set(compile_outputs)) == 4, compile_outputs
+    assert list(build_dir.rglob("*.tmp")) == []
+
+    # (4) Failed compile cleans up its unique .tmp file.
+    fail_dir = tmp_path / "cold_fail"
+    fail_cxx = tmp_path / "fail_cxx.sh"
+    fail_cxx.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--version\" ]; then echo 'dog1-fail-cxx 1.0'; exit 0; fi\n"
+        "out=''\n"
+        "while [ $# -gt 0 ]; do\n"
+        "  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; continue; fi\n"
+        "  shift\n"
+        "done\n"
+        "if [ -n \"$out\" ]; then printf 'partial' > \"$out\"; fi\n"
+        "exit 1\n"
+    )
+    fail_cxx.chmod(fail_cxx.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(fw, "BUILD", fail_dir)
+    monkeypatch.setenv("CXX", str(fail_cxx))
+    fw._compiler_identity.cache_clear()
+    with pytest.raises(subprocess.CalledProcessError):
+        fw.build()
+    assert list(fail_dir.rglob("*.tmp")) == [], "NEON-R54-1: failed build leaked .tmp file"
+    fw._compiler_identity.cache_clear()
