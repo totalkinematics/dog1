@@ -83,7 +83,7 @@ def test_check5_app_code_drives_the_sim(sim_url):
             timeout=360, env=env)
     assert r.returncode == 0, tail(r)
     assert "# fail 0" in r.stdout and "# skipped 0" in r.stdout, tail(r)
-    assert "# pass 116" in r.stdout, tail(r)
+    assert "# pass 119" in r.stdout, tail(r)
 
 
 class CDP:
@@ -408,6 +408,10 @@ class _TcpLatencyProxy:
         self._stop_evt: asyncio.Event | None = None
         self._downlink_release_at = 0.0
         self._uplink_release_at = 0.0
+        self._armed_hold_s = 0.0
+        self._armed_after_at = 0.0
+        self._saw_post_release_active = False
+        self._armed_hold_triggered = threading.Event()
 
     def hold_downlink(self, duration_s: float) -> None:
         """Hold upstream -> client bytes in order until duration_s from now."""
@@ -417,16 +421,98 @@ class _TcpLatencyProxy:
         """Hold client -> upstream bytes in order until duration_s from now."""
         self._uplink_release_at = time.monotonic() + duration_s
 
-    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, hold_downlink: bool) -> None:
+    def arm_downlink_hold_on_next_enable_after_release(self, duration_s: float) -> None:
+        """After the current downlink hold expires and delivers an 'active' telemetry frame on
+        /control, immediately start a new downlink hold for duration_s upon reading the next
+        client->upstream WebSocket command with enable:true BEFORE forwarding it upstream."""
+        self._armed_hold_s = 0.0
+        self._armed_hold_triggered.clear()
+        self._saw_post_release_active = False
+        self._armed_after_at = self._downlink_release_at
+        self._armed_hold_s = duration_s
+
+    def wait_armed_hold_triggered(self, timeout: float) -> bool:
+        return self._armed_hold_triggered.wait(timeout=timeout)
+
+    @staticmethod
+    def _pop_ws_client_texts(buf: bytearray) -> list[bytes]:
+        out: list[bytes] = []
+        while len(buf) >= 2:
+            b0, b1 = buf[0], buf[1]
+            opcode = b0 & 0x0F
+            masked = bool(b1 & 0x80)
+            length = b1 & 0x7F
+            pos = 2
+            if length == 126:
+                if len(buf) < 4:
+                    break
+                length = int.from_bytes(buf[2:4], "big")
+                pos = 4
+            elif length == 127:
+                if len(buf) < 10:
+                    break
+                length = int.from_bytes(buf[2:10], "big")
+                pos = 10
+            mask_len = 4 if masked else 0
+            if len(buf) < pos + mask_len + length:
+                break
+            if masked:
+                mask = buf[pos:pos + 4]
+                pos += 4
+                payload = bytes(buf[pos + i] ^ mask[i & 3] for i in range(length))
+            else:
+                payload = bytes(buf[pos:pos + length])
+            del buf[:pos + length]
+            if opcode == 0x1:
+                out.append(payload)
+        return out
+
+    async def _pipe(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        hold_downlink: bool,
+        conn: dict[str, bool],
+    ) -> None:
         q: asyncio.Queue[tuple[float, bytes | None]] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
         async def _reader():
+            http_buf = bytearray()
+            ws_buf = bytearray()
+            ws_started = False
             try:
                 while True:
                     data = await reader.read(65536)
                     if not data:
                         break
+                    if not hold_downlink:
+                        if not ws_started:
+                            http_buf.extend(data)
+                            sep = http_buf.find(b"\r\n\r\n")
+                            if sep != -1:
+                                first_line = bytes(http_buf[:sep]).split(b"\r\n", 1)[0]
+                                conn["is_control"] = b" /control" in first_line
+                                ws_started = True
+                                if conn["is_control"] and sep + 4 < len(http_buf):
+                                    ws_buf.extend(http_buf[sep + 4:])
+                                http_buf.clear()
+                        elif conn["is_control"]:
+                            ws_buf.extend(data)
+                        if conn["is_control"] and ws_started and ws_buf:
+                            texts = self._pop_ws_client_texts(ws_buf)
+                            if self._armed_hold_s > 0.0 and self._saw_post_release_active:
+                                for raw in texts:
+                                    try:
+                                        msg = json.loads(raw)
+                                    except Exception:
+                                        continue
+                                    if isinstance(msg, dict) and msg.get("type") == "command" and msg.get("enable") is True:
+                                        self._downlink_release_at = time.monotonic() + self._armed_hold_s
+                                        self._armed_hold_s = 0.0
+                                        self._saw_post_release_active = False
+                                        self._armed_hold_triggered.set()
+                                        break
                     await q.put((loop.time() + self.one_way_s, data))
             except Exception:
                 pass
@@ -434,6 +520,7 @@ class _TcpLatencyProxy:
                 await q.put((loop.time() + self.one_way_s, None))
 
         async def _writer():
+            tail = b""
             try:
                 while True:
                     due, data = await q.get()
@@ -448,6 +535,17 @@ class _TcpLatencyProxy:
                         await asyncio.sleep(rem)
                     if data is None:
                         break
+                    if (
+                        hold_downlink
+                        and conn["is_control"]
+                        and self._armed_hold_s > 0.0
+                        and not self._saw_post_release_active
+                        and time.monotonic() >= self._armed_after_at
+                    ):
+                        window = tail + data
+                        if b'"mode": "active"' in window or b'"mode":"active"' in window:
+                            self._saw_post_release_active = True
+                        tail = window[-32:]
                     writer.write(data)
                     await writer.drain()
             except Exception:
@@ -473,10 +571,11 @@ class _TcpLatencyProxy:
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 except OSError:
                     pass
+        conn = {"is_control": False}
         try:
             await asyncio.gather(
-                self._pipe(c_reader, u_writer, hold_downlink=False),
-                self._pipe(u_reader, c_writer, hold_downlink=True),
+                self._pipe(c_reader, u_writer, hold_downlink=False, conn=conn),
+                self._pipe(u_reader, c_writer, hold_downlink=True, conn=conn),
                 return_exceptions=True,
             )
         finally:
@@ -1347,12 +1446,19 @@ def test_r28_cdp_active_resume_outage_and_disarm_rearm_over_700ms_rtt_on_real_si
                       });
                     })()""")
                     proxy.hold_downlink(0.62)
+                    # Arm the 1.35 s downlink stall deterministically inside the proxy BEFORE
+                    # releasing Arm #1: as soon as the 620 ms hold delivers the delayed 'active'
+                    # frame and Chrome sends Tick 1 (enable:true) of arm.arm('active'), the proxy
+                    # engages the 1.35 s downlink hold BEFORE forwarding Tick 1 to SimServer, so
+                    # causal Active(ack >= armStartSeq) can never race ahead of the stall!
+                    proxy.arm_downlink_hold_on_next_enable_after_release(1.35)
                     cdp.eval("document.getElementById('arm').click()")
-                    cdp.until("window.__r28ActiveResume.triggered === true", 4.0,
-                              "late-stall paused Active triggered arm.arm('active')")
-                    # Kill downlink right as arm.arm('active') runs while holding W!
-                    proxy.hold_downlink(1.35)
+                    assert proxy.wait_armed_hold_triggered(timeout=4.0), (
+                        "late-stall paused Active did not trigger arm.arm('active') enable:true command"
+                    )
                     _key_event(cdp, "keyDown", "w", "KeyW", 87, "w")
+                    cdp.until("window.__r28ActiveResume.triggered === true", 2.0,
+                              "late-stall paused Active triggered arm.arm('active')")
                     ar = cdp.eval("window.__r28ActiveResume")
                     assert ar["modeAtClick"] == "active" and ar["armStateAfterClick"] == "resuming", ar
                     first_active_1 = mode_transitions.index("active")

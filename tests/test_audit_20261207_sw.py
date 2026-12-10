@@ -3045,24 +3045,37 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
         assert stale_gap > math.radians(10.0), "setup must leave ctl.targets stale before arming"
 
         a.send(Command(seq=4, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
-        # First tick with enable transitions Idle -> Active and must capture measured qpos (< 1 deg).
+        # First tick with enable transitions Idle -> Active and must capture measured qpos (< 1 deg)
+        # with exact zero drift while closed_loop_confirmed() is still False (CARBON-R49-1).
         robot._tick()
         assert robot.mode == MODE_ACTIVE and robot.settling is True
+        assert robot.sup.closed_loop_confirmed() is False
         captured_targets = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
         measured_offset = np.concatenate([offset_q[leg] for leg in M.LEGS])
         stance_vec = np.concatenate([stance[leg] for leg in M.LEGS])
-        assert float(np.abs(captured_targets - measured_offset).max()) < math.radians(1.0), (
-            "OPUS-R4-6 M1: Idle->Active did not capture measured qpos into ctl.targets"
+        assert np.allclose(captured_targets, measured_offset, atol=1e-12), (
+            f"CARBON-R49-1 / OPUS-R4-6 M1: Idle->Active target drifted before closed_loop_confirmed() "
+            f"(max err {float(np.abs(captured_targets - measured_offset).max()):.6f} rad)"
         )
         assert float(np.abs(captured_targets - stance_vec).max()) > math.radians(10.0), (
             "OPUS-R4-6 M1: ctl.targets stayed at stale stance instead of captured pose"
         )
 
-        # Wait for closed_loop_confirmed() so active control ticks begin settling.
+        # Wait for closed_loop_confirmed() so active control ticks begin settling; targets MUST stay
+        # frozen at captured_targets (exact 0.000 rad drift) on every pre-heartbeat tick (CARBON-R49-1).
+        pre_cl_ticks = 0
         for _ in range(15):
             if robot.sup.closed_loop_confirmed():
                 break
             robot._tick()
+            if not robot.sup.closed_loop_confirmed():
+                pre_cl_ticks += 1
+                cur = np.concatenate([robot.ctl.targets[leg] for leg in M.LEGS])
+                assert np.allclose(cur, captured_targets, atol=1e-12), (
+                    f"CARBON-R49-1: targets drifted before closed_loop_confirmed() at t={robot.ctl.t_ms}ms "
+                    f"(max drift {float(np.abs(cur - captured_targets).max()):.6f} rad)"
+                )
+        assert pre_cl_ticks >= 5, f"expected pre-heartbeat ticks before closed_loop_confirmed(), got {pre_cl_ticks}"
         assert robot.mode == MODE_ACTIVE and robot.sup.closed_loop_confirmed()
         arm_step = P.ARM_SPEED_MAX_RAD_S * robot.ctl.dt
         peak_step = 0.0
@@ -3184,6 +3197,106 @@ def test_sim_server_enforces_d44_arm_pose_and_1rad_s_settling():
             assert step <= arm_step + 1e-5, f"OPUS-R4-6 M2: Holding->Active slewed at {step / robot.ctl.dt:.2f} rad/s"
         assert peak_hold_step >= 0.5 * arm_step and robot.settling is True
         assert robot.ctl.gait.phase == 0.0, "OPUS-R4-6 M3: gait advanced while still settling after Holding->Active"
+    finally:
+        a.close()
+        b.close()
+
+
+# ---------------------------------------------------------------------------
+# CARBON-R49-1: SimRobot._tick() holds causal acks while sup.arm_pending()
+# ---------------------------------------------------------------------------
+
+def test_r50_sim_server_arm_pending_holds_causal_acks():
+    """CARBON-R49-1: SimRobot._tick() must NOT advance applied_cmd_seq or applied_sync_seq
+    while sup.arm_pending() is True (during the post-Clear-fault kClearDrainMs = 15 ms drain
+    window), so SimRobot never emits a false causal Telemetry(MODE_IDLE, cmd_ack=arm_seq,
+    sync_ack=sync_seq) right before energizing into MODE_ACTIVE."""
+    import math
+    import socket
+
+    import mujoco
+
+    from dog1_pi.link import (
+        ACK_CMD_VALID, ACK_SYNC_VALID, FLAG_CLEAR_FAULT, FLAG_ENABLE,
+        Command, GaitMode, SlipDecoder, Sync, Telemetry,
+    )
+    from sim import model as M
+    from sim.sim_server import MODE_ACTIVE, MODE_FAULT, MODE_IDLE, SimRobot
+
+    def _drain_telemetry(sock: socket.socket, dec: SlipDecoder) -> list[Telemetry]:
+        frames: list[Telemetry] = []
+        while True:
+            try:
+                chunk = sock.recv(65536)
+            except (BlockingIOError, InterruptedError):
+                break
+            if not chunk:
+                break
+            for pkt in dec.feed(chunk):
+                t = Telemetry.decode(pkt)
+                if t is not None:
+                    frames.append(t)
+        return frames
+
+    a, b = socket.socketpair()
+    for s in (a, b):
+        s.setblocking(False)
+    dec = SlipDecoder()
+    try:
+        robot = SimRobot(b, lambda _: None, fps=0.0)
+        robot._setup()
+
+        # 1. Tilt the torso 60 deg at t=0 and attempt Arm at t=1 -> Tilt fault.
+        robot.data.qpos[3:7] = [math.cos(math.radians(30.0)), math.sin(math.radians(30.0)), 0.0, 0.0]
+        mujoco.mj_forward(robot.model, robot.data)
+        a.send(Command(seq=1, flags=0, gait=GaitMode.STAND).encode())
+        robot._tick()  # t=0 (heartbeats + t=0 telemetry)
+        assert robot.ctl.t_ms == 1
+        a.send(Command(seq=2, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode())
+        robot._tick()  # t=1 -> Tilt fault
+        assert robot.mode == MODE_FAULT and robot.sup.fault() != 0, (robot.mode, robot.sup.fault())
+
+        # Restore level attitude and step to t=10 ms.
+        M.reset_stand(robot.model, robot.data)
+        while robot.ctl.t_ms < 10:
+            robot._tick()
+        _drain_telemetry(a, dec)  # discard initial t=0 telemetry
+
+        # 2. Clear fault at t=10 ms -> MODE_IDLE (clear_ms_=10, awaiting_clear_=true, applied_cmd_seq=10).
+        a.send(Command(seq=10, flags=FLAG_CLEAR_FAULT, gait=GaitMode.STAND).encode())
+        robot._tick()  # t=10
+        assert robot.mode == MODE_IDLE and robot.ctl.t_ms == 11
+
+        # 3. At t=15 ms (inside kClearDrainMs=15 ms), send Arm(seq=11) + Sync(seq=77).
+        while robot.ctl.t_ms < 15:
+            robot._tick()
+        a.send(Command(seq=11, flags=FLAG_ENABLE, gait=GaitMode.STAND).encode() + Sync(seq=77).encode())
+
+        # Step through t=20 ms telemetry (20 - 10 = 10 < 15 = kClearDrainMs -> arm_pending() still True).
+        while robot.ctl.t_ms <= 20:
+            robot._tick()
+        assert robot.mode == MODE_IDLE and robot.sup.arm_pending() is True
+        tel_at_20 = _drain_telemetry(a, dec)
+        assert len(tel_at_20) == 1, tel_at_20
+        t20 = tel_at_20[0]
+        assert t20.mode == MODE_IDLE, t20
+        assert bool(t20.ack_flags & ACK_CMD_VALID) is True and t20.cmd_ack == 10, (
+            f"CARBON-R49-1: SimRobot promoted cmd_ack while arm_pending(): {t20}"
+        )
+        assert bool(t20.ack_flags & ACK_SYNC_VALID) is False and t20.sync_ack == 0, (
+            f"CARBON-R49-1: SimRobot promoted sync_ack while arm_pending(): {t20}"
+        )
+
+        # 4. Step through t=40 ms telemetry (post-drain t=30 heartbeat completes drain -> MODE_ACTIVE).
+        while robot.ctl.t_ms <= 40:
+            robot._tick()
+        assert robot.mode == MODE_ACTIVE and robot.sup.arm_pending() is False
+        tel_at_40 = _drain_telemetry(a, dec)
+        assert len(tel_at_40) == 1, tel_at_40
+        t40 = tel_at_40[0]
+        assert t40.mode == MODE_ACTIVE, t40
+        assert bool(t40.ack_flags & ACK_CMD_VALID) is True and t40.cmd_ack == 11, t40
+        assert bool(t40.ack_flags & ACK_SYNC_VALID) is True and t40.sync_ack == 77, t40
     finally:
         a.close()
         b.close()

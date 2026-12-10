@@ -6774,17 +6774,17 @@ test("R36 (CARBON-R35-2): awaitingSync late-armed resolution via sync_ack clears
 
 const BFS_PINS = {
   partA: {
-    actions: 23,
-    states: 278816,
-    transitions: 6412768,
-    nonSelfLoop: 4484918,
+    actions: 24,
+    states: 281529,
+    transitions: 6756696,
+    nonSelfLoop: 4530512,
     maxDepth: 39,
-    postResetPreExistingCmdAcks: 253251,
+    postResetPreExistingCmdAcks: 253419,
     postResetPowPreEdges: 105,
     postResetHoldingFaultEdges: 43182,
     holdingNullFaultEdges: 53015,
     freshArmConfirmExpiryEdges: 55076,
-    powPreDiffStates: 57114,
+    powPreDiffStates: 58213,
   },
   partC: {
     actions: 11,
@@ -6815,9 +6815,18 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
       assert.equal(el("arm").disabled, true, `${ctx}: #arm enabled in unsafe state`);
     }
 
-    // Invariant 1b (NEON-R39-1): #clear-fault must NEVER be enabled while localDisarmPending is active.
+    // Invariant 1b (NEON-R39-1, OPUS-R49-1): #clear-fault must NEVER be enabled while
+    // localDisarmPending is active, and clearFault must stay bounded [0, 5], only live in Fault,
+    // and match the independent wire oracle's 5-command countdown.
     if (s.localDisarmPending) {
       assert.equal(el("clear-fault").disabled, true, `${ctx}: #clear-fault enabled during localDisarmPending`);
+    }
+    if (env) {
+      assert.equal(s.clearFault, env.clearFaultRemaining, `${ctx}: clearFault=${s.clearFault} diverged from oracle ${env.clearFaultRemaining}`);
+      assert.ok(s.clearFault >= 0 && s.clearFault <= 5, `${ctx}: clearFault out of bounds: ${s.clearFault}`);
+      if (s.clearFault > 0) {
+        assert.equal(s.telemetry?.mode, "fault", `${ctx}: clearFault=${s.clearFault} persisted outside Fault (${s.telemetry?.mode})`);
+      }
     }
 
     // Invariant 2: A non-driver without localDisarmPending must NEVER have allowDisarmSend === true.
@@ -6945,8 +6954,8 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
     }
 
     // Invariant 9 (OPUS-R37-2, OPUS-R39-1, NEON-R45-3, CARBON-R45-2): structural latch implications
-    // across every explored abstract state under Part A's 23-action causal/reconnect/demotion model
-    // and Part B's 6,000-step fuzzer.
+    // across every explored abstract state under Part A's 24-action causal/reconnect/demotion model
+    // and Part B's 500,000-step fuzzer.
     if (s.armConfirm !== null) {
       assert.notEqual(window.dog1.arm.state, "off", `${ctx}: armConfirm active with arm.state==='off'`);
       assert.equal(s.armStartSeq, s.armConfirm.cmdSeq, `${ctx}: armConfirm.cmdSeq=${s.armConfirm.cmdSeq} diverged from armStartSeq=${s.armStartSeq}`);
@@ -7185,6 +7194,7 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
     "causalActiveAck",
     "causalHoldingAck",
     "fault",
+    "clearFault",
     "demote",
     "bystanderHello",
     "graceRejectHello",
@@ -7236,6 +7246,7 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
       sawDriverAck: false,
       localDisarmPending: false,
       localDisarmSeq: null,
+      clearFaultRemaining: 0,
     };
   }
 
@@ -7266,6 +7277,19 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
         env.syncAfterEnable = null;
       } else if (env.localDisarmPending && env.localDisarmSeq === null && typeof c.seq === "number") {
         env.localDisarmSeq = c.seq;
+      }
+      if (c.clear_fault === true) {
+        assert.ok(env.clearFaultRemaining > 0, "OPUS-R49-1: clear_fault:true exceeded 5-command pulse budget");
+        assert.equal(env.prevTelMode, "fault", `OPUS-R49-1: clear_fault:true emitted outside Fault (${env.prevTelMode})`);
+        assert.equal(c.enable, false, "OPUS-R49-1: clear_fault:true emitted alongside enable:true");
+        assert.equal(env.isDriver, true, "OPUS-R49-1: clear_fault:true emitted by non-driver");
+        env.clearFaultRemaining -= 1;
+      } else {
+        assert.equal(
+          env.clearFaultRemaining,
+          0,
+          `OPUS-R49-1: clear_fault:false emitted while clearFaultRemaining=${env.clearFaultRemaining}`,
+        );
       }
     }
     for (let i = syncStart; i < sentSync.length; i += 1) {
@@ -7380,6 +7404,9 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
         env.ownEnableUnresolved = false;
         env.syncAfterEnable = null;
       }
+    }
+    if (mode !== "fault") {
+      env.clearFaultRemaining = 0;
     }
     if (mode === "fault") {
       env.attemptFirstEnableSeq = null;
@@ -7633,8 +7660,15 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
           }
         }
         break;
+      case "clearFault":
+        if (!el("clear-fault").disabled) {
+          env.clearFaultRemaining = 5;
+          el("clear-fault").click();
+        }
+        break;
       case "demote":
         if (env.ws.readyState === FakeWS.OPEN && s.link?.driver) {
+          env.clearFaultRemaining = 0;
           env.epoch += 1;
           env.wireAck = null;
           env.maxWireAck = null;
@@ -7756,12 +7790,14 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
             env.localDisarmSeq = null;
           }
         }
+        env.clearFaultRemaining = 0;
         env.attemptFirstEnableSeq = null;
         env.causalResumeAckSeen = false;
         el("disarm").click();
         break;
       case "reconnectDriver": {
         env.epoch += 1;
+        env.clearFaultRemaining = 0;
         env.wireAck = null;
         env.maxWireAck = null;
         env.wireSyncAck = null;
@@ -7802,6 +7838,7 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
       }
       case "reconnectViewerSameEpoch": {
         env.isDriver = false;
+        env.clearFaultRemaining = 0;
         env.wireAck = null;
         env.maxWireAck = null;
         env.wireSyncAck = null;
@@ -7841,6 +7878,7 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
       case "close":
         if (env.ws.readyState === FakeWS.OPEN) {
           env.isDriver = false;
+          env.clearFaultRemaining = 0;
           env.maxSyncAckEver = null;
           env.cmdAckFloor = 0;
           env.syncAckFloor = 0;
@@ -7944,7 +7982,7 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
       s.armFirstSeq !== null ? `${relSeq(s.armFirstSeq, telAck)}:${s.armStartSeq !== null && s.armFirstSeq < s.armStartSeq ? "ltStart" : "eqStart"}` : "null",
       s.armConfirmedAck ? 1 : 0,
       s.sawDriverAck ? 1 : 0,
-      s.clearFault > 0 ? 1 : 0,
+      s.clearFault,
       Boolean(s.lastCommand?.enable) ? 1 : 0,
       Boolean(s.lastCommand?.resume) ? 1 : 0,
       s.cmdSeq > 0 ? 1 : 0,
@@ -8273,6 +8311,8 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
   let postResetHoldingFaultEdges = 0;
   let holdingNullFaultEdges = 0;
   let freshArmConfirmExpiryEdges = 0;
+  let clearFaultPulseCmds = 0;
+  let clearFaultNonFaultResets = 0;
   let obsSplits = 0;
   let bfsBase = 2000000;
   const MAX_STATES = 400000;
@@ -8309,7 +8349,15 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
       const prePowSeq = window.dog1.state.unconfirmedPowerSeq;
       const preAwaitingNull = window.dog1.state.awaitingSync === null;
       const preArmConfirm = window.dog1.state.armConfirm ? { ...window.dog1.state.armConfirm } : null;
+      const preClearFault = window.dog1.state.clearFault;
+      const preSentControlLen = sentControl.length;
       applyAction(env, action, pathTrace, true);
+      for (let ci = preSentControlLen; ci < sentControl.length; ci += 1) {
+        if (sentControl[ci].clear_fault === true) clearFaultPulseCmds += 1;
+      }
+      if (preClearFault > 0 && window.dog1.state.clearFault === 0 && window.dog1.state.telemetry?.mode !== "fault") {
+        clearFaultNonFaultResets += 1;
+      }
       if (
         env.isDriver &&
         preCmdFloor > 0 &&
@@ -8380,6 +8428,8 @@ test("R36 (Property / BFS): closed forward-stable simulation quotients (Parts A/
   assert.equal(truncated, false, `CARBON-R37-4: Causal BFS truncated at ${visited.size} states with ${queue.length - qHead} queued`);
   assert.equal(obsSplits, 0, `OPUS-R47-1 / CARBON-R47-2: Part A abstractKey had ${obsSplits} observable state splits`);
   assert.ok(freshArmConfirmExpiryEdges > 0, "OPUS-R47-1: Part A BFS failed to exercise fresh-telemetry arm_confirm_ms deadline expiry");
+  assert.ok(clearFaultPulseCmds > 0, "OPUS-R49-1: Part A BFS failed to emit clear_fault commands");
+  assert.ok(clearFaultNonFaultResets > 0, "OPUS-R49-1: Part A BFS failed to exercise non-Fault clearFault reset");
   const powPreDiffStates = powPreDiffKeys.size;
   let powPreSplitStates = 0;
   for (const mask of powPreSeen.values()) {
@@ -15078,4 +15128,81 @@ test("R49 (NEON-R48-2): renderDriveReadout guards on disconnected priorLinkPower
       "NEON-R48-2 (2b): viewer reconnect without unresolved own arm fabricated prior Arm unconfirmed",
     );
   }
+});
+
+test("R50 (OPUS-R49-1a): Clear fault pulse is zeroed on the first non-Fault frame (main.js:658, NEON-R6-2)", () => {
+  resetPageState();
+  nowMs = 12700000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "fault");
+  tickUi();
+  sentControl.length = 0;
+  el("clear-fault").click();
+  assert.equal(window.dog1.state.clearFault, 5);
+  tickCommands(1);
+  assert.equal(sentControl.length, 1);
+  assert.equal(sentControl[0].clear_fault, true, "first Clear fault command must carry clear_fault");
+  assert.equal(window.dog1.state.clearFault, 4);
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
+  assert.equal(window.dog1.state.clearFault, 0, "OPUS-R49-1a: non-Fault telemetry did not zero state.clearFault");
+  sentControl.length = 0;
+  tickCommands(4);
+  assert.deepEqual(
+    sentControl.map((c) => c.clear_fault),
+    [false, false, false, false],
+    `OPUS-R49-1a: clear_fault:true kept streaming after causal Idle: ${JSON.stringify(sentControl.map((c) => c.clear_fault))}`,
+  );
+});
+
+test("R50 (OPUS-R49-1b): Clear fault pulse is bounded to CLEAR_FAULT_CYCLES (5) commands while Fault persists (main.js:304)", () => {
+  resetPageState();
+  nowMs = 12710000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "fault");
+  tickUi();
+  sentControl.length = 0;
+  el("clear-fault").click();
+  for (let i = 0; i < 8; i += 1) {
+    tickCommands(1);
+    sendTelemetry(ws, "fault", { ack: lastSentSeq() });
+  }
+  assert.equal(sentControl.length, 8);
+  assert.equal(window.dog1.state.clearFault, 0);
+  assert.deepEqual(
+    sentControl.map((c) => c.clear_fault),
+    [true, true, true, true, true, false, false, false],
+    `OPUS-R49-1b: Clear fault pulse not bounded to 5 commands: ${JSON.stringify(sentControl.map((c) => c.clear_fault))}`,
+  );
+  // A fresh operator click after expiry starts a new 5-command pulse cleanly.
+  sentControl.length = 0;
+  el("clear-fault").click();
+  assert.equal(window.dog1.state.clearFault, 5);
+  tickCommands(6);
+  assert.deepEqual(
+    sentControl.map((c) => c.clear_fault),
+    [true, true, true, true, true, false],
+    "OPUS-R49-1b: second Clear fault click did not emit exact 5-command pulse",
+  );
+});
+
+test("R50 (OPUS-R49-1c): Clear fault pulse never rides on the Arm prelude or enable:true edge after causal Idle", () => {
+  resetPageState();
+  nowMs = 12720000;
+  const ws = connectAsDriver();
+  sendTelemetry(ws, "fault");
+  tickUi();
+  el("clear-fault").click();
+  tickCommands(1);
+  sendTelemetry(ws, "idle", { ack: lastSentSeq() });
+  assert.equal(window.dog1.state.clearFault, 0);
+  assert.equal(el("arm").disabled, false, "Arm must be available on causal Idle after Clear fault");
+  sentControl.length = 0;
+  el("arm").click();
+  tickCommands(3);
+  assert.deepEqual(sentControl.map((c) => c.enable), [false, false, true]);
+  assert.deepEqual(
+    sentControl.map((c) => c.clear_fault),
+    [false, false, false],
+    `OPUS-R49-1c: clear_fault rode on the Arm prelude (enable ${JSON.stringify(sentControl.map((c) => c.enable))}): ${JSON.stringify(sentControl.map((c) => c.clear_fault))}`,
+  );
 });

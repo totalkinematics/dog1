@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import {
   ArmSequencer, applyDriveKeyDown, applyDriveKeyUp, armPoseBand, buildCommand, buildSync, driveFromGamepad,
-  driveFromKeys, gamepadActive, jointPoseAllowed, parseMessage,
+  driveFromKeys, gamepadActive, jointPoseAllowed, mradPoseAllowedF32, parseMessage,
 } from "../src/protocol.js";
 import { RobotLink } from "../src/robot.js";
 
@@ -21,6 +21,9 @@ test("joint limits match the Python definition on known poses", () => {
   assert.equal(jointPoseAllowed(L, "rear", [0, rad(30), rad(30)]), false);
   assert.equal(jointPoseAllowed(L, "front", [0, rad(-60), rad(60)]), false);  // crossed cranks
   assert.equal(jointPoseAllowed(L, "front", [NaN, 0, 0]), false);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, 0, 0), true);
+  assert.equal(mradPoseAllowedF32(L, "front", 0, -1047, 1047), false);  // crossed cranks spread limit (f32)
+  assert.equal(mradPoseAllowedF32(L, "front", 0.5, 0, 0), false);  // non-integer mrad rejected
 });
 
 test("commands are clamped and complete", () => {
@@ -34,6 +37,8 @@ test("commands are clamped and complete", () => {
   assert.ok(Math.abs(c.vy + expectedDiag) < 1e-9, `expected diag vy=${-expectedDiag}, got ${c.vy}`);
   assert.ok(Math.hypot(c.vx, c.vy) <= L.speed_max_mm_s + 1e-9);
   assert.equal(c.wz, 0);
+  assert.equal(buildCommand(L, { gait: "trot", wz: 1e6 }).wz, L.yaw_rate_max_rad_s);
+  assert.equal(buildCommand(L, { gait: "trot", wz: -1e6 }).wz, -L.yaw_rate_max_rad_s);
   assert.deepEqual(c.joints, new Array(12).fill(0));
   assert.equal(buildCommand(L, { enable: "yes", gait: "fly" }).enable, false);
   assert.equal(buildCommand(L, { gait: "fly" }).gait, "stand");
@@ -48,10 +53,11 @@ test("R16 M1: buildCommand caps combined planar speed vector hypot(vx, vy) <= sp
   assert.ok(Math.abs(diag.vy - vmax / Math.SQRT2) < 1e-9);
   assert.equal(diag.wz, L.yaw_rate_max_rad_s);
 
-  // Axis-aligned clamping remains exact.
+  // Axis-aligned clamping remains exact (including 1 mm/s overspeed boundary).
   const ax = buildCommand(L, { gait: "trot", vx: 1e6, vy: 0 });
   assert.equal(ax.vx, vmax);
   assert.equal(ax.vy, 0);
+  assert.equal(buildCommand(L, { gait: "trot", vx: vmax + 1, vy: 0 }).vx, vmax);
   const ay = buildCommand(L, { gait: "trot", vx: 0, vy: -1e6 });
   assert.equal(ay.vx, 0);
   assert.equal(ay.vy, -vmax);
@@ -86,6 +92,9 @@ test("R16 M3: armPoseBand accounts for +-0.5 mrad D23 telemetry quantization ban
 test("arming produces a rising enable edge", () => {
   const a = new ArmSequencer();
   assert.deepEqual([a.next(), a.next()], [false, false]);
+  a.arm("fault");  // Fault must refuse arming directly
+  assert.equal(a.state, "off");
+  assert.equal(a.next(), false);
   a.arm();
   assert.deepEqual([a.next(), a.next(), a.next(), a.next()], [false, false, true, true]);
   a.arm();  // OPUS-R21-2: second Arm while already "on" is idempotent (must not drop enable)
@@ -212,7 +221,9 @@ test("a replaced link's old sockets cannot stop or disconnect the new one", () =
   const link = new RobotLink("ws://robot", () => null, 50);
   try {
     const status = [];
+    const hellos = [];
     link.addEventListener("status", (e) => status.push(e.detail.control));
+    link.addEventListener("hello", (e) => hellos.push(e.detail));
     link.connect();
     const oldControl = FakeWS.all[0];
     link.connect();
@@ -222,10 +233,16 @@ test("a replaced link's old sockets cannot stop or disconnect the new one", () =
     control.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: true }) }));
     assert.equal(link.driver, true);
     status.length = 0;
+    hellos.length = 0;
+    oldControl.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", driver: false }) }));
+    assert.deepEqual(hellos, []);
+    assert.equal(link.driver, true);
     oldControl.dispatchEvent(new Event("close"));
     assert.deepEqual(status, []);
     assert.equal(link.driver, true);
     assert.notEqual(link.timer, null);
+    link.close();
+    assert.equal(link.driver, false);
   } finally {
     link.close();
     globalThis.WebSocket = saved;
