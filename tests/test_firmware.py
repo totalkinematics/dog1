@@ -4028,6 +4028,7 @@ def test_r55_gen_params_and_gen_limits_atomic_write(tmp_path, monkeypatch):
     0-byte or partially written reads under concurrent writers and leaving zero orphan .tmp files."""
     import importlib.util
     import threading
+    from pathlib import Path
 
     def _load(name: str, path: Path):
         spec = importlib.util.spec_from_file_location(name, path)
