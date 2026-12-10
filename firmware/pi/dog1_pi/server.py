@@ -65,6 +65,21 @@ CLOSE_TIMEOUT_S = 2.0
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
+def _is_loopback_origin(origin: str) -> bool:
+    """Return True iff origin matches canonical RFC 6454 `scheme "://" host [ ":" port ]` for loopback."""
+    try:
+        parts = urlsplit(origin)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or host not in LOOPBACK_HOSTS:
+        return False
+    host_netloc = f"[{host}]" if ":" in host else host
+    port_part = f":{port}" if port is not None else ""
+    return origin == f"{parts.scheme}://{host_netloc}{port_part}"
+
+
 class _NonBlockingServerConnection(ServerConnection):
     """Abort any transport that trips pause_writing() so protocol-layer RFC 6455 PONG
     replies or stalled writes can never wedge keepalive() or server.wait_closed() in
@@ -865,33 +880,18 @@ class Bridge:
     def check_token(self, connection: ServerConnection, request):
         if self.token is None:
             # Loopback with no token: a web page open in the operator's browser could otherwise open /control.
-            # Browsers always send Origin; refuse one that is not loopback (Neon review 2026-12-02, M25).
-            # Use get_all() / catch LookupError so duplicate Origin headers return 403 instead of 500 (OPUS-R15-9).
-            try:
-                if hasattr(request.headers, "get_all"):
-                    origins = request.headers.get_all("Origin")
-                else:
-                    raw_origin = request.headers.get("Origin")
-                    origins = [] if raw_origin is None else [raw_origin]
-            except LookupError:
-                return connection.respond(HTTPStatus.FORBIDDEN, "multiple origin headers not allowed\n")
+            # Browsers always send Origin; refuse one that is not a canonical RFC 6454 loopback origin
+            # (Neon review 2026-12-02 M25, NEON-R51-3).
+            # Use get_all() so duplicate Origin headers return 403 instead of 500 (OPUS-R15-9).
+            if hasattr(request.headers, "get_all"):
+                origins = request.headers.get_all("Origin")
+            else:
+                raw_origin = request.headers.get("Origin")
+                origins = [] if raw_origin is None else [raw_origin]
             if len(origins) > 1:
                 return connection.respond(HTTPStatus.FORBIDDEN, "multiple origin headers not allowed\n")
-            if origins:
-                try:
-                    parts = urlsplit(origins[0])
-                    host = parts.hostname
-                    _ = parts.port
-                except ValueError:
-                    parts = None
-                    host = None
-                if (
-                    parts is None
-                    or parts.scheme not in ("http", "https")
-                    or host not in LOOPBACK_HOSTS
-                    or any((parts.username, parts.password, parts.path, parts.query, parts.fragment))
-                ):
-                    return connection.respond(HTTPStatus.FORBIDDEN, "origin not allowed without a token\n")
+            if origins and not _is_loopback_origin(origins[0]):
+                return connection.respond(HTTPStatus.FORBIDDEN, "origin not allowed without a token\n")
             return None
         try:
             query = urlsplit(request.path).query

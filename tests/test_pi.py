@@ -220,12 +220,33 @@ def test_any_client_can_stop_and_a_web_page_cannot_drive_the_loopback_bridge():
                 await asyncio.sleep(0.1)
                 got = sent()
                 assert len(got) == 1 and got[0] is not None and got[0].flags & 1 == 0, got
-            for origin, ok in ((None, True), ("http://127.0.0.1:8080", True), ("http://localhost:8080", True),
-                               ("http://[::1]:8080", True), ("https://evil.example", False),
-                               ("http://127.0.0.1.evil.example", False), ("ws://127.0.0.1:8080", False),
-                               ("http://user@127.0.0.1:8080", False), ("http://user:pass@127.0.0.1:8080", False),
-                               ("http://127.0.0.1:8080/x", False), ("http://127.0.0.1:8080?q", False),
-                               ("http://127.0.0.1:8080#f", False)):
+            for origin, ok in (
+                (None, True),
+                ("http://127.0.0.1", True),
+                ("https://127.0.0.1:8443", True),
+                ("http://127.0.0.1:8080", True),
+                ("http://localhost", True),
+                ("http://localhost:8080", True),
+                ("http://[::1]", True),
+                ("http://[::1]:8080", True),
+                ("https://evil.example", False),
+                ("http://127.0.0.1.evil.example", False),
+                ("ws://127.0.0.1:8080", False),
+                ("http://user@127.0.0.1:8080", False),
+                ("http://user:pass@127.0.0.1:8080", False),
+                ("http://:pass@127.0.0.1:8080", False),
+                ("http://@127.0.0.1:8080", False),
+                ("http://:@127.0.0.1:8080", False),
+                ("http://127.0.0.1:8080/", False),
+                ("http://127.0.0.1:8080/x", False),
+                ("http://127.0.0.1:8080?", False),
+                ("http://127.0.0.1:8080?q", False),
+                ("http://127.0.0.1:8080#", False),
+                ("http://127.0.0.1:8080#f", False),
+                ("http://127.0.0.1:", False),
+                ("http://127.0.0.1:0080", False),
+                ("http://127.0.0.1:99999", False),
+            ):
                 if ok:
                     async with connect(url, origin=origin) as c:
                         await c.recv()
@@ -460,6 +481,11 @@ def test_malformed_control_messages_are_dropped_and_counted_without_closing_sock
     for bad_obj in (
         {"type": "command", "gait": []},
         {"type": "command", "gait": {}},
+        # OPUS-R51-2 (R3 / R5): unknown gait string and wrong-length joints must raise ValueError, not KeyError/1011.
+        {"type": "command", "gait": "gallop"},
+        {"type": "command", "gait": "joint", "joints": [0.0] * 11},
+        {"type": "command", "gait": "joint", "joints": [0.0] * 13},
+        {"type": "command", "gait": "joint", "joints": "not-a-list"},
         {"type": "command", "vx": 10 ** 400},
         {"type": "command", "wz": 1e308},
         {"type": "command", "joints": [10 ** 400] + [0.0] * 11},
@@ -489,6 +515,9 @@ def test_malformed_control_messages_are_dropped_and_counted_without_closing_sock
                 malformed = [
                     '{"type": "command", "gait": []}',
                     '{"type": "command", "gait": {}}',
+                    '{"type": "command", "gait": "gallop"}',
+                    json.dumps({"type": "command", "gait": "joint", "joints": [0.0] * 11}),
+                    json.dumps({"type": "command", "gait": "joint", "joints": [0.0] * 13}),
                     '{"type": "command", "vx": ' + str(10 ** 400) + '}',
                     "[" * 1001 + "]" * 1001,
                     '{"type": "command", "vx": NaN}',
@@ -3953,3 +3982,127 @@ def test_r40_demoted_stop_with_idle_tx_never_advances_new_driver_ack():
             b2.close()
 
     asyncio.run(body())
+
+
+def test_r52_origin_strict_rfc6454_slip_dangling_esc_and_single_chunk_pause_writing():
+    """Council R52 (NEON-R51-2 / NEON-R51-3 / NEON-R51-4a / OPUS-R51-1):
+    (1) Bridge.check_token() strictly enforces canonical RFC 6454 `scheme "://" host [ ":" port ]`
+        for loopback origins: rejects password-only userinfo, empty userinfo/query/fragment/port,
+        leading/trailing whitespace, non-canonical case, and malformed ports/IPv6 while allowing
+        valid http/https loopback origins with or without a port.
+    (2) Python SlipDecoder rejects frames ending with a dangling ESC immediately before END
+        ([END, <valid payload+CRC>, ESC, END]) and frames exceeding MAX_PACKET, then recovers
+        cleanly on the next valid frame.
+    (3) _NonBlockingServerConnection.pause_writing() immediately schedules transport abort even
+        when high-water is crossed on the final (single) chunk of send_data()."""
+    from http import HTTPStatus
+    import types
+    from websockets.datastructures import Headers
+    from websockets.server import ServerProtocol
+
+    from dog1_pi.link import END, ESC, FLAG_ENABLE, MAX_PACKET
+    from dog1_pi.server import _NonBlockingServerConnection
+
+    # --- (1) Strict RFC 6454 Origin validation in Bridge.check_token ---
+    bridge = Bridge(None, None, {})
+    conn = types.SimpleNamespace(respond=lambda status, body: (status, body))
+    origin_cases = [
+        ("http://127.0.0.1", True),
+        ("https://127.0.0.1", True),
+        ("http://127.0.0.1:8080", True),
+        ("https://127.0.0.1:8443", True),
+        ("http://localhost", True),
+        ("https://localhost:8443", True),
+        ("http://[::1]", True),
+        ("https://[::1]", True),
+        ("http://[::1]:8080", True),
+        ("http://:pass@127.0.0.1:8080", False),
+        ("http://@127.0.0.1:8080", False),
+        ("http://:@127.0.0.1:8080", False),
+        ("http://user@127.0.0.1:8080", False),
+        ("http://user:pass@127.0.0.1:8080", False),
+        ("http://127.0.0.1:8080?", False),
+        ("http://127.0.0.1:8080?q=1", False),
+        ("http://127.0.0.1:8080#", False),
+        ("http://127.0.0.1:8080#frag", False),
+        ("http://127.0.0.1:8080/", False),
+        ("http://127.0.0.1:8080/path", False),
+        ("http://127.0.0.1:", False),
+        ("http://127.0.0.1:0080", False),
+        ("http://127.0.0.1:99999", False),
+        (" http://127.0.0.1:8080", False),
+        ("http://127.0.0.1:8080 ", False),
+        ("\thttp://127.0.0.1:8080", False),
+        ("http://127.0.0.1:8080\n", False),
+        ("HTTP://127.0.0.1:8080", False),
+        ("http://LOCALHOST:8080", False),
+        ("ws://127.0.0.1:8080", False),
+        ("http://[::1", False),
+        ("http://[::1]:badport", False),
+        ("", False),
+        ("null", False),
+    ]
+    for origin, allowed in origin_cases:
+        headers = {"Origin": origin} if "\n" in origin else Headers([("Origin", origin)])
+        req = types.SimpleNamespace(headers=headers, path="/control")
+        resp = bridge.check_token(conn, req)
+        if allowed:
+            assert resp is None, f"valid RFC 6454 loopback origin rejected: {origin!r} -> {resp}"
+        else:
+            assert resp is not None and resp[0] == HTTPStatus.FORBIDDEN, (
+                f"non-RFC-6454 / non-loopback origin allowed: {origin!r} -> {resp}"
+            )
+
+    # --- (2) Python SlipDecoder dangling-ESC before END + MAX_PACKET cap ---
+    cmd_en = Command(7, FLAG_ENABLE, GaitMode.TROT, 120, -40, 200)
+    cmd_stop = Command(8, 0)
+    encoded_en = cmd_en.encode()
+    assert encoded_en[0] == END and encoded_en[-1] == END
+    dangling = encoded_en[:-1] + bytes((ESC, END))
+    assert SlipDecoder().feed(dangling) == [], "NEON-R51-2: SlipDecoder accepted frame with dangling ESC before END"
+    assert SlipDecoder().feed(bytes((END, 0x01, ESC, END))) == []
+
+    # Clean recovery immediately after a dangling-ESC frame.
+    dec = SlipDecoder()
+    recovered = dec.feed(dangling + cmd_stop.encode())
+    assert len(recovered) == 1
+    assert Command.decode(recovered[0]) == cmd_stop
+
+    # Exact MAX_PACKET accepted; MAX_PACKET + 1 rejected with clean recovery.
+    max_frame = bytes((END,)) + b"\x07" * MAX_PACKET + bytes((END,))
+    over_frame = bytes((END,)) + b"\x07" * (MAX_PACKET + 1) + bytes((END,))
+    assert SlipDecoder().feed(max_frame) == [b"\x07" * MAX_PACKET]
+    dec_over = SlipDecoder()
+    assert dec_over.feed(over_frame) == []
+    rec_over = dec_over.feed(cmd_stop.encode())
+    assert len(rec_over) == 1 and Command.decode(rec_over[0]) == cmd_stop
+
+    # --- (3) Single-chunk pause_writing() immediate abort (NEON-R51-4a / S-PI-1) ---
+    async def check_single_chunk_pause():
+        events: list[str] = []
+        ws_conn = _NonBlockingServerConnection(ServerProtocol(), types.SimpleNamespace())
+
+        class FakeTransport:
+            def is_closing(self) -> bool:
+                return False
+
+            def write(self, data: bytes) -> None:
+                events.append(f"write:{len(data)}")
+                ws_conn.pause_writing()
+
+            def pause_reading(self) -> None:
+                events.append("pause_reading")
+
+            def abort(self) -> None:
+                events.append("abort")
+
+        ws_conn.transport = FakeTransport()
+        ws_conn.protocol.data_to_send = lambda: [b"final-chunk"]
+        ws_conn.send_data()
+        assert ws_conn.paused is True
+        assert ws_conn._aborting is True, "NEON-R51-4a: single-chunk pause_writing() failed to trigger _abort_stalled()"
+        assert events == ["write:11", "pause_reading"], events
+        await asyncio.sleep(0)
+        assert events == ["write:11", "pause_reading", "abort"], events
+
+    asyncio.run(check_single_chunk_pause())

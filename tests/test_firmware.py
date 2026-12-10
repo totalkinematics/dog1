@@ -527,6 +527,38 @@ def test_a_runaway_or_unreadable_joint_counts_as_following_error():
             break
     assert mode == 3 and (s.fault(), s.fault_node()) == (5, 8) and t <= 50 + int(P.FOLLOW_ERROR_MS) + 5, t
 
+    # OPUS-R51-3 (F5): an unreadable joint's NaN following error must count as past the limit
+    # in Supervisor::onMotion (safety.cpp:168), faulting Following with its node at FOLLOW_ERROR_MS
+    # without recording NaN as follow_peak().
+    s_nan = fw.Supervisor(int(P.COMMAND_TIMEOUT_MS), int(P.DRIVER_FEEDBACK_TIMEOUT_MS))
+    s_nan.limits(math.radians(P.TILT_FAULT_DEG), int(P.TILT_FAULT_MS), P.FOLLOW_ERROR_MAX_RAD,
+                 int(P.FOLLOW_ERROR_MS), int(P.FOLLOW_ERROR_WINDOW_MS))
+    for n in range(1, 13):
+        s_nan.heartbeat(n, 0)
+        s_nan.encoder(n, 0)
+    s_nan.command(0, False)
+    s_nan.command(0, True)
+    s_nan.motion(0, 0.0, 0.0, 0)
+    assert s_nan.update(0) == 1
+    nan_err = fw.follow_error(0.5, float("nan"), 0.0)
+    assert math.isnan(nan_err)
+    follow_hold = int(P.FOLLOW_ERROR_MS)
+    for t in range(1, follow_hold + 1):
+        if t % 10 == 0:
+            for n in range(1, 13):
+                s_nan.heartbeat(n, t)
+                s_nan.encoder(n, t)
+            s_nan.command(t, True)
+        s_nan.motion(t, 0.0, nan_err, 7)
+        mode = s_nan.update(t)
+        if t < follow_hold:
+            assert mode == 1, f"NaN follow error faulted early at t={t}"
+        else:
+            assert mode == 3 and (s_nan.fault(), s_nan.fault_node()) == (5, 7), (
+                f"OPUS-R51-3: NaN follow error failed to fault at t={t}: mode={mode}, fault={s_nan.fault()}"
+            )
+    assert s_nan.follow_peak() == 0.0
+
     main = (ROOT / "firmware/src/main.cpp").read_text()
     check = main.split("void checkMotion", 1)[1].split("\n}", 1)[0]
     assert "countedFollowError(" in check and "FOLLOW_STALL_RAD_S" not in check
@@ -2449,6 +2481,73 @@ def test_supervisor_command_silence_relatches_rising_edges_in_idle_and_holding()
     sh3.command(t, True, True)
     assert sh3.update(t) == 2, "NEON-R24-2: lone resume=True right after entering Holding must stay Holding"
 
+    # (4) OPUS-R51-5 (F17 / F17h): 2^32 ms rollover silence where the returning timestamp aliases
+    # as fresh in onCommand() (mod 2^32 < COMMAND_TIMEOUT_MS). Intermediate update() ticks in Idle
+    # (safety.cpp:222-226) and Holding (safety.cpp:302-306) are the sole guard that re-latches
+    # enable_ / resume_ high across the wrap.
+    wrap = 1 << 32
+    stale_steps = (1, timeout - 1, timeout, timeout + 1, 1000, 1 << 31, wrap - 1)
+
+    # (4a) Idle 2^32 + 100 ms silence: lone enable=True must NOT arm (kills F17).
+    for offset in (100, 400):
+        s_wrap_idle = fw.Supervisor(timeout, feedback)
+        healthy(s_wrap_idle, 0, fw.AXIS_IDLE)
+        s_wrap_idle.command(0, False, False)
+        assert s_wrap_idle.update(0) == 0
+        for dt in stale_steps:
+            healthy(s_wrap_idle, dt, fw.AXIS_IDLE)
+            assert s_wrap_idle.update(dt) == 0
+        t_ret = wrap + offset
+        healthy(s_wrap_idle, t_ret, fw.AXIS_IDLE)
+        s_wrap_idle.command(t_ret, True, False)
+        assert s_wrap_idle.update(t_ret) == 0, (
+            f"OPUS-R51-5 (F17): lone enable=True armed after 2^32+{offset} ms Idle silence"
+        )
+        # Fresh false -> true within COMMAND_TIMEOUT_MS still arms cleanly after the wrap.
+        healthy(s_wrap_idle, t_ret + 10, fw.AXIS_IDLE)
+        s_wrap_idle.command(t_ret + 10, False, False)
+        assert s_wrap_idle.update(t_ret + 10) == 0
+        healthy(s_wrap_idle, t_ret + 20, fw.AXIS_IDLE)
+        s_wrap_idle.command(t_ret + 20, True, False)
+        assert s_wrap_idle.update(t_ret + 20) == 1
+
+    # (4b) Holding 2^32 + 100 ms silence: lone {enable=True, resume=True} must NOT resume (kills F17h).
+    for offset in (100, 400):
+        s_wrap_hold = fw.Supervisor(timeout, feedback)
+        t0 = enter_holding(s_wrap_hold, 0)
+        t_low = t0 + 10
+        healthy(s_wrap_hold, t_low, fw.AXIS_CLOSED_LOOP)
+        s_wrap_hold.command(t_low, True, False)  # lowers resume_
+        assert s_wrap_hold.update(t_low) == 2
+        for dt in stale_steps:
+            ti = t_low + dt
+            healthy(s_wrap_hold, ti, fw.AXIS_CLOSED_LOOP)
+            assert s_wrap_hold.update(ti) == 2
+        t_ret = t_low + wrap + offset
+        healthy(s_wrap_hold, t_ret, fw.AXIS_CLOSED_LOOP)
+        s_wrap_hold.command(t_ret, True, True)
+        assert s_wrap_hold.update(t_ret) == 2, (
+            f"OPUS-R51-5 (F17h): lone resume=True left Holding after 2^32+{offset} ms silence"
+        )
+        # Fresh resume: false -> true still leaves Holding -> Active cleanly.
+        healthy(s_wrap_hold, t_ret + 10, fw.AXIS_CLOSED_LOOP)
+        s_wrap_hold.command(t_ret + 10, True, False)
+        assert s_wrap_hold.update(t_ret + 10) == 2
+        healthy(s_wrap_hold, t_ret + 20, fw.AXIS_CLOSED_LOOP)
+        s_wrap_hold.command(t_ret + 20, True, True)
+        assert s_wrap_hold.update(t_ret + 20) == 1
+
+    # Control: a real fresh resume rising edge at +100 ms (no stale update) DOES resume Holding -> Active.
+    s_ctrl_hold = fw.Supervisor(timeout, feedback)
+    t0 = enter_holding(s_ctrl_hold, 0)
+    t_low = t0 + 10
+    healthy(s_ctrl_hold, t_low, fw.AXIS_CLOSED_LOOP)
+    s_ctrl_hold.command(t_low, True, False)
+    assert s_ctrl_hold.update(t_low) == 2
+    healthy(s_ctrl_hold, t_low + 100, fw.AXIS_CLOSED_LOOP)
+    s_ctrl_hold.command(t_low + 100, True, True)
+    assert s_ctrl_hold.update(t_low + 100) == 1
+
 
 
 def test_r27_supervisor_active_command_timeout_before_update_and_arm_pending():
@@ -2869,3 +2968,486 @@ def test_r51_supervisor_feedback_timeout_exact_boundary():
         s_enc.encoder(n, t_fault)
     assert s_enc.update(t_fault) == 3, f"encoder age {feedback} ms must fault DriverSilent"
     assert s_enc.fault() == 1 and s_enc.fault_node() == 12
+
+
+CPP_SLIP_TEST = r"""
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "link.h"
+
+using namespace dog1::link;
+
+static bool check(bool cond, const char* msg) {
+  if (!cond) {
+    std::fprintf(stderr, "FAIL: %s\n", msg);
+    return false;
+  }
+  return true;
+}
+
+static std::vector<uint8_t> encCmd(const Command& c) {
+  uint8_t buf[128];
+  const size_t n = encodeCommand(c, buf, sizeof buf);
+  return std::vector<uint8_t>(buf, buf + n);
+}
+
+static std::vector<uint8_t> encSync(const Sync& s) {
+  uint8_t buf[32];
+  const size_t n = encodeSync(s, buf, sizeof buf);
+  return std::vector<uint8_t>(buf, buf + n);
+}
+
+int main() {
+  // (1) Valid Command, Sync, Telemetry round-trip through SlipDecoder (with 0xC0 / 0xDB escaped bytes).
+  Command c_in{};
+  c_in.seq = 0xC0;
+  c_in.flags = static_cast<uint8_t>(kFlagEnable | kFlagResume);
+  c_in.gait = GaitMode::Joint;
+  c_in.vx_mm_s = static_cast<int16_t>(0xDBC0);
+  c_in.vy_mm_s = -123;
+  c_in.wz_mrad_s = 456;
+  for (size_t i = 0; i < kJointCount; ++i) c_in.joint_mrad[i] = static_cast<int16_t>(i * 50 - 300);
+  c_in.joint_mrad[0] = static_cast<int16_t>(0xC0DB);
+  c_in.joint_mrad[1] = static_cast<int16_t>(0xDBDB);
+
+  auto cmd_wire = encCmd(c_in);
+  if (!check(cmd_wire.size() > 2 && cmd_wire.front() == kEnd && cmd_wire.back() == kEnd, "cmd framing")) return 1;
+  SlipDecoder dec;
+  int got_packets = 0;
+  Command c_out{};
+  for (uint8_t b : cmd_wire) {
+    if (dec.feed(b)) {
+      ++got_packets;
+      if (!check(decodeCommand(dec.data(), dec.size(), c_out), "decodeCommand valid")) return 1;
+    }
+  }
+  if (!check(got_packets == 1, "expected 1 command packet")) return 1;
+  if (!check(c_out.seq == c_in.seq && c_out.flags == c_in.flags && c_out.gait == c_in.gait &&
+             c_out.vx_mm_s == c_in.vx_mm_s && c_out.vy_mm_s == c_in.vy_mm_s &&
+             c_out.wz_mrad_s == c_in.wz_mrad_s, "command fields match")) return 1;
+  for (size_t i = 0; i < kJointCount; ++i) {
+    if (!check(c_out.joint_mrad[i] == c_in.joint_mrad[i], "command joint matches")) return 1;
+  }
+
+  for (uint8_t sseq : {uint8_t{1}, uint8_t{0xC0}, uint8_t{0xDB}}) {
+    auto sw = encSync(Sync{sseq});
+    SlipDecoder sdec;
+    int sgot = 0;
+    Sync s_out{};
+    for (uint8_t b : sw) {
+      if (sdec.feed(b)) {
+        ++sgot;
+        if (!check(decodeSync(sdec.data(), sdec.size(), s_out), "decodeSync valid")) return 1;
+      }
+    }
+    if (!check(sgot == 1 && s_out.seq == sseq, "sync round-trip")) return 1;
+  }
+
+  // (2) Abort trailer (ESC 0x00 END) at EVERY split offset 1..len-1 across 6 energizing/Sync frames
+  //     (OPUS-R51-1 C1 / C5): zero frames emitted for the aborted prefix, ONLY trailing stop decodes.
+  Command stop_cmd{};
+  stop_cmd.seq = 2;
+  stop_cmd.flags = 0;
+  stop_cmd.gait = GaitMode::Stand;
+  auto stop_wire = encCmd(stop_cmd);
+
+  Command c_en{}; c_en.seq = 1; c_en.flags = kFlagEnable; c_en.gait = GaitMode::Trot; c_en.vx_mm_s = 500;
+  Command c_res{}; c_res.seq = 1; c_res.flags = static_cast<uint8_t>(kFlagEnable | kFlagResume);
+  Command c_clr{}; c_clr.seq = 1; c_clr.flags = kFlagClearFault;
+  std::vector<std::vector<uint8_t>> abort_frames = {
+      encCmd(c_en),
+      encCmd(c_res),
+      encCmd(c_clr),
+      cmd_wire,
+      encSync(Sync{1}),
+      encSync(Sync{0xDB}),
+  };
+  for (const auto& frame : abort_frames) {
+    for (size_t split = 1; split < frame.size(); ++split) {
+      SlipDecoder d;
+      int pre_packets = 0;
+      for (size_t i = 0; i < split; ++i) {
+        if (d.feed(frame[i])) ++pre_packets;
+      }
+      const uint8_t trailer[3] = {kEsc, 0x00, kEnd};
+      for (uint8_t b : trailer) {
+        if (d.feed(b)) ++pre_packets;
+      }
+      if (!check(pre_packets == 0, "abort trailer must not emit any frame")) return 1;
+
+      int post_packets = 0;
+      Command decoded{};
+      for (uint8_t b : stop_wire) {
+        if (d.feed(b)) {
+          ++post_packets;
+          if (!check(decodeCommand(d.data(), d.size(), decoded), "trailing stop decode")) return 1;
+        }
+      }
+      if (!check(post_packets == 1 && decoded.seq == 2 && decoded.flags == 0, "only trailing stop accepted")) {
+        return 1;
+      }
+    }
+  }
+
+  // (3) Invalid escape sequence inside frame rejected, clean recovery on next frame (kills C1 & C5).
+  {
+    SlipDecoder d;
+    const uint8_t bad_esc[] = {kEnd, kEsc, 0x01, 0x02, kEnd};
+    for (uint8_t b : bad_esc) {
+      if (!check(!d.feed(b), "invalid escape frame must be rejected")) return 1;
+    }
+    int ok_after = 0;
+    for (uint8_t b : stop_wire) {
+      if (d.feed(b)) ++ok_after;
+    }
+    if (!check(ok_after == 1, "recovery after invalid escape")) return 1;
+  }
+
+  // (4) Dangling ESC immediately before END ([END, <valid payload+CRC>, ESC, END]) rejected
+  //     (NEON-R51-2 M-FW-11 / OPUS-R51-1 C2), followed by clean recovery.
+  {
+    Command c7{};
+    c7.seq = 7;
+    c7.flags = kFlagEnable;
+    c7.gait = GaitMode::Trot;
+    c7.vx_mm_s = 120;
+    auto w7 = encCmd(c7);
+    std::vector<uint8_t> dangling(w7.begin(), w7.end() - 1);
+    dangling.push_back(kEsc);
+    dangling.push_back(kEnd);
+
+    SlipDecoder d;
+    for (uint8_t b : dangling) {
+      if (!check(!d.feed(b), "dangling ESC before END must be rejected")) return 1;
+    }
+    if (!check(d.size() == 0, "dangling ESC leaves size 0")) return 1;
+
+    const uint8_t short_dangling[] = {kEnd, 0x01, kEsc, kEnd};
+    for (uint8_t b : short_dangling) {
+      if (!check(!d.feed(b), "short dangling ESC rejected")) return 1;
+    }
+
+    int recovered = 0;
+    Command dec_stop{};
+    for (uint8_t b : stop_wire) {
+      if (d.feed(b)) {
+        ++recovered;
+        if (!check(decodeCommand(d.data(), d.size(), dec_stop), "recovery after dangling ESC")) return 1;
+      }
+    }
+    if (!check(recovered == 1 && dec_stop.seq == 2 && dec_stop.flags == 0, "clean recovery after dangling ESC")) {
+      return 1;
+    }
+  }
+
+  // (5) Oversize frame (kMaxPacket + 1 = 65 bytes) rejected vs exact kMaxPacket (64 bytes) accepted
+  //     (OPUS-R51-1 C3), followed by clean recovery.
+  {
+    SlipDecoder d;
+    if (!check(!d.feed(kEnd), "start exact max")) return 1;
+    for (size_t i = 0; i < kMaxPacket; ++i) {
+      if (!check(!d.feed(0x07), "mid exact max")) return 1;
+    }
+    if (!check(d.feed(kEnd) && d.size() == kMaxPacket, "exact kMaxPacket accepted")) return 1;
+
+    if (!check(!d.feed(kEnd), "start over max")) return 1;
+    for (size_t i = 0; i < kMaxPacket + 1; ++i) {
+      if (!check(!d.feed(0x07), "mid over max")) return 1;
+    }
+    if (!check(!d.feed(kEnd) && d.size() == 0, "kMaxPacket + 1 must be rejected")) return 1;
+
+    int recovered = 0;
+    for (uint8_t b : stop_wire) {
+      if (d.feed(b)) ++recovered;
+    }
+    if (!check(recovered == 1, "recovery after oversize frame")) return 1;
+  }
+
+  // (6) decodeCommand & decodeSync validation: out-of-range gait with valid CRC (kills C4),
+  //     bad CRC, wrong type, and wrong/truncated length.
+  {
+    uint8_t raw[kCommandLen + 2] = {};
+    raw[0] = kTypeCommand;
+    raw[1] = 9;
+    raw[2] = kFlagEnable;
+    raw[3] = 3;  // out-of-range GaitMode (> Joint == 2)
+    uint16_t crc = crc16(raw, kCommandLen);
+    raw[kCommandLen] = static_cast<uint8_t>(crc & 0xFFu);
+    raw[kCommandLen + 1] = static_cast<uint8_t>(crc >> 8);
+    Command out{};
+    if (!check(!decodeCommand(raw, sizeof raw, out), "gait=3 with valid CRC must be rejected")) return 1;
+
+    raw[3] = 255;
+    crc = crc16(raw, kCommandLen);
+    raw[kCommandLen] = static_cast<uint8_t>(crc & 0xFFu);
+    raw[kCommandLen + 1] = static_cast<uint8_t>(crc >> 8);
+    if (!check(!decodeCommand(raw, sizeof raw, out), "gait=255 with valid CRC must be rejected")) return 1;
+
+    // Valid gait=2 passes, then bit-flip in CRC, wrong type, and truncated/overlong lengths fail.
+    raw[3] = static_cast<uint8_t>(GaitMode::Joint);
+    crc = crc16(raw, kCommandLen);
+    raw[kCommandLen] = static_cast<uint8_t>(crc & 0xFFu);
+    raw[kCommandLen + 1] = static_cast<uint8_t>(crc >> 8);
+    if (!check(decodeCommand(raw, sizeof raw, out), "valid gait=2 accepted")) return 1;
+
+    raw[kCommandLen] ^= 0x01;
+    if (!check(!decodeCommand(raw, sizeof raw, out), "bad CRC rejected")) return 1;
+    raw[kCommandLen] ^= 0x01;
+
+    if (!check(!decodeCommand(raw, kCommandLen + 1, out), "truncated command rejected")) return 1;
+    if (!check(!decodeCommand(raw, 2, out), "2-byte command rejected")) return 1;
+    if (!check(!decodeCommand(raw, 0, out), "0-byte command rejected")) return 1;
+
+    Sync s_out{};
+    if (!check(!decodeSync(raw, sizeof raw, s_out), "command rejected by decodeSync")) return 1;
+
+    uint8_t sraw[kSyncLen + 2] = {kTypeSync, 4, 0, 0};
+    uint16_t scrc = crc16(sraw, kSyncLen);
+    sraw[kSyncLen] = static_cast<uint8_t>(scrc & 0xFFu);
+    sraw[kSyncLen + 1] = static_cast<uint8_t>(scrc >> 8);
+    if (!check(decodeSync(sraw, sizeof sraw, s_out) && s_out.seq == 4, "valid sync accepted")) return 1;
+    if (!check(!decodeCommand(sraw, sizeof sraw, out), "sync rejected by decodeCommand")) return 1;
+    sraw[kSyncLen] ^= 0x80;
+    if (!check(!decodeSync(sraw, sizeof sraw, s_out), "bad sync CRC rejected")) return 1;
+  }
+
+  std::printf("OK\n");
+  return 0;
+}
+"""
+
+
+def test_r52_cpp_slip_decoder_and_command_validation(tmp_path):
+    """Council R52 (NEON-R51-2 / OPUS-R51-1): directly compile and test the robot-side C++
+    SlipDecoder::feed and decodeCommand/decodeSync against abort trailers at every split offset,
+    invalid escapes, dangling ESC before END, oversize frames, out-of-range gait with valid CRC,
+    bad CRC, wrong type, and truncated lengths."""
+    src, exe = tmp_path / "slip_test.cpp", tmp_path / "slip_test"
+    src.write_text(CPP_SLIP_TEST)
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"),
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{ROOT / 'firmware' / 'include'}",
+            str(src),
+            str(ROOT / "firmware" / "src" / "link.cpp"),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
+    res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    assert res.stdout.strip() == "OK", (res.stdout, res.stderr)
+
+
+def test_r52_exact_boundary_timing_predicates():
+    """Council R52 (OPUS-R51-4 / NEON-R51-4b): pin exact (limit - 1) vs (limit) millisecond
+    >= vs > boundaries across all remaining safety & joint timing predicates:
+      (1) safety.cpp:63  onHeartbeat post-clear drain grace (kClearDrainMs = 15 ms)
+      (2) safety.cpp:89  checkClosedLoop confirmation grace (DRIVER_FEEDBACK_TIMEOUT_MS = 200 ms)
+      (3) safety.cpp:258 Active tilt & IMU-stale hold (TILT_FAULT_MS = 200 ms)
+      (4) safety.cpp:289 Holding tilt & IMU-stale hold (TILT_FAULT_MS = 200 ms)
+      (5) safety.cpp:260 Active following hold (FOLLOW_ERROR_MS = 100 ms)
+      (6) safety.cpp:291 Holding following hold (FOLLOW_ERROR_MS = 100 ms)
+      (7) joints.cpp:68  DriverJoint::heard silence doubt (DRIVER_FEEDBACK_TIMEOUT_MS = 200 ms)
+      (8) joints.cpp:99  DriverJoint::onHeartbeat D51 turn-lost gap (DRIVER_RESTART_GAP_MS = 1000 ms)"""
+    import math
+
+    timeout = int(P.COMMAND_TIMEOUT_MS)
+    feedback = int(P.DRIVER_FEEDBACK_TIMEOUT_MS)
+    tilt_rad = math.radians(P.TILT_FAULT_DEG)
+    tilt_ms = int(P.TILT_FAULT_MS)
+    follow_rad = P.FOLLOW_ERROR_MAX_RAD
+    follow_ms = int(P.FOLLOW_ERROR_MS)
+    follow_win = int(P.FOLLOW_ERROR_WINDOW_MS)
+    restart_gap = int(P.DRIVER_RESTART_GAP_MS)
+    clear_drain_ms = 15  # Supervisor::kClearDrainMs (firmware/include/safety.h)
+
+    def healthy_all(s, t, state=fw.AXIS_CLOSED_LOOP):
+        for n in range(1, 13):
+            s.heartbeat(n, t, 0, state)
+            s.encoder(n, t)
+
+    def boot_active_with_limits():
+        s = fw.Supervisor(timeout, feedback)
+        s.limits(tilt_rad, tilt_ms, follow_rad, follow_ms, follow_win)
+        for t, en in ((0, False), (10, True), (20, True)):
+            healthy_all(s, t, fw.AXIS_CLOSED_LOOP)
+            s.command(t, en)
+            s.motion(t, 0.0, 0.0, 0)
+            assert s.update(t) == (0 if not en else 1)
+        assert s.closed_loop_confirmed() is True
+        return s, 20
+
+    def boot_holding_with_limits():
+        s, t = boot_active_with_limits()
+        for step in range(1, timeout + 2):
+            t += 1
+            if step % 10 == 0:
+                healthy_all(s, t, fw.AXIS_CLOSED_LOOP)
+            s.motion(t, 0.0, 0.0, 0)
+            mode = s.update(t)
+        assert mode == 2, f"expected Holding, got {mode}"
+        return s, t
+
+    # (1) safety.cpp:63 — kClearDrainMs (14 ms stays awaiting_clear_, 15 ms drains and arms).
+    s_clr = fw.Supervisor(timeout, feedback)
+    healthy_all(s_clr, 0, fw.AXIS_IDLE)
+    s_clr.command(0, False)
+    assert s_clr.update(0) == 0
+    s_clr.heartbeat(1, 10, 0x10, fw.AXIS_IDLE)  # driver error -> fault on arm attempt
+    for n in range(2, 13):
+        s_clr.heartbeat(n, 10, 0, fw.AXIS_IDLE)
+    for n in range(1, 13):
+        s_clr.encoder(n, 10)
+    s_clr.command(10, True)
+    assert s_clr.update(10) == 3 and s_clr.fault() == 2
+
+    # Clear fault at t = 100 -> enters Idle with clear_ms_ = 100, awaiting_clear_ = true.
+    healthy_all(s_clr, 100, fw.AXIS_IDLE)
+    s_clr.clear_fault(100)
+    assert s_clr.update(100) == 0
+    s_clr.command(105, False)
+    assert s_clr.update(105) == 0
+    s_clr.command(110, True)
+    assert s_clr.update(110) == 0 and s_clr.arm_pending() is True
+
+    # At dt = clear_drain_ms - 1 (14 ms), heartbeats still fall in the drain window -> arm stays pending.
+    t_before = 100 + clear_drain_ms - 1
+    s_clr.heartbeat(1, t_before, 0x10, fw.AXIS_IDLE)  # stale pre-clear error still ignored inside drain window
+    for n in range(2, 13):
+        s_clr.heartbeat(n, t_before, 0, fw.AXIS_IDLE)
+    for n in range(1, 13):
+        s_clr.encoder(n, t_before)
+    s_clr.command(t_before, True)
+    assert s_clr.update(t_before) == 0 and s_clr.arm_pending() is True, (
+        f"clear drain ended early at dt={clear_drain_ms - 1}"
+    )
+
+    # At exact dt = clear_drain_ms (15 ms), error-free heartbeats clear awaiting_clear_ and arm Active.
+    t_at = 100 + clear_drain_ms
+    healthy_all(s_clr, t_at, fw.AXIS_IDLE)
+    s_clr.command(t_at, True)
+    assert s_clr.update(t_at) == 1 and s_clr.arm_pending() is False, (
+        f"M-FW-13: clear drain did not end at exact dt={clear_drain_ms}"
+    )
+
+    # (2) safety.cpp:89 — checkClosedLoop grace (199 ms stays Active, 200 ms faults DriverIdle).
+    s_cl = fw.Supervisor(timeout, feedback)
+    healthy_all(s_cl, 0, fw.AXIS_IDLE)
+    s_cl.command(0, False)
+    assert s_cl.update(0) == 0
+    healthy_all(s_cl, 10, fw.AXIS_IDLE)
+    s_cl.command(10, True)
+    assert s_cl.update(10) == 1  # armed_ms_ = 10, closed_loop_seen_ all False
+    assert s_cl.closed_loop_confirmed() is False
+
+    # Keep encoders, commands, and nodes 2..12 fresh while node 1 stays AXIS_IDLE.
+    for t_mid in (60, 110, 160):
+        s_cl.heartbeat(1, t_mid, 0, fw.AXIS_IDLE)
+        for n in range(2, 13):
+            s_cl.heartbeat(n, t_mid, 0, fw.AXIS_CLOSED_LOOP)
+        for n in range(1, 13):
+            s_cl.encoder(n, t_mid)
+        s_cl.command(t_mid, True)
+        assert s_cl.update(t_mid) == 1
+
+    t_cl_ok = 10 + feedback - 1
+    s_cl.heartbeat(1, t_cl_ok, 0, fw.AXIS_IDLE)
+    for n in range(2, 13):
+        s_cl.heartbeat(n, t_cl_ok, 0, fw.AXIS_CLOSED_LOOP)
+    for n in range(1, 13):
+        s_cl.encoder(n, t_cl_ok)
+    s_cl.command(t_cl_ok, True)
+    assert s_cl.update(t_cl_ok) == 1 and s_cl.closed_loop_confirmed() is False, (
+        f"closed-loop grace faulted early at dt={feedback - 1}"
+    )
+
+    t_cl_fault = 10 + feedback
+    s_cl.heartbeat(1, t_cl_fault, 0, fw.AXIS_IDLE)
+    for n in range(2, 13):
+        s_cl.heartbeat(n, t_cl_fault, 0, fw.AXIS_CLOSED_LOOP)
+    for n in range(1, 13):
+        s_cl.encoder(n, t_cl_fault)
+    s_cl.command(t_cl_fault, True)
+    assert s_cl.update(t_cl_fault) == 3 and (s_cl.fault(), s_cl.fault_node()) == (7, 1), (
+        f"M-FW-16: checkClosedLoop did not fault DriverIdle at exact dt={feedback}"
+    )
+
+    # (3) & (4) safety.cpp:258 (Active) and safety.cpp:289 (Holding) — exact TILT_FAULT_MS boundary
+    #     for both finite tilt (code 4) and NaN IMU-stale tilt (code 8).
+    for mode_name, expected_mode, boot_fn, send_cmd in (
+        ("Active", 1, boot_active_with_limits, True),
+        ("Holding", 2, boot_holding_with_limits, False),
+    ):
+        for tilt_val, exp_fault in ((tilt_rad + 0.05, 4), (float("nan"), 8)):
+            sup, t0 = boot_fn()
+            t_start = t0 + 1
+            for dt in range(tilt_ms + 1):
+                t = t_start + dt
+                if dt % 10 == 0:
+                    healthy_all(sup, t, fw.AXIS_CLOSED_LOOP)
+                    if send_cmd:
+                        sup.command(t, True)
+                sup.motion(t, tilt_val, 0.0, 0)
+                m = sup.update(t)
+                if dt < tilt_ms:
+                    assert m == expected_mode, f"{mode_name} tilt/imu faulted early at dt={dt}"
+                else:
+                    assert m == 3 and (sup.fault(), sup.fault_node()) == (exp_fault, 0), (
+                        f"OPUS-R51-4: {mode_name} tilt/imu did not fault code {exp_fault} at exact dt={tilt_ms}: "
+                        f"mode={m}, fault={sup.fault()}"
+                    )
+
+    # (5) & (6) safety.cpp:260 (Active) and safety.cpp:291 (Holding) — exact FOLLOW_ERROR_MS boundary.
+    for mode_name, expected_mode, boot_fn, send_cmd in (
+        ("Active", 1, boot_active_with_limits, True),
+        ("Holding", 2, boot_holding_with_limits, False),
+    ):
+        sup, t0 = boot_fn()
+        # First bad tick at t0 + 1 credits dt = 1 ms of followOverMs(), so tick k = follow_ms reaches exact limit.
+        for k in range(1, follow_ms + 1):
+            t = t0 + k
+            if k % 10 == 0:
+                healthy_all(sup, t, fw.AXIS_CLOSED_LOOP)
+                if send_cmd:
+                    sup.command(t, True)
+            sup.motion(t, 0.0, follow_rad + 0.05, 6)
+            m = sup.update(t)
+            if k < follow_ms:
+                assert m == expected_mode, f"{mode_name} following faulted early at k={k}"
+            else:
+                assert m == 3 and (sup.fault(), sup.fault_node()) == (5, 6), (
+                    f"OPUS-R51-4: {mode_name} following did not fault at exact {follow_ms} ms: "
+                    f"mode={m}, fault={sup.fault()}, node={sup.fault_node()}"
+                )
+
+    # (7) joints.cpp:68 — DriverJoint::heard silence doubt threshold (199 ms no doubt, 200 ms doubt).
+    dj_ok = fw.DriverJoint(0.0, 1.0)
+    assert dj_ok.heartbeat(0, 0) and dj_ok.reading(0.0, 0)
+    assert dj_ok.reading(0.1, feedback - 1) is True
+    assert dj_ok.kept() is True and dj_ok.fresh(feedback - 1) is True
+    assert dj_ok.heartbeat(0, feedback - 1) is True and dj_ok.lost() is False
+
+    dj_doubt = fw.DriverJoint(0.0, 1.0)
+    assert dj_doubt.heartbeat(0, 0) and dj_doubt.reading(0.0, 0)
+    assert dj_doubt.reading(0.1, feedback) is True
+    assert dj_doubt.kept() is False and dj_doubt.fresh(feedback) is False, (
+        f"M-FW-12: DriverJoint::heard did not set doubt at exact dt={feedback}"
+    )
+    assert dj_doubt.heartbeat(0, feedback + 1) is False and dj_doubt.lost() is True
+
+    # (8) joints.cpp:99 — DriverJoint::onHeartbeat D51 turn-lost gap (999 ms kept, 1000 ms lost).
+    dj_gap_ok = fw.DriverJoint(0.0, 1.0)
+    assert dj_gap_ok.heartbeat(0, 0) and dj_gap_ok.reading(0.0, 0)
+    assert dj_gap_ok.heartbeat(WATCHDOG_EXPIRED, restart_gap - 1) is True
+    assert dj_gap_ok.lost() is False, f"turn lost early at dt={restart_gap - 1}"
+
+    dj_gap_lost = fw.DriverJoint(0.0, 1.0)
+    assert dj_gap_lost.heartbeat(0, 0) and dj_gap_lost.reading(0.0, 0)
+    assert dj_gap_lost.heartbeat(WATCHDOG_EXPIRED, restart_gap) is False
+    assert dj_gap_lost.lost() is True, f"M-FW-6: DriverJoint did not lose turn at exact dt={restart_gap}"
