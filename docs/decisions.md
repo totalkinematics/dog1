@@ -1941,13 +1941,15 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   Part B's 500,000-step fuzzer and Part D's 80,000-step fuzzer, `OPUS-R47-1`,
   `CARBON-R47-2`, `NEON-R48-1`, `CARBON-R48-1`, `OPUS-R48-1`; all three close
   without truncation, `truncated === false`:
-  Part A 23-action causal/reconnect/demotion 278,816 abstract states / 6,412,768
-  transitions (4,484,918 non-self-loop transitions) at max depth 39 < 99
-  (253,251 post-reset pre-existing cmd acks, 105 post-reopen `Holding -> Arm ->
+  Part A 24-action causal/reconnect/demotion 281,529 abstract states / 6,756,696
+  transitions (4,530,512 non-self-loop transitions) at max depth 39 < 99
+  (253,419 post-reset pre-existing cmd acks, 105 post-reopen `Holding -> Arm ->
   Idle(ack < unconfirmedPowerSeq)` pause edges, 43,182 post-serial-reopen
   `Holding(ack: null) -> Fault(ack: null)` edges, 53,015 total driver
   `Holding(ack: null) -> Fault(ack: null)` edges, and 55,076 fresh-telemetry
-  `arm_confirm_ms` deadline expiry edges), plus 500,000-step seeded Part B
+  `arm_confirm_ms` deadline expiry edges, including guarded `clearFault` 5-command
+  countdown and non-Fault reset verification, `OPUS-R49-1`), plus 500,000-step
+  seeded Part B
   fuzzing (5,000 seeds x 100 steps) and strided two-step Q1 checks; Part C
   passive viewer 72 states / 792 transitions (368 non-self-loop transitions)
   with 100% two-step Q1 verification; Part D joint sliders 39,041 states /
@@ -1977,7 +1979,7 @@ stop, the four foot contacts, roll and pitch, range and self-test.
   in-flight seqs, scrubs queued energizing/clear-fault/sync frames, and strips
   `client_seq` from queued stops) — with the `powPreSeq > pf.cmdFloor`
   discriminator in `abstractKey` (directly computed and asserted inside Part A:
-  the remaining `abstractKey` components already distinguish all 57,114 reachable
+  the remaining `abstractKey` components already distinguish all 58,213 reachable
   states where `powPreSeq > env.cmdAckFloor` differs from `powPreSeq > pf.cmdFloor`,
   so adding `powPreSeq > env.cmdAckFloor` splits 0 additional abstract states,
   `OPUS-R42-2`, `OPUS-R46-1`) so post-reopen
