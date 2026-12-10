@@ -894,15 +894,24 @@ class Bridge:
                 return connection.respond(HTTPStatus.FORBIDDEN, "multiple origin headers not allowed\n")
             if origins and not _is_loopback_origin(origins[0]):
                 return connection.respond(HTTPStatus.FORBIDDEN, "origin not allowed without a token\n")
-            return None
-        try:
-            query = urlsplit(request.path).query
-        except ValueError:
-            query = ""
-        sent = parse_qs(query).get("token", [""])[0]
-        if sent and hmac.compare_digest(sent.encode(), self.token.encode()):
-            return None
-        return connection.respond(HTTPStatus.FORBIDDEN, "token required\n")
+        else:
+            try:
+                query = urlsplit(request.path).query
+            except ValueError:
+                query = ""
+            sent = parse_qs(query).get("token", [""])[0]
+            if not (
+                sent
+                and hmac.compare_digest(
+                    sent.encode("utf-8", "surrogatepass"),
+                    self.token.encode("utf-8", "surrogatepass"),
+                )
+            ):
+                return connection.respond(HTTPStatus.FORBIDDEN, "token required\n")
+        path = request.path.split("?", 1)[0]
+        if path not in ("/video", "/control"):
+            return connection.respond(HTTPStatus.NOT_FOUND, "unknown path\n")
+        return None
 
     async def handler(self, ws: ServerConnection) -> None:
         path = ws.request.path.split("?", 1)[0]

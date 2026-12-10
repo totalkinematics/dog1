@@ -37,20 +37,43 @@ float obstacleRangeThreshold(float pitch_up_rad);
 
 class ObstacleStop {
  public:
-  // Every completed measurement; valid is the sensor's range status. Only a valid,
-  // finite reading counts as data (C29).
+  // Every completed measurement; valid is the driver's completeness-and-bounds verdict
+  // (complete return within TOF_RANGE_MAX_MM). Only a valid, finite reading counts as data (C29).
   void onReading(uint32_t now_ms, bool valid, float range_mm, float pitch_up_rad);
   // True when a valid, finite in-range reading arrived within TOF_STALE_MS (uint32 wrap-safe, NEON-R9-1).
   bool fresh(uint32_t now_ms) const;
   // Forward motion blocked: obstacle within OBSTACLE_CLEAR_MS, or the sensor
   // never gave a valid reading, or its last valid one is older than TOF_STALE_MS.
   bool blocked(uint32_t now_ms) const;
+  // Gate forward speed by the obstacle stop (D24, D26, OPUS-R53-6): forces positive vx to 0
+  // while blocked (or on NaN); backing (vx < 0), sidestepping, and turning stay free.
+  float gateForwardSpeed(float vx_mm_s, uint32_t now_ms) const;
 
  private:
   uint32_t last_reading_ms_ = 0;
   uint32_t last_obstacle_ms_ = 0;
   bool reading_seen_ = false;
   bool obstacle_seen_ = false;
+};
+
+// Fail-safe bus-voltage monitor (D45, OPUS-R53-2):
+// - Before the first finite Get_Vbus reply: known() == false and low() == false so telemetry
+//   reports battery_known=false ("unknown") instead of claiming "Battery: ok" from no data.
+// - Once seen: known() == true; low() == true when replies go stale (>= kVbusStaleMs, wrap-safe)
+//   or vbus_v < BATTERY_LOW_V (or non-finite).
+constexpr uint32_t kVbusStaleMs = 2000u;  // 4 missed 2 Hz Get_Vbus replies -> fail-safe battery_low (D45)
+
+class BatteryMonitor {
+ public:
+  void onReading(float vbus_v, uint32_t now_ms);
+  bool known() const { return seen_; }
+  bool low(uint32_t now_ms) const;
+  void applyTelemetry(uint32_t now_ms, uint8_t& status, uint8_t& ext_flags) const;
+
+ private:
+  float vbus_v_ = 0.0f;
+  uint32_t last_ms_ = 0;
+  bool seen_ = false;
 };
 
 // Telemetry range in mm gated by ToF freshness (NEON-R9-1): returns 0 when stale/unseen/non-finite

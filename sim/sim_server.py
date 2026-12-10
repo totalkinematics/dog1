@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import logging
 import math
+import signal
 import socket
 import sys
 import threading
@@ -36,7 +37,7 @@ import numpy as np  # noqa: E402
 from cad import parameters as P  # noqa: E402
 from dog1_pi.camera import LatestFrame  # noqa: E402
 from dog1_pi.link import (  # noqa: E402
-    ACK_CMD_VALID, ACK_SYNC_VALID, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME,
+    ACK_CMD_VALID, ACK_SYNC_VALID, EXT_BATTERY_KNOWN, FLAG_CLEAR_FAULT, FLAG_ENABLE, FLAG_RESUME,
     STATUS_CONTACT_FL, STATUS_OBSTACLE_STOP, STATUS_SELF_TEST_OK,
     Command, GaitMode, SlipDecoder, Sync, Telemetry, to_mrad,
 )
@@ -81,8 +82,8 @@ def _validate_obstacle_mm(obstacle_mm: float | None) -> float | None:
         val = float(obstacle_mm)
     except OverflowError as exc:
         raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}") from exc
-    if not math.isfinite(val):
-        raise ValueError(f"obstacle_mm must be a finite number, got {obstacle_mm!r}")
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"obstacle_mm must be a finite number > 0, got {obstacle_mm!r}")
     return val
 
 
@@ -112,12 +113,14 @@ class SimRobot(threading.Thread):
     """The simulated Teensy and robot. Physics, firmware logic and rendering all run
     on this thread (the GL context belongs to it)."""
 
-    def __init__(self, link: socket.socket, publish, fps: float = DEFAULT_FPS, obstacle_mm: float | None = None):
+    def __init__(self, link: socket.socket, publish, fps: float = DEFAULT_FPS, obstacle_mm: float | None = None,
+                 on_error=None):
         super().__init__(name="dog1-sim", daemon=True)
         fps_f = _validate_fps(fps)
         obstacle_mm = _validate_obstacle_mm(obstacle_mm)
         self.link = link
         self.publish = publish
+        self.on_error = on_error
         self.frame_period = 1.0 / fps_f if fps_f > 0.0 else None
         self.xml = model_xml(obstacle_mm)
         self.stop_event = threading.Event()
@@ -142,6 +145,13 @@ class SimRobot(threading.Thread):
             log.exception("simulation stopped")
         finally:
             self.ready.set()
+            if self.error is not None:
+                try:
+                    self.link.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                if self.on_error is not None:
+                    self.on_error(self.error)
             if self.cam is not None:
                 self.cam.close()
 
@@ -322,7 +332,8 @@ class SimRobot(threading.Thread):
                       tuple(to_mrad(float(d.qpos[a])) for a in self.qadr),
                       ack_flags,
                       self.applied_cmd_seq if self.applied_cmd_valid else 0,
-                      self.applied_sync_seq if self.applied_sync_valid else 0)
+                      self.applied_sync_seq if self.applied_sync_valid else 0,
+                      EXT_BATTERY_KNOWN)
         self.seq = (self.seq + 1) & 0xFF
         try:
             self.link.send(t.encode())
@@ -344,16 +355,30 @@ class SimServer:
         self.robot: SimRobot | None = None
         self.bridge: Bridge | None = None
         self._socks: tuple[socket.socket, socket.socket] | None = None
+        self.failed: asyncio.Future[str] | None = None
 
     async def start(self) -> int:
         loop = asyncio.get_running_loop()
         frames = LatestFrame(loop)
+        self.failed = loop.create_future()
+        failed_fut = self.failed
+
+        def _on_sim_error(err: str) -> None:
+            def _mark() -> None:
+                if not failed_fut.done():
+                    failed_fut.set_result(err)
+            try:
+                loop.call_soon_threadsafe(_mark)
+            except RuntimeError:
+                pass
+
         a, b = socket.socketpair()
         for s in (a, b):
             s.setblocking(False)
         self._socks = (a, b)
         try:
             self.robot = SimRobot(b, frames.publish, self.fps, self.obstacle_mm)
+            self.robot.on_error = _on_sim_error
             self.robot.start()
             ready = await loop.run_in_executor(None, self.robot.ready.wait, 120)
             if self.robot.error:
@@ -392,12 +417,36 @@ class SimServer:
 
 
 async def amain(args: argparse.Namespace) -> None:
+    loop = asyncio.get_running_loop()
+    stop_fut: asyncio.Future[None] = loop.create_future()
+
+    def _request_stop() -> None:
+        if not stop_fut.done():
+            stop_fut.set_result(None)
+
+    installed_signals: list[signal.Signals] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _request_stop)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
     srv = SimServer(args.host, args.port, args.fps, args.obstacle)
     try:
         port = await srv.start()
         log.info("simulated dog1 at ws://%s:%d/video and /control (%g fps)", args.host, port, args.fps)
-        await asyncio.Future()
+        wait_tasks: set[asyncio.Future] = {stop_fut}
+        if srv.failed is not None:
+            wait_tasks.add(srv.failed)
+        done, _ = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
+        if srv.failed is not None and srv.failed in done:
+            raise RuntimeError(f"simulation crashed: {srv.failed.result()}")
     finally:
+        for sig in installed_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError):
+                pass
         await srv.stop()
 
 

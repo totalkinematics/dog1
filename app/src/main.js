@@ -71,8 +71,20 @@ const state = {
   decoding: false,
   pendingFrame: null,
 };
-// Test hook: the browser-level test reads this (pytest, D32).
-window.dog1 = { state, arm, drive: currentDrive };
+// Test hook (loopback-only; omitted when served or targeting a remote robot, D32 / I-10).
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+function isLoopbackTarget() {
+  if (typeof location === "undefined" || !LOOPBACK_HOSTS.has(location.hostname)) return false;
+  try {
+    const robot = new URL(location.href).searchParams.get("robot");
+    return !robot || LOOPBACK_HOSTS.has(new URL(robot).hostname);
+  } catch {
+    return false;
+  }
+}
+if (isLoopbackTarget()) {
+  window.dog1 = { state, arm, drive: currentDrive };
+}
 
 // The gamepad is read here, when a command is built: animation frames stop in a hidden tab while commands go
 // on, and the last stick position was sent on. A hidden page drives nothing (Neon review 2026-12-02, M25).
@@ -267,7 +279,12 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
   if (!driver && (arm.state !== "off" || state.clearFault > 0)) return null;
   expireUnconfirmedArm(now);
   if (backgroundDisarmBlocked()) return null;
-  const drive = currentDrive();
+  // OPUS-R53-1: never stream blind held velocity into a stale downlink while confirmed Active.
+  // Hold safe standing (vx=vy=wz=0, dropping trot to stand while keeping joint targets) with
+  // enable:true keepalives so the confirmed session is neither aborted nor dropped limp.
+  const staleActive = arm.state === "on" && !telemetryFresh(now);
+  const drive = staleActive ? { ...NO_DRIVE } : currentDrive();
+  const gait = staleActive && state.gait === "trot" ? "stand" : state.gait;
   const wasEnable = Boolean(state.lastCommand?.enable);
   const wasResume = Boolean(state.lastCommand?.resume);
   const { enable, resume } = arm.step();
@@ -295,7 +312,7 @@ function currentCommand(driver = Boolean(state.link?.driver)) {
     enable,
     resume,
     clearFault: state.clearFault > 0,
-    gait: state.gait,
+    gait,
     vx: drive.vx,
     vy: drive.vy,
     wz: drive.wz,
@@ -394,6 +411,7 @@ function connect() {
   const canvas = $("video");
   canvas?.getContext?.("2d")?.clearRect?.(0, 0, canvas.width, canvas.height);
   $("video-status").textContent = "no video";
+  $("video-status").className = "muted";
   for (let i = 0; i < state.joints.length; i += 1) showJoint(i);
   for (const leg of LEGS) $(`leg-${leg}-warn`).textContent = "";
   $("telemetry").replaceChildren();  // no readings from the last link left on screen without a STALE mark
@@ -972,7 +990,15 @@ function renderTelemetry() {
   if (age >= TELEMETRY_STALE_MS) row(dl, "Telemetry", `STALE: nothing for ${(age / 1000).toFixed(1)} s`, { "data-stale": "1" });
   row(dl, "Mode", t.mode === "holding" ? "holding (press Arm to resume)" : t.mode, { "data-mode": t.mode });
   row(dl, "Fault", t.fault === "none" ? "none" : t.fault_node ? `${t.fault}, node ${t.fault_node}` : t.fault);
-  row(dl, "Battery", t.battery_low ? "LOW: stop and change the pack" : "ok");
+  row(
+    dl,
+    "Battery",
+    t.battery_low
+      ? "LOW: stop and change the pack"
+      : t.battery_known === true
+        ? "ok"
+        : "unknown (no voltage reading)",
+  );
   row(dl, "Obstacle stop", t.obstacle_stop ? "yes: forward blocked" : "no");
   const contact = document.createElement("span");
   contact.className = "contact";
@@ -1061,10 +1087,10 @@ function legWarningText(l) {
   if (raw) {
     const band = armPoseBand(state.limits, legEnd(l), raw);
     if (band === "fault") {
-      return "reading far outside the joint limits: arming will fault (pose); move the leg back by hand (D44)";
+      return "reading far outside the joint limits: arming will fault (pose); move the leg back by hand";
     }
     if (band === "borderline") {
-      return "reading near the D44 arming limit (±0.5 mrad telemetry band): arming may fault (pose); move the leg back by hand (D44)";
+      return "reading near the arming joint limit (within telemetry rounding): arming may fault (pose); move the leg back by hand";
     }
   }
   if (state.blocked[l]) return "outside the joint limits: holding the last allowed pose";
@@ -1427,9 +1453,15 @@ function pollGamepad() {
 function everySecond() {
   state.fps = state.frames - framesAtLastTick;
   framesAtLastTick = state.frames;
-  $("video-status").textContent = state.frames
-    ? `${state.frameSize[0]}x${state.frameSize[1]}, ${state.fps} fps, ${state.frames} frames`
-    : state.hello?.video === false ? "no video (camera unavailable)" : "no video";
+  const vs = $("video-status");
+  if (state.frames) {
+    const stale = state.fps === 0;
+    vs.textContent = `${state.frameSize[0]}x${state.frameSize[1]}, ${state.fps} fps, ${state.frames} frames${stale ? " — STALE (video frozen)" : ""}`;
+    vs.className = stale ? "warn-text" : "muted";
+  } else {
+    vs.textContent = state.hello?.video === false ? "no video (camera unavailable)" : "no video";
+    vs.className = "muted";
+  }
 }
 
 function renderDriveReadout() {
@@ -1493,9 +1525,15 @@ function renderDriveReadout() {
     }
   }
   const notice = noticeText ? ` — ${noticeText}` : "";
+  const staleActive = arm.state === "on" && !fresh;
+  const cGait = c ? (staleActive && c.gait === "trot" ? "stand" : c.gait) : "";
+  const cVx = c && !staleActive ? c.vx : 0;
+  const cVy = c && !staleActive ? c.vy : 0;
+  const cWz = c && !staleActive ? c.wz : 0;
+  const showPad = state.pad.active && !staleActive;
   $("drive-readout").textContent = c
-    ? `${armText}, ${c.gait}, vx ${c.vx.toFixed(0)} mm/s, vy ${c.vy.toFixed(0)} mm/s, wz ${c.wz.toFixed(2)} rad/s` +
-      (state.pad.active ? " (gamepad)" : "") + notice
+    ? `${armText}, ${cGait}, vx ${cVx.toFixed(0)} mm/s, vy ${cVy.toFixed(0)} mm/s, wz ${cWz.toFixed(2)} rad/s` +
+      (showPad ? " (gamepad)" : "") + notice
     : `${armText}${notice}`;
 }
 

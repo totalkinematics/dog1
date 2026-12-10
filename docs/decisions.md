@@ -1067,12 +1067,14 @@ are SLIP framed and carry a CRC-16/CCITT-FALSE; the byte layout is in
   watchdog timers, or actuator state on `Sync`; it records `sync_ack` once
   `Supervisor::update()` has settled with no pending post-clear arm request
   (OPUS-R26-1).
-- **Telemetry, Teensy to Pi, 50 Hz (40 bytes + CRC):** mode, fault and fault
+- **Telemetry, Teensy to Pi, 50 Hz (41 bytes + CRC):** mode, fault and fault
   node, gait, status bits (obstacle stop, four foot contacts, self-test, battery
   low, IMU data stale), roll, pitch, range, 12 joint positions in mrad
   (`int16`), plus `ack_flags` (`kAckCmdValid = 0x01`, `kAckSyncValid = 0x02`;
   both `0` at boot so Teensy resets are unambiguous), `cmd_ack` (last applied
-  `Command.seq`), and `sync_ack` (last applied `Sync.seq`). `cmd_ack` and
+  `Command.seq`), `sync_ack` (last applied `Sync.seq`), and `ext_flags`
+  (`kExtBatteryKnown = 0x01`; `0` until the first finite `Get_Vbus` reply arrives,
+  OPUS-R53-2). `cmd_ack` and
   `sync_ack` advance only after `Supervisor::update()` + `syncMode()` with
   `!Supervisor::armPending()`, so telemetry never echoes an ack for a deferred
   arm request while still reporting `Idle` (OPUS-R26-1). On the Pi bridge, `self.tx`
@@ -1174,8 +1176,9 @@ IMU over SPI0 at 3 MHz, and Pololu VL53L1X for the range sensor over I2C0 at
 
 - **Report.** The BNO086 game rotation vector (gyro and accelerometer, no
   magnetometer, so no magnetic disturbance from the motors). Requested at a
-  2 ms interval; the spec's 400 Hz is 2.5 ms, which the library's whole-ms
-  interval can't express, and the sensor caps the rate at its own maximum.
+  2 ms interval via `imuhw::begin(uint16_t interval_ms)` (a whole-millisecond
+  wrapper parameter over SH-2's microsecond `reportInterval_us`; the spec's
+  400 Hz is 2.5 ms, and the sensor caps the rate at its own maximum).
 - **Signs.** The axis signs in `board_pins.h` are set for the board flat with
   x forward. Calibration checks them.
 - **Shift.** The spec's CoM shift, X = Z_nom tan(pitch) and Y = Z_nom tan(roll)
@@ -1329,16 +1332,18 @@ source and a pseudo-terminal stand in for the camera and the serial port.
 ## D26. The simulator runs the firmware's code
 
 The simulator does not reimplement the gait. `sim/firmware_lib.py` compiles
-the firmware's Arduino-free sources (`kinematics`, `joints`, `gait`,
-`sensing`) plus a thin C wrapper, `firmware/host/dog1_host.cpp`, into a host
+the firmware's Arduino-free sources (`kinematics`, `joints`, `link`, `gait`,
+`sensing`, `safety`, `tx_pace`) plus a thin C wrapper, `firmware/host/dog1_host.cpp`, into a host
 shared library with the firmware's warning flags (`-Wall -Wextra
 -Wdouble-promotion -Werror`), and calls it through ctypes. So the gait that
-walks in simulation, the IK, the joint limits and guard, the CoM shift and the
-obstacle rule are the Teensy's code, line for line.
+walks in simulation, the IK, the joint limits and guard, the CoM shift, the
+obstacle rule and forward-speed gating (`ObstacleStop::gateForwardSpeed`), and
+the supervisor are the Teensy's code, line for line.
 
 - **Build cache.** `sim/.build/<content hash>/`, git-ignored. The hash covers
-  the sources, the headers (including the generated `dog1_params.h`) and the
-  flags, so a change to `cad/parameters.py` rebuilds it.
+  the resolved compiler path and `--version`, the flags, the sources, and the
+  headers (including the generated `dog1_params.h`), so a change to `CXX` or
+  `cad/parameters.py` rebuilds cleanly without deleting sibling hash folders.
 - **What the simulator replaces.** CAN, the Teensy timers, the vendor sensor
   drivers and the XDrive position loops. MuJoCo position actuators capped at
   `JOINT_TORQUE_MAX` (9.4 Nm since D39; originally 12 Nm) stand in for the drivers; MuJoCo sensors stand in for the IMU,
@@ -1598,7 +1603,12 @@ losing the link stops the commands, so the robot holds (D22).
      `#arm`, or fabricate `"Arm not confirmed"` / `"Arm confirmed late"`
      notices), while `armConfirmedAck = true` latches on `ack >= armFirstSeq`
      (so a subsequent `ack: null` `Idle` still disarms on genuine Teensy
-     brownout/reset, MAJOR-3). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
+     brownout/reset, MAJOR-3). Once confirmed `Active`, if downlink telemetry
+     goes stale (`>= 500 ms`), the app keeps the confirmed session alive with
+     `enable: true, resume: false` keepalives (never aborting or dropping limp)
+     but zeroes commanded velocity (`vx = vy = wz = 0`) and drops `trot` to
+     `stand` (preserving `joint` targets) so held keys or sticks never drive
+     blindly into a stalled downlink (`OPUS-R53-1`). Stale pre-command frames with `ack < cmdSeq` (or `ack === null`
      before confirmation of an initial Arm from `Idle`) never confirm `armConfirm`,
      never trigger `leftArmed`, and never re-enable automatic `enable: false`
      keepalives; a Teensy brownout/reboot `Idle` (`ack: null`) arriving after
@@ -2422,8 +2432,11 @@ the IMU stopped.
   the node. Fault e-stops every driver, so a fallen or jammed robot goes limp. The simulated trot at 600 mm/s
   peaks at 0.098 rad of counted following error (below 1 rad/s) and 2.5 deg of tilt.
 - The firmware requests `Get_Vbus_Voltage` (0x017) from node 1 at `VBUS_POLL_RATE_HZ` (2 Hz); every driver is
-  on the same bus. Telemetry status bit 6 is set below `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) or if bus-voltage replies stop for 2 s once seen, and bit 7 while
-  the IMU data is older than `IMU_STALE_MS`. The app shows "Battery LOW" and "IMU stale".
+  on the same bus. `BatteryMonitor` (`firmware/src/sensing.cpp`) keeps `ext_flags` bit 0 (`kExtBatteryKnown`)
+  clear until the first finite `Get_Vbus` reply arrives (so the app reports `"unknown (no voltage reading)"`,
+  never false `"ok"` from no data, `OPUS-R53-2`). Once seen, telemetry status bit 6 is set below
+  `BATTERY_LOW_V` (20.4 V, 3.4 V a cell) or if bus-voltage replies stop for 2 s, and bit 7 while
+  the IMU data is older than `IMU_STALE_MS`. The app shows "Battery LOW", "unknown", and "IMU stale".
 - The simulator server feeds the same checks (`sim/sim_server.py`).
 - **No IMU, no arming (Neon review 2026-12-02, C31).** The tilt passed while the IMU is stale or missing is now
   NaN (unknown), not 0: before, the robot armed and trotted with the tilt fault silently off, and a hang mid-walk

@@ -1,7 +1,11 @@
 #include "can_hw.h"
 
 #include <Arduino.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wignored-qualifiers"
 #include <FlexCAN_T4.h>
+#pragma GCC diagnostic pop
 #include <imxrt_flexcan.h>
 #include <string.h>
 
@@ -18,7 +22,10 @@ namespace {
 // NXP i.MX RT1062 FlexCAN erratum ERR005829 (R17, OPUS-R16-1). MCR[AEN] is explicitly cleared in
 // freeze mode and TX_ABORT (0b1001) is never written per NXP erratum ERR009527 (CARBON-R16-1).
 // FlexCAN_T4::write() is never called, so its template TX queue is kept at TX_SIZE_2 (NEON-R16-1).
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 FlexCAN_T4<CAN3, RX_SIZE_16, TX_SIZE_2> bus;
+#pragma GCC diagnostic pop
 
 constexpr uint16_t kRxQueueSize = 256u;  // power of two (255 usable slots)
 constexpr uint16_t kRxQueueMask = kRxQueueSize - 1u;

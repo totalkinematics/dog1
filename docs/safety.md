@@ -118,8 +118,10 @@ switch within reach during every test.
 - **Notice a snapped rope.** The encoders are on the motors; a motor whose
   rope broke follows its target with no load, and nothing reads the joint.
 - **Time out Holding.** With the link lost the robot holds its stance until
-  the pack runs down (D22). The app shows **Battery LOW** below 20.4 V
-  (3.4 V a cell, D45); nothing on the robot acts on it.
+  the pack runs down (D22). Until node 1 answers `Get_Vbus`, the app shows
+  Battery **unknown (no voltage reading)** (never "ok"); once seen, it shows
+  **Battery LOW** below 20.4 V (3.4 V a cell) or after 2 s without a Vbus reply
+  (D45); nothing on the robot acts on it.
 - **Walk without the IMU.** The tilt fault reads the IMU, so with its data
   stale or the IMU missing (the self-test line says `imu missing`, the app
   "IMU stale") an arm request enters Fault `imu_stale`, and an armed robot

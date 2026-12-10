@@ -1111,7 +1111,10 @@ def test_driver_settings():
 
 
 LINK_CPP = r"""
+#include <cfenv>
+#include <cmath>
 #include <cstdio>
+#include <cassert>
 #include "link.h"
 using namespace dog1::link;
 static void hex(const uint8_t* b, size_t n) { for (size_t i = 0; i < n; ++i) std::printf("%02x", b[i]); std::printf("\n"); }
@@ -1129,18 +1132,47 @@ int main() {
   t.ack_flags = static_cast<uint8_t>(kAckCmdValid | kAckSyncValid);
   t.cmd_ack = 0xC0;
   t.sync_ack = 0xDB;
+  t.ext_flags = kExtBatteryKnown;
   uint8_t buf[128];
   hex(buf, encodeCommand(c, buf, sizeof buf));
   hex(buf, encodeSync(s, buf, sizeof buf));
   hex(buf, encodeSync(s2, buf, sizeof buf));
   hex(buf, encodeTelemetry(t, buf, sizeof buf));
+
+  // CARBON-R53-2 (LNK-3): pre-lroundf extreme-float clamp in toMrad() must clamp without
+  // FE_INVALID / FE_OVERFLOW on both 64-bit ARM/x86 hosts and 32-bit Teensy targets.
+  const float pos_extreme[] = {32.767f, 32.768f, 100.0f, 1e20f, 3e38f};
+  for (float v : pos_extreme) {
+    std::feclearexcept(FE_ALL_EXCEPT);
+    volatile float x = v;
+    assert(toMrad(x) == kMradMax);
+    assert(std::fetestexcept(FE_INVALID | FE_OVERFLOW) == 0);
+  }
+  const float neg_extreme[] = {-32.767f, -32.768f, -100.0f, -1e20f, -3e38f};
+  for (float v : neg_extreme) {
+    std::feclearexcept(FE_ALL_EXCEPT);
+    volatile float x = v;
+    assert(toMrad(x) == kMradMin);
+    assert(std::fetestexcept(FE_INVALID | FE_OVERFLOW) == 0);
+  }
+  assert(toMrad(NAN) == kNoReadingMrad);
+  assert(toMrad(INFINITY) == kNoReadingMrad);
+  assert(toMrad(-INFINITY) == kNoReadingMrad);
+  // Emit tie-value and range grid for I-14 Python/C++ toMrad exact parity check.
+  for (int k = -10000; k <= 10000; ++k) {
+    const float r = static_cast<float>(static_cast<double>(k) * 0.0005);
+    std::printf("T %d %d\n", k, static_cast<int>(toMrad(r)));
+  }
   return 0;
 }
 """
 
 
 def test_link_codec_matches_cpp(tmp_path):
-    from dog1_pi.link import ACK_CMD_VALID, ACK_SYNC_VALID, Command, GaitMode, SlipDecoder, Sync, Telemetry, crc16
+    from dog1_pi.link import (
+        ACK_CMD_VALID, ACK_SYNC_VALID, EXT_BATTERY_KNOWN, Command, GaitMode, SlipDecoder, Sync, Telemetry, crc16,
+        to_mrad,
+    )
 
     assert crc16(b"123456789") == 0x29B1
     src, exe = tmp_path / "x.cpp", tmp_path / "x"
@@ -1148,14 +1180,15 @@ def test_link_codec_matches_cpp(tmp_path):
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
                     f"-I{ROOT / 'firmware' / 'include'}", str(src), str(ROOT / "firmware" / "src" / "link.cpp"),
                     "-o", str(exe)], check=True)
-    out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
+    lines = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.splitlines()
+    out = lines[:4]
     j = [i * 100 - 600 for i in range(12)]
     j[3], j[4] = 0xC0, 0xDB
     cmd = Command(7, 3, GaitMode.TROT, -300, 120, -450, tuple(j))
     syn1 = Sync(0xC0)
     syn2 = Sync(0xDB)
     tel = Telemetry(200, 2, 1, 11, 1, 0x2B, -123, 456, 0xC0DB, tuple(-50 * i for i in range(12)),
-                    ACK_CMD_VALID | ACK_SYNC_VALID, 0xC0, 0xDB)
+                    ACK_CMD_VALID | ACK_SYNC_VALID, 0xC0, 0xDB, EXT_BATTERY_KNOWN)
     assert cmd.encode().hex() == out[0]
     assert syn1.encode().hex() == out[1]
     assert syn2.encode().hex() == out[2]
@@ -1168,6 +1201,15 @@ def test_link_codec_matches_cpp(tmp_path):
     bad_sync = bytearray(pk[1])
     bad_sync[-1] ^= 0x01
     assert Sync.decode(bytes(bad_sync)) is None
+
+    # I-14: exact float32/lroundf tie parity across 20,001 half-mrad steps (0 mismatches).
+    tie_lines = lines[4:]
+    assert len(tie_lines) == 20001
+    for line in tie_lines:
+        tag, k_s, cpp_s = line.split()
+        assert tag == "T"
+        r = float(int(k_s) * 0.0005)
+        assert to_mrad(r) == int(cpp_s), (k_s, r, to_mrad(r), cpp_s)
 
 def _trot_joints(vx: float, secs: float = 4.0) -> np.ndarray:
     """The firmware gait's joint targets at 1 ms, after a second to get going: [t, leg, joint]."""
@@ -1504,14 +1546,17 @@ def test_foot_contact_uses_the_joint_torque_the_rope_delivers():
 
 
 def test_battery_and_imu_status_reach_the_app():
-    from dog1_pi.link import STATUS_BATTERY_LOW, STATUS_IMU_STALE, Telemetry
+    from dog1_pi.link import EXT_BATTERY_KNOWN, STATUS_BATTERY_LOW, STATUS_IMU_STALE, Telemetry
 
     assert Telemetry(status=STATUS_BATTERY_LOW).to_json()["battery_low"] is True
+    assert Telemetry(status=0, ext_flags=0).to_json()["battery_known"] is False
+    assert Telemetry(status=0, ext_flags=EXT_BATTERY_KNOWN).to_json()["battery_known"] is True
     assert Telemetry(status=STATUS_IMU_STALE).to_json()["imu_ok"] is False
     assert Telemetry(status=0).to_json()["imu_ok"] is True
     src = (ROOT / "firmware" / "include" / "link.h").read_text()
     assert f"kStatusBatteryLow = 0x{STATUS_BATTERY_LOW:02X}" in src
     assert f"kStatusImuStale = 0x{STATUS_IMU_STALE:02X}" in src
+    assert f"kExtBatteryKnown = 0x{EXT_BATTERY_KNOWN:02X}" in src
     assert "return od::requestVbus(node);" in (ROOT / "firmware" / "src" / "main.cpp").read_text()  # node 1: the pacer
 
 
@@ -1664,6 +1709,13 @@ int main() {
     assert(wlen > 0 && wlen < dog1::kUsbReportBufSize && wlen <= dog1::kUsbTxSlotBytes);
     assert(buf[wlen - 2] == '\r' && buf[wlen - 1] == '\n');
   }
+
+  // I-5 (U1): formatUsbReport() buf/buf_size < 2u boundary guards.
+  assert(dog1::formatUsbReport(base, nullptr, 64u) == 0u);
+  char tiny[2] = {'X', 'Y'};
+  assert(dog1::formatUsbReport(base, tiny, 0u) == 0u && tiny[0] == 'X' && tiny[1] == 'Y');
+  assert(dog1::formatUsbReport(base, tiny, 1u) == 0u && tiny[0] == 'X' && tiny[1] == 'Y');
+  assert(dog1::formatUsbReport(base, tiny, 2u) == 1u && tiny[0] == 'd' && tiny[1] == '\0');
 
   // Case 1: !Serial (DTR low / host disconnected) -> skip cleanly, 0 writes.
   FakeSerial s;
@@ -2044,8 +2096,10 @@ def test_r16_m2_can_rx_arrival_timestamp_prevents_false_turn_lost_and_keeps_bus_
     assert "gJoint[indexOf(node)].onHeartbeat(err, rx_ms)" in hf, hf
     assert "gJoint[indexOf(node)].onReading(pos, vel, rx_ms)" in hf, hf
     assert "gSupervisor.onEncoder(node, rx_ms);" in hf, hf
-    assert "gVbusMs = rx_ms;" in hf, hf
-    assert "(now_ms - gVbusMs) >= kVbusStaleMs" in main, "Vbus telemetry bit must expire fail-safe when replies stop"
+    assert "gBattery.onReading(vbus, rx_ms)" in hf, hf
+    assert "gBattery.applyTelemetry(now_ms, status, t.ext_flags)" in main, (
+        "sendTelemetry must route battery status through host-tested BatteryMonitor::applyTelemetry"
+    )
 
     inc = tmp_path / "inc"
     inc.mkdir()
@@ -3740,3 +3794,229 @@ def test_r53_firmware_safety_joint_gait_and_rollover_guards():
     # 49.7 days later, (now_ms - reading_ms_) wraps back to 50 < feedback, yet doubt_ is still True.
     t_alias = (1000 + (1 << 32) + 50) & 0xFFFFFFFF
     assert dj_wrap.fresh(t_alias) is False, "FW-JNT-6: DriverJoint::fresh() returned True while doubt_ across wrap"
+
+
+def test_r54_battery_monitor_unknown_threshold_and_stale_rollover():
+    """Council R54 (OPUS-R53-2): BatteryMonitor reports battery_known=False (not 'ok') before the
+    first finite Get_Vbus reply, trips battery_low strictly below BATTERY_LOW_V (killing M7) and
+    after >= kVbusStaleMs (2000 ms, uint32 wrap-safe, killing M19), stays clear before first reply
+    (killing M6), and ignores non-finite readings."""
+    from dog1_pi.link import EXT_BATTERY_KNOWN, STATUS_BATTERY_LOW, Telemetry
+
+    bat = fw.BatteryMonitor()
+    # Never seen: known=False, low=False across arbitrary timestamps -> Telemetry reports battery_known=False (unknown).
+    for t in (0, 100, 1999, 2000, 50000):
+        assert bat.known() is False
+        assert bat.low(t) is False, f"M6: unseen BatteryMonitor falsely reported low at t={t}"
+        st, ex = bat.apply_telemetry(t, STATUS_BATTERY_LOW, EXT_BATTERY_KNOWN)
+        assert (st & STATUS_BATTERY_LOW) == 0
+        assert (ex & EXT_BATTERY_KNOWN) == 0
+        js = Telemetry(status=st, ext_flags=ex).to_json()
+        assert js["battery_low"] is False and js["battery_known"] is False
+
+    # Non-finite readings must be ignored and leave battery unknown.
+    for bad_v in (float("nan"), float("inf"), float("-inf")):
+        bat.on_reading(bad_v, 500)
+        assert bat.known() is False and bat.low(500) is False
+
+    # Nominal reading >= BATTERY_LOW_V (20.4 V): known=True, low=False until kVbusStaleMs (2000 ms).
+    bat.on_reading(float(P.BATTERY_LOW_V), 1000)
+    assert bat.known() is True
+    assert bat.low(1000) is False
+    assert bat.low(2999) is False
+    st, ex = bat.apply_telemetry(2999, 0, 0)
+    js_ok = Telemetry(status=st, ext_flags=ex).to_json()
+    assert js_ok["battery_known"] is True and js_ok["battery_low"] is False
+
+    # Stale at >= 2000 ms (M19): low=True, STATUS_BATTERY_LOW set.
+    assert bat.low(3000) is True
+    st_stale, ex_stale = bat.apply_telemetry(3000, 0, 0)
+    assert (st_stale & STATUS_BATTERY_LOW) != 0 and (ex_stale & EXT_BATTERY_KNOWN) != 0
+
+    # Low voltage strictly below BATTERY_LOW_V (kills M7: BATTERY_LOW_V -> 0.0f).
+    for low_v in (float(P.BATTERY_LOW_V) - 0.05, 19.0, 0.0):
+        bat.on_reading(low_v, 4000)
+        assert bat.known() is True
+        assert bat.low(4000) is True, f"M7: vbus={low_v} < {P.BATTERY_LOW_V} did not trip battery_low"
+        st_low, ex_low = bat.apply_telemetry(4000, 0, 0)
+        assert (st_low & STATUS_BATTERY_LOW) != 0 and (ex_low & EXT_BATTERY_KNOWN) != 0
+
+    # Recover to 24.0 V across 49.7-day uint32 rollover.
+    t_pre = 0xFFFFFF00
+    bat.on_reading(24.0, t_pre)
+    assert bat.low((t_pre + 1999) & 0xFFFFFFFF) is False
+    assert bat.low((t_pre + 2000) & 0xFFFFFFFF) is True
+
+
+def test_r54_obstacle_gate_forward_speed_and_telemetry_range_cap():
+    """Council R54 (OPUS-R53-6 / I-24): forward-obstacle speed gating lives in compiled C++
+    ObstacleStop::gateForwardSpeed (shared by main.cpp and sim/dog1_sim.py, killing M1v) and
+    telemetryRangeMm rejects readings above TOF_RANGE_MAX_MM."""
+    obs = fw.ObstacleStop()
+    # Unseen -> blocked: positive vx zeroed, reverse/zero preserved, NaN zeroed.
+    assert obs.blocked(0) is True
+    assert obs.gate_forward_speed(350.0, 0) == 0.0
+    assert obs.gate_forward_speed(-350.0, 0) == pytest.approx(-350.0)
+    assert obs.gate_forward_speed(0.0, 0) == 0.0
+    assert obs.gate_forward_speed(float("nan"), 0) == 0.0
+
+    # Clear reading -> forward speed passes through unchanged.
+    obs.on_reading(100, True, 950.0, 0.0)
+    assert obs.blocked(150) is False
+    assert obs.gate_forward_speed(350.0, 150) == pytest.approx(350.0)
+    assert obs.gate_forward_speed(-200.0, 150) == pytest.approx(-200.0)
+
+    # I-24: telemetryRangeMm caps strictly at TOF_RANGE_MAX_MM (1350 mm), returning 0 above it.
+    assert obs.telemetry_range_mm(float(P.TOF_RANGE_MAX_MM), 150) == int(P.TOF_RANGE_MAX_MM)
+    assert obs.telemetry_range_mm(float(P.TOF_RANGE_MAX_MM) + 1.0, 150) == 0
+    assert obs.telemetry_range_mm(float("nan"), 150) == 0
+    assert obs.telemetry_range_mm(0.0, 150) == 0
+
+    # Obstacle detected -> forward speed zeroed for OBSTACLE_CLEAR_MS while reverse stays free.
+    obs.on_reading(200, True, 400.0, 0.0)
+    assert obs.gate_forward_speed(400.0, 200) == 0.0
+    assert obs.gate_forward_speed(-400.0, 200) == pytest.approx(-400.0)
+    obs.on_reading(200 + int(P.OBSTACLE_CLEAR_MS) - 10, True, 950.0, 0.0)
+    assert obs.gate_forward_speed(400.0, 200 + int(P.OBSTACLE_CLEAR_MS) - 10) == 0.0
+    t_clear = 200 + int(P.OBSTACLE_CLEAR_MS) + 10
+    obs.on_reading(t_clear, True, 950.0, 0.0)
+    assert obs.gate_forward_speed(400.0, t_clear) == pytest.approx(400.0)
+
+    # Stale reading (>= TOF_STALE_MS) blocks forward speed again.
+    t_stale = t_clear + int(P.TOF_STALE_MS)
+    assert obs.gate_forward_speed(400.0, t_stale) == 0.0
+    assert obs.telemetry_range_mm(950.0, t_stale) == 0
+
+    # Single-source wiring pins: both main.cpp and sim/dog1_sim.py call the shared C++ gate.
+    main_src = (ROOT / "firmware" / "src" / "main.cpp").read_text()
+    ctrl_tick = main_src.split("void controlTick", 1)[1].split("\n}\n", 1)[0]
+    assert "gObstacle.gateForwardSpeed(static_cast<float>(gCmd.vx_mm_s), now_ms)" in ctrl_tick, ctrl_tick
+    sim_src = (ROOT / "sim" / "dog1_sim.py").read_text()
+    assert "self.obstacle.gate_forward_speed(vx, self.t_ms)" in sim_src
+
+
+def test_r54_gait_yaw_rate_clamp_pins_g4v():
+    """Council R54 (OPUS-R53-8): Gait::step must clamp commanded wz_rad_s to +/-GAIT_YAW_RATE_MAX_RAD_S
+    (killing mutant G4v where unbounded int16 wz=+/-32 rad/s blows up yaw stride demand)."""
+    wmax = float(P.GAIT_YAW_RATE_MAX_RAD_S)
+    neutral = np.array([fw.neutral(leg) for leg in range(4)], dtype=float)
+
+    for sign in (1.0, -1.0):
+        g_ref = fw.Gait()
+        g_hi = fw.Gait()
+        g_huge = fw.Gait()
+        g_half = fw.Gait()
+        # Converge filtered yaw rate, then compare a full trot cycle at 1 ms ticks.
+        for _ in range(25):
+            g_ref.step(0.5, 0.0, 0.0, sign * wmax, True)
+            g_hi.step(0.5, 0.0, 0.0, sign * 32.0, True)
+            g_huge.step(0.5, 0.0, 0.0, sign * 1e6, True)
+            g_half.step(0.5, 0.0, 0.0, sign * 0.5 * wmax, True)
+        max_excursion = 0.0
+        half_diff = 0.0
+        for _ in range(500):
+            f_ref = g_ref.step(0.001, 0.0, 0.0, sign * wmax, True)
+            f_hi = g_hi.step(0.001, 0.0, 0.0, sign * 32.0, True)
+            f_huge = g_huge.step(0.001, 0.0, 0.0, sign * 1e6, True)
+            f_half = g_half.step(0.001, 0.0, 0.0, sign * 0.5 * wmax, True)
+            assert np.allclose(f_hi, f_ref, atol=1e-5), f"G4v: wz={sign * 32.0} diverged from clamped wz={sign * wmax}"
+            assert np.allclose(f_huge, f_ref, atol=1e-5), f"G4v: wz={sign * 1e6} diverged from clamped wz={sign * wmax}"
+            ex = float(np.linalg.norm(f_hi[:, :2] - neutral[:, :2], axis=1).max())
+            max_excursion = max(max_excursion, ex)
+            half_diff = max(half_diff, float(np.abs(f_ref - f_half).max()))
+        # At wmax=1.0 rad/s, planar yaw excursion is ~25 mm (well below 100 mm GAIT_STEP_HALF_MAX),
+        # whereas unclamped wz=32 rad/s slams straight into the 100 mm cap.
+        assert 10.0 < max_excursion < 0.5 * float(P.GAIT_STEP_HALF_MAX), max_excursion
+        assert half_diff > 5.0, half_diff
+
+    # When trot=False, large wz leaves the gait stationary at neutral.
+    g_stand = fw.Gait()
+    f_stand = g_stand.step(0.1, 0.0, 0.0, 32.0, False)
+    assert g_stand.moving is False
+    assert np.allclose(f_stand, neutral, atol=1e-5)
+
+
+ODRIVE_GUARDS_CPP = r"""
+#include <cassert>
+#include <cfenv>
+#include <cmath>
+#include <cstring>
+#include "odrive_can.h"
+using namespace dog1::odrive;
+
+static Frame dataFrame(uint8_t node, uint8_t cmd, uint8_t len) {
+  Frame f{};
+  f.id = arbitrationId(node, cmd);
+  f.len = len;
+  f.rtr = false;
+  return f;
+}
+
+int main() {
+  uint32_t err = 0;
+  uint8_t state = 0;
+  float a = 0.0f, b = 0.0f, c = 0.0f;
+
+  // (1) OD-1 / O1: isReply() MUST reject remote frames (f.rtr == true), including
+  // requestEncoder / requestIq / requestVbus and RTR heartbeat / setInputPos frames.
+  assert(!parseEncoder(requestEncoder(3), a, b));
+  assert(!parseIq(requestIq(3), a, b));
+  assert(!parseVbus(requestVbus(1), a));
+  Frame hb_rtr = dataFrame(2, kHeartbeat, 8);
+  hb_rtr.rtr = true;
+  assert(!parseHeartbeat(hb_rtr, err, state));
+  Frame pos_rtr = setInputPos(4, 1.0f, 0.5f, -0.2f);
+  pos_rtr.rtr = true;
+  assert(!parseSetInputPos(pos_rtr, a, b, c));
+
+  // (2) OD-2 / O3v: isReply() MUST enforce f.len >= min_len for every parser
+  // (5 for heartbeat, 4 for vbus, 8 for encoder/iq/setInputPos) and accept exact min_len.
+  for (uint8_t len = 0; len < 5; ++len) assert(!parseHeartbeat(dataFrame(2, kHeartbeat, len), err, state));
+  assert(parseHeartbeat(dataFrame(2, kHeartbeat, 5), err, state));
+  for (uint8_t len = 0; len < 4; ++len) assert(!parseVbus(dataFrame(1, kGetVbus, len), a));
+  assert(parseVbus(dataFrame(1, kGetVbus, 4), a));
+  for (uint8_t len = 0; len < 8; ++len) {
+    assert(!parseEncoder(dataFrame(3, kEncoderEstimates, len), a, b));
+    assert(!parseIq(dataFrame(3, kGetIq, len), a, b));
+    assert(!parseSetInputPos(dataFrame(4, kSetInputPos, len), a, b, c));
+  }
+  assert(parseEncoder(dataFrame(3, kEncoderEstimates, 8), a, b));
+  assert(parseIq(dataFrame(3, kGetIq, 8), a, b));
+  assert(parseSetInputPos(dataFrame(4, kSetInputPos, 8), a, b, c));
+  // Wrong command ID rejected even with valid length & rtr=false.
+  assert(!parseHeartbeat(dataFrame(2, kGetVbus, 8), err, state));
+
+  // (3) OD-3: saturate16() in setInputPos() maps NaN -> 0 and saturates out-of-range /
+  // infinite / extreme finite feed-forwards to [+32.767, -32.768] without int16 wrap or FENV errors.
+  {
+    std::feclearexcept(FE_ALL_EXCEPT);
+    const Frame f_nan = setInputPos(5, 1.25f, NAN, NAN);
+    assert(std::fetestexcept(FE_INVALID | FE_OVERFLOW) == 0);
+    assert(parseSetInputPos(f_nan, a, b, c));
+    assert(fabsf(a - 1.25f) < 1e-6f && b == 0.0f && c == 0.0f);
+  }
+  const float pos_vals[] = {50.0f, 1e20f, INFINITY};
+  const float neg_vals[] = {-50.0f, -1e20f, -INFINITY};
+  for (size_t i = 0; i < 3; ++i) {
+    std::feclearexcept(FE_ALL_EXCEPT);
+    const Frame f = setInputPos(5, -0.5f, pos_vals[i], neg_vals[i]);
+    assert(std::fetestexcept(FE_INVALID | FE_OVERFLOW) == 0);
+    assert(parseSetInputPos(f, a, b, c));
+    assert(fabsf(a + 0.5f) < 1e-6f);
+    assert(fabsf(b - 32.767f) < 1e-5f);
+    assert(fabsf(c + 32.768f) < 1e-5f);
+  }
+  return 0;
+}
+"""
+
+
+def test_r54_odrive_can_rtr_dlc_and_saturate16_guards(tmp_path):
+    """Council R54 (CARBON-R53-1 / I-4): pin odrive_can.cpp isReply() !f.rtr (OD-1/O1),
+    f.len >= min_len (OD-2/O3v), and saturate16() NaN/Inf/int16 clamping (OD-3)."""
+    src, exe = tmp_path / "odrive_guards.cpp", tmp_path / "odrive_guards"
+    src.write_text(ODRIVE_GUARDS_CPP)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
+                    f"-I{ROOT / 'firmware' / 'include'}", str(src), str(ROOT / "firmware" / "src" / "odrive_can.cpp"),
+                    "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

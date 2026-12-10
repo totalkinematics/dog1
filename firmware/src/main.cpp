@@ -63,10 +63,9 @@ constexpr uint32_t kClosedLoopAfterUs = 4000u;
 constexpr uint16_t kCanReadsPerPass = 64;
 constexpr uint16_t kLinkBytesPerPass = 256;
 constexpr uint32_t kTofPollMs = 4u;
-constexpr uint32_t kVbusStaleMs = 2000u;  // 4 missed 2 Hz Get_Vbus replies -> fail-safe battery_low (D45)
 constexpr float kDt = 1.0f / static_cast<float>(pr::CONTROL_RATE_HZ);
 // Teensy 4.1 Serial1 defaults to 64 B RX/TX rings, smaller than worst-case 74 B SLIP command
-// or 86 B SLIP telemetry frames (w4-dog1-fw-main M8, OPUS-R26-1). Expand both >= 256 B before begin().
+// or 88 B SLIP telemetry frames (w4-dog1-fw-main M8, OPUS-R26-1). Expand both >= 256 B before begin().
 uint8_t gLinkRxBuf[256];
 uint8_t gLinkTxBuf[256];
 
@@ -102,9 +101,7 @@ float gPitchUp = NAN;
 float gRangeMm = 0.0f;
 dog1::ImuFreshness gImuTrack;
 bool gImuReady = false;
-float gVbus = 0.0f;  // V, from node 1 (D45)
-bool gVbusSeen = false;
-uint32_t gVbusMs = 0;
+dog1::BatteryMonitor gBattery;  // bus voltage from node 1 (D45, OPUS-R53-2)
 bool gTofReady = false;
 
 uint8_t indexOf(uint8_t node) { return static_cast<uint8_t>(node - 1u); }
@@ -257,12 +254,11 @@ void handleFrame(const od::Frame& f, uint32_t now_ms) {
       if (od::parseIq(f, setpoint, measured)) gIqMeasured[indexOf(node)] = measured;
       break;
     }
-    case od::kGetVbus:
-      if (od::parseVbus(f, gVbus)) {
-        gVbusSeen = true;
-        gVbusMs = rx_ms;
-      }
+    case od::kGetVbus: {
+      float vbus = 0.0f;
+      if (od::parseVbus(f, vbus)) gBattery.onReading(vbus, rx_ms);
       break;
+    }
     default:
       break;
   }
@@ -369,8 +365,7 @@ void controlTick(uint32_t now_ms) {
   if (!joint_mode && gSettling) {
     for (uint8_t l = 0; l < dog1::kLegCount; ++l) feet[l] = dog1::neutralFoot(kLegs[l]);
   } else if (!joint_mode) {
-    float vx = static_cast<float>(gCmd.vx_mm_s);
-    if (vx > 0.0f && gObstacle.blocked(now_ms)) vx = 0.0f;  // forward only; backing and turning stay free
+    const float vx = gObstacle.gateForwardSpeed(static_cast<float>(gCmd.vx_mm_s), now_ms);
     const dog1::GaitCommand gc{vx, static_cast<float>(gCmd.vy_mm_s), 0.001f * static_cast<float>(gCmd.wz_mrad_s),
                                gCmd.gait == lk::GaitMode::Trot};
     const dog1::Shift s = gBalance.shift();
@@ -404,8 +399,7 @@ void sendTelemetry(uint32_t now_ms) {
   for (uint8_t l = 0; l < dog1::kLegCount; ++l) {
     if (gContact[l].inContact()) status = static_cast<uint8_t>(status | (lk::kStatusContactFL << l));
   }
-  if (gVbusSeen && ((now_ms - gVbusMs) >= kVbusStaleMs || gVbus < pr::BATTERY_LOW_V))
-    status = static_cast<uint8_t>(status | lk::kStatusBatteryLow);
+  gBattery.applyTelemetry(now_ms, status, t.ext_flags);
   dog1::fillSensorTelemetry(t, status, imuFresh(now_ms), gRoll, gPitchUp, gObstacle, gRangeMm, now_ms);
   dog1::fillJointTelemetry(gJoint, now_ms, t.joint_mrad);
   t.ack_flags = static_cast<uint8_t>((gAppliedCmdValid ? lk::kAckCmdValid : 0u) |
@@ -535,6 +529,7 @@ bool linkSelfTest() {
   t.ack_flags = static_cast<uint8_t>(lk::kAckCmdValid | lk::kAckSyncValid);
   t.cmd_ack = 7u;
   t.sync_ack = 42u;
+  t.ext_flags = lk::kExtBatteryKnown;
   const size_t tn = lk::encodeTelemetry(t, buf, sizeof(buf));
   lk::Telemetry to{};
   bool gotTel = false;
@@ -543,7 +538,8 @@ bool linkSelfTest() {
   }
   return got && o.seq == 7 && o.gait == lk::GaitMode::Trot && o.vx_mm_s == -300 && o.joint_mrad[11] == -1234 &&
          gotSync && so.seq == 42u && gotTel && to.ack_flags == t.ack_flags && to.cmd_ack == 7u && to.sync_ack == 42u &&
-         lk::toMrad(NAN) == lk::kNoReadingMrad && lk::toMrad(-100.0f) == lk::kMradMin;
+         to.ext_flags == lk::kExtBatteryKnown && lk::toMrad(NAN) == lk::kNoReadingMrad &&
+         lk::toMrad(-100.0f) == lk::kMradMin;
 }
 
 bool gaitSelfTest() {

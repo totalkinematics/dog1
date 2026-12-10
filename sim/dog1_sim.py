@@ -57,6 +57,8 @@ class Controller:
         self.model, self.data = model, data
         self.dt = float(model.opt.timestep)
         self.dt_ms = int(round(self.dt * 1000))
+        if self.dt_ms <= 0 or abs(self.dt * 1000.0 - self.dt_ms) > 1e-6:
+            raise ValueError(f"simulator timestep must be a positive whole millisecond, got {self.dt} s")
         self.gait = fw.Gait()
         self.balance = fw.Balance()
         self.obstacle = fw.ObstacleStop()
@@ -95,8 +97,7 @@ class Controller:
         if joints is None and settling:
             feet = np.array([fw.neutral(i) for i in range(len(M.LEGS))])
         elif joints is None:
-            if vx > 0.0 and self.obstacle_blocked():
-                vx = 0.0  # forward only; backing and turning stay free (D24)
+            vx = self.obstacle.gate_forward_speed(vx, self.t_ms)
             feet = self.gait.step(self.dt, vx, vy, wz, trot, shift)
         else:
             feet = None

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 
@@ -8,7 +9,7 @@ import {
   driveFromKeys, gamepadActive, jointPoseAllowed, mradPoseAllowedF32, parseMessage, quantizeAllowedLegPose,
 } from "../src/protocol.js";
 import { RobotLink } from "../src/robot.js";
-import { startServer } from "../serve.mjs";
+import { parsePort, startServer } from "../serve.mjs";
 
 const L = JSON.parse(readFileSync(new URL("../src/limits.json", import.meta.url), "utf8"));
 const rad = (d) => (d * Math.PI) / 180;
@@ -867,4 +868,158 @@ test("R53 (NEON-R52-5): quantizeAllowedLegPose pulls inward on negative half-mra
   assert.equal(jointPoseAllowed(L, "front", qAbadPos), true);
   assert.equal(mradPoseAllowedF32(L, "front", 524, 0, 0), false);
   assert.deepEqual(quantizeAllowedLegPose(L, "front", qAbadPos), [0.523, 0, 0]);
+});
+
+test("R54 (OPUS-R53-5): app/src/style.css meets WCAG 2.x AA (>= 4.5:1) contrast in both light and dark schemes", () => {
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const split = css.split("@media (prefers-color-scheme: dark)");
+  assert.equal(split.length, 2, "style.css must define light defaults and @media (prefers-color-scheme: dark) overrides");
+  const parseVars = (block) => {
+    const vars = {};
+    for (const m of block.matchAll(/--([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+      vars[m[1]] = m[2].toLowerCase();
+    }
+    return vars;
+  };
+  const light = parseVars(split[0]);
+  const dark = { ...light, ...parseVars(split[1]) };
+  const lum = (hex) => {
+    const ch = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const lin = ch.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const contrast = (c1, c2) => {
+    const [l1, l2] = [lum(c1), lum(c2)].sort((a, b) => b - a);
+    return (l1 + 0.05) / (l2 + 0.05);
+  };
+  for (const key of ["muted", "ok-bg", "warn-bg", "fault-fg", "holding-fg", "active-fg"]) {
+    assert.ok(light[key], `missing light CSS var --${key}`);
+    assert.ok(dark[key], `missing dark CSS var --${key}`);
+  }
+  const checks = [
+    ["pill.ok", "#ffffff", light["ok-bg"]],
+    ["pill.warn", "#ffffff", light["warn-bg"]],
+    ["muted (light)", light.muted, "#ffffff"],
+    ["fault/warn-text (light)", light["fault-fg"], "#ffffff"],
+    ["holding (light)", light["holding-fg"], "#ffffff"],
+    ["active (light)", light["active-fg"], "#ffffff"],
+    ["muted (dark #121212)", dark.muted, "#121212"],
+    ["muted (dark #1e1e1e)", dark.muted, "#1e1e1e"],
+    ["fault/warn-text (dark #121212)", dark["fault-fg"], "#121212"],
+    ["fault/warn-text (dark #1e1e1e)", dark["fault-fg"], "#1e1e1e"],
+    ["holding (dark #121212)", dark["holding-fg"], "#121212"],
+    ["holding (dark #1e1e1e)", dark["holding-fg"], "#1e1e1e"],
+    ["active (dark #121212)", dark["active-fg"], "#121212"],
+    ["active (dark #1e1e1e)", dark["active-fg"], "#1e1e1e"],
+  ];
+  for (const [name, fg, bg] of checks) {
+    const ratio = contrast(fg, bg);
+    assert.ok(ratio >= 4.5, `OPUS-R53-5: ${name} (${fg} on ${bg}) contrast ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+
+test("R54 (I-9 SE5 & I-12): serve.mjs defaults to 127.0.0.1, validates ports, enforces GET/HEAD, Host allow-list, full CSP, and error rejection", async () => {
+  // SE5: startServer(0) with omitted host binds strictly to 127.0.0.1.
+  const server = await startServer(0);
+  try {
+    const addr = server.address();
+    assert.equal(addr.address, "127.0.0.1", `I-9 SE5: startServer default bind was ${addr.address}`);
+
+    const rawReq = (method, rawPath, headers = {}) => new Promise((resolve, reject) => {
+      const req = httpRequest(
+        { host: "127.0.0.1", port: addr.port, path: rawPath, method, headers, agent: false },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }));
+        },
+      );
+      req.setTimeout(2000, () => req.destroy(new Error(`timeout for ${method} ${rawPath}`)));
+      req.on("error", reject);
+      req.end();
+    });
+
+    // Tightened CSP on 200 response.
+    const ok = await rawReq("GET", "/");
+    assert.equal(ok.status, 200);
+    const csp = String(ok.headers["content-security-policy"] ?? "");
+    for (const dir of ["default-src 'self'", "connect-src 'self' ws: wss:", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"]) {
+      assert.ok(csp.includes(dir), `I-12: CSP missing ${dir}: ${csp}`);
+    }
+
+    // HEAD returns 200 with empty body; POST/DELETE return 405 with Allow: GET, HEAD.
+    const head = await rawReq("HEAD", "/");
+    assert.equal(head.status, 200);
+    assert.equal(head.body, "");
+    for (const m of ["POST", "PUT", "DELETE"]) {
+      const res = await rawReq(m, "/");
+      assert.equal(res.status, 405, `I-12: ${m} must return 405, got ${res.status}`);
+      assert.equal(res.headers.allow, "GET, HEAD");
+      assert.equal(res.headers["x-frame-options"], "DENY");
+    }
+
+    // DNS rebinding Host allow-list on loopback: evil Host -> 403, localhost/[::1] -> 200.
+    for (const badHost of ["evil.example", "evil.example:8080", "127.0.0.2:8080", "127.0.0.1.evil.com", "127.0.0.1:abc"]) {
+      const res = await rawReq("GET", "/", { Host: badHost });
+      assert.equal(res.status, 403, `I-12: Host=${badHost} must return 403, got ${res.status}`);
+    }
+    for (const goodHost of [`127.0.0.1:${addr.port}`, `localhost:${addr.port}`, `[::1]:${addr.port}`]) {
+      const res = await rawReq("GET", "/", { Host: goodHost });
+      assert.equal(res.status, 200, `I-12: loopback Host=${goodHost} was rejected (${res.status})`);
+    }
+
+    // Listen error (busy port) rejects startServer() cleanly via server.on('error').
+    await assert.rejects(() => startServer(addr.port, "127.0.0.1"));
+
+    // Invalid ports reject cleanly without raw ERR_SOCKET_BAD_PORT.
+    for (const badPort of [NaN, -1, 65536, 1.5, "abc"]) {
+      await assert.rejects(() => startServer(badPort, "127.0.0.1"), RangeError);
+    }
+    assert.equal(parsePort("0"), 0);
+    assert.equal(parsePort("8080"), 8080);
+    assert.throws(() => parsePort("abc"), RangeError);
+    assert.throws(() => parsePort("70000"), RangeError);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((ok) => server.close(ok));
+  }
+
+  // CLI invalid --port exits 1 cleanly without unhandled RangeError stack.
+  let cliErr = null;
+  try {
+    execFileSync(process.execPath, ["./app/serve.mjs", "--port", "abc"], {
+      cwd: new URL("../..", import.meta.url),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err) {
+    cliErr = err;
+  }
+  assert.ok(cliErr && cliErr.status === 1, "CLI --port abc must exit 1");
+  assert.match(String(cliErr.stderr), /invalid --port/);
+  assert.doesNotMatch(String(cliErr.stderr), /ERR_SOCKET_BAD_PORT/);
+
+  // SE5 CLI default host without --host binds 127.0.0.1.
+  const line = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["./app/serve.mjs", "--port", "0"], {
+      cwd: new URL("../..", import.meta.url),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("serve.mjs CLI timeout")); }, 4000);
+    child.stdout.on("data", (d) => {
+      out += d.toString("utf8");
+      if (out.includes("\n")) {
+        clearTimeout(timer);
+        child.kill("SIGTERM");
+        resolve(out.trim());
+      }
+    });
+    child.on("error", (e) => { clearTimeout(timer); reject(e); });
+  });
+  assert.match(line, /^dog1 app at http:\/\/127\.0\.0\.1:\d+\//, `I-9 SE5 CLI default host: ${line}`);
 });

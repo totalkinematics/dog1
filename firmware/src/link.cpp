@@ -110,6 +110,7 @@ size_t encodeTelemetry(const Telemetry& t, uint8_t* out, size_t cap) {
   raw[37] = t.ack_flags;
   raw[38] = t.cmd_ack;
   raw[39] = t.sync_ack;
+  raw[40] = t.ext_flags;
   return finish(raw, kTelemetryLen, out, cap);
 }
 
@@ -147,6 +148,7 @@ bool decodeTelemetry(const uint8_t* p, size_t n, Telemetry& t) {
   t.ack_flags = p[37];
   t.cmd_ack = p[38];
   t.sync_ack = p[39];
+  t.ext_flags = p[40];
   return true;
 }
 

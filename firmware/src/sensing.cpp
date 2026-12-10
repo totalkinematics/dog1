@@ -66,9 +66,38 @@ bool ObstacleStop::blocked(uint32_t now_ms) const {
   return obstacle_seen_ && (now_ms - last_obstacle_ms_) < param::OBSTACLE_CLEAR_MS;
 }
 
+float ObstacleStop::gateForwardSpeed(float vx_mm_s, uint32_t now_ms) const {
+  if (!(vx_mm_s == vx_mm_s)) return 0.0f;
+  return (vx_mm_s > 0.0f && blocked(now_ms)) ? 0.0f : vx_mm_s;
+}
+
+void BatteryMonitor::onReading(float vbus_v, uint32_t now_ms) {
+  if (!(vbus_v - vbus_v == 0.0f)) return;
+  vbus_v_ = vbus_v;
+  last_ms_ = now_ms;
+  seen_ = true;
+}
+
+bool BatteryMonitor::low(uint32_t now_ms) const {
+  return seen_ && ((now_ms - last_ms_) >= kVbusStaleMs || !(vbus_v_ >= param::BATTERY_LOW_V));
+}
+
+void BatteryMonitor::applyTelemetry(uint32_t now_ms, uint8_t& status, uint8_t& ext_flags) const {
+  if (low(now_ms)) {
+    status = static_cast<uint8_t>(status | link::kStatusBatteryLow);
+  } else {
+    status = static_cast<uint8_t>(status & static_cast<uint8_t>(~link::kStatusBatteryLow));
+  }
+  if (seen_) {
+    ext_flags = static_cast<uint8_t>(ext_flags | link::kExtBatteryKnown);
+  } else {
+    ext_flags = static_cast<uint8_t>(ext_flags & static_cast<uint8_t>(~link::kExtBatteryKnown));
+  }
+}
+
 uint16_t telemetryRangeMm(const ObstacleStop& obs, float range_mm, uint32_t now_ms) {
-  if (!obs.fresh(now_ms) || !(range_mm > 0.0f) || !(range_mm - range_mm == 0.0f)) return 0u;
-  return static_cast<uint16_t>(lroundf(fminf(range_mm, 65535.0f)));
+  if (!obs.fresh(now_ms) || !(range_mm > 0.0f) || !(range_mm <= param::TOF_RANGE_MAX_MM)) return 0u;
+  return static_cast<uint16_t>(lroundf(range_mm));
 }
 
 bool imuSampleFresh(bool ready, bool seen, uint32_t last_ms, uint32_t now_ms) {

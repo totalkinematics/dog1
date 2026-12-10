@@ -10,7 +10,7 @@
 //   | 10..33 12 x joint target mrad i16, CAN node order (joint mode only)
 // Sync (Pi -> Teensy), 2 bytes + CRC (side-effect-free causal barrier; OPUS-R26-1):
 //   0 type 0x02 | 1 seq
-// Telemetry (Teensy -> Pi), 40 bytes + CRC:
+// Telemetry (Teensy -> Pi), 41 bytes + CRC:
 //   0 type 0x81 | 1 seq | 2 mode | 3 fault | 4 fault node | 5 gait | 6 status
 //   (bit0 obstacle stop, bits1-4 contact FL FR BL BR, bit5 self-test ok,
 //   bit6 battery low, bit7 IMU data stale)
@@ -24,6 +24,7 @@
 //   | 37 ack_flags (bit0 cmd_ack valid, bit1 sync_ack valid; 0 at boot so Teensy reboots
 //   are unambiguous; OPUS-R26-1) | 38 cmd_ack (seq of last applied Command)
 //   | 39 sync_ack (seq of last applied Sync)
+//   | 40 ext_flags (bit0 battery voltage seen/known; 0 until first finite Get_Vbus reply, OPUS-R53-2)
 #pragma once
 
 #include <stddef.h>
@@ -42,7 +43,7 @@ constexpr uint8_t kTypeTelemetry = 0x81;
 constexpr size_t kJointCount = 12;
 constexpr size_t kCommandLen = 34;
 constexpr size_t kSyncLen = 2;
-constexpr size_t kTelemetryLen = 40;
+constexpr size_t kTelemetryLen = 41;
 constexpr size_t kMaxPacket = 64;  // unframed, CRC included
 
 constexpr uint8_t kAckCmdValid = 0x01;
@@ -57,6 +58,7 @@ constexpr uint8_t kStatusContactFL = 0x02;  // FL, FR, BL, BR in bits 1-4
 constexpr uint8_t kStatusSelfTestOk = 0x20;
 constexpr uint8_t kStatusBatteryLow = 0x40;  // D45
 constexpr uint8_t kStatusImuStale = 0x80;    // D45
+constexpr uint8_t kExtBatteryKnown = 0x01;   // D45 / OPUS-R53-2: at least one finite Get_Vbus reply received
 
 // Reserved INT16_MIN sentinel for "no reading" in telemetry mrad fields (OPUS-R8-2, D23, D32).
 constexpr int16_t kNoReadingMrad = static_cast<int16_t>(-32768);
@@ -98,6 +100,7 @@ struct Telemetry {
   uint8_t ack_flags;
   uint8_t cmd_ack;
   uint8_t sync_ack;
+  uint8_t ext_flags;
 };
 
 uint16_t crc16(const uint8_t* p, size_t n);
